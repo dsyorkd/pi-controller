@@ -498,6 +498,12 @@ func (c *Controller) ReadAnalog(pin int, userID string) (float64, error) {
 
 // SPI methods with security checks
 func (c *Controller) SPITransfer(channel int, data []byte, userID string) ([]byte, error) {
+	release, err := c.acquireOperation()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	if len(data) > 4096 { // Limit SPI transfer size for safety
 		return nil, fmt.Errorf("SPI transfer size %d bytes exceeds maximum allowed (4096)", len(data))
 	}
@@ -507,6 +513,12 @@ func (c *Controller) SPITransfer(channel int, data []byte, userID string) ([]byt
 }
 
 func (c *Controller) SPIWrite(channel int, data []byte, userID string) error {
+	release, err := c.acquireOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	if len(data) > 4096 {
 		return fmt.Errorf("SPI write size %d bytes exceeds maximum allowed (4096)", len(data))
 	}
@@ -516,6 +528,12 @@ func (c *Controller) SPIWrite(channel int, data []byte, userID string) error {
 }
 
 func (c *Controller) SPIRead(channel int, length int, userID string) ([]byte, error) {
+	release, err := c.acquireOperation()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	if length > 4096 {
 		return nil, fmt.Errorf("SPI read length %d bytes exceeds maximum allowed (4096)", length)
 	}
@@ -526,6 +544,12 @@ func (c *Controller) SPIRead(channel int, length int, userID string) ([]byte, er
 
 // I2C methods with security checks
 func (c *Controller) I2CWrite(bus int, address int, data []byte, userID string) error {
+	release, err := c.acquireOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	if len(data) > 256 { // Limit I2C transfer size
 		return fmt.Errorf("I2C write size %d bytes exceeds maximum allowed (256)", len(data))
 	}
@@ -535,6 +559,12 @@ func (c *Controller) I2CWrite(bus int, address int, data []byte, userID string) 
 }
 
 func (c *Controller) I2CRead(bus int, address int, length int, userID string) ([]byte, error) {
+	release, err := c.acquireOperation()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	if length > 256 {
 		return nil, fmt.Errorf("I2C read length %d bytes exceeds maximum allowed (256)", length)
 	}
@@ -544,6 +574,12 @@ func (c *Controller) I2CRead(bus int, address int, length int, userID string) ([
 }
 
 func (c *Controller) I2CWriteRegister(bus int, address int, register int, data []byte, userID string) error {
+	release, err := c.acquireOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	if len(data) > 256 {
 		return fmt.Errorf("I2C register write size %d bytes exceeds maximum allowed (256)", len(data))
 	}
@@ -553,6 +589,12 @@ func (c *Controller) I2CWriteRegister(bus int, address int, register int, data [
 }
 
 func (c *Controller) I2CReadRegister(bus int, address int, register int, length int, userID string) ([]byte, error) {
+	release, err := c.acquireOperation()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	if length > 256 {
 		return nil, fmt.Errorf("I2C register read length %d bytes exceeds maximum allowed (256)", length)
 	}

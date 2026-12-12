@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -124,8 +125,12 @@ func (v *Validator) ValidateRequest() gin.HandlerFunc {
 		// Validate JSON request bodies
 		if err := v.validateBody(c); err != nil {
 			v.logger.WithError(err).Warn("Invalid request body")
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "Bad Request",
+			status := http.StatusBadRequest
+			if errors.Is(err, errBodyTooLarge) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			c.JSON(status, gin.H{
+				"error":   http.StatusText(status),
 				"message": err.Error(),
 			})
 			c.Abort()
@@ -157,6 +162,8 @@ func containsPathTraversal(p string) bool {
 	return false
 }
 
+var errBodyTooLarge = errors.New("request body too large")
+
 // maxValidatedBodyBytes bounds how much of a request body is inspected.
 const maxValidatedBodyBytes = 1 << 20
 
@@ -175,7 +182,7 @@ func (v *Validator) validateBody(c *gin.Context) error {
 		return fmt.Errorf("failed to read request body")
 	}
 	if len(raw) > maxValidatedBodyBytes {
-		return fmt.Errorf("request body too large")
+		return errBodyTooLarge
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
 
