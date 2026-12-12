@@ -1,14 +1,18 @@
 package middleware
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 
-	"github.com/gin-gonic/gin"
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/gin-gonic/gin"
 )
 
 var (
@@ -22,12 +26,12 @@ var (
 
 // ValidationConfig holds validation configuration
 type ValidationConfig struct {
-	MaxNameLength    int   `yaml:"max_name_length"`
-	MaxDescLength    int   `yaml:"max_description_length"`
-	MaxQueryLimit    int   `yaml:"max_query_limit"`
-	AllowedMethods   []string `yaml:"allowed_methods"`
-	EnableSQLCheck   bool  `yaml:"enable_sql_check"`
-	EnableXSSCheck   bool  `yaml:"enable_xss_check"`
+	MaxNameLength  int      `yaml:"max_name_length"`
+	MaxDescLength  int      `yaml:"max_description_length"`
+	MaxQueryLimit  int      `yaml:"max_query_limit"`
+	AllowedMethods []string `yaml:"allowed_methods"`
+	EnableSQLCheck bool     `yaml:"enable_sql_check"`
+	EnableXSSCheck bool     `yaml:"enable_xss_check"`
 }
 
 // DefaultValidationConfig returns secure validation defaults
@@ -74,6 +78,27 @@ func (v *Validator) ValidateRequest() gin.HandlerFunc {
 			return
 		}
 
+		// Reject oversized bodies up front
+		if c.Request.ContentLength > maxValidatedBodyBytes {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{
+				"error":   "Request Entity Too Large",
+				"message": "request body too large",
+			})
+			c.Abort()
+			return
+		}
+
+		// Reject path traversal attempts
+		if containsPathTraversal(c.Request.URL.Path) || containsPathTraversal(c.Request.URL.RawPath) {
+			v.logger.WithField("path", c.Request.URL.Path).Warn("Path traversal attempt")
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":   "Bad Request",
+				"message": "path contains invalid sequences",
+			})
+			c.Abort()
+			return
+		}
+
 		// Validate request headers
 		if err := v.validateHeaders(c); err != nil {
 			v.logger.WithError(err).Warn("Invalid request headers")
@@ -89,7 +114,18 @@ func (v *Validator) ValidateRequest() gin.HandlerFunc {
 		if err := v.validateQueryParams(c); err != nil {
 			v.logger.WithError(err).Warn("Invalid query parameters")
 			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "Bad Request", 
+				"error":   "Bad Request",
+				"message": err.Error(),
+			})
+			c.Abort()
+			return
+		}
+
+		// Validate JSON request bodies
+		if err := v.validateBody(c); err != nil {
+			v.logger.WithError(err).Warn("Invalid request body")
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":   "Bad Request",
 				"message": err.Error(),
 			})
 			c.Abort()
@@ -98,6 +134,80 @@ func (v *Validator) ValidateRequest() gin.HandlerFunc {
 
 		c.Next()
 	}
+}
+
+// containsPathTraversal reports whether a (possibly percent-encoded) path
+// contains directory traversal sequences.
+func containsPathTraversal(p string) bool {
+	if p == "" {
+		return false
+	}
+	decoded, err := url.PathUnescape(p)
+	if err != nil {
+		decoded = p
+	}
+	for _, candidate := range []string{p, decoded} {
+		candidate = strings.ReplaceAll(strings.ToLower(candidate), "\\", "/")
+		for _, seg := range strings.Split(candidate, "/") {
+			if seg == ".." {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// maxValidatedBodyBytes bounds how much of a request body is inspected.
+const maxValidatedBodyBytes = 1 << 20
+
+// validateBody scans string values in JSON bodies for injection patterns. The
+// body is restored so downstream handlers can still read it.
+func (v *Validator) validateBody(c *gin.Context) error {
+	if c.Request.Body == nil || c.Request.ContentLength == 0 {
+		return nil
+	}
+	if !strings.Contains(c.GetHeader("Content-Type"), "application/json") {
+		return nil
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxValidatedBodyBytes+1))
+	if err != nil {
+		return fmt.Errorf("failed to read request body")
+	}
+	if len(raw) > maxValidatedBodyBytes {
+		return fmt.Errorf("request body too large")
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+
+	var payload interface{}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil // malformed JSON is reported by the handler's binder
+	}
+	return v.scanValue("body", payload)
+}
+
+// scanValue walks decoded JSON and checks every string for malicious patterns.
+func (v *Validator) scanValue(path string, val interface{}) error {
+	switch t := val.(type) {
+	case string:
+		if (v.config.EnableSQLCheck && v.containsSQLInjection(t)) ||
+			(v.config.EnableXSSCheck && v.containsXSS(t)) {
+			return fmt.Errorf("field %s contains potentially malicious content", path)
+		}
+	case map[string]interface{}:
+		for k, child := range t {
+			if err := v.scanValue(path+"."+k, child); err != nil {
+				return err
+			}
+		}
+	case []interface{}:
+		for _, child := range t {
+			if err := v.scanValue(path, child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // ValidateName validates resource names (clusters, nodes, etc.)
@@ -110,13 +220,17 @@ func (v *Validator) ValidateName(name string, resourceType string) error {
 		return fmt.Errorf("%s name exceeds maximum length of %d characters", resourceType, v.config.MaxNameLength)
 	}
 
-	if !safeNamePattern.MatchString(name) {
+	// Markup is reported as invalid characters; SQL-looking input as malicious.
+	if v.config.EnableXSSCheck && v.containsXSS(name) {
 		return fmt.Errorf("%s name contains invalid characters. Only alphanumeric, dots, hyphens and underscores allowed", resourceType)
 	}
 
-	// Check for SQL injection patterns
 	if v.config.EnableSQLCheck && v.containsSQLInjection(name) {
 		return fmt.Errorf("%s name contains potentially malicious content", resourceType)
+	}
+
+	if !safeNamePattern.MatchString(name) {
+		return fmt.Errorf("%s name contains invalid characters. Only alphanumeric, dots, hyphens and underscores allowed", resourceType)
 	}
 
 	return nil
@@ -217,6 +331,19 @@ func (v *Validator) validateHeaders(c *gin.Context) error {
 
 // validateQueryParams validates query parameters
 func (v *Validator) validateQueryParams(c *gin.Context) error {
+	// Inspect the raw query string first: Go drops parameters containing ';'
+	// from the parsed map, which would let them slip past the checks below.
+	if raw := c.Request.URL.RawQuery; raw != "" {
+		decoded, err := url.QueryUnescape(raw)
+		if err != nil {
+			decoded = raw
+		}
+		if (v.config.EnableSQLCheck && v.containsSQLInjection(decoded)) ||
+			(v.config.EnableXSSCheck && v.containsXSS(decoded)) {
+			return fmt.Errorf("query string contains potentially malicious content")
+		}
+	}
+
 	// Validate common query parameters
 	if limitStr := c.Query("limit"); limitStr != "" {
 		limit, err := strconv.Atoi(limitStr)
@@ -266,40 +393,40 @@ func (v *Validator) isAllowedMethod(method string) bool {
 // containsSQLInjection checks for SQL injection patterns
 func (v *Validator) containsSQLInjection(input string) bool {
 	lowerInput := strings.ToLower(input)
-	
+
 	// Common SQL injection patterns
 	sqlPatterns := []string{
 		"'", "\"", ";", "--", "/*", "*/", "xp_", "sp_",
 		"union", "select", "insert", "update", "delete", "drop", "create", "alter",
 		"exec", "execute", "script", "javascript:", "vbscript:", "onload", "onerror",
 	}
-	
+
 	for _, pattern := range sqlPatterns {
 		if strings.Contains(lowerInput, pattern) {
 			return true
 		}
 	}
-	
+
 	return false
 }
 
 // containsXSS checks for XSS patterns
 func (v *Validator) containsXSS(input string) bool {
 	lowerInput := strings.ToLower(input)
-	
+
 	// Common XSS patterns
 	xssPatterns := []string{
-		"<script", "</script>", "javascript:", "vbscript:", "onload=", "onerror=", 
+		"<script", "</script>", "javascript:", "vbscript:", "onload=", "onerror=",
 		"onmouseover=", "onfocus=", "onblur=", "onchange=", "onsubmit=",
 		"<iframe", "<object", "<embed", "<form", "eval(", "alert(",
 	}
-	
+
 	for _, pattern := range xssPatterns {
 		if strings.Contains(lowerInput, pattern) {
 			return true
 		}
 	}
-	
+
 	return false
 }
 
@@ -312,7 +439,7 @@ func (v *Validator) SanitizeInput(input string) string {
 		}
 		return r
 	}, input)
-	
+
 	// Trim whitespace
 	return strings.TrimSpace(input)
 }

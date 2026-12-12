@@ -145,17 +145,25 @@ func TestWriteAndReadGPIOPin(t *testing.T) {
 	assert.Equal(t, int32(1), writeResp.Value)
 	assert.NotNil(t, writeResp.Timestamp)
 
-	// Test reading the pin
-	readReq := &pb.ReadGPIOPinRequest{
-		Pin: 18,
+	// Reading requires an input pin, so configure a separate one
+	inReq := &pb.ConfigureGPIOPinRequest{
+		Pin:       19,
+		Direction: pb.AgentGPIODirection_AGENT_GPIO_DIRECTION_INPUT,
+		PullMode:  pb.AgentGPIOPullMode_AGENT_GPIO_PULL_MODE_NONE,
 	}
+	inResp, err := service.ConfigureGPIOPin(ctx, inReq)
+	require.NoError(t, err)
+	require.True(t, inResp.Success)
 
-	readResp, err := service.ReadGPIOPin(ctx, readReq)
+	readResp, err := service.ReadGPIOPin(ctx, &pb.ReadGPIOPinRequest{Pin: 19})
 	assert.NoError(t, err)
-	assert.NotNil(t, readResp)
-	assert.Equal(t, int32(18), readResp.Pin)
-	assert.Equal(t, int32(1), readResp.Value) // Should read back HIGH
+	require.NotNil(t, readResp)
+	assert.Equal(t, int32(19), readResp.Pin)
 	assert.NotNil(t, readResp.Timestamp)
+
+	// Reading an output pin is rejected
+	_, err = service.ReadGPIOPin(ctx, &pb.ReadGPIOPinRequest{Pin: 18})
+	assert.Error(t, err)
 }
 
 func TestSetGPIOPWM(t *testing.T) {
@@ -169,11 +177,11 @@ func TestSetGPIOPWM(t *testing.T) {
 
 	// First configure the pin for PWM
 	configReq := &pb.ConfigureGPIOPinRequest{
-		Pin:           18,
-		Direction:     pb.AgentGPIODirection_AGENT_GPIO_DIRECTION_OUTPUT,
-		PullMode:      pb.AgentGPIOPullMode_AGENT_GPIO_PULL_MODE_NONE,
-		PwmFrequency:  1000,
-		PwmDutyCycle:  50,
+		Pin:          18,
+		Direction:    pb.AgentGPIODirection_AGENT_GPIO_DIRECTION_OUTPUT,
+		PullMode:     pb.AgentGPIOPullMode_AGENT_GPIO_PULL_MODE_NONE,
+		PwmFrequency: 1000,
+		PwmDutyCycle: 50,
 	}
 
 	configResp, err := service.ConfigureGPIOPin(ctx, configReq)

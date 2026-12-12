@@ -27,24 +27,24 @@ func NewGPIOService(db *storage.Database, logger logger.Interface) *GPIOService 
 
 // CreateGPIODeviceRequest represents the request to create a GPIO device
 type CreateGPIODeviceRequest struct {
-	Name        string                   `json:"name" validate:"required,min=1,max=100"`
-	Description string                   `json:"description" validate:"max=500"`
-	NodeID      uint                     `json:"node_id" validate:"required"`
-	PinNumber   int                      `json:"pin_number" validate:"required,min=0,max=40"`
-	Direction   models.GPIODirection     `json:"direction" validate:"required,oneof=input output"`
-	PullMode    models.GPIOPullMode      `json:"pull_mode" validate:"oneof=none up down"`
-	DeviceType  models.GPIODeviceType    `json:"device_type" validate:"oneof=digital analog pwm spi i2c"`
-	Config      models.GPIOConfig        `json:"config"`
+	Name        string                `json:"name" validate:"required,min=1,max=100"`
+	Description string                `json:"description" validate:"max=500"`
+	NodeID      uint                  `json:"node_id" validate:"required"`
+	PinNumber   int                   `json:"pin_number" validate:"required,min=0,max=40"`
+	Direction   models.GPIODirection  `json:"direction" validate:"required,oneof=input output"`
+	PullMode    models.GPIOPullMode   `json:"pull_mode" validate:"oneof=none up down"`
+	DeviceType  models.GPIODeviceType `json:"device_type" validate:"oneof=digital analog pwm spi i2c"`
+	Config      models.GPIOConfig     `json:"config"`
 }
 
 // UpdateGPIODeviceRequest represents the request to update a GPIO device
 type UpdateGPIODeviceRequest struct {
-	Name        *string                  `json:"name,omitempty" validate:"omitempty,min=1,max=100"`
-	Description *string                  `json:"description,omitempty" validate:"omitempty,max=500"`
-	Direction   *models.GPIODirection    `json:"direction,omitempty" validate:"omitempty,oneof=input output"`
-	PullMode    *models.GPIOPullMode     `json:"pull_mode,omitempty" validate:"omitempty,oneof=none up down"`
-	Status      *models.GPIOStatus       `json:"status,omitempty" validate:"omitempty,oneof=active inactive error"`
-	Config      *models.GPIOConfig       `json:"config,omitempty"`
+	Name        *string               `json:"name,omitempty" validate:"omitempty,min=1,max=100"`
+	Description *string               `json:"description,omitempty" validate:"omitempty,max=500"`
+	Direction   *models.GPIODirection `json:"direction,omitempty" validate:"omitempty,oneof=input output"`
+	PullMode    *models.GPIOPullMode  `json:"pull_mode,omitempty" validate:"omitempty,oneof=none up down"`
+	Status      *models.GPIOStatus    `json:"status,omitempty" validate:"omitempty,oneof=active inactive error"`
+	Config      *models.GPIOConfig    `json:"config,omitempty"`
 }
 
 // GPIOListOptions represents options for listing GPIO devices

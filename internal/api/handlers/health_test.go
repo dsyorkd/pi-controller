@@ -6,10 +6,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 	testutils "github.com/dsyorkd/pi-controller/internal/testing"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,6 +28,7 @@ func TestHealthHandler_Health(t *testing.T) {
 
 	// Setup Gin router
 	router := gin.New()
+	router.HandleMethodNotAllowed = true
 	router.GET("/health", handler.Health)
 
 	// Create test request
@@ -92,6 +93,7 @@ func TestHealthHandler_Ready(t *testing.T) {
 
 			// Setup Gin router
 			router := gin.New()
+			router.HandleMethodNotAllowed = true
 			router.GET("/ready", handler.Ready)
 
 			// Create test request
@@ -128,6 +130,7 @@ func TestHealthHandler_Ready(t *testing.T) {
 func TestSystemInfo(t *testing.T) {
 	// Setup Gin router
 	router := gin.New()
+	router.HandleMethodNotAllowed = true
 	router.GET("/system/info", SystemInfo)
 
 	// Create test request
@@ -149,7 +152,7 @@ func TestSystemInfo(t *testing.T) {
 
 	// Verify expected fields are present
 	expectedFields := []string{
-		"go_version", "go_os", "go_arch", "cpu_count", 
+		"go_version", "go_os", "go_arch", "cpu_count",
 		"goroutines", "memory", "gc", "timestamp", "uptime",
 	}
 
@@ -160,12 +163,12 @@ func TestSystemInfo(t *testing.T) {
 	// Verify memory structure
 	memory, ok := response["memory"].(map[string]interface{})
 	require.True(t, ok, "Memory should be a map")
-	
+
 	memoryFields := []string{
-		"alloc", "total_alloc", "sys", "heap_alloc", 
+		"alloc", "total_alloc", "sys", "heap_alloc",
 		"heap_sys", "heap_inuse", "heap_idle", "heap_objects",
 	}
-	
+
 	for _, field := range memoryFields {
 		assert.Contains(t, memory, field, "Memory should contain field %s", field)
 	}
@@ -173,7 +176,7 @@ func TestSystemInfo(t *testing.T) {
 	// Verify GC structure
 	gc, ok := response["gc"].(map[string]interface{})
 	require.True(t, ok, "GC should be a map")
-	
+
 	gcFields := []string{"num_gc", "pause_total", "last_gc"}
 	for _, field := range gcFields {
 		assert.Contains(t, gc, field, "GC should contain field %s", field)
@@ -184,6 +187,7 @@ func TestSystemInfo(t *testing.T) {
 func TestSystemMetrics(t *testing.T) {
 	// Setup Gin router
 	router := gin.New()
+	router.HandleMethodNotAllowed = true
 	router.GET("/system/metrics", SystemMetrics)
 
 	// Create test request
@@ -233,18 +237,19 @@ func TestHealthEndpoints_Security(t *testing.T) {
 
 	// Setup Gin router
 	router := gin.New()
+	router.HandleMethodNotAllowed = true
 	router.GET("/health", handler.Health)
 	router.GET("/ready", handler.Ready)
 	router.GET("/system/info", SystemInfo)
 	router.GET("/system/metrics", SystemMetrics)
 
 	securityTests := []struct {
-		name            string
-		endpoint        string
-		method          string
-		expectedStatus  int
+		name             string
+		endpoint         string
+		method           string
+		expectedStatus   int
 		shouldNotContain []string
-		description     string
+		description      string
 	}{
 		{
 			name:           "health endpoint doesn't leak sensitive info",
@@ -252,7 +257,7 @@ func TestHealthEndpoints_Security(t *testing.T) {
 			method:         "GET",
 			expectedStatus: http.StatusOK,
 			shouldNotContain: []string{
-				"password", "secret", "key", "token", 
+				"password", "secret", "key", "token",
 				"database", "connection", "user",
 			},
 			description: "Health endpoint should not expose sensitive information",
@@ -263,7 +268,7 @@ func TestHealthEndpoints_Security(t *testing.T) {
 			method:         "GET",
 			expectedStatus: http.StatusOK,
 			shouldNotContain: []string{
-				"password", "secret", "key", "token", 
+				"password", "secret", "key", "token",
 				"connection_string", "user",
 			},
 			description: "Ready endpoint should minimize information exposure",
@@ -314,7 +319,7 @@ func TestHealthEndpoints_Security(t *testing.T) {
 			if tt.expectedStatus == http.StatusOK {
 				responseBody := w.Body.String()
 				for _, sensitiveInfo := range tt.shouldNotContain {
-					assert.NotContains(t, responseBody, sensitiveInfo, 
+					assert.NotContains(t, responseBody, sensitiveInfo,
 						"Response should not contain sensitive information: %s", sensitiveInfo)
 				}
 			}
@@ -331,6 +336,7 @@ func TestHealthHandler_ConcurrentRequests(t *testing.T) {
 	handler := NewHealthHandler(database)
 
 	router := gin.New()
+	router.HandleMethodNotAllowed = true
 	router.GET("/health", handler.Health)
 	router.GET("/ready", handler.Ready)
 
@@ -368,6 +374,7 @@ func BenchmarkHealthHandler_Health(b *testing.B) {
 	handler := NewHealthHandler(database)
 
 	router := gin.New()
+	router.HandleMethodNotAllowed = true
 	router.GET("/health", handler.Health)
 
 	b.ResetTimer()
@@ -393,6 +400,7 @@ func BenchmarkHealthHandler_Ready(b *testing.B) {
 	handler := NewHealthHandler(database)
 
 	router := gin.New()
+	router.HandleMethodNotAllowed = true
 	router.GET("/ready", handler.Ready)
 
 	b.ResetTimer()

@@ -23,3 +23,12 @@ node_modules/
 
 # OS specific
 .DS_Store
+
+# Build artifacts and generated files
+/build/
+/pi-agent
+/pi-controller
+coverage*.out
+*.bak
+*.backup
+test/security/data/
