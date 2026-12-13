@@ -2,23 +2,35 @@ package handlers
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/dsyorkd/pi-controller/internal/enroll"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
 
+// InstallOptions says how new nodes reach this control plane.
+type InstallOptions struct {
+	// PublicURL is the configured address; empty means use the request's.
+	PublicURL string
+	// TLSCertFile is the certificate this server presents; empty when it
+	// does not serve TLS itself.
+	TLSCertFile string
+}
+
 // JoinHandler issues join tokens and enrolls nodes.
 type JoinHandler struct {
 	service *services.JoinService
+	install InstallOptions
 	logger  logger.Interface
 }
 
 // NewJoinHandler creates a join handler.
-func NewJoinHandler(service *services.JoinService, logger logger.Interface) *JoinHandler {
-	return &JoinHandler{service: service, logger: logger.WithField("handler", "join")}
+func NewJoinHandler(service *services.JoinService, install InstallOptions, logger logger.Interface) *JoinHandler {
+	return &JoinHandler{service: service, install: install, logger: logger.WithField("handler", "join")}
 }
 
 // CreateJoinTokenRequest is the body for POST /join-tokens.
@@ -50,11 +62,52 @@ func (h *JoinHandler) CreateToken(c *gin.Context) {
 		respondServiceError(c, h.logger, err, "Join token", "Failed to create join token")
 		return
 	}
-	c.JSON(http.StatusCreated, gin.H{
+	resp := gin.H{
 		"id":         jt.ID,
 		"token":      plain,
 		"expires_at": jt.ExpiresAt,
-	})
+	}
+	// The token is already issued, so a command that cannot be built is
+	// reported next to it rather than failing the request.
+	command, warning, err := h.installCommand(c.Request, plain)
+	if err != nil {
+		h.logger.WithError(err).Warn("Could not build the install command")
+		resp["install_warning"] = err.Error()
+	} else {
+		resp["install_command"] = command
+		if warning != "" {
+			resp["install_warning"] = warning
+		}
+	}
+	c.JSON(http.StatusCreated, resp)
+}
+
+func (h *JoinHandler) installCommand(r *http.Request, token string) (command, warning string, err error) {
+	raw := h.install.PublicURL
+	if raw == "" {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		raw = scheme + "://" + r.Host
+	}
+	server, err := enroll.ServerURL(raw)
+	if err != nil {
+		return "", "", err
+	}
+	var pin string
+	if h.install.TLSCertFile != "" && strings.HasPrefix(server, "https://") {
+		if pin, err = enroll.PinFromFile(h.install.TLSCertFile); err != nil {
+			return "", "", err
+		}
+	}
+	switch {
+	case enroll.IsLoopback(server):
+		warning = "this command points at localhost and only works on the control plane itself; set api.public_url"
+	case strings.HasPrefix(server, "http://"):
+		warning = "the control plane is not using TLS, so the join token is sent unencrypted"
+	}
+	return enroll.InstallCommand(server, pin, token), warning, nil
 }
 
 // JoinRequest is the body for POST /join.
