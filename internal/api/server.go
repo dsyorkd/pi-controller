@@ -14,6 +14,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 	"github.com/dsyorkd/pi-controller/internal/websocket"
+	"github.com/dsyorkd/pi-controller/internal/webui"
 	"github.com/sirupsen/logrus"
 )
 
@@ -115,8 +116,8 @@ func (s *Server) setupRoutes() {
 	s.router.Use(middleware.Logger(s.logger))
 	s.router.Use(middleware.Recovery(s.logger))
 	s.router.Use(middleware.RequestID())
-	s.router.Use(s.validator.ValidateRequest()) // Add input validation
-	s.router.Use(s.rateLimiter.RateLimit())     // Add rate limiting
+	s.router.Use(s.validator.ValidateRequest())        // Add input validation
+	s.router.Use(skipForUI(s.rateLimiter.RateLimit())) // Add rate limiting (not to UI files)
 
 	if s.config.CORSEnabled {
 		s.router.Use(middleware.CORS())
@@ -130,6 +131,9 @@ func (s *Server) setupRoutes() {
 	installHandler := handlers.NewInstallHandler(s.config.BinaryDir, s.logger)
 	s.router.GET("/install.sh", installHandler.Script)
 	s.router.GET("/download/:name", installHandler.Binary)
+
+	// The bundled web UI answers everything the API does not
+	s.router.NoRoute(webui.Handler(webui.Assets()))
 
 	// API v1 routes
 	v1 := s.router.Group("/api/v1")
@@ -226,6 +230,19 @@ func (s *Server) setupRoutes() {
 			system.GET("/info", s.requireRole("viewer"), handlers.SystemInfo)
 			system.GET("/metrics", s.requireRole("viewer"), handlers.SystemMetrics)
 		}
+	}
+}
+
+// skipForUI runs mw only for control plane endpoints. A page load fetches
+// several static files at once, which the per-client rate limit is not meant
+// for; the UI's own API calls still pass through it.
+func skipForUI(mw gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if webui.IsAPIPath(c.Request.URL.Path) {
+			mw(c)
+			return
+		}
+		c.Next()
 	}
 }
 

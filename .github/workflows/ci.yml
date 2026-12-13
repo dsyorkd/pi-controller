@@ -65,3 +65,34 @@ jobs:
           go build -o /dev/null ./cmd/pi
           go build -o /dev/null ./cmd/pi-agent
           go build -o /dev/null ./cmd/pi-controller
+
+  embed-ui:
+    name: Build with the bundled web UI
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: dsyorkd/kubes-aura
+          ref: main
+          path: kubes-aura
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.x
+
+      - name: Build the web UI
+        run: make ui KUBES_AURA_DIR="$GITHUB_WORKSPACE/kubes-aura"
+
+      - name: Build and test with the UI embedded
+        run: |
+          go build ./cmd/pi-controller ./cmd/pi
+          go test -short ./internal/webui/... ./internal/api/...
+          test -f internal/webui/dist/index.html

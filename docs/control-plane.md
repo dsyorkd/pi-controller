@@ -74,3 +74,17 @@ graph TD
 *   **State Database**: An embedded SQLite database for persisting all system state, including nodes, clusters, and configurations.
 *   **Certificate Manager**: Manages the lifecycle of all TLS certificates used for secure communication.
 *   **Backup Manager**: Handles the backup and restore of the control plane's state.
+## Web UI
+
+The control plane serves the [kubes-aura](https://github.com/dsyorkd/kubes-aura) web UI from the same port as the API, so opening `http://<control-plane>:8080/` shows the sign-in page. The UI is compiled into the binary with `go:embed`; there is nothing extra to deploy.
+
+A plain `go build` does not include the UI (only a placeholder is tracked in git), and the binary then answers `/` with a note saying so. To bundle it:
+
+```bash
+make ui                                   # clones kubes-aura@main, builds it (Node >= 22.12), stages it for embedding
+make ui KUBES_AURA_REF=<branch|tag|sha>   # a specific version
+make ui KUBES_AURA_DIR=~/Projects/kubes-aura   # a local checkout
+make build-controller                     # or build-pi
+```
+
+The Docker image builds and embeds the UI automatically (`--build-arg KUBES_AURA_REF=...` to pin a version). API paths (`/api/*`, `/health`, `/ready`, `/install.sh`, `/download/*`) always take priority over the UI.

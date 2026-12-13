@@ -33,3 +33,7 @@ coverage*.out
 *.backup
 test/security/data/
 /data/binaries/
+
+# Built web UI staged for go:embed (see `make ui`); only .gitkeep is tracked
+/internal/webui/dist/*
+!/internal/webui/dist/.gitkeep
