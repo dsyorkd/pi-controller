@@ -1,0 +1,92 @@
+package handlers
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/services"
+)
+
+// parseID parses the ":id" path parameter. On failure it writes a 400 response
+// and returns false.
+func parseID(c *gin.Context, resource string) (uint, bool) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":   "Bad Request",
+			"message": "Invalid " + resource + " ID",
+		})
+		return 0, false
+	}
+	return uint(id), true
+}
+
+// parsePaging reads limit/offset query parameters with sane defaults.
+func parsePaging(c *gin.Context) (limit, offset int) {
+	limit, _ = strconv.Atoi(c.DefaultQuery("limit", "50"))
+	offset, _ = strconv.Atoi(c.DefaultQuery("offset", "0"))
+	if limit <= 0 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
+// queryUint parses an optional unsigned integer query parameter.
+func queryUint(c *gin.Context, name string) (*uint, bool) {
+	raw := c.Query(name)
+	if raw == "" {
+		return nil, true
+	}
+	v, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":   "Bad Request",
+			"message": "Invalid " + name + " parameter",
+		})
+		return nil, false
+	}
+	u := uint(v)
+	return &u, true
+}
+
+// queryTime parses an optional RFC3339 time query parameter.
+func queryTime(c *gin.Context, name string) (*time.Time, bool) {
+	raw := c.Query(name)
+	if raw == "" {
+		return nil, true
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":   "Bad Request",
+			"message": "Invalid " + name + " parameter, expected RFC3339",
+		})
+		return nil, false
+	}
+	return &t, true
+}
+
+// respondServiceError maps service-layer errors to HTTP responses.
+func respondServiceError(c *gin.Context, log logger.Interface, err error, resource, message string) {
+	log.WithError(err).Error(message)
+
+	switch {
+	case services.IsNotFound(err):
+		c.JSON(http.StatusNotFound, gin.H{"error": "Not Found", "message": resource + " not found"})
+	case services.IsAlreadyExists(err):
+		c.JSON(http.StatusConflict, gin.H{"error": "Conflict", "message": resource + " already exists"})
+	case services.IsConflict(err) || err == services.ErrHasAssociatedResources:
+		c.JSON(http.StatusConflict, gin.H{"error": "Conflict", "message": err.Error()})
+	case services.IsValidationFailed(err) || services.IsInvalidInput(err):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Validation Failed", "message": err.Error()})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal Server Error", "message": message})
+	}
+}
