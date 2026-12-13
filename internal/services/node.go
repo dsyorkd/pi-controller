@@ -13,6 +13,7 @@ import (
 
 // NodeService handles node business logic
 type NodeService struct {
+	events
 	db     *storage.Database
 	logger logger.Interface
 }
@@ -237,6 +238,7 @@ func (s *NodeService) Create(req CreateNodeRequest) (*models.Node, error) {
 		"ip":   node.IPAddress,
 	}).Info("Node created successfully")
 
+	s.publish(TopicNodes, EventNodeCreated, &node)
 	return &node, nil
 }
 
@@ -332,6 +334,7 @@ func (s *NodeService) Update(id uint, req UpdateNodeRequest) (*models.Node, erro
 		"name": node.Name,
 	}).Info("Node updated successfully")
 
+	s.publish(TopicNodes, EventNodeUpdated, node)
 	return node, nil
 }
 
@@ -360,6 +363,7 @@ func (s *NodeService) Delete(id uint) error {
 		"name": node.Name,
 	}).Info("Node deleted successfully")
 
+	s.publish(TopicNodes, EventNodeDeleted, deletedPayload{ID: id})
 	return nil
 }
 
@@ -431,6 +435,7 @@ func (s *NodeService) Provision(id uint, clusterID uint) error {
 		"cluster_name": cluster.Name,
 	}).Info("Node provisioning started")
 
+	s.publishCurrent(id)
 	return nil
 }
 
@@ -471,5 +476,16 @@ func (s *NodeService) Deprovision(id uint) error {
 		"cluster_id": oldClusterID,
 	}).Info("Node deprovisioned successfully")
 
+	s.publishCurrent(id)
 	return nil
+}
+
+// publishCurrent publishes node.updated with the node as now stored.
+func (s *NodeService) publishCurrent(id uint) {
+	if s.pub == nil {
+		return
+	}
+	if node, err := s.GetByID(id, false); err == nil {
+		s.publish(TopicNodes, EventNodeUpdated, node)
+	}
 }

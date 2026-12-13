@@ -1,4 +1,4 @@
-// Package controller is the control-plane command: REST, gRPC and WebSocket
+// Package controller is the control-plane command: REST (with WebSocket live updates) and gRPC
 // servers plus database migrations.
 package controller
 
@@ -26,7 +26,6 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/migrations"
 	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
-	"github.com/dsyorkd/pi-controller/internal/websocket"
 )
 
 var (
@@ -63,7 +62,7 @@ var rootCmd = &cobra.Command{
 	Use:   "pi-controller",
 	Short: "Pi Controller - Raspberry Pi Kubernetes cluster management tool",
 	Long: `Pi Controller is a comprehensive tool for managing Raspberry Pi Kubernetes clusters
-with GPIO-as-a-Service capabilities. It provides REST API, gRPC, and WebSocket interfaces
+with GPIO-as-a-Service capabilities. It provides REST API and gRPC interfaces, plus live updates over WebSocket on the API port
 for cluster management, node provisioning, and real-time GPIO control.`,
 	RunE: runServer,
 }
@@ -162,7 +161,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	// Start servers
 	var wg sync.WaitGroup
-	serverErrors := make(chan error, 3)
+	serverErrors := make(chan error, 2)
 
 	// Start REST API server
 	var apiOpts []api.Option
@@ -222,17 +221,6 @@ func runServer(cmd *cobra.Command, args []string) error {
 		}
 	}()
 
-	// Start WebSocket server
-	wsServer := websocket.New(&cfg.WebSocket, log, db)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		log.Info("Starting WebSocket server")
-		if err := wsServer.Start(); err != nil {
-			serverErrors <- errors.Wrapf(err, "WebSocket server error")
-		}
-	}()
-
 	log.Info("All servers started successfully")
 
 	// Wait for shutdown signal or server error
@@ -258,12 +246,6 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	go func() {
 		grpcServer.Stop()
-	}()
-
-	go func() {
-		if err := wsServer.Stop(shutdownCtx); err != nil {
-			log.WithError(err).Error("Error stopping WebSocket server")
-		}
 	}()
 
 	// Wait for all servers to stop or timeout

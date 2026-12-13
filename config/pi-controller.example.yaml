@@ -25,11 +25,6 @@ grpc:
   host: "0.0.0.0"
   port: 9090
 
-websocket:
-  host: "0.0.0.0"
-  port: 8081
-  path: "/ws"
-
 log:
   level: "info"
   format: "json"

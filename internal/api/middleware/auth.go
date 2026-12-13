@@ -262,36 +262,19 @@ func (am *AuthManager) Auth() gin.HandlerFunc {
 			return
 		}
 
-		// Extract authorization header
-		authHeader := c.GetHeader(AuthorizationHeader)
-		if authHeader == "" {
-			am.auditLog(c, "auth_failure", "Missing authorization header", "")
+		tokenString, failure := bearerToken(c)
+		if failure != "" {
+			am.auditLog(c, "auth_failure", failure, "")
+			message := "Authorization header is required"
+			switch failure {
+			case "Invalid authorization header format":
+				message = "Invalid authorization header format. Use: Bearer <token>"
+			case "Empty token":
+				message = "Token is required"
+			}
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"error":   "Unauthorized",
-				"message": "Authorization header is required",
-			})
-			c.Abort()
-			return
-		}
-
-		// Validate Bearer token format
-		if !strings.HasPrefix(authHeader, "Bearer ") {
-			am.auditLog(c, "auth_failure", "Invalid authorization header format", "")
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"error":   "Unauthorized",
-				"message": "Invalid authorization header format. Use: Bearer <token>",
-			})
-			c.Abort()
-			return
-		}
-
-		// Extract token
-		tokenString := strings.TrimPrefix(authHeader, "Bearer ")
-		if tokenString == "" {
-			am.auditLog(c, "auth_failure", "Empty token", "")
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"error":   "Unauthorized",
-				"message": "Token is required",
+				"message": message,
 			})
 			c.Abort()
 			return
@@ -328,6 +311,39 @@ func (am *AuthManager) Auth() gin.HandlerFunc {
 		am.auditLog(c, "auth_success", "Authentication successful", claims.UserID)
 		c.Next()
 	}
+}
+
+// webSocketTokenProtocol is the Sec-WebSocket-Protocol value that precedes the
+// access token. Browsers cannot set an Authorization header on a WebSocket, and
+// putting the token in the URL would leak it into access logs, so a browser
+// client offers the protocols ["bearer", "<access token>"] instead.
+const webSocketTokenProtocol = "bearer"
+
+// bearerToken extracts the access token from the request. It returns a
+// non-empty failure description when no usable token is present.
+func bearerToken(c *gin.Context) (token, failure string) {
+	authHeader := c.GetHeader(AuthorizationHeader)
+	if authHeader == "" {
+		if strings.EqualFold(c.GetHeader("Upgrade"), "websocket") {
+			protocols := strings.Split(c.GetHeader("Sec-WebSocket-Protocol"), ",")
+			for i, p := range protocols {
+				if strings.TrimSpace(p) == webSocketTokenProtocol && i+1 < len(protocols) {
+					if t := strings.TrimSpace(protocols[i+1]); t != "" {
+						return t, ""
+					}
+				}
+			}
+		}
+		return "", "Missing authorization header"
+	}
+	if !strings.HasPrefix(authHeader, "Bearer ") {
+		return "", "Invalid authorization header format"
+	}
+	token = strings.TrimPrefix(authHeader, "Bearer ")
+	if token == "" {
+		return "", "Empty token"
+	}
+	return token, ""
 }
 
 // RequireRole creates a middleware that requires specific role

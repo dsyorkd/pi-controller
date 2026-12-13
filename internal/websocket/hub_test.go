@@ -1,0 +1,72 @@
+package websocket
+
+import (
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	gws "github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dsyorkd/pi-controller/internal/logger"
+)
+
+func newTestHub(t *testing.T) (*Hub, *httptest.Server) {
+	gin.SetMode(gin.TestMode)
+	h := NewHub(logger.Default())
+	r := gin.New()
+	r.GET("/ws", h.Handler())
+	ts := httptest.NewServer(r)
+	t.Cleanup(ts.Close)
+	t.Cleanup(h.Close)
+	return h, ts
+}
+
+func dial(t *testing.T, ts *httptest.Server) *gws.Conn {
+	conn, _, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+func TestSlowClientIsDroppedWithoutBlockingPublish(t *testing.T) {
+	h, ts := newTestHub(t)
+	conn := dial(t, ts)
+	require.NoError(t, conn.WriteJSON(Message{Type: TypeSubscribe, Payload: []byte(`{"topics":["nodes"]}`)}))
+	require.Eventually(t, func() bool { return h.ClientCount() == 1 }, time.Second, 10*time.Millisecond)
+	// Wait for the subscription to be applied (the "subscribed" reply is not read, so it also fills the buffer).
+	time.Sleep(100 * time.Millisecond)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// Never read from conn: the server-side buffer must overflow, not block.
+		for i := 0; i < sendBufferSize*50; i++ {
+			h.Publish(TopicNodes, "node.updated", map[string]string{"pad": strings.Repeat("x", 4096)})
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Publish blocked on a slow client")
+	}
+	assert.Eventually(t, func() bool { return h.ClientCount() == 0 }, 2*time.Second, 20*time.Millisecond)
+}
+
+func TestCloseDisconnectsClientsAndRefusesNew(t *testing.T) {
+	h, ts := newTestHub(t)
+	conn := dial(t, ts)
+	require.Eventually(t, func() bool { return h.ClientCount() == 1 }, time.Second, 10*time.Millisecond)
+
+	h.Close()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+	_, _, err := conn.ReadMessage()
+	assert.Error(t, err)
+
+	_, resp, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws", nil)
+	require.Error(t, err)
+	assert.Equal(t, 503, resp.StatusCode)
+}
