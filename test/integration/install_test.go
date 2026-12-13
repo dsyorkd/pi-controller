@@ -36,14 +36,20 @@ func TestInstallCommandAndDownloads(t *testing.T) {
 		srv.Router().ServeHTTP(w, req)
 		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 		var out struct {
-			Token   string `json:"token"`
-			Command string `json:"install_command"`
-			Warning string `json:"install_warning"`
+			Token   string            `json:"token"`
+			Command string            `json:"install_command"`
+			Warning string            `json:"install_warning"`
+			Files   map[string]string `json:"boot_files"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		require.NotEmpty(t, out.Token)
 		if out.Command != "" {
 			assert.Contains(t, out.Command, out.Token)
+			assert.Contains(t, out.Files["pi-join.conf"], "token="+out.Token)
+			assert.Contains(t, out.Files["pi-join.sh"], "pi-join")
+			assert.Contains(t, out.Files["pi-join.conf"], "insecure=true")
+		} else {
+			assert.Empty(t, out.Files)
 		}
 		return out.Command, out.Warning
 	}
@@ -53,7 +59,7 @@ func TestInstallCommandAndDownloads(t *testing.T) {
 	assert.Empty(t, command)
 	assert.Contains(t, warning, "not using TLS")
 
-	command, warning = create("cp.lan:8080", `{"insecure":true}`)
+	command, warning = create("cp.lan:8080", `{"insecure":true,"node_name":"rack-1"}`)
 	assert.Contains(t, command, "'http://cp.lan:8080/install.sh' | sudo sh")
 	assert.Contains(t, warning, "not using TLS")
 
