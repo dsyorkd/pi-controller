@@ -1,0 +1,63 @@
+name: Claude PR Review
+
+# Reviews every pull request opened from a branch in this repository, and
+# re-reviews on each push. Claude leaves inline comments for problems and
+# submits an Approve review only when it finds nothing blocking.
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Fork PRs don't get secrets, and drafts aren't ready for review.
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Run Claude review
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          additional_permissions: |
+            actions: read
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            Review this pull request. Follow the conventions in CLAUDE.md.
+            Look for correctness bugs, security problems, missing error
+            handling, missing tests for new behavior, and breaking changes.
+            Do not nitpick style that a formatter or linter already enforces.
+
+            1. Read the diff with `gh pr diff` and read surrounding code as needed.
+            2. Check earlier reviews and threads with `gh pr view --comments`
+               so you don't repeat feedback that was already addressed.
+            3. Post each concrete problem as an inline comment with
+               mcp__github_inline_comment__create_inline_comment.
+            4. Then submit exactly one review:
+               - If you found no blocking problems, approve:
+                 `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews -f event=APPROVE -f body="<one or two sentence summary>"`
+               - If you found blocking problems, submit with `-f event=REQUEST_CHANGES`
+                 and a short summary of what must change.
+               - Never approve a PR that touches .github/workflows, secrets,
+                 or auth code without calling that out in the summary.
+          claude_args: |
+            --max-turns 20
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews:*)"
