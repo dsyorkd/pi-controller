@@ -16,7 +16,6 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/grpc/client"
 	"github.com/dsyorkd/pi-controller/internal/logger"
-	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
 var (
@@ -151,18 +150,8 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to start gRPC client: %w", err)
 	}
 
-	// Register node with controller
-	registeredNode, err := grpcClient.RegisterNode(ctx, nodeInfo)
-	if err != nil {
-		structuredLogger.WithError(err).Error("Failed to register node")
-		return fmt.Errorf("failed to register node: %w", err)
-	}
-
-	structuredLogger.WithFields(map[string]interface{}{
-		"registered_node_id":   registeredNode.Id,
-		"registered_node_name": registeredNode.Name,
-		"node_status":          registeredNode.Status,
-	}).Info("Node registered successfully with controller")
+	// Nodes enroll with 'pi-agent join', which issues the agent token; the
+	// agent no longer registers itself over the (now authenticated) gRPC API.
 
 	// Start GPIO gRPC server if enabled
 	var agentServer *agent.Server
@@ -210,11 +199,6 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			// Periodic tasks - the heartbeat is handled automatically by the gRPC client
 			structuredLogger.Debug("Agent periodic maintenance")
 
-			// Update node status to indicate we're still alive
-			if err := grpcClient.UpdateNodeStatus(ctx, registeredNode.Id, registeredNode.Status); err != nil {
-				structuredLogger.WithError(err).Warn("Failed to update node status")
-			}
-
 			// TODO: Future enhancements:
 			// - Collect and report system metrics
 			// - Update GPIO device states
@@ -223,12 +207,6 @@ func runAgent(cmd *cobra.Command, args []string) error {
 
 		case sig := <-sigChan:
 			structuredLogger.WithField("signal", sig).Info("Received shutdown signal")
-
-			// Update node status to maintenance before shutting down
-			if err := grpcClient.UpdateNodeStatus(ctx, registeredNode.Id,
-				pb.NodeStatus_NODE_STATUS_MAINTENANCE); err != nil {
-				structuredLogger.WithError(err).Warn("Failed to update node status to maintenance")
-			}
 
 			// Stop the agent server if it's running
 			if agentServer != nil {

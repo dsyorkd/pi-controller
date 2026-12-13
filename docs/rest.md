@@ -97,3 +97,8 @@ writes the agent token to `agent_server.auth_token_file` (mode 0600). Tokens
 last 1 hour by default (at most 24 hours) and work once. Joining again with the
 same MAC address keeps the node and rotates its agent token. The control plane
 stores agent tokens in its database, so protect the data directory.
+
+The controller's gRPC API (`:9090`) requires the same JWT access tokens as REST,
+except `Health`, which stays public for heartbeats. Viewers can read clusters
+and nodes, and operators can create them. The agent no longer registers itself
+over gRPC; enroll it with `pi-agent join`.
