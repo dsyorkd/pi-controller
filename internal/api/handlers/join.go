@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/dsyorkd/pi-controller/internal/bootcfg"
 	"github.com/dsyorkd/pi-controller/internal/enroll"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
@@ -42,6 +43,8 @@ type CreateJoinTokenRequest struct {
 	// Insecure asks for an install command even though the control plane is
 	// reached over plain http.
 	Insecure bool `json:"insecure"`
+	// NodeName names the node in boot_files (optional; default is its hostname).
+	NodeName string `json:"node_name"`
 }
 
 // CreateToken issues a single-use join token (admin only).
@@ -79,6 +82,7 @@ func (h *JoinHandler) CreateToken(c *gin.Context) {
 		resp["install_warning"] = err.Error()
 	} else {
 		resp["install_command"] = command
+		resp["boot_files"] = h.bootFiles(c.Request, plain, req.NodeName, req.Insecure)
 		if warning != "" {
 			resp["install_warning"] = warning
 		}
@@ -86,7 +90,8 @@ func (h *JoinHandler) CreateToken(c *gin.Context) {
 	c.JSON(http.StatusCreated, resp)
 }
 
-func (h *JoinHandler) installCommand(r *http.Request, token string, insecure bool) (command, warning string, err error) {
+// target works out the address and key pin a new node should use.
+func (h *JoinHandler) target(r *http.Request, insecure bool) (server, pin, warning string, err error) {
 	raw := h.install.PublicURL
 	if raw == "" {
 		scheme := "http"
@@ -95,19 +100,18 @@ func (h *JoinHandler) installCommand(r *http.Request, token string, insecure boo
 		}
 		raw = scheme + "://" + r.Host
 	}
-	server, err := enroll.ServerURL(raw)
+	server, err = enroll.ServerURL(raw)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	// Over plain http the token and the binary that runs as root can be read or
 	// replaced on the way, so the admin has to ask for that.
 	if strings.HasPrefix(server, "http://") && !insecure {
-		return "", "", errors.New(`no install command: the control plane is not using TLS; enable TLS, or send "insecure": true on a network you trust`)
+		return "", "", "", errors.New(`no install command: the control plane is not using TLS; enable TLS, or send "insecure": true on a network you trust`)
 	}
-	var pin string
 	if h.install.TLSCertFile != "" && strings.HasPrefix(server, "https://") {
 		if pin, err = enroll.PinFromFile(h.install.TLSCertFile); err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 	}
 	switch {
@@ -116,7 +120,30 @@ func (h *JoinHandler) installCommand(r *http.Request, token string, insecure boo
 	case strings.HasPrefix(server, "http://"):
 		warning = "the control plane is not using TLS, so the join token, agent token and binary are sent unprotected"
 	}
+	return server, pin, warning, nil
+}
+
+func (h *JoinHandler) installCommand(r *http.Request, token string, insecure bool) (command, warning string, err error) {
+	server, pin, warning, err := h.target(r, insecure)
+	if err != nil {
+		return "", "", err
+	}
 	return enroll.InstallCommand(server, pin, token), warning, nil
+}
+
+// bootFiles returns the files for a Raspberry Pi OS boot partition, keyed by
+// file name. Nil when the target cannot be worked out; the install command
+// reports why.
+func (h *JoinHandler) bootFiles(r *http.Request, token, name string, insecure bool) map[string]string {
+	server, pin, _, err := h.target(r, insecure)
+	if err != nil {
+		return nil
+	}
+	conf, err := (&bootcfg.Config{Server: server, Token: token, Pin: pin, Name: name, Insecure: insecure}).ConfFile()
+	if err != nil {
+		return nil
+	}
+	return map[string]string{bootcfg.ConfName: conf, bootcfg.RunnerName: string(bootcfg.Runner)}
 }
 
 // JoinRequest is the body for POST /join.

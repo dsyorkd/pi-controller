@@ -46,6 +46,41 @@ certificate is safe to use. If a proxy in front of the control plane presents a
 different certificate, leave TLS off on the control plane itself (no
 `api.tls_cert_file`) so no pin is added.
 
+## Joining from an SD card, with no shell
+
+For a Pi you never log in to: put a join file on the SD card and the Pi installs
+`pi` and joins on its first boot.
+
+This needs Raspberry Pi OS **Trixie or later**, which runs cloud-init on first
+boot and reads `user-data` from the boot partition. Older images (Bookworm)
+are not supported.
+
+1. Flash the card with Raspberry Pi Imager and set Wi-Fi, SSH and so on as usual.
+   Leave the card mounted when it finishes (the boot partition is called
+   `bootfs`). The Pi needs a network that reaches the control plane.
+2. Create a join token. Add `"node_name": "rack-1"` to the request body to name
+   the node, and a longer `"ttl"` (at most `24h`) if the card will sit a while.
+3. On your own computer, with the card mounted:
+
+   ```bash
+   pi boot-config --boot /Volumes/bootfs \
+     --controller https://pi-controller.lan:8080 \
+     --token pij_... --pin sha256//...   # --pin only for a self-signed certificate
+   ```
+
+   The token response also carries `boot_files` (`pi-join.conf` and
+   `pi-join.sh`) with the address and pin already filled in. You would still need
+   to add a `runcmd: [[sh, /boot/firmware/pi-join.sh]]` entry to `user-data`, so
+   `pi boot-config` is the easier route.
+4. Eject the card and boot the Pi. The first boot downloads `pi`, joins, starts
+   the `pi-client` service and deletes `pi-join.conf`. Progress is in
+   `/var/log/pi-join.log`. If it cannot finish in about five minutes it keeps the
+   file, and you can run `sudo sh /boot/firmware/pi-join.sh` once the problem is
+   fixed.
+
+`pi-join.conf` holds the join token until first boot, so treat the card like a
+password. The token works once, whatever happens to the card.
+
 ## On the node
 
 | What | Where |
