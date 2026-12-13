@@ -148,6 +148,11 @@ func (am *AuthManager) loadSecret() error {
 	return nil
 }
 
+// AccessTokenTTL returns the configured lifetime of access tokens.
+func (am *AuthManager) AccessTokenTTL() time.Duration {
+	return am.config.AccessTokenExpiry
+}
+
 // GenerateToken generates a JWT token for the given user
 func (am *AuthManager) GenerateToken(userID, role, tokenType string) (string, error) {
 	now := time.Now().UTC()
@@ -296,6 +301,17 @@ func (am *AuthManager) Auth() gin.HandlerFunc {
 		claims, err := am.ValidateToken(tokenString)
 		if err != nil {
 			am.auditLog(c, "auth_failure", fmt.Sprintf("Token validation failed: %v", err), "")
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error":   "Unauthorized",
+				"message": "Invalid or expired token",
+			})
+			c.Abort()
+			return
+		}
+
+		// Refresh tokens may only be exchanged at the refresh endpoint
+		if claims.TokenType == TokenTypeRefresh {
+			am.auditLog(c, "auth_failure", "Refresh token used as access token", claims.UserID)
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"error":   "Unauthorized",
 				"message": "Invalid or expired token",
@@ -456,4 +472,44 @@ func GenerateSecureAPIKey() (string, error) {
 // SecureCompare performs constant-time string comparison to prevent timing attacks
 func SecureCompare(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// EnsureSecretFile makes sure a JWT signing secret exists at path, creating a
+// random one (mode 0600) if it does not. This keeps tokens valid across
+// restarts and lets the REST and gRPC servers share one signing key. An
+// existing file must be a regular file that is not accessible to group/other.
+func EnsureSecretFile(path string) error {
+	info, err := os.Stat(path)
+	switch {
+	case err == nil:
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("JWT secret path %s is not a regular file", path)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("JWT secret file %s has permissions %v; restrict it to the owner (chmod 600)", path, info.Mode().Perm())
+		}
+		return nil
+	case !os.IsNotExist(err):
+		return fmt.Errorf("failed to stat JWT secret file: %w", err)
+	}
+
+	secret := make([]byte, 64)
+	if _, err := rand.Read(secret); err != nil {
+		return fmt.Errorf("failed to generate JWT secret: %w", err)
+	}
+
+	// O_EXCL so we never clobber a secret created concurrently.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to create JWT secret file: %w", err)
+	}
+	defer f.Close()
+
+	if _, err := f.WriteString(hex.EncodeToString(secret)); err != nil {
+		return fmt.Errorf("failed to write JWT secret file: %w", err)
+	}
+	return nil
 }

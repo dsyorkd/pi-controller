@@ -6,6 +6,17 @@ The Pi-Controller provides a comprehensive RESTful API for managing clusters, no
 
 API endpoints are secured and require proper authentication. Depending on the configuration, this can be certificate-based (mTLS) or token-based (JWT/OIDC). Refer to the Security Documentation for more details.
 
+### Logging in
+
+On first start the control plane creates an `admin` account. Set `PI_CONTROLLER_ADMIN_PASSWORD` to choose its password; otherwise a random one is written to `<data_dir>/initial-admin-password` (mode 0600). Change it and delete the file.
+
+```
+POST /api/v1/auth/login    {"username": "admin", "password": "..."}
+POST /api/v1/auth/refresh  {"refresh_token": "..."}
+```
+
+Both return `access_token`, `refresh_token`, `token_type`, `expires_in` and `user`. Send the access token as `Authorization: Bearer <token>`. Refresh tokens are only accepted by the refresh endpoint. The JWT signing key is stored in `<data_dir>/jwt.secret` (or taken from `PI_CONTROLLER_JWT_SECRET`) so tokens survive restarts and are shared with the gRPC server.
+
 ## API Versioning
 
 The current stable API version is `v1`, prefixed under `/api/v1/`.

@@ -37,6 +37,12 @@ func getAllMigrations() []MigrationDefinition {
 			Up:          addPerformanceIndexes,
 			Down:        dropPerformanceIndexes,
 		},
+		{
+			ID:          "20241201000006",
+			Description: "Create users table",
+			Up:          createUsersTable,
+			Down:        dropUsersTable,
+		},
 	}
 }
 
@@ -249,4 +255,29 @@ func dropPerformanceIndexes(db *gorm.DB) error {
 	`
 
 	return db.Exec(sql).Error
+}
+
+// createUsersTable creates the users table used for API authentication
+func createUsersTable(db *gorm.DB) error {
+	sql := `
+	CREATE TABLE IF NOT EXISTS users (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		username TEXT NOT NULL,
+		password_hash TEXT NOT NULL,
+		role TEXT NOT NULL DEFAULT 'viewer',
+		disabled BOOLEAN NOT NULL DEFAULT 0,
+		last_login_at DATETIME,
+		created_at DATETIME NOT NULL,
+		updated_at DATETIME NOT NULL,
+		deleted_at DATETIME
+	);
+	CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);
+	CREATE INDEX IF NOT EXISTS idx_users_deleted_at ON users(deleted_at);
+	`
+	return db.Exec(sql).Error
+}
+
+// dropUsersTable drops the users table
+func dropUsersTable(db *gorm.DB) error {
+	return db.Exec("DROP TABLE IF EXISTS users").Error
 }

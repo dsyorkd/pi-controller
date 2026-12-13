@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -12,11 +13,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dsyorkd/pi-controller/internal/api"
+	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/errors"
 	grpcserver "github.com/dsyorkd/pi-controller/internal/grpc/server"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/migrations"
+	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 	"github.com/dsyorkd/pi-controller/internal/websocket"
 )
@@ -142,6 +145,16 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	log.Info("Database initialized successfully")
 
+	// Authentication: one signing key shared by the REST and gRPC servers,
+	// persisted so tokens survive restarts.
+	var authManager *middleware.AuthManager
+	if cfg.API.AuthEnabled {
+		authManager, err = setupAuth(cfg, db, log)
+		if err != nil {
+			return errors.Wrapf(err, "failed to set up authentication")
+		}
+	}
+
 	// Setup graceful shutdown
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
@@ -151,7 +164,14 @@ func runServer(cmd *cobra.Command, args []string) error {
 	serverErrors := make(chan error, 3)
 
 	// Start REST API server
-	apiServer := api.New(&cfg.API, log, db)
+	var apiOpts []api.Option
+	var grpcOpts []grpcserver.Option
+	if authManager != nil {
+		apiOpts = append(apiOpts, api.WithAuthManager(authManager))
+		grpcOpts = append(grpcOpts, grpcserver.WithAuthManager(authManager))
+	}
+
+	apiServer := api.New(&cfg.API, log, db, apiOpts...)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -162,7 +182,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}()
 
 	// Start gRPC server
-	grpcServer, err := grpcserver.New(&cfg.GRPC, log, db)
+	grpcServer, err := grpcserver.New(&cfg.GRPC, log, db, grpcOpts...)
 	if err != nil {
 		return errors.Wrapf(err, "failed to create gRPC server")
 	}
@@ -389,4 +409,39 @@ func setupDatabaseForMigration(config *storage.Config, logger *logger.Logger) (*
 	}
 
 	return db, nil
+}
+
+// setupAuth creates the shared auth manager with a persisted JWT secret and
+// makes sure an initial admin account exists.
+func setupAuth(cfg *config.Config, db *storage.Database, log *logger.Logger) (*middleware.AuthManager, error) {
+	authCfg := middleware.DefaultAuthConfig()
+	if secret := os.Getenv("PI_CONTROLLER_JWT_SECRET"); secret != "" {
+		authCfg.JWTSecret = []byte(secret)
+	} else {
+		secretPath := filepath.Join(cfg.App.DataDir, "jwt.secret")
+		if err := middleware.EnsureSecretFile(secretPath); err != nil {
+			return nil, err
+		}
+		authCfg.JWTSecretFromFile = secretPath
+	}
+
+	am, err := middleware.NewAuthManager(authCfg, log)
+	if err != nil {
+		return nil, err
+	}
+
+	generated, err := services.NewAuthService(db, am, log).EnsureAdmin(os.Getenv("PI_CONTROLLER_ADMIN_PASSWORD"))
+	if err != nil {
+		return nil, err
+	}
+	if generated != "" {
+		// Written to a 0600 file rather than the log, which may be shipped elsewhere.
+		pwPath := filepath.Join(cfg.App.DataDir, "initial-admin-password")
+		if err := os.WriteFile(pwPath, []byte(generated+"\n"), 0o600); err != nil {
+			return nil, errors.Wrapf(err, "failed to write initial admin password")
+		}
+		log.WithField("path", pwPath).Warn("Created admin account; initial password written to file. Change it and delete the file.")
+	}
+
+	return am, nil
 }
