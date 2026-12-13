@@ -62,5 +62,6 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           GOARM: ${{ matrix.goarm }}
         run: |
+          go build -o /dev/null ./cmd/pi
           go build -o /dev/null ./cmd/pi-agent
           go build -o /dev/null ./cmd/pi-controller

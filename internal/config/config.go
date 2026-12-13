@@ -13,6 +13,10 @@ import (
 
 // Config holds the entire application configuration
 type Config struct {
+	// Role selects what the combined `pi` binary runs: "control-plane" or
+	// "client". It is empty unless set in the config file.
+	Role string `yaml:"role"`
+
 	// Application settings
 	App AppConfig `yaml:"app"`
 
@@ -469,4 +473,15 @@ func (c *APIConfig) IsTLSEnabled() bool {
 // IsTLSEnabled returns true if TLS is configured for gRPC
 func (c *GRPCConfig) IsTLSEnabled() bool {
 	return c.TLSCertFile != "" && c.TLSKeyFile != ""
+}
+
+// Roles the combined `pi` binary can run as.
+const (
+	RoleControlPlane = "control-plane"
+	RoleClient       = "client"
+)
+
+// ValidRole reports whether role names a role the binary can run as.
+func ValidRole(role string) bool {
+	return role == RoleControlPlane || role == RoleClient
 }

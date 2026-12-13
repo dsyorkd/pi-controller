@@ -102,3 +102,18 @@ The controller's gRPC API (`:9090`) requires the same JWT access tokens as REST,
 except `Health`, which stays public for heartbeats. Viewers can read clusters
 and nodes, and operators can create them. The agent no longer registers itself
 over gRPC; enroll it with `pi-agent join`.
+
+## One binary, two roles
+
+`pi` runs as the control plane or as a client node:
+
+```
+pi --role control-plane            # serve the API and manage the fleet
+pi --role client                   # run the node agent on this machine
+pi join --controller https://...   # enroll this machine (see "Joining nodes")
+pi migrate up                      # database migrations (control plane)
+```
+
+The role comes from `--role`, then `PI_ROLE`, then `role:` in the config file.
+There is no default, so a machine never becomes a control plane by accident.
+`pi-controller` and `pi-agent` still exist and run the same code.

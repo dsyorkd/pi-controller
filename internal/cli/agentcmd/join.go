@@ -1,4 +1,4 @@
-package main
+package agentcmd
 
 import (
 	"bytes"
@@ -29,16 +29,16 @@ var (
 	joinInsecure   bool
 )
 
-var joinCmd = &cobra.Command{
-	Use:   "join",
-	Short: "Enroll this node with a control plane using a join token",
-	Long: `Enroll this node with a control plane. The control plane issues this node its
-own agent token, which is written to the agent token file (mode 0600). Run
-'pi-agent' afterwards to start serving.`,
-	RunE: runJoin,
-}
-
-func init() {
+// NewJoinCommand builds the `join` command.
+func NewJoinCommand() *cobra.Command {
+	joinCmd := &cobra.Command{
+		Use:   "join",
+		Short: "Enroll this node with a control plane using a join token",
+		Long: `Enroll this node with a control plane. The control plane issues this node its
+own agent token, which is written to the agent token file (mode 0600). Start the
+agent afterwards to begin serving.`,
+		RunE: runJoin,
+	}
 	joinCmd.Flags().StringVar(&joinController, "controller", "", "control plane REST base URL, e.g. https://pi-controller:8080")
 	joinCmd.Flags().StringVar(&joinToken, "token", "", "join token created by an admin (or set PI_JOIN_TOKEN)")
 	joinCmd.Flags().StringVar(&joinCAFile, "ca-file", "", "PEM CA bundle to verify the control plane's TLS certificate")
@@ -47,7 +47,7 @@ func init() {
 	joinCmd.Flags().StringVar(&joinName, "name", "", "node name (default: hostname)")
 	joinCmd.Flags().StringVarP(&configFile, "config", "c", "", "config file path")
 	_ = joinCmd.MarkFlagRequired("controller")
-	rootCmd.AddCommand(joinCmd)
+	return joinCmd
 }
 
 func runJoin(cmd *cobra.Command, args []string) error {

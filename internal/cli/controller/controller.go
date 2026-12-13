@@ -1,0 +1,469 @@
+// Package controller is the control-plane command: REST, gRPC and WebSocket
+// servers plus database migrations.
+package controller
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+	"google.golang.org/grpc/credentials"
+
+	"github.com/dsyorkd/pi-controller/internal/agentauth"
+	"github.com/dsyorkd/pi-controller/internal/agentclient"
+	"github.com/dsyorkd/pi-controller/internal/api"
+	"github.com/dsyorkd/pi-controller/internal/api/middleware"
+	"github.com/dsyorkd/pi-controller/internal/config"
+	"github.com/dsyorkd/pi-controller/internal/errors"
+	grpcserver "github.com/dsyorkd/pi-controller/internal/grpc/server"
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/migrations"
+	"github.com/dsyorkd/pi-controller/internal/services"
+	"github.com/dsyorkd/pi-controller/internal/storage"
+	"github.com/dsyorkd/pi-controller/internal/websocket"
+)
+
+var (
+	version = "dev"
+	commit  = "unknown"
+	date    = "unknown"
+)
+
+// SetBuildInfo records the version details shown in logs and `version`.
+func SetBuildInfo(v, c, d string) { version, commit, date = v, c, d }
+
+// Command returns the standalone pi-controller command.
+func Command() *cobra.Command { return rootCmd }
+
+// Options are the settings shared with the combined `pi` binary.
+type Options struct {
+	ConfigFile string
+	LogLevel   string
+	LogFormat  string
+}
+
+// Run starts the control plane with the given options and blocks until it is
+// stopped.
+func Run(o Options, cmd *cobra.Command, args []string) error {
+	configFile, logLevel, logFormat = o.ConfigFile, o.LogLevel, o.LogFormat
+	return runServer(cmd, args)
+}
+
+var rootCmd = &cobra.Command{
+	Use:   "pi-controller",
+	Short: "Pi Controller - Raspberry Pi Kubernetes cluster management tool",
+	Long: `Pi Controller is a comprehensive tool for managing Raspberry Pi Kubernetes clusters
+with GPIO-as-a-Service capabilities. It provides REST API, gRPC, and WebSocket interfaces
+for cluster management, node provisioning, and real-time GPIO control.`,
+	RunE: runServer,
+}
+
+var (
+	configFile string
+	logLevel   string
+	logFormat  string
+)
+
+func init() {
+	rootCmd.Flags().StringVarP(&configFile, "config", "c", "", "config file path")
+	rootCmd.Flags().StringVar(&logLevel, "log-level", "info", "log level (debug, info, warn, error)")
+	rootCmd.Flags().StringVar(&logFormat, "log-format", "json", "log format (json, text)")
+
+	rootCmd.AddCommand(versionCmd)
+	rootCmd.AddCommand(NewMigrateCommand())
+}
+
+var versionCmd = &cobra.Command{
+	Use:   "version",
+	Short: "Print version information",
+	Run: func(cmd *cobra.Command, args []string) {
+		fmt.Printf("Pi Controller %s\n", version)
+		fmt.Printf("Commit: %s\n", commit)
+		fmt.Printf("Built: %s\n", date)
+	},
+}
+
+// NewMigrateCommand builds the `migrate` command tree.
+func NewMigrateCommand() *cobra.Command {
+	migrateCmd := &cobra.Command{
+		Use:   "migrate",
+		Short: "Database migration commands",
+		Long:  `Database migration commands for managing database schema changes`,
+	}
+	migrateResetCmd := &cobra.Command{
+		Use:   "reset",
+		Short: "Reset database (DANGEROUS)",
+		Long:  `Drop all tables and reapply all migrations. WARNING: This destroys all data!`,
+		RunE:  runMigrateReset,
+	}
+	migrateResetCmd.Flags().Bool("confirm", false, "Confirm destructive reset operation")
+	migrateCmd.AddCommand(
+		&cobra.Command{Use: "up", Short: "Run pending migrations", Long: `Apply all pending database migrations`, RunE: runMigrateUp},
+		&cobra.Command{Use: "down", Short: "Rollback the last migration", Long: `Rollback the most recently applied migration`, RunE: runMigrateDown},
+		&cobra.Command{Use: "status", Short: "Show migration status", Long: `Display the status of all migrations`, RunE: runMigrateStatus},
+		migrateResetCmd,
+	)
+	return migrateCmd
+}
+
+func runServer(cmd *cobra.Command, args []string) error {
+	// Setup logger
+	log, err := setupLogger()
+	if err != nil {
+		return errors.Wrapf(err, "failed to setup logger")
+	}
+
+	log.WithFields(map[string]interface{}{
+		"version": version,
+		"commit":  commit,
+		"date":    date,
+	}).Info("Starting Pi Controller")
+
+	// Load configuration
+	cfg, err := config.Load(configFile)
+	if err != nil {
+		return errors.Wrapf(err, "failed to load config")
+	}
+
+	log.WithField("config", cfg.App.DataDir).Info("Configuration loaded")
+
+	// Initialize database
+	db, err := storage.New(&cfg.Database, log)
+	if err != nil {
+		return errors.Wrapf(err, "failed to initialize database")
+	}
+	defer db.Close()
+
+	log.Info("Database initialized successfully")
+
+	// Authentication: one signing key shared by the REST and gRPC servers,
+	// persisted so tokens survive restarts.
+	var authManager *middleware.AuthManager
+	if cfg.API.AuthEnabled {
+		authManager, err = setupAuth(cfg, db, log)
+		if err != nil {
+			return errors.Wrapf(err, "failed to set up authentication")
+		}
+	}
+
+	// Setup graceful shutdown
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+
+	// Start servers
+	var wg sync.WaitGroup
+	serverErrors := make(chan error, 3)
+
+	// Start REST API server
+	var apiOpts []api.Option
+	var grpcOpts []grpcserver.Option
+	if authManager != nil {
+		apiOpts = append(apiOpts, api.WithAuthManager(authManager))
+		grpcOpts = append(grpcOpts, grpcserver.WithAuthManager(authManager))
+	}
+
+	if cfg.AgentClient.Enabled {
+		timeout, perr := time.ParseDuration(cfg.AgentClient.Timeout)
+		if perr != nil {
+			timeout = 5 * time.Second
+		}
+		token, terr := agentauth.LoadToken(cfg.AgentClient.TokenFile)
+		if terr != nil {
+			return terr
+		}
+		if token == "" {
+			log.Warn("No agent token configured: agents will reject GPIO calls")
+		}
+		agentOpts := []agentclient.Option{agentclient.WithToken(token)}
+		if cfg.AgentClient.CAFile != "" {
+			creds, cerr := credentials.NewClientTLSFromFile(cfg.AgentClient.CAFile, "")
+			if cerr != nil {
+				return errors.Wrap(cerr, "load agent CA file")
+			}
+			agentOpts = append(agentOpts, agentclient.WithTLS(creds))
+		}
+		agents := agentclient.New(cfg.AgentClient.Port, timeout, agentOpts...)
+		defer agents.Close()
+		apiOpts = append(apiOpts, api.WithAgentGPIO(agents))
+	}
+
+	apiServer := api.New(&cfg.API, log, db, apiOpts...)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		log.Info("Starting REST API server")
+		if err := apiServer.Start(); err != nil {
+			serverErrors <- errors.Wrapf(err, "API server error")
+		}
+	}()
+
+	// Start gRPC server
+	grpcServer, err := grpcserver.New(&cfg.GRPC, log, db, grpcOpts...)
+	if err != nil {
+		return errors.Wrapf(err, "failed to create gRPC server")
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		log.Info("Starting gRPC server")
+		if err := grpcServer.Start(); err != nil {
+			serverErrors <- errors.Wrapf(err, "gRPC server error")
+		}
+	}()
+
+	// Start WebSocket server
+	wsServer := websocket.New(&cfg.WebSocket, log, db)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		log.Info("Starting WebSocket server")
+		if err := wsServer.Start(); err != nil {
+			serverErrors <- errors.Wrapf(err, "WebSocket server error")
+		}
+	}()
+
+	log.Info("All servers started successfully")
+
+	// Wait for shutdown signal or server error
+	select {
+	case sig := <-sigChan:
+		log.WithField("signal", sig.String()).Info("Received shutdown signal")
+	case err := <-serverErrors:
+		log.WithError(err).Error("Server error occurred")
+	}
+
+	// Graceful shutdown
+	log.Info("Initiating graceful shutdown...")
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer shutdownCancel()
+
+	// Stop servers
+	go func() {
+		if err := apiServer.Stop(shutdownCtx); err != nil {
+			log.WithError(err).Error("Error stopping API server")
+		}
+	}()
+
+	go func() {
+		grpcServer.Stop()
+	}()
+
+	go func() {
+		if err := wsServer.Stop(shutdownCtx); err != nil {
+			log.WithError(err).Error("Error stopping WebSocket server")
+		}
+	}()
+
+	// Wait for all servers to stop or timeout
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		log.Info("All servers stopped gracefully")
+	case <-shutdownCtx.Done():
+		log.Warn("Shutdown timeout exceeded")
+	}
+
+	log.Info("Pi Controller shutdown complete")
+	return nil
+}
+
+func setupLogger() (*logger.Logger, error) {
+	cfg := logger.Config{
+		Level:  logLevel,
+		Format: logFormat,
+		Output: "stdout",
+	}
+
+	log, err := logger.New(cfg)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to create logger")
+	}
+
+	// Set as default logger
+	logger.SetDefault(log)
+
+	return log, nil
+}
+
+// Migration command handlers
+
+func runMigrateUp(cmd *cobra.Command, args []string) error {
+	log, db, err := setupMigrationEnvironment()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	migrator := migrations.NewMigrator(db.DB(), log)
+
+	log.Info("Running database migrations...")
+	if err := migrator.Up(); err != nil {
+		return errors.Wrapf(err, "failed to run migrations")
+	}
+
+	log.Info("Migrations completed successfully")
+	return nil
+}
+
+func runMigrateDown(cmd *cobra.Command, args []string) error {
+	log, db, err := setupMigrationEnvironment()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	migrator := migrations.NewMigrator(db.DB(), log)
+
+	log.Info("Rolling back last migration...")
+	if err := migrator.Down(); err != nil {
+		return errors.Wrapf(err, "failed to rollback migration")
+	}
+
+	log.Info("Migration rollback completed successfully")
+	return nil
+}
+
+func runMigrateStatus(cmd *cobra.Command, args []string) error {
+	log, db, err := setupMigrationEnvironment()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	migrator := migrations.NewMigrator(db.DB(), log)
+
+	statuses, err := migrator.Status()
+	if err != nil {
+		return errors.Wrapf(err, "failed to get migration status")
+	}
+
+	if len(statuses) == 0 {
+		fmt.Println("No migrations found")
+		return nil
+	}
+
+	fmt.Println("Migration Status:")
+	fmt.Println("=================")
+	for _, status := range statuses {
+		statusStr := "PENDING"
+		appliedAt := ""
+		if status.Applied {
+			statusStr = "APPLIED"
+			if status.AppliedAt != nil {
+				appliedAt = fmt.Sprintf(" (applied at %s)", status.AppliedAt.Format("2006-01-02 15:04:05"))
+			}
+		}
+		fmt.Printf("%-15s %s - %s%s\n", status.ID, statusStr, status.Description, appliedAt)
+	}
+
+	return nil
+}
+
+func runMigrateReset(cmd *cobra.Command, args []string) error {
+	confirm, _ := cmd.Flags().GetBool("confirm")
+	if !confirm {
+		return fmt.Errorf("reset operation requires --confirm flag due to destructive nature")
+	}
+
+	log, db, err := setupMigrationEnvironment()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	migrator := migrations.NewMigrator(db.DB(), log)
+
+	log.Warn("DANGER: Resetting database - all data will be lost!")
+	if err := migrator.Reset(); err != nil {
+		return errors.Wrapf(err, "failed to reset database")
+	}
+
+	log.Info("Database reset completed successfully")
+	return nil
+}
+
+func setupMigrationEnvironment() (*logger.Logger, *storage.Database, error) {
+	// Setup logger
+	log, err := setupLogger()
+	if err != nil {
+		return nil, nil, errors.Wrapf(err, "failed to setup logger")
+	}
+
+	// Load configuration
+	cfg, err := config.Load(configFile)
+	if err != nil {
+		return nil, nil, errors.Wrapf(err, "failed to load config")
+	}
+
+	// Initialize database without auto-migration
+	// We'll handle migrations explicitly through the migrator
+	db, err := setupDatabaseForMigration(&cfg.Database, log)
+	if err != nil {
+		return nil, nil, errors.Wrapf(err, "failed to initialize database")
+	}
+
+	return log, db, nil
+}
+
+func setupDatabaseForMigration(config *storage.Config, logger *logger.Logger) (*storage.Database, error) {
+	// This is a modified version of storage.New that doesn't run auto-migrations
+	if config == nil {
+		config = storage.DefaultConfig()
+	}
+
+	// Initialize database without running migrations
+	db, err := storage.NewWithoutMigration(config, logger)
+	if err != nil {
+		return nil, err
+	}
+
+	return db, nil
+}
+
+// setupAuth creates the shared auth manager with a persisted JWT secret and
+// makes sure an initial admin account exists.
+func setupAuth(cfg *config.Config, db *storage.Database, log *logger.Logger) (*middleware.AuthManager, error) {
+	authCfg := middleware.DefaultAuthConfig()
+	if secret := os.Getenv("PI_CONTROLLER_JWT_SECRET"); secret != "" {
+		authCfg.JWTSecret = []byte(secret)
+	} else {
+		secretPath := filepath.Join(cfg.App.DataDir, "jwt.secret")
+		if err := middleware.EnsureSecretFile(secretPath); err != nil {
+			return nil, err
+		}
+		authCfg.JWTSecretFromFile = secretPath
+	}
+
+	am, err := middleware.NewAuthManager(authCfg, log)
+	if err != nil {
+		return nil, err
+	}
+
+	generated, err := services.NewAuthService(db, am, log).EnsureAdmin(os.Getenv("PI_CONTROLLER_ADMIN_PASSWORD"))
+	if err != nil {
+		return nil, err
+	}
+	if generated != "" {
+		// Written to a 0600 file rather than the log, which may be shipped elsewhere.
+		pwPath := filepath.Join(cfg.App.DataDir, "initial-admin-password")
+		if err := os.WriteFile(pwPath, []byte(generated+"\n"), 0o600); err != nil {
+			return nil, errors.Wrapf(err, "failed to write initial admin password")
+		}
+		log.WithField("path", pwPath).Warn("Created admin account; initial password written to file. Change it and delete the file.")
+	}
+
+	return am, nil
+}
