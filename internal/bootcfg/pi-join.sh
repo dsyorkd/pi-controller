@@ -33,6 +33,7 @@ while IFS= read -r line; do
 	pin) PIN="$value" ;;
 	name) NAME="$value" ;;
 	insecure) INSECURE="$value" ;;
+	*) ;; # comments and unknown keys
 	esac
 done <"$CONF"
 
