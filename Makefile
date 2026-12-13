@@ -162,6 +162,12 @@ build-agent: ## Build pi-agent binary
 		./cmd/pi-agent
 
 # Cross-compilation targets
+build-node-binaries: ## Build the pi binaries new nodes download (served by the control plane)
+	@mkdir -p data/binaries
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w $(LDFLAGS)" -o data/binaries/pi-linux-amd64 ./cmd/pi
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-s -w $(LDFLAGS)" -o data/binaries/pi-linux-arm64 ./cmd/pi
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags "-s -w $(LDFLAGS)" -o data/binaries/pi-linux-armv7 ./cmd/pi
+
 build-linux-amd64: ## Build for Linux AMD64
 	@$(MAKE) build GOOS=linux GOARCH=amd64
 

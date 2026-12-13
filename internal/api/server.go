@@ -126,6 +126,11 @@ func (s *Server) setupRoutes() {
 	s.router.GET("/health", handlers.NewHealthHandler(s.database).Health)
 	s.router.GET("/ready", handlers.NewHealthHandler(s.database).Ready)
 
+	// The installer and node binaries are public and hold no secrets
+	installHandler := handlers.NewInstallHandler(s.config.BinaryDir, s.logger)
+	s.router.GET("/install.sh", installHandler.Script)
+	s.router.GET("/download/:name", installHandler.Binary)
+
 	// API v1 routes
 	v1 := s.router.Group("/api/v1")
 
@@ -140,7 +145,11 @@ func (s *Server) setupRoutes() {
 	// Joining is public: the single-use join token is the credential
 	joinService := services.NewJoinService(s.database, s.logger)
 	joinService.SetPublisher(s.hub)
-	joinHandler := handlers.NewJoinHandler(joinService, s.logger)
+	installOpts := handlers.InstallOptions{PublicURL: s.config.PublicURL}
+	if s.config.IsTLSEnabled() {
+		installOpts.TLSCertFile = s.config.TLSCertFile
+	}
+	joinHandler := handlers.NewJoinHandler(joinService, installOpts, s.logger)
 	v1.POST("/join", joinHandler.Join)
 
 	{

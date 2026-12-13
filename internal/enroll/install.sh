@@ -1,0 +1,148 @@
+#!/bin/sh
+# Installs the pi client on this Linux machine, joins it to a control plane and
+# runs it as a systemd service. The control plane serves this script and the
+# binary; the copy-paste command comes from POST /api/v1/join-tokens.
+#
+# Re-running it with a new token re-joins the machine and updates the binary.
+set -eu
+
+SERVER=""
+TOKEN="${PI_JOIN_TOKEN:-}"
+PIN=""
+NAME=""
+INSECURE=""
+
+# Overridable so the script can be tested without touching the real system.
+ROOT="${PI_INSTALL_ROOT:-}"
+
+usage() {
+	echo "usage: install.sh --server URL --token TOKEN [--pin sha256//...] [--name NODE] [--insecure]" >&2
+	exit 2
+}
+
+die() {
+	echo "pi install: $*" >&2
+	exit 1
+}
+
+main() {
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--server) [ $# -ge 2 ] || usage; SERVER="${2%/}"; shift 2 ;;
+		--token) [ $# -ge 2 ] || usage; TOKEN="$2"; shift 2 ;;
+		--pin) [ $# -ge 2 ] || usage; PIN="$2"; shift 2 ;;
+		--name) [ $# -ge 2 ] || usage; NAME="$2"; shift 2 ;;
+		--insecure) INSECURE=1; shift ;;
+		*) usage ;;
+		esac
+	done
+	[ -n "$SERVER" ] && [ -n "$TOKEN" ] || usage
+
+	case "$SERVER" in
+	https://*) ;;
+	http://*) [ -n "$INSECURE" ] || die "refusing to use plain http without --insecure" ;;
+	*) die "--server must start with https://" ;;
+	esac
+
+	[ "$(uname -s)" = "Linux" ] || die "only Linux is supported"
+	[ "$(id -u)" = "0" ] || die "run as root (pipe to 'sudo sh')"
+	command -v curl >/dev/null 2>&1 || die "curl is required"
+	command -v systemctl >/dev/null 2>&1 || die "systemd is required"
+
+	case "$(uname -m)" in
+	x86_64 | amd64) ARCH=amd64 ;;
+	aarch64 | arm64) ARCH=arm64 ;;
+	armv7l | armv8l) ARCH=armv7 ;;
+	*) die "unsupported CPU architecture: $(uname -m)" ;;
+	esac
+
+	BIN="$ROOT/usr/local/bin/pi"
+	CONF="$ROOT/etc/pi/pi.yaml"
+	DATA="$ROOT/var/lib/pi"
+	UNIT="$ROOT/etc/systemd/system/pi-client.service"
+
+	if [ -f "$CONF" ] && grep -q '^role: *"\{0,1\}control-plane' "$CONF"; then
+		die "$CONF says this machine is a control plane; not overwriting it"
+	fi
+
+	mkdir -p "$(dirname "$BIN")" "$(dirname "$CONF")" "$DATA" "$(dirname "$UNIT")"
+	chmod 700 "$DATA"
+
+	# Staged next to their destinations, so nothing is replaced until the join
+	# has succeeded.
+	NEW_BIN="$BIN.new"
+	NEW_CONF="$CONF.new"
+	trap 'rm -f "$NEW_BIN" "$NEW_CONF"' EXIT
+
+	echo "Downloading pi ($ARCH) from $SERVER"
+	if [ -n "$PIN" ]; then
+		# The pin identifies the control plane's own key, so it stands in for
+		# certificate authority checks (the certificate is often self-signed).
+		curl -fsSL -k --pinnedpubkey "$PIN" -o "$NEW_BIN" "$SERVER/download/pi-linux-$ARCH"
+	else
+		curl -fsSL -o "$NEW_BIN" "$SERVER/download/pi-linux-$ARCH"
+	fi
+	chmod 755 "$NEW_BIN"
+	"$NEW_BIN" version >/dev/null || die "the downloaded binary does not run on this machine"
+
+	# The control plane's host, without scheme, port or path.
+	HOST="${SERVER#*://}"
+	HOST="${HOST%%/*}"
+	case "$HOST" in
+	\[*) HOST="${HOST%%]*}]" ;;
+	*) HOST="${HOST%%:*}" ;;
+	esac
+
+	cat >"$NEW_CONF" <<CONFIG
+# Written by the pi installer.
+role: client
+app:
+  data_dir: "$DATA"
+agent_server:
+  auth_token_file: "$DATA/agent.token"
+grpc_client:
+  server_address: "$HOST"
+CONFIG
+
+	set -- join --config "$NEW_CONF" --controller "$SERVER" --token-file "$DATA/agent.token"
+	[ -z "$PIN" ] || set -- "$@" --pin "$PIN"
+	[ -z "$NAME" ] || set -- "$@" --name "$NAME"
+	[ -z "$INSECURE" ] || set -- "$@" --insecure
+	PI_JOIN_TOKEN="$TOKEN" "$NEW_BIN" "$@" || die "join failed"
+
+	mv "$NEW_BIN" "$BIN"
+	mv "$NEW_CONF" "$CONF"
+
+	cat >"$UNIT" <<SERVICE
+[Unit]
+Description=Pi client node agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=$BIN --config $CONF
+WorkingDirectory=$DATA
+Restart=always
+RestartSec=5
+# Root, because the agent drives GPIO hardware.
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+SERVICE
+
+	systemctl daemon-reload
+	systemctl enable pi-client.service
+	systemctl restart pi-client.service
+	sleep 3
+	systemctl is-active --quiet pi-client.service ||
+		die "the service did not stay up; see: journalctl -u pi-client"
+
+	echo "Done. This machine has joined $SERVER and pi-client.service is running."
+}
+
+# Everything runs from main so a truncated download does nothing.
+main "$@"

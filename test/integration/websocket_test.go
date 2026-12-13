@@ -159,7 +159,22 @@ func TestWebSocketPublishesChanges(t *testing.T) {
 	post(fmt.Sprintf("/api/v1/nodes/%d/deprovision", nodeID), map[string]string{})
 	ev = nextEvent(t, all)
 	assert.Equal(t, "node.updated", ev.Event)
+	assert.NotContains(t, string(ev.Payload), `"cluster_id"`)
 	assert.Contains(t, string(ev.Payload), `"status":"discovered"`)
+
+	// GPIO device created and written.
+	gpioRaw := post("/api/v1/gpio", map[string]interface{}{
+		"name": "led", "node_id": nodeID, "pin_number": 18, "direction": "output", "device_type": "digital", "pull_mode": "none",
+	})
+	ev = nextEvent(t, all)
+	assert.Equal(t, "gpio", ev.Topic)
+	assert.Equal(t, "gpio.created", ev.Event)
+
+	post(fmt.Sprintf("/api/v1/gpio/%d/write", idOf(gpioRaw)), map[string]int{"value": 1})
+	ev = nextEvent(t, all)
+	assert.Equal(t, "gpio.value", ev.Event)
+	assert.Contains(t, string(ev.Payload), `"value":1`)
+	assert.Contains(t, string(ev.Payload), `"pin_number":18`)
 
 	// Deleting a cluster sends just its id.
 	req, err := http.NewRequest("DELETE", "/api/v1/clusters/1", nil)

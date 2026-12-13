@@ -79,8 +79,8 @@ type GPIOConfig struct {
 	SPIChannel int `json:"spi_channel,omitempty"` // 0 or 1
 
 	// I2C specific
-	I2CAddress int `json:"i2c_address,omitempty"` // 7-bit address
-	I2CBus     int `json:"i2c_bus,omitempty"`     // bus number
+	I2CAddress int `json:"i2c_address,omitempty" gorm:"column:i2c_address"` // 7-bit address
+	I2CBus     int `json:"i2c_bus,omitempty" gorm:"column:i2c_bus"`         // bus number
 
 	// Sampling configuration
 	SampleRate int `json:"sample_rate,omitempty"` // samples per second

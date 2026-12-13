@@ -68,6 +68,13 @@ type APIConfig struct {
 	TLSKeyFile   string `yaml:"tls_key_file"`
 	CORSEnabled  bool   `yaml:"cors_enabled"`
 	AuthEnabled  bool   `yaml:"auth_enabled"`
+	// PublicURL is the address nodes reach this control plane at, such as
+	// https://pi-controller.lan:8080. It goes into the install command; when
+	// empty, the address the admin's request used is taken.
+	PublicURL string `yaml:"public_url"`
+	// BinaryDir holds the pi-linux-<arch> binaries new nodes download. It
+	// defaults to "binaries" under the data directory.
+	BinaryDir string `yaml:"binary_dir"`
 }
 
 // GRPCConfig contains gRPC server settings
@@ -255,6 +262,10 @@ func (c *Config) validate() error {
 		}
 	}
 
+	if c.API.BinaryDir == "" && c.App.DataDir != "" {
+		c.API.BinaryDir = filepath.Join(c.App.DataDir, "binaries")
+	}
+
 	// Validate log level
 	if _, err := logrus.ParseLevel(c.Log.Level); err != nil {
 		return fmt.Errorf("invalid log level '%s': %w", c.Log.Level, err)
@@ -411,6 +422,9 @@ func applyEnvOverrides(config *Config) {
 	}
 	if env := os.Getenv("PI_CONTROLLER_DEBUG"); env == "true" {
 		config.App.Debug = true
+	}
+	if env := os.Getenv("PI_CONTROLLER_PUBLIC_URL"); env != "" {
+		config.API.PublicURL = env
 	}
 	if env := os.Getenv("PI_CONTROLLER_DATA_DIR"); env != "" {
 		config.App.DataDir = env
