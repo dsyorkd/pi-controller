@@ -164,6 +164,12 @@ func containsPathTraversal(p string) bool {
 
 var errBodyTooLarge = errors.New("request body too large")
 
+// opaqueBodyFields are JSON fields exempt from injection-pattern scanning.
+var opaqueBodyFields = map[string]struct{}{
+	"password":      {},
+	"refresh_token": {},
+}
+
 // maxValidatedBodyBytes bounds how much of a request body is inspected.
 const maxValidatedBodyBytes = 1 << 20
 
@@ -203,6 +209,11 @@ func (v *Validator) scanValue(path string, val interface{}) error {
 		}
 	case map[string]interface{}:
 		for k, child := range t {
+			// Credentials are opaque secrets (hashed or verified, never
+			// interpolated), and legitimately contain quotes and semicolons.
+			if _, skip := opaqueBodyFields[strings.ToLower(k)]; skip {
+				continue
+			}
 			if err := v.scanValue(path+"."+k, child); err != nil {
 				return err
 			}

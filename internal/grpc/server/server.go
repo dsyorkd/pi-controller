@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 	pb "github.com/dsyorkd/pi-controller/proto"
@@ -19,10 +20,21 @@ type Server struct {
 	logger   logger.Interface
 	database *storage.Database
 	server   *grpc.Server
+
+	authManager *middleware.AuthManager
+}
+
+// Option customizes a Server.
+type Option func(*Server)
+
+// WithAuthManager sets the token verifier used for authenticated RPCs. It
+// should be the same manager the REST API issues tokens from.
+func WithAuthManager(am *middleware.AuthManager) Option {
+	return func(s *Server) { s.authManager = am }
 }
 
 // New creates a new gRPC server instance
-func New(cfg *config.GRPCConfig, logger logger.Interface, db *storage.Database) (*Server, error) {
+func New(cfg *config.GRPCConfig, logger logger.Interface, db *storage.Database, options ...Option) (*Server, error) {
 	var opts []grpc.ServerOption
 
 	// Add TLS credentials if configured
@@ -47,10 +59,15 @@ func New(cfg *config.GRPCConfig, logger logger.Interface, db *storage.Database) 
 		server:   grpcServer,
 	}
 
+	for _, opt := range options {
+		opt(s)
+	}
+
 	// Register service implementation
 	piControllerServer := &PiControllerServer{
-		database: db,
-		logger:   logger,
+		database:    db,
+		logger:      logger,
+		authManager: s.authManager,
 	}
 	pb.RegisterPiControllerServiceServer(grpcServer, piControllerServer)
 

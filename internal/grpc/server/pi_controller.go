@@ -358,6 +358,11 @@ func (s *PiControllerServer) validateAuthentication(ctx context.Context) (*middl
 		return nil, status.Error(codes.Unauthenticated, "Invalid or expired token")
 	}
 
+	// Refresh tokens may only be exchanged at the REST refresh endpoint
+	if claims.TokenType == middleware.TokenTypeRefresh {
+		return nil, status.Error(codes.Unauthenticated, "Invalid or expired token")
+	}
+
 	return claims, nil
 }
 

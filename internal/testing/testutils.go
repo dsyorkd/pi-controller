@@ -54,6 +54,7 @@ func SetupTestDBFile(t *testing.T) (*gorm.DB, func()) {
 		&models.Node{},
 		&models.GPIODevice{},
 		&models.GPIOReading{},
+		&models.User{},
 	)
 	require.NoError(t, err)
 

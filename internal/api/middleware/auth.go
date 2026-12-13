@@ -148,6 +148,11 @@ func (am *AuthManager) loadSecret() error {
 	return nil
 }
 
+// AccessTokenTTL returns the configured lifetime of access tokens.
+func (am *AuthManager) AccessTokenTTL() time.Duration {
+	return am.config.AccessTokenExpiry
+}
+
 // GenerateToken generates a JWT token for the given user
 func (am *AuthManager) GenerateToken(userID, role, tokenType string) (string, error) {
 	now := time.Now().UTC()
@@ -296,6 +301,17 @@ func (am *AuthManager) Auth() gin.HandlerFunc {
 		claims, err := am.ValidateToken(tokenString)
 		if err != nil {
 			am.auditLog(c, "auth_failure", fmt.Sprintf("Token validation failed: %v", err), "")
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error":   "Unauthorized",
+				"message": "Invalid or expired token",
+			})
+			c.Abort()
+			return
+		}
+
+		// Refresh tokens may only be exchanged at the refresh endpoint
+		if claims.TokenType == TokenTypeRefresh {
+			am.auditLog(c, "auth_failure", "Refresh token used as access token", claims.UserID)
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"error":   "Unauthorized",
 				"message": "Invalid or expired token",
@@ -456,4 +472,24 @@ func GenerateSecureAPIKey() (string, error) {
 // SecureCompare performs constant-time string comparison to prevent timing attacks
 func SecureCompare(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// EnsureSecretFile makes sure a JWT signing secret exists at path, creating a
+// random one (mode 0600) if it does not. This keeps tokens valid across
+// restarts and lets the REST and gRPC servers share one signing key.
+func EnsureSecretFile(path string) error {
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("failed to stat JWT secret file: %w", err)
+	}
+
+	secret := make([]byte, 64)
+	if _, err := rand.Read(secret); err != nil {
+		return fmt.Errorf("failed to generate JWT secret: %w", err)
+	}
+	if err := os.WriteFile(path, []byte(hex.EncodeToString(secret)), 0o600); err != nil {
+		return fmt.Errorf("failed to write JWT secret file: %w", err)
+	}
+	return nil
 }

@@ -31,8 +31,18 @@ type Server struct {
 	server         *http.Server
 }
 
+// Option customizes a Server.
+type Option func(*Server)
+
+// WithAuthManager makes the server use a shared authentication manager (so the
+// REST and gRPC servers sign and verify tokens with the same key) instead of
+// creating its own.
+func WithAuthManager(am *middleware.AuthManager) Option {
+	return func(s *Server) { s.authManager = am }
+}
+
 // New creates a new API server instance
-func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database) *Server {
+func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts ...Option) *Server {
 	// Set Gin mode based on environment
 	gin.SetMode(gin.ReleaseMode) // Default to release mode for structured logging
 
@@ -43,17 +53,6 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database) *Ser
 	clusterService := services.NewClusterService(db, log)
 	nodeService := services.NewNodeService(db, log)
 	gpioService := services.NewGPIOService(db, log)
-
-	// Initialize authentication manager if auth is enabled
-	var authManager *middleware.AuthManager
-	if cfg.AuthEnabled {
-		authConfig := middleware.DefaultAuthConfig()
-		var err error
-		authManager, err = middleware.NewAuthManager(authConfig, log)
-		if err != nil {
-			log.WithError(err).Fatalf("Failed to initialize authentication manager")
-		}
-	}
 
 	// Initialize validator for input validation
 	validator := middleware.NewValidator(middleware.DefaultValidationConfig(), log)
@@ -69,10 +68,22 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database) *Ser
 		clusterService: clusterService,
 		nodeService:    nodeService,
 		gpioService:    gpioService,
-		authManager:    authManager,
 		validator:      validator,
 		rateLimiter:    rateLimiter,
 		router:         router,
+	}
+
+	for _, opt := range opts {
+		opt(s)
+	}
+
+	// Initialize authentication manager if auth is enabled and none was provided
+	if cfg.AuthEnabled && s.authManager == nil {
+		am, err := middleware.NewAuthManager(middleware.DefaultAuthConfig(), log)
+		if err != nil {
+			log.WithError(err).Fatalf("Failed to initialize authentication manager")
+		}
+		s.authManager = am
 	}
 
 	s.setupRoutes()
@@ -98,6 +109,15 @@ func (s *Server) setupRoutes() {
 
 	// API v1 routes
 	v1 := s.router.Group("/api/v1")
+
+	// Login and refresh are public; they issue the tokens everything else needs
+	if s.authManager != nil {
+		authHandler := handlers.NewAuthHandler(services.NewAuthService(s.database, s.authManager, s.logger), s.logger)
+		authGroup := v1.Group("/auth")
+		authGroup.POST("/login", authHandler.Login)
+		authGroup.POST("/refresh", authHandler.Refresh)
+	}
+
 	{
 		// Authentication middleware for protected routes
 		if s.config.AuthEnabled && s.authManager != nil {
