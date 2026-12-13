@@ -444,12 +444,20 @@ func (s *NodeService) Deprovision(id uint) error {
 	oldClusterID := node.ClusterID
 
 	// Update node status and remove cluster assignment
+	// GetByID loads the Cluster association; saving the whole struct would
+	// re-link the node to it, so update only the relevant columns.
 	node.Status = models.NodeStatusDiscovered
 	node.ClusterID = nil
+	node.Cluster = nil
 	node.NodeName = ""
 	node.KubeVersion = ""
 
-	if err := s.db.DB().Save(node).Error; err != nil {
+	if err := s.db.DB().Model(&models.Node{}).Where("id = ?", id).Updates(map[string]interface{}{
+		"status":       models.NodeStatusDiscovered,
+		"cluster_id":   nil,
+		"node_name":    "",
+		"kube_version": "",
+	}).Error; err != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"node_id": id,
 			"error":   err,
