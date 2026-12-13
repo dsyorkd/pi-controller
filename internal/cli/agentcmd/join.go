@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dsyorkd/pi-controller/internal/config"
+	"github.com/dsyorkd/pi-controller/internal/enroll"
 	"github.com/dsyorkd/pi-controller/internal/grpc/client"
 )
 
@@ -27,6 +28,7 @@ var (
 	joinTokenFile  string
 	joinName       string
 	joinInsecure   bool
+	joinPin        string
 )
 
 // NewJoinCommand builds the `join` command.
@@ -43,6 +45,7 @@ agent afterwards to begin serving.`,
 	joinCmd.Flags().StringVar(&joinToken, "token", "", "join token created by an admin (or set PI_JOIN_TOKEN)")
 	joinCmd.Flags().StringVar(&joinCAFile, "ca-file", "", "PEM CA bundle to verify the control plane's TLS certificate")
 	joinCmd.Flags().StringVar(&joinTokenFile, "token-file", "", "where to write the agent token (default: agent_server.auth_token_file from config)")
+	joinCmd.Flags().StringVar(&joinPin, "pin", "", "trust the control plane by its public key pin (sha256//...), for self-signed certificates")
 	joinCmd.Flags().BoolVar(&joinInsecure, "insecure", false, "allow an http:// controller URL (the join token and agent token are sent unencrypted)")
 	joinCmd.Flags().StringVar(&joinName, "name", "", "node name (default: hostname)")
 	joinCmd.Flags().StringVarP(&configFile, "config", "c", "", "config file path")
@@ -101,7 +104,7 @@ func runJoin(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	httpClient, err := joinHTTPClient(joinCAFile)
+	httpClient, err := joinHTTPClient(joinCAFile, joinPin)
 	if err != nil {
 		return err
 	}
@@ -140,8 +143,19 @@ func runJoin(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func joinHTTPClient(caFile string) (*http.Client, error) {
+func joinHTTPClient(caFile, pin string) (*http.Client, error) {
 	c := &http.Client{Timeout: 15 * time.Second}
+	if pin != "" {
+		if caFile != "" {
+			return nil, fmt.Errorf("use either --pin or --ca-file, not both")
+		}
+		tlsConfig, err := enroll.PinnedTLSConfig(pin)
+		if err != nil {
+			return nil, err
+		}
+		c.Transport = &http.Transport{TLSClientConfig: tlsConfig, Proxy: http.ProxyFromEnvironment}
+		return c, nil
+	}
 	if caFile == "" {
 		return c, nil
 	}

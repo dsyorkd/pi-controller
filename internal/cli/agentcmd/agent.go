@@ -162,11 +162,14 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
-	// Start gRPC client (this will connect and begin heartbeat)
-	if err := grpcClient.Start(ctx); err != nil {
-		structuredLogger.WithError(err).Error("Failed to start gRPC client")
-		return fmt.Errorf("failed to start gRPC client: %w", err)
-	}
+	// Start gRPC client (this will connect and begin heartbeat). The control
+	// plane dials the agent, not the other way round, so a connection that
+	// fails here (for example to a TLS control plane) must not stop the agent.
+	go func() {
+		if err := grpcClient.Start(ctx); err != nil {
+			structuredLogger.WithError(err).Warn("Could not connect to the control plane; no heartbeat will be sent")
+		}
+	}()
 
 	// Nodes enroll with 'pi-agent join', which issues the agent token; the
 	// agent no longer registers itself over the (now authenticated) gRPC API.

@@ -32,3 +32,4 @@ coverage*.out
 *.bak
 *.backup
 test/security/data/
+/data/binaries/
