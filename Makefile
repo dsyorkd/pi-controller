@@ -135,7 +135,15 @@ test-all: test-unit test-integration test-security test-gpio test-api ## Run all
 test-comprehensive: test-all test-benchmarks test-security-verbose ## Run comprehensive test suite including benchmarks
 
 # Build targets
-build: build-controller build-agent ## Build all binaries
+build: build-pi build-controller build-agent ## Build all binaries
+
+build-pi: ## Build the single pi binary (control plane and client)
+	@echo "Building pi for $(GOOS)/$(GOARCH)..."
+	@mkdir -p $(BUILD_DIR)
+	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) go build \
+		-ldflags "$(LDFLAGS)" \
+		-o $(BUILD_DIR)/pi-$(GOOS)-$(GOARCH) \
+		./cmd/pi
 
 build-controller: ## Build pi-controller binary
 	@echo "Building pi-controller for $(GOOS)/$(GOARCH)..."
