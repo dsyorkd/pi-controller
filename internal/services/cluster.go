@@ -1,6 +1,8 @@
 package services
 
 import (
+	"regexp"
+
 	"gorm.io/gorm"
 
 	"github.com/dsyorkd/pi-controller/internal/errors"
@@ -8,6 +10,8 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 )
+
+var validResourceName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 // ClusterService is the service for managing clusters
 type ClusterService struct {
@@ -34,10 +38,13 @@ func (s *ClusterService) Create(req CreateClusterRequest) (*models.Cluster, erro
 	if req.Name == "" {
 		return nil, errors.Wrapf(ErrInvalidInput, "name is required")
 	}
+	if !validResourceName.MatchString(req.Name) || len(req.Name) > 63 {
+		return nil, errors.Wrapf(ErrInvalidInput, "name must be 1-63 characters of letters, digits, dots, hyphens or underscores")
+	}
 
 	// Check for duplicate name
 	existing, err := s.GetByName(req.Name)
-	if err != nil && err.Error() != "not found" {
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
 	if existing != nil {
@@ -70,7 +77,7 @@ func (s *ClusterService) Update(id uint, req UpdateClusterRequest) (*models.Clus
 	var cluster models.Cluster
 	err := s.store.DB().First(&cluster, id).Error
 	if err != nil {
-		return nil, err
+		return nil, mapNotFound(err)
 	}
 
 	if req.Name != nil {
@@ -102,7 +109,14 @@ func (s *ClusterService) Delete(id uint) error {
 	// 	return fmt.Errorf("cannot delete cluster with existing nodes")
 	// }
 
-	return s.store.DB().Delete(&models.Cluster{}, id).Error
+	res := s.store.DB().Delete(&models.Cluster{}, id)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ClusterListOptions is the options for listing clusters
@@ -114,13 +128,29 @@ type ClusterListOptions struct {
 
 // List lists clusters
 func (s *ClusterService) List(opts ClusterListOptions) ([]models.Cluster, int64, error) {
-	var clusters []models.Cluster
-	err := s.store.DB().Find(&clusters).Error
-	if err != nil {
+	query := s.store.DB().Model(&models.Cluster{})
+	if opts.Status != nil {
+		query = query.Where("status = ?", *opts.Status)
+	}
+
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
-	return clusters, int64(len(clusters)), nil
+	if opts.Limit > 0 {
+		query = query.Limit(opts.Limit)
+	}
+	if opts.Offset > 0 {
+		query = query.Offset(opts.Offset)
+	}
+
+	var clusters []models.Cluster
+	if err := query.Find(&clusters).Error; err != nil {
+		return nil, 0, err
+	}
+
+	return clusters, total, nil
 }
 
 // GetByID gets a cluster by ID
@@ -128,7 +158,7 @@ func (s *ClusterService) GetByID(id uint) (*models.Cluster, error) {
 	var cluster models.Cluster
 	err := s.store.DB().First(&cluster, id).Error
 	if err != nil {
-		return nil, err
+		return nil, mapNotFound(err)
 	}
 	return &cluster, nil
 }
@@ -161,7 +191,15 @@ func (s *ClusterService) GetStatus(id uint) (models.ClusterStatus, error) {
 	var cluster models.Cluster
 	err := s.store.DB().First(&cluster, id).Error
 	if err != nil {
-		return "", err
+		return "", mapNotFound(err)
 	}
 	return cluster.Status, nil
+}
+
+// mapNotFound converts gorm's record-not-found error to the service ErrNotFound.
+func mapNotFound(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrNotFound
+	}
+	return err
 }

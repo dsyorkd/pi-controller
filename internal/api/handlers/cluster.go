@@ -33,8 +33,8 @@ func (h *ClusterHandler) List(c *gin.Context) {
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
 
 	opts := services.ClusterListOptions{
-		Limit:        limit,
-		Offset:       offset,
+		Limit:  limit,
+		Offset: offset,
 	}
 
 	clusters, total, err := h.service.List(opts)
@@ -215,7 +215,7 @@ func (h *ClusterHandler) handleServiceError(c *gin.Context, err error, message s
 		return
 	}
 
-	if services.IsValidationFailed(err) {
+	if services.IsValidationFailed(err) || services.IsInvalidInput(err) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":   "Validation Failed",
 			"message": err.Error(),

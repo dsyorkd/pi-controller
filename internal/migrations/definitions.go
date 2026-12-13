@@ -60,7 +60,7 @@ func createClustersTable(db *gorm.DB) error {
 	CREATE INDEX IF NOT EXISTS idx_clusters_deleted_at ON clusters(deleted_at);
 	CREATE INDEX IF NOT EXISTS idx_clusters_status ON clusters(status);
 	`
-	
+
 	return db.Exec(sql).Error
 }
 
@@ -72,7 +72,7 @@ func dropClustersTable(db *gorm.DB) error {
 	DROP INDEX IF EXISTS idx_clusters_name;
 	DROP TABLE IF EXISTS clusters;
 	`
-	
+
 	return db.Exec(sql).Error
 }
 
@@ -111,7 +111,7 @@ func createNodesTable(db *gorm.DB) error {
 	CREATE INDEX IF NOT EXISTS idx_nodes_ip_address ON nodes(ip_address);
 	CREATE INDEX IF NOT EXISTS idx_nodes_last_seen ON nodes(last_seen);
 	`
-	
+
 	return db.Exec(sql).Error
 }
 
@@ -127,7 +127,7 @@ func dropNodesTable(db *gorm.DB) error {
 	DROP INDEX IF EXISTS idx_nodes_name;
 	DROP TABLE IF EXISTS nodes;
 	`
-	
+
 	return db.Exec(sql).Error
 }
 
@@ -167,7 +167,7 @@ func createGPIODevicesTable(db *gorm.DB) error {
 	CREATE INDEX IF NOT EXISTS idx_gpio_devices_deleted_at ON gpio_devices(deleted_at);
 	CREATE UNIQUE INDEX IF NOT EXISTS idx_gpio_devices_node_pin ON gpio_devices(node_id, pin_number) WHERE deleted_at IS NULL;
 	`
-	
+
 	return db.Exec(sql).Error
 }
 
@@ -181,7 +181,7 @@ func dropGPIODevicesTable(db *gorm.DB) error {
 	DROP INDEX IF EXISTS idx_gpio_devices_node_id;
 	DROP TABLE IF EXISTS gpio_devices;
 	`
-	
+
 	return db.Exec(sql).Error
 }
 
@@ -200,7 +200,7 @@ func createGPIOReadingsTable(db *gorm.DB) error {
 	CREATE INDEX IF NOT EXISTS idx_gpio_readings_timestamp ON gpio_readings(timestamp);
 	CREATE INDEX IF NOT EXISTS idx_gpio_readings_device_timestamp ON gpio_readings(device_id, timestamp);
 	`
-	
+
 	return db.Exec(sql).Error
 }
 
@@ -212,7 +212,7 @@ func dropGPIOReadingsTable(db *gorm.DB) error {
 	DROP INDEX IF EXISTS idx_gpio_readings_device_id;
 	DROP TABLE IF EXISTS gpio_readings;
 	`
-	
+
 	return db.Exec(sql).Error
 }
 
@@ -233,7 +233,7 @@ func addPerformanceIndexes(db *gorm.DB) error {
 	-- Index for recent readings (last 24 hours pattern)
 	CREATE INDEX IF NOT EXISTS idx_gpio_readings_recent ON gpio_readings(timestamp) WHERE timestamp > datetime('now', '-1 day');
 	`
-	
+
 	return db.Exec(sql).Error
 }
 
@@ -247,6 +247,6 @@ func dropPerformanceIndexes(db *gorm.DB) error {
 	DROP INDEX IF EXISTS idx_gpio_devices_node_status;
 	DROP INDEX IF EXISTS idx_nodes_cluster_status;
 	`
-	
+
 	return db.Exec(sql).Error
 }

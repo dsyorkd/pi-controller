@@ -56,7 +56,7 @@ func TestGPIOController_Initialize(t *testing.T) {
 				assert.Contains(t, err.Error(), tt.expectedErr)
 			} else {
 				require.NoError(t, err)
-				
+
 				// Cleanup
 				err = controller.Close()
 				assert.NoError(t, err)
@@ -141,7 +141,7 @@ func TestGPIOController_ConfigurePin(t *testing.T) {
 				Direction: DirectionOutput,
 				PullMode:  PullNone,
 			},
-			expectedErr: "pin 0 is restricted",
+			expectedErr: "pin 0 is a critical system pin",
 		},
 		{
 			name: "configure invalid pin should fail",
@@ -150,7 +150,7 @@ func TestGPIOController_ConfigurePin(t *testing.T) {
 				Direction: DirectionOutput,
 				PullMode:  PullNone,
 			},
-			expectedErr: "invalid pin number",
+			expectedErr: "is not in allowed pins list",
 		},
 	}
 
@@ -163,13 +163,17 @@ func TestGPIOController_ConfigurePin(t *testing.T) {
 				assert.Contains(t, err.Error(), tt.expectedErr)
 			} else {
 				require.NoError(t, err)
-				
+
 				// Verify pin state
 				state, err := controller.GetPinState(tt.pinConfig.Pin, "test-user")
 				require.NoError(t, err)
 				assert.Equal(t, tt.pinConfig.Pin, state.Pin)
 				assert.Equal(t, tt.pinConfig.Direction, state.Direction)
-				assert.Equal(t, tt.pinConfig.PullMode, state.PullMode)
+				expectedPull := tt.pinConfig.PullMode
+				if expectedPull == "" {
+					expectedPull = PullNone // controller applies the configured default
+				}
+				assert.Equal(t, expectedPull, state.PullMode)
 			}
 		})
 	}
@@ -178,9 +182,9 @@ func TestGPIOController_ConfigurePin(t *testing.T) {
 // TestGPIOController_Security_PinRestrictions tests GPIO security restrictions
 func TestGPIOController_Security_PinRestrictions(t *testing.T) {
 	config := &Config{
-		MockMode:       true,
-		AllowedPins:    []int{18, 19, 20},
-		RestrictedPins: []int{0, 1, 2, 3, 14, 15}, // System critical pins
+		MockMode:        true,
+		AllowedPins:     []int{18, 19, 20},
+		RestrictedPins:  []int{0, 1, 2, 3, 14, 15}, // System critical pins
 		DefaultPullMode: PullNone,
 	}
 
@@ -206,7 +210,7 @@ func TestGPIOController_Security_PinRestrictions(t *testing.T) {
 			description: "Pin 0 is typically reserved for system use",
 		},
 		{
-			name:        "system critical pin 1", 
+			name:        "system critical pin 1",
 			pin:         1,
 			shouldFail:  true,
 			description: "Pin 1 is typically reserved for system use",
@@ -301,7 +305,7 @@ func TestGPIOController_WritePin(t *testing.T) {
 			name:        "write to input pin should fail",
 			pin:         19,
 			value:       High,
-			expectedErr: "not configured as output",
+			expectedErr: "configured as input",
 		},
 		{
 			name:        "write to unconfigured pin should fail",
@@ -313,7 +317,7 @@ func TestGPIOController_WritePin(t *testing.T) {
 			name:        "write to restricted pin should fail",
 			pin:         0,
 			value:       High,
-			expectedErr: "not configured", // Will fail at configuration level
+			expectedErr: "critical system pin",
 		},
 	}
 
@@ -326,7 +330,7 @@ func TestGPIOController_WritePin(t *testing.T) {
 				assert.Contains(t, err.Error(), tt.expectedErr)
 			} else {
 				require.NoError(t, err)
-				
+
 				// Verify the value was written
 				state, err := controller.GetPinState(tt.pin, "test-user")
 				require.NoError(t, err)
@@ -437,21 +441,21 @@ func TestGPIOController_PWM(t *testing.T) {
 			pin:         18,
 			frequency:   0,
 			dutyCycle:   50,
-			expectedErr: "invalid PWM frequency",
+			expectedErr: "PWM frequency",
 		},
 		{
 			name:        "invalid duty cycle - negative",
 			pin:         18,
 			frequency:   1000,
 			dutyCycle:   -1,
-			expectedErr: "invalid PWM duty cycle",
+			expectedErr: "PWM duty cycle",
 		},
 		{
 			name:        "invalid duty cycle - over 100",
 			pin:         18,
 			frequency:   1000,
 			dutyCycle:   101,
-			expectedErr: "invalid PWM duty cycle",
+			expectedErr: "PWM duty cycle",
 		},
 		{
 			name:        "PWM on unconfigured pin",
