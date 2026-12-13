@@ -1,0 +1,151 @@
+package main
+
+import (
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/dsyorkd/pi-controller/internal/config"
+	"github.com/dsyorkd/pi-controller/internal/grpc/client"
+)
+
+var (
+	joinController string
+	joinToken      string
+	joinCAFile     string
+	joinTokenFile  string
+	joinName       string
+)
+
+var joinCmd = &cobra.Command{
+	Use:   "join",
+	Short: "Enroll this node with a control plane using a join token",
+	Long: `Enroll this node with a control plane. The control plane issues this node its
+own agent token, which is written to the agent token file (mode 0600). Run
+'pi-agent' afterwards to start serving.`,
+	RunE: runJoin,
+}
+
+func init() {
+	joinCmd.Flags().StringVar(&joinController, "controller", "", "control plane REST base URL, e.g. https://pi-controller:8080")
+	joinCmd.Flags().StringVar(&joinToken, "token", "", "join token created by an admin (or set PI_JOIN_TOKEN)")
+	joinCmd.Flags().StringVar(&joinCAFile, "ca-file", "", "PEM CA bundle to verify the control plane's TLS certificate")
+	joinCmd.Flags().StringVar(&joinTokenFile, "token-file", "", "where to write the agent token (default: agent_server.auth_token_file from config)")
+	joinCmd.Flags().StringVar(&joinName, "name", "", "node name (default: hostname)")
+	joinCmd.Flags().StringVarP(&configFile, "config", "c", "", "config file path")
+	_ = joinCmd.MarkFlagRequired("controller")
+	rootCmd.AddCommand(joinCmd)
+}
+
+func runJoin(cmd *cobra.Command, args []string) error {
+	token := joinToken
+	if token == "" {
+		token = os.Getenv("PI_JOIN_TOKEN")
+	}
+	if token == "" {
+		return fmt.Errorf("a join token is required (--token or PI_JOIN_TOKEN)")
+	}
+
+	cfg, err := config.Load(configFile)
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
+	tokenFile := joinTokenFile
+	if tokenFile == "" {
+		tokenFile = cfg.AgentServer.AuthTokenFile
+	}
+	if tokenFile == "" {
+		return fmt.Errorf("no agent token file: set --token-file or agent_server.auth_token_file")
+	}
+
+	name := joinName
+	if name == "" {
+		if name, err = os.Hostname(); err != nil {
+			return fmt.Errorf("determine hostname: %w", err)
+		}
+	}
+	info, err := client.CollectNodeInfo("", name)
+	if err != nil {
+		return fmt.Errorf("collect node info: %w", err)
+	}
+
+	body, err := json.Marshal(map[string]interface{}{
+		"join_token":    token,
+		"name":          name,
+		"ip_address":    info.IPAddress,
+		"mac_address":   info.MACAddress,
+		"architecture":  info.Architecture,
+		"model":         info.Model,
+		"serial_number": info.SerialNumber,
+		"cpu_cores":     info.CPUCores,
+		"memory":        info.Memory,
+	})
+	if err != nil {
+		return err
+	}
+
+	httpClient, err := joinHTTPClient(joinCAFile)
+	if err != nil {
+		return err
+	}
+	url := strings.TrimRight(joinController, "/") + "/api/v1/join"
+	resp, err := httpClient.Post(url, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("contact control plane: %w", err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("read response: %w", err)
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return fmt.Errorf("control plane refused the join (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+
+	var out struct {
+		Node struct {
+			ID   uint   `json:"id"`
+			Name string `json:"name"`
+		} `json:"node"`
+		AgentToken string `json:"agent_token"`
+	}
+	if err := json.Unmarshal(respBody, &out); err != nil || out.AgentToken == "" {
+		return fmt.Errorf("unexpected response from control plane")
+	}
+
+	if err := os.MkdirAll(filepath.Dir(tokenFile), 0o700); err != nil {
+		return fmt.Errorf("create token directory: %w", err)
+	}
+	if err := os.WriteFile(tokenFile, []byte(out.AgentToken+"\n"), 0o600); err != nil {
+		return fmt.Errorf("write agent token: %w", err)
+	}
+	fmt.Printf("Joined as node %q (id %d). Agent token written to %s\n", out.Node.Name, out.Node.ID, tokenFile)
+	return nil
+}
+
+func joinHTTPClient(caFile string) (*http.Client, error) {
+	c := &http.Client{Timeout: 15 * time.Second}
+	if caFile == "" {
+		return c, nil
+	}
+	pem, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("read CA file: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("CA file %s has no valid certificates", caFile)
+	}
+	c.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+	return c, nil
+}

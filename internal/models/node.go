@@ -35,6 +35,10 @@ type Node struct {
 	KernelVersion string    `json:"kernel_version"`
 	LastSeen      time.Time `json:"last_seen"`
 
+	// AgentToken is the per-node secret the control plane presents to this
+	// node's agent. It is issued when the node joins and never serialised.
+	AgentToken string `json:"-" gorm:"column:agent_token"`
+
 	// Relationships
 	Cluster     *Cluster     `json:"cluster,omitempty" gorm:"foreignKey:ClusterID"`
 	GPIODevices []GPIODevice `json:"gpio_devices,omitempty" gorm:"foreignKey:NodeID"`

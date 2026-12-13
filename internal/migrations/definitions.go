@@ -43,6 +43,12 @@ func getAllMigrations() []MigrationDefinition {
 			Up:          createUsersTable,
 			Down:        dropUsersTable,
 		},
+		{
+			ID:          "20241201000007",
+			Description: "Create join_tokens table and add nodes.agent_token",
+			Up:          createJoinTokens,
+			Down:        dropJoinTokens,
+		},
 	}
 }
 
@@ -280,4 +286,27 @@ func createUsersTable(db *gorm.DB) error {
 // dropUsersTable drops the users table
 func dropUsersTable(db *gorm.DB) error {
 	return db.Exec("DROP TABLE IF EXISTS users").Error
+}
+
+// createJoinTokens creates the join_tokens table and the per-node agent token
+func createJoinTokens(db *gorm.DB) error {
+	sql := `
+	CREATE TABLE IF NOT EXISTS join_tokens (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		token_hash TEXT NOT NULL,
+		description TEXT,
+		expires_at DATETIME NOT NULL,
+		used_at DATETIME,
+		node_id INTEGER,
+		created_at DATETIME NOT NULL
+	);
+	CREATE UNIQUE INDEX IF NOT EXISTS idx_join_tokens_token_hash ON join_tokens(token_hash);
+	ALTER TABLE nodes ADD COLUMN agent_token TEXT;
+	`
+	return db.Exec(sql).Error
+}
+
+// dropJoinTokens drops the join_tokens table and the agent token column
+func dropJoinTokens(db *gorm.DB) error {
+	return db.Exec("DROP TABLE IF EXISTS join_tokens; ALTER TABLE nodes DROP COLUMN agent_token;").Error
 }
