@@ -294,11 +294,6 @@ config-example: ## Generate example configuration
 	@echo "  host: \"0.0.0.0\"" >> config/pi-controller.example.yaml
 	@echo "  port: 9090" >> config/pi-controller.example.yaml
 	@echo "" >> config/pi-controller.example.yaml
-	@echo "websocket:" >> config/pi-controller.example.yaml
-	@echo "  host: \"0.0.0.0\"" >> config/pi-controller.example.yaml
-	@echo "  port: 8081" >> config/pi-controller.example.yaml
-	@echo "  path: \"/ws\"" >> config/pi-controller.example.yaml
-	@echo "" >> config/pi-controller.example.yaml
 	@echo "log:" >> config/pi-controller.example.yaml
 	@echo "  level: \"info\"" >> config/pi-controller.example.yaml
 	@echo "  format: \"json\"" >> config/pi-controller.example.yaml

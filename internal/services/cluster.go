@@ -15,6 +15,7 @@ var validResourceName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 // ClusterService is the service for managing clusters
 type ClusterService struct {
+	events
 	store *storage.Database
 	log   logger.Interface
 }
@@ -62,6 +63,7 @@ func (s *ClusterService) Create(req CreateClusterRequest) (*models.Cluster, erro
 		return nil, err
 	}
 
+	s.publish(TopicClusters, EventClusterCreated, cluster)
 	return cluster, nil
 }
 
@@ -95,6 +97,7 @@ func (s *ClusterService) Update(id uint, req UpdateClusterRequest) (*models.Clus
 		return nil, err
 	}
 
+	s.publish(TopicClusters, EventClusterUpdated, &cluster)
 	return &cluster, nil
 }
 
@@ -116,6 +119,7 @@ func (s *ClusterService) Delete(id uint) error {
 	if res.RowsAffected == 0 {
 		return ErrNotFound
 	}
+	s.publish(TopicClusters, EventClusterDeleted, deletedPayload{ID: id})
 	return nil
 }
 

@@ -14,6 +14,7 @@ import (
 
 // GPIOService handles GPIO device business logic
 type GPIOService struct {
+	events
 	db     *storage.Database
 	logger logger.Interface
 	agent  AgentGPIO
@@ -217,6 +218,7 @@ func (s *GPIOService) Create(req CreateGPIODeviceRequest) (*models.GPIODevice, e
 		"pin_number": device.PinNumber,
 	}).Info("GPIO device created successfully")
 
+	s.publish(TopicGPIO, EventGPIOCreated, &device)
 	return &device, nil
 }
 
@@ -260,6 +262,7 @@ func (s *GPIOService) Update(id uint, req UpdateGPIODeviceRequest) (*models.GPIO
 		"name": device.Name,
 	}).Info("GPIO device updated successfully")
 
+	s.publish(TopicGPIO, EventGPIOUpdated, device)
 	return device, nil
 }
 
@@ -293,6 +296,7 @@ func (s *GPIOService) Delete(id uint) error {
 		"name": device.Name,
 	}).Info("GPIO device deleted successfully")
 
+	s.publish(TopicGPIO, EventGPIODeleted, deletedPayload{ID: id})
 	return nil
 }
 
@@ -339,6 +343,7 @@ func (s *GPIOService) Read(id uint) (*models.GPIODevice, error) {
 		"value":     device.Value,
 	}).Debug("GPIO device read successfully")
 
+	s.publish(TopicGPIO, EventGPIOValue, GPIOValueEvent{DeviceID: device.ID, NodeID: device.NodeID, PinNumber: device.PinNumber, Value: device.Value})
 	return device, nil
 }
 
@@ -396,6 +401,7 @@ func (s *GPIOService) Write(id uint, value int) error {
 		"value":     value,
 	}).Info("GPIO device written successfully")
 
+	s.publish(TopicGPIO, EventGPIOValue, GPIOValueEvent{DeviceID: device.ID, NodeID: device.NodeID, PinNumber: device.PinNumber, Value: value})
 	return nil
 }
 

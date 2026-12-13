@@ -29,9 +29,6 @@ type Config struct {
 	// gRPC server configuration
 	GRPC GRPCConfig `yaml:"grpc"`
 
-	// WebSocket configuration
-	WebSocket WebSocketConfig `yaml:"websocket"`
-
 	// Logging configuration
 	Log LogConfig `yaml:"log"`
 
@@ -79,16 +76,6 @@ type GRPCConfig struct {
 	Port        int    `yaml:"port"`
 	TLSCertFile string `yaml:"tls_cert_file"`
 	TLSKeyFile  string `yaml:"tls_key_file"`
-}
-
-// WebSocketConfig contains WebSocket server settings
-type WebSocketConfig struct {
-	Host            string `yaml:"host"`
-	Port            int    `yaml:"port"`
-	Path            string `yaml:"path"`
-	ReadBufferSize  int    `yaml:"read_buffer_size"`
-	WriteBufferSize int    `yaml:"write_buffer_size"`
-	CheckOrigin     bool   `yaml:"check_origin"`
 }
 
 // LogConfig contains logging configuration
@@ -280,9 +267,6 @@ func (c *Config) validate() error {
 	if c.GRPC.Port < 1 || c.GRPC.Port > 65535 {
 		return fmt.Errorf("invalid gRPC port: %d", c.GRPC.Port)
 	}
-	if c.WebSocket.Port < 1 || c.WebSocket.Port > 65535 {
-		return fmt.Errorf("invalid WebSocket port: %d", c.WebSocket.Port)
-	}
 
 	return nil
 }
@@ -346,14 +330,6 @@ func getProductionDefaults() Config {
 			Port:        9090,
 			TLSCertFile: "/etc/pi-controller/tls/server.crt", // Default TLS cert path for production
 			TLSKeyFile:  "/etc/pi-controller/tls/server.key", // Default TLS key path for production
-		},
-		WebSocket: WebSocketConfig{
-			Host:            "0.0.0.0",
-			Port:            8081,
-			Path:            "/ws",
-			ReadBufferSize:  1024,
-			WriteBufferSize: 1024,
-			CheckOrigin:     false,
 		},
 		Log: LogConfig{
 			Level:      "info",
@@ -457,11 +433,6 @@ func (c *APIConfig) GetAddress() string {
 
 // GetAddress returns the formatted address for gRPC service
 func (c *GRPCConfig) GetAddress() string {
-	return fmt.Sprintf("%s:%d", c.Host, c.Port)
-}
-
-// GetAddress returns the formatted address for WebSocket service
-func (c *WebSocketConfig) GetAddress() string {
 	return fmt.Sprintf("%s:%d", c.Host, c.Port)
 }
 

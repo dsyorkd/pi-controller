@@ -1,66 +1,95 @@
 # WebSocket API Reference
 
-The Pi-Controller provides a WebSocket endpoint for clients (like the Web UI) to receive real-time event notifications from the control plane. This allows for a dynamic and responsive user experience without the need for constant polling.
+The control plane pushes live change events (nodes, clusters, GPIO) over a WebSocket on the **main API port**. There is no separate WebSocket port or config section.
 
-## Connection
+```
+GET /api/v1/ws        (ws:// or wss://, same host and port as the REST API)
+```
 
-Clients can establish a WebSocket connection to the `/ws` endpoint of the Pi-Controller server.
+## Authentication
 
-## Message Format
+The endpoint uses the same JWT access tokens as the REST API and requires the `viewer` role or higher. Get a token from `POST /api/v1/auth/login`. Refresh tokens are rejected.
 
-All messages sent from the server to the client are JSON objects with a consistent structure:
+Browsers cannot set an `Authorization` header on a WebSocket, and a token in the URL would end up in access logs, so offer the token as a subprotocol:
 
-*   `type` (string): A dot-separated string indicating the event category and action (e.g., `cluster.node.added`).
-*   `timestamp` (string): An ISO 8601 timestamp indicating when the event occurred.
-*   `data` (object): A JSON object containing the payload specific to the event type.
+```js
+const ws = new WebSocket(`wss://${host}/api/v1/ws`, ["bearer", accessToken]);
+// ws.protocol === "bearer" once connected
+```
 
----
+Non-browser clients can send `Authorization: Bearer <token>` instead. A missing or invalid token fails the handshake with HTTP `401`.
 
-## Event Types
+Access tokens expire (15 minutes by default) and the server does not close an open socket when its token expires. To reconnect after a drop, refresh the token first, then connect again.
 
-The following are examples of events that the system can emit.
+## Messages
 
-| Event Type              | Description                                      | Data Payload Example                               |
-|-------------------------|--------------------------------------------------|----------------------------------------------------|
-| `node.discovered`       | A new Raspberry Pi has been discovered on the network. | `{ "node_id": "pi-new", "ip_address": "192.168.1.110" }` |
-| `node.status.changed`   | The status of a node has changed.                | `{ "node_id": "pi-worker-01", "status": "ready" }`   |
-| `cluster.node.added`    | A node has been successfully added to a cluster. | `{ "cluster_id": "cluster-1", "node_id": "pi-worker-03" }` |
-| `cluster.node.removed`  | A node has been removed from a cluster.          | `{ "cluster_id": "cluster-1", "node_id": "pi-worker-02" }` |
-| `gpio.state.changed`    | The state of a GPIO resource has been updated.   | `{ "resource": "led-1", "pin": 18, "state": "high" }` |
-| `system.log.created`    | A new system-level log entry has been generated. | `{ "level": "error", "message": "Failed to provision node" }` |
+Every message, in both directions, is a JSON object:
 
-## Example Payloads
+| Field | Type | Notes |
+|---|---|---|
+| `type` | string | `event`, `subscribed`, `error`, `pong` (server); `subscribe`, `unsubscribe`, `ping` (client) |
+| `topic` | string | events only: `nodes`, `clusters` or `gpio` |
+| `event` | string | events only, e.g. `node.updated` |
+| `payload` | object | event data, or the request or response body |
+| `timestamp` | string | RFC 3339, set by the server |
+| `request_id` | string | optional; echoed on the reply to your message |
 
-### Node Added to Cluster
+## Subscribing
 
-This event is sent when the provisioner successfully joins a new node to a K3s cluster.
+A new connection receives **no events** until it subscribes.
+
+```json
+{"type": "subscribe", "request_id": "1", "payload": {"topics": ["nodes", "clusters", "gpio"]}}
+```
+
+Use `"*"` for every topic. The reply lists all active topics:
+
+```json
+{"type": "subscribed", "request_id": "1", "payload": {"topics": ["nodes", "clusters", "gpio"]}, "timestamp": "..."}
+```
+
+`unsubscribe` takes the same payload. An unknown topic returns an `error` and changes nothing.
+
+## Events
+
+Payloads for `*.created` and `*.updated` are the same JSON the REST API returns for that resource (see the API reference), so a client can replace its cached copy directly. `*.deleted` carries only `{"id": N}`. Events are sent after the change is stored.
+
+| Topic | Event | Payload | Sent when |
+|---|---|---|---|
+| `nodes` | `node.created` | node | a node is created, or a new node joins with a join token |
+| `nodes` | `node.updated` | node | a node is edited, provisioned, deprovisioned, or a known node re-joins |
+| `nodes` | `node.deleted` | `{id}` | a node is deleted |
+| `clusters` | `cluster.created` / `cluster.updated` | cluster | a cluster is created or edited |
+| `clusters` | `cluster.deleted` | `{id}` | a cluster is deleted |
+| `gpio` | `gpio.created` / `gpio.updated` | GPIO device | a device is created or edited |
+| `gpio` | `gpio.deleted` | `{id}` | a device is deleted |
+| `gpio` | `gpio.value` | `{device_id, node_id, pin_number, value}` | a pin is read or written through the API |
+
+A node's cluster membership changing also fires `node.updated`; clients that show cluster node counts should refetch the cluster on `node.*` events.
 
 ```json
 {
-    "type": "cluster.node.added",
-    "timestamp": "2025-01-15T10:30:00Z",
-    "cluster_id": "cluster-1",
-    "data": {
-        "node_id": "pi-worker-03",
-        "ip_address": "192.168.1.103",
-        "status": "provisioning"
-    }
+  "type": "event",
+  "topic": "nodes",
+  "event": "node.updated",
+  "payload": {"id": 3, "name": "pi-3", "status": "discovered", "...": "..."},
+  "timestamp": "2026-12-13T21:30:00Z"
 }
 ```
 
-### GPIO State Changed
+Events describe changes made through this control plane. Changes made directly on a node or in K3s are not reported yet.
 
-This event is sent when a `GPIOPin` CRD is updated, and the node agent successfully changes the physical pin's state.
+## Keepalive and errors
 
-```json
-{
-    "type": "gpio.state.changed",
-    "timestamp": "2025-01-15T10:30:15Z",
-    "resource": "led-controller",
-    "data": {
-        "pin": 18,
-        "state": "high",
-        "pwm_duty": 75
-    }
-}
-```
+- Send `{"type": "ping", "request_id": "x"}` any time; the server replies `{"type": "pong", "request_id": "x"}`.
+- The server also sends WebSocket ping frames every 30 seconds and closes a connection that is silent for 60 seconds. Browsers answer ping frames automatically.
+- Errors look like `{"type": "error", "payload": {"code": 400, "message": "..."}}`. The connection stays open.
+- Messages are limited to 4 KiB. A client that cannot keep up with events is disconnected; reconnect and refetch.
+- At most 256 clients can be connected at once; extra handshakes get HTTP `503`.
+
+## Recommended client flow
+
+1. Fetch the lists over REST.
+2. Connect and subscribe.
+3. Apply events to the cached lists.
+4. On disconnect, back off, refresh the token if needed, reconnect, subscribe, then refetch the lists (events are not replayed).

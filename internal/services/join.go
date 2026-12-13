@@ -29,6 +29,7 @@ var nodeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,63}$`)
 
 // JoinService issues join tokens and enrolls nodes with them.
 type JoinService struct {
+	events
 	db  *storage.Database
 	log logger.Interface
 }
@@ -115,6 +116,7 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 	}
 
 	var result *JoinResult
+	isNew := false
 	err = s.db.DB().Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
 		// Atomically consume the token: only one concurrent caller can win.
@@ -134,6 +136,7 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 		case lookup.Error == nil:
 		case errors.Is(lookup.Error, gorm.ErrRecordNotFound):
 			node = models.Node{MACAddress: req.MACAddress, Status: models.NodeStatusDiscovered, Role: models.NodeRoleWorker}
+			isNew = true
 		default:
 			return lookup.Error
 		}
@@ -162,5 +165,10 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 		return nil, err
 	}
 	s.log.WithFields(map[string]interface{}{"node_id": result.Node.ID, "node": result.Node.Name}).Info("Node joined")
+	if isNew {
+		s.publish(TopicNodes, EventNodeCreated, result.Node)
+	} else {
+		s.publish(TopicNodes, EventNodeUpdated, result.Node)
+	}
 	return result, nil
 }

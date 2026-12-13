@@ -13,6 +13,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
+	"github.com/dsyorkd/pi-controller/internal/websocket"
 	"github.com/sirupsen/logrus"
 )
 
@@ -28,6 +29,7 @@ type Server struct {
 	agentGPIO      services.AgentGPIO
 	validator      *middleware.Validator
 	rateLimiter    *middleware.RateLimiter
+	hub            *websocket.Hub
 	router         *gin.Engine
 	server         *http.Server
 }
@@ -68,7 +70,13 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 	logrusLogger := logrus.New()
 	rateLimiter := middleware.NewRateLimiter(middleware.DefaultRateLimitConfig(), logrusLogger)
 
+	hub := websocket.NewHub(log)
+	clusterService.SetPublisher(hub)
+	nodeService.SetPublisher(hub)
+	gpioService.SetPublisher(hub)
+
 	s := &Server{
+		hub:            hub,
 		config:         cfg,
 		logger:         log,
 		database:       db,
@@ -130,7 +138,9 @@ func (s *Server) setupRoutes() {
 	}
 
 	// Joining is public: the single-use join token is the credential
-	joinHandler := handlers.NewJoinHandler(services.NewJoinService(s.database, s.logger), s.logger)
+	joinService := services.NewJoinService(s.database, s.logger)
+	joinService.SetPublisher(s.hub)
+	joinHandler := handlers.NewJoinHandler(joinService, s.logger)
 	v1.POST("/join", joinHandler.Join)
 
 	{
@@ -138,6 +148,9 @@ func (s *Server) setupRoutes() {
 		if s.config.AuthEnabled && s.authManager != nil {
 			v1.Use(s.authManager.Auth())
 		}
+
+		// Live updates: authenticated WebSocket on the API port
+		v1.GET("/ws", s.requireRole("viewer"), s.hub.Handler())
 
 		// Cluster management
 		clusterHandler := handlers.NewClusterHandler(s.clusterService, s.logger)
@@ -239,6 +252,7 @@ func (s *Server) Start() error {
 // Stop gracefully stops the HTTP server
 func (s *Server) Stop(ctx context.Context) error {
 	s.logger.Info("Shutting down API server")
+	s.hub.Close()
 	return s.server.Shutdown(ctx)
 }
 
