@@ -476,11 +476,20 @@ func SecureCompare(a, b string) bool {
 
 // EnsureSecretFile makes sure a JWT signing secret exists at path, creating a
 // random one (mode 0600) if it does not. This keeps tokens valid across
-// restarts and lets the REST and gRPC servers share one signing key.
+// restarts and lets the REST and gRPC servers share one signing key. An
+// existing file must be a regular file that is not accessible to group/other.
 func EnsureSecretFile(path string) error {
-	if _, err := os.Stat(path); err == nil {
+	info, err := os.Stat(path)
+	switch {
+	case err == nil:
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("JWT secret path %s is not a regular file", path)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("JWT secret file %s has permissions %v; restrict it to the owner (chmod 600)", path, info.Mode().Perm())
+		}
 		return nil
-	} else if !os.IsNotExist(err) {
+	case !os.IsNotExist(err):
 		return fmt.Errorf("failed to stat JWT secret file: %w", err)
 	}
 
@@ -488,7 +497,18 @@ func EnsureSecretFile(path string) error {
 	if _, err := rand.Read(secret); err != nil {
 		return fmt.Errorf("failed to generate JWT secret: %w", err)
 	}
-	if err := os.WriteFile(path, []byte(hex.EncodeToString(secret)), 0o600); err != nil {
+
+	// O_EXCL so we never clobber a secret created concurrently.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to create JWT secret file: %w", err)
+	}
+	defer f.Close()
+
+	if _, err := f.WriteString(hex.EncodeToString(secret)); err != nil {
 		return fmt.Errorf("failed to write JWT secret file: %w", err)
 	}
 	return nil

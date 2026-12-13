@@ -23,7 +23,17 @@ const DefaultAdminUsername = "admin"
 
 // dummyHash is compared against when a username does not exist, so login
 // timing does not reveal which usernames are valid.
-var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("pi-controller-dummy"), bcrypt.DefaultCost)
+var dummyHash = mustHash("pi-controller-dummy")
+
+// mustHash hashes a fixed, valid input; bcrypt only fails on over-long input or
+// an invalid cost, so a failure here is a programming error.
+func mustHash(password string) []byte {
+	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		panic(fmt.Sprintf("bcrypt hash of constant failed: %v", err))
+	}
+	return h
+}
 
 // AuthService handles user accounts and token issuing.
 type AuthService struct {
