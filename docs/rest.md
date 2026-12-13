@@ -80,3 +80,20 @@ token and refuses to start without one.
 - Control plane: set the same token with `PI_AGENT_TOKEN` or
   `agent_client.token_file`. To verify agents over TLS, set `agent_client.ca_file`.
   Without it, agents are dialed in plaintext (the token is then sent unencrypted).
+
+## Joining nodes
+
+An admin creates a single-use join token, and a node enrolls with it. The
+control plane then issues that node its own agent token.
+
+```
+POST /api/v1/join-tokens   (admin)   {"description": "rack 1", "ttl": "1h"}  -> {"token": "pij_..."}
+POST /api/v1/join          (public)  {"join_token": "pij_...", "name": "pi-1", "mac_address": "..."}
+                                      -> {"node": {...}, "agent_token": "..."}
+```
+
+On the node: `pi-agent join --controller https://host:8080 --token pij_...` (plain `http://` is refused unless you pass `--insecure`)
+writes the agent token to `agent_server.auth_token_file` (mode 0600). Tokens
+last 1 hour by default (at most 24 hours) and work once. Joining again with the
+same MAC address keeps the node and rotates its agent token. The control plane
+stores agent tokens in its database, so protect the data directory.

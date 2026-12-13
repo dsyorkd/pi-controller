@@ -129,6 +129,10 @@ func (s *Server) setupRoutes() {
 		authGroup.POST("/refresh", authHandler.Refresh)
 	}
 
+	// Joining is public: the single-use join token is the credential
+	joinHandler := handlers.NewJoinHandler(services.NewJoinService(s.database, s.logger), s.logger)
+	v1.POST("/join", joinHandler.Join)
+
 	{
 		// Authentication middleware for protected routes
 		if s.config.AuthEnabled && s.authManager != nil {
@@ -171,6 +175,9 @@ func (s *Server) setupRoutes() {
 			// Delete operations - require admin role
 			nodes.DELETE("/:id", s.requireRole("admin"), nodeHandler.Delete)
 		}
+
+		// Join tokens - admin only
+		v1.POST("/join-tokens", s.requireRole("admin"), joinHandler.CreateToken)
 
 		// GPIO management
 		gpioHandler := handlers.NewGPIOHandler(s.gpioService, s.logger)

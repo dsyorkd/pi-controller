@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	pb "github.com/dsyorkd/pi-controller/proto"
@@ -51,7 +52,8 @@ func New(port int, timeout time.Duration, opts ...Option) *Client {
 // Option customises a Client.
 type Option func(*Client)
 
-// WithToken sends the shared agent token as a bearer token on every call.
+// WithToken sets the default bearer token, used for nodes that have no token of
+// their own.
 func WithToken(token string) Option { return func(c *Client) { c.token = token } }
 
 // WithTLS verifies agents' certificates against the given CA bundle.
@@ -59,17 +61,18 @@ func WithTLS(creds credentials.TransportCredentials) Option {
 	return func(c *Client) { c.creds = creds }
 }
 
-// tokenAuth attaches the bearer token to each RPC.
-type tokenAuth struct {
-	token string
-	tls   bool
+// authCtx adds the bearer token for dev's node to the outgoing call: the
+// node's own token if it has one, else the client's default token.
+func (c *Client) authCtx(ctx context.Context, dev *models.GPIODevice) context.Context {
+	token := dev.Node.AgentToken
+	if token == "" {
+		token = c.token
+	}
+	if token == "" {
+		return ctx
+	}
+	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
 }
-
-func (t tokenAuth) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
-	return map[string]string{"authorization": "Bearer " + t.token}, nil
-}
-
-func (t tokenAuth) RequireTransportSecurity() bool { return t.tls }
 
 // Close closes all agent connections.
 func (c *Client) Close() error {
@@ -87,7 +90,7 @@ func (c *Client) Close() error {
 
 // ReadGPIO reads a pin on the node's agent.
 func (c *Client) ReadGPIO(ctx context.Context, nodeAddr string, dev *models.GPIODevice) (int, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := context.WithTimeout(c.authCtx(ctx, dev), c.timeout)
 	defer cancel()
 
 	addr, agent, err := c.agent(nodeAddr)
@@ -108,7 +111,7 @@ func (c *Client) ReadGPIO(ctx context.Context, nodeAddr string, dev *models.GPIO
 
 // WriteGPIO writes a pin on the node's agent.
 func (c *Client) WriteGPIO(ctx context.Context, nodeAddr string, dev *models.GPIODevice, value int) error {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := context.WithTimeout(c.authCtx(ctx, dev), c.timeout)
 	defer cancel()
 
 	addr, agent, err := c.agent(nodeAddr)
@@ -141,9 +144,6 @@ func (c *Client) agent(nodeAddr string) (string, pb.PiAgentServiceClient, error)
 		dialOpts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
 		if c.creds != nil {
 			dialOpts = []grpc.DialOption{grpc.WithTransportCredentials(c.creds)}
-		}
-		if c.token != "" {
-			dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(tokenAuth{token: c.token, tls: c.creds != nil}))
 		}
 		var err error
 		conn, err = grpc.NewClient(addr, dialOpts...)

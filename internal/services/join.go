@@ -1,0 +1,166 @@
+package services
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/dsyorkd/pi-controller/internal/errors"
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/storage"
+)
+
+const (
+	joinTokenPrefix = "pij_"
+	// DefaultJoinTokenTTL is used when a caller does not choose a lifetime.
+	DefaultJoinTokenTTL = time.Hour
+	// MaxJoinTokenTTL caps how long a join token can stay valid.
+	MaxJoinTokenTTL = 24 * time.Hour
+)
+
+var nodeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,63}$`)
+
+// JoinService issues join tokens and enrolls nodes with them.
+type JoinService struct {
+	db  *storage.Database
+	log logger.Interface
+}
+
+// NewJoinService creates a JoinService.
+func NewJoinService(db *storage.Database, log logger.Interface) *JoinService {
+	return &JoinService{db: db, log: log.WithField("service", "join")}
+}
+
+// JoinRequest describes the node that is enrolling.
+type JoinRequest struct {
+	Token        string
+	Name         string
+	IPAddress    string
+	MACAddress   string
+	Architecture string
+	Model        string
+	SerialNumber string
+	CPUCores     int
+	Memory       int64
+}
+
+// JoinResult is returned to a node that has enrolled. AgentToken is the secret
+// the control plane will present to the node's agent.
+type JoinResult struct {
+	Node       *models.Node
+	AgentToken string
+}
+
+func randomToken(prefix string) (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate token: %w", err)
+	}
+	return prefix + hex.EncodeToString(b), nil
+}
+
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// CreateToken issues a single-use join token. The plaintext is returned once
+// and cannot be recovered later.
+func (s *JoinService) CreateToken(description string, ttl time.Duration) (string, *models.JoinToken, error) {
+	if ttl <= 0 {
+		ttl = DefaultJoinTokenTTL
+	}
+	if ttl > MaxJoinTokenTTL {
+		return "", nil, errors.Wrapf(ErrInvalidInput, "ttl must be at most %s", MaxJoinTokenTTL)
+	}
+	plain, err := randomToken(joinTokenPrefix)
+	if err != nil {
+		return "", nil, err
+	}
+	jt := &models.JoinToken{
+		TokenHash:   hashToken(plain),
+		Description: description,
+		ExpiresAt:   time.Now().Add(ttl),
+	}
+	if err := s.db.DB().Create(jt).Error; err != nil {
+		return "", nil, errors.Wrap(err, "failed to create join token")
+	}
+	return plain, jt, nil
+}
+
+// Join consumes a join token and registers (or re-registers) the node. A node
+// is matched by MAC address, so re-joining after a re-flash keeps its identity
+// and rotates its agent token.
+func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
+	if !strings.HasPrefix(req.Token, joinTokenPrefix) {
+		return nil, ErrUnauthorized
+	}
+	if !nodeNamePattern.MatchString(req.Name) {
+		return nil, errors.Wrap(ErrInvalidInput, "node name must be 1-63 characters of letters, digits, '.', '_' or '-'")
+	}
+	if req.MACAddress == "" || req.IPAddress == "" {
+		return nil, errors.Wrap(ErrInvalidInput, "ip_address and mac_address are required")
+	}
+
+	agentToken, err := randomToken("")
+	if err != nil {
+		return nil, err
+	}
+
+	var result *JoinResult
+	err = s.db.DB().Transaction(func(tx *gorm.DB) error {
+		now := time.Now()
+		// Atomically consume the token: only one concurrent caller can win.
+		res := tx.Model(&models.JoinToken{}).
+			Where("token_hash = ? AND used_at IS NULL AND expires_at > ?", hashToken(req.Token), now).
+			Update("used_at", now)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrUnauthorized
+		}
+
+		var node models.Node
+		lookup := tx.Where("mac_address = ?", req.MACAddress).First(&node)
+		switch {
+		case lookup.Error == nil:
+		case errors.Is(lookup.Error, gorm.ErrRecordNotFound):
+			node = models.Node{MACAddress: req.MACAddress, Status: models.NodeStatusDiscovered, Role: models.NodeRoleWorker}
+		default:
+			return lookup.Error
+		}
+		node.Name = req.Name
+		node.IPAddress = req.IPAddress
+		node.Architecture = req.Architecture
+		node.Model = req.Model
+		node.SerialNumber = req.SerialNumber
+		node.CPUCores = req.CPUCores
+		node.Memory = req.Memory
+		node.AgentToken = agentToken
+		node.LastSeen = now
+		if err := tx.Save(&node).Error; err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "unique") {
+				return errors.Wrap(ErrAlreadyExists, "a node with that name already exists")
+			}
+			return err
+		}
+		if err := tx.Model(&models.JoinToken{}).Where("token_hash = ?", hashToken(req.Token)).Update("node_id", node.ID).Error; err != nil {
+			return err
+		}
+		result = &JoinResult{Node: &node, AgentToken: agentToken}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.log.WithFields(map[string]interface{}{"node_id": result.Node.ID, "node": result.Node.Name}).Info("Node joined")
+	return result, nil
+}
