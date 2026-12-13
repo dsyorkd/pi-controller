@@ -25,6 +25,7 @@ type Server struct {
 	nodeService    *services.NodeService
 	gpioService    *services.GPIOService
 	authManager    *middleware.AuthManager
+	agentGPIO      services.AgentGPIO
 	validator      *middleware.Validator
 	rateLimiter    *middleware.RateLimiter
 	router         *gin.Engine
@@ -39,6 +40,12 @@ type Option func(*Server)
 // creating its own.
 func WithAuthManager(am *middleware.AuthManager) Option {
 	return func(s *Server) { s.authManager = am }
+}
+
+// WithAgentGPIO makes GPIO reads and writes act on the node's agent instead of
+// only updating the database.
+func WithAgentGPIO(agent services.AgentGPIO) Option {
+	return func(s *Server) { s.agentGPIO = agent }
 }
 
 // New creates a new API server instance
@@ -75,6 +82,10 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 
 	for _, opt := range opts {
 		opt(s)
+	}
+
+	if s.agentGPIO != nil {
+		s.gpioService.SetAgent(s.agentGPIO)
 	}
 
 	// Initialize authentication manager if auth is enabled and none was provided
