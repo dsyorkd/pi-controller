@@ -75,3 +75,19 @@ func TestGRPCEnforcesRoles(t *testing.T) {
 	_, err = s.GetNode(viewer, &pb.GetNodeRequest{Id: node.Id})
 	assert.NoError(t, err)
 }
+
+func TestGRPCClusterRoles(t *testing.T) {
+	s, am := newTestServer(t)
+	viewer := ctxWithRole(t, am, middleware.RoleViewer)
+	op := ctxWithRole(t, am, middleware.RoleOperator)
+
+	_, err := s.CreateCluster(viewer, &pb.CreateClusterRequest{Name: "c1"})
+	assert.Equal(t, codes.PermissionDenied, code(err))
+
+	cluster, err := s.CreateCluster(op, &pb.CreateClusterRequest{Name: "c1"})
+	require.NoError(t, err)
+
+	got, err := s.GetCluster(viewer, &pb.GetClusterRequest{Id: cluster.Id})
+	require.NoError(t, err)
+	assert.Equal(t, "c1", got.Name)
+}
