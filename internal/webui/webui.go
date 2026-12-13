@@ -52,6 +52,17 @@ func IsAPIPath(p string) bool {
 // routes work on reload. API paths that match nothing still get a JSON 404.
 func Handler(assets fs.FS) gin.HandlerFunc {
 	available := Available(assets)
+	// Request paths are only ever matched against this list of known files;
+	// the text of a request is never used to open anything.
+	known := map[string]string{}
+	if available {
+		_ = fs.WalkDir(assets, ".", func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				known[p] = p
+			}
+			return nil
+		})
+	}
 	return func(c *gin.Context) {
 		p := c.Request.URL.Path
 		if IsAPIPath(p) || (c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead) {
@@ -68,15 +79,17 @@ func Handler(assets fs.FS) gin.HandlerFunc {
 		if name == "" {
 			name = "index.html"
 		}
-		if info, err := fs.Stat(assets, name); err != nil || info.IsDir() {
+		file, ok := known[name]
+		if !ok {
 			// A missing file with an extension is a real 404 (a stale asset
 			// reference); anything else is a client-side route.
 			if path.Ext(name) != "" {
 				c.JSON(http.StatusNotFound, gin.H{"error": "Not Found", "message": "no such file"})
 				return
 			}
-			name = "index.html"
+			file = known["index.html"]
 		}
+		name = file
 		if name == "index.html" {
 			// The shell must always be revalidated so a new build is picked up.
 			c.Header("Cache-Control", "no-cache")
@@ -84,23 +97,23 @@ func Handler(assets fs.FS) gin.HandlerFunc {
 			// Vite fingerprints these filenames.
 			c.Header("Cache-Control", "public, max-age=31536000, immutable")
 		}
-		file, err := assets.Open(name)
+		f, err := assets.Open(name)
 		if err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Not Found", "message": "no such file"})
 			return
 		}
-		defer file.Close()
-		info, err := file.Stat()
+		defer f.Close()
+		info, err := f.Stat()
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal Server Error", "message": "could not read file"})
 			return
 		}
 		// ServeContent, unlike FileFromFS, never redirects index.html to "./".
-		if rs, ok := file.(io.ReadSeeker); ok {
+		if rs, ok := f.(io.ReadSeeker); ok {
 			http.ServeContent(c.Writer, c.Request, name, info.ModTime(), rs)
 			return
 		}
-		data, err := io.ReadAll(file)
+		data, err := io.ReadAll(f)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal Server Error", "message": "could not read file"})
 			return
