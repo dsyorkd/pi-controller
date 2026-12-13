@@ -34,9 +34,10 @@ func TestFreshDatabaseHasEveryModelColumn(t *testing.T) {
 	device := &models.GPIODevice{
 		Name: "sensor", PinNumber: 2, DeviceType: models.GPIODeviceTypeI2C,
 		Config: models.GPIOConfig{I2CAddress: 0x48, I2CBus: 1},
-		NodeID: 1,
 	}
-	require.NoError(t, db.DB().Create(&models.Node{Name: "pi", IPAddress: "10.0.0.2", MACAddress: "02:00:00:00:00:01"}).Error)
+	node := &models.Node{Name: "pi", IPAddress: "10.0.0.2", MACAddress: "02:00:00:00:00:01"}
+	require.NoError(t, db.DB().Create(node).Error)
+	device.NodeID = node.ID
 	require.NoError(t, db.DB().Create(device).Error)
 
 	var got models.GPIODevice
