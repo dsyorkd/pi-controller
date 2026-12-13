@@ -24,7 +24,7 @@ func LoadToken(file string) (string, error) {
 	}
 	b, err := os.ReadFile(file)
 	if err != nil {
-		return "", fmt.Errorf("read agent token file: %w", err)
+		return "", fmt.Errorf("read agent token file %q: %w", file, err)
 	}
 	return strings.TrimSpace(string(b)), nil
 }

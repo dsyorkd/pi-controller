@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"strings"
 
@@ -16,9 +17,13 @@ func checkToken(ctx context.Context, token string) error {
 	if !ok {
 		return status.Error(codes.Unauthenticated, "missing credentials")
 	}
+	// Compare fixed-length digests so the comparison time does not depend on
+	// the length of what the caller sent.
+	want := sha256.Sum256([]byte(token))
 	for _, h := range md.Get("authorization") {
 		got, found := strings.CutPrefix(h, "Bearer ")
-		if found && subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1 {
+		sum := sha256.Sum256([]byte(got))
+		if found && subtle.ConstantTimeCompare(sum[:], want[:]) == 1 {
 			return nil
 		}
 	}
