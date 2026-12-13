@@ -5,8 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -38,9 +36,14 @@ func (h *InstallHandler) Script(c *gin.Context) {
 
 // Binary serves the pi binary named pi-linux-<arch>.
 func (h *InstallHandler) Binary(c *gin.Context) {
-	name := c.Param("name")
-	arch, ok := strings.CutPrefix(name, "pi-linux-")
-	if !ok || !slices.Contains(enroll.Arches, arch) {
+	// Only the fixed names are used to build a path, never the request's text.
+	var name, arch string
+	for _, a := range enroll.Arches {
+		if c.Param("name") == "pi-linux-"+a {
+			name, arch = "pi-linux-"+a, a
+		}
+	}
+	if name == "" {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Not Found", "message": "unknown binary"})
 		return
 	}
