@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"time"
 
 	"gorm.io/gorm"
@@ -15,7 +16,20 @@ import (
 type GPIOService struct {
 	db     *storage.Database
 	logger logger.Interface
+	agent  AgentGPIO
 }
+
+// AgentGPIO performs GPIO operations on a node's agent. When a GPIOService has
+// no AgentGPIO, reads and writes only touch the database (development and
+// tests); with one, they act on the real pin and fail if the agent is
+// unreachable.
+type AgentGPIO interface {
+	ReadGPIO(ctx context.Context, nodeAddr string, dev *models.GPIODevice) (int, error)
+	WriteGPIO(ctx context.Context, nodeAddr string, dev *models.GPIODevice, value int) error
+}
+
+// SetAgent makes the service perform hardware operations through agent.
+func (s *GPIOService) SetAgent(agent AgentGPIO) { s.agent = agent }
 
 // NewGPIOService creates a new GPIO service
 func NewGPIOService(db *storage.Database, logger logger.Interface) *GPIOService {
@@ -293,12 +307,17 @@ func (s *GPIOService) Read(id uint) (*models.GPIODevice, error) {
 		return nil, errors.Wrapf(ErrValidationFailed, "GPIO device %d is not active", id)
 	}
 
-	// TODO: Implement actual GPIO reading from hardware
-	// For now, we'll just return the current stored value
-	// In a real implementation, this would:
-	// 1. Connect to the node's agent via gRPC
-	// 2. Request a GPIO read operation
-	// 3. Update the device value and create a reading record
+	if s.agent != nil {
+		value, err := s.agent.ReadGPIO(context.Background(), device.Node.IPAddress, device)
+		if err != nil {
+			s.logger.WithFields(map[string]interface{}{"device_id": id, "error": err}).Error("Agent GPIO read failed")
+			return nil, errors.Wrapf(ErrAgentUnavailable, "%v", err)
+		}
+		device.SetValue(value)
+		if err := s.db.DB().Model(device).UpdateColumn("value", device.Value).Error; err != nil {
+			return nil, errors.Wrapf(err, "failed to store GPIO value")
+		}
+	}
 
 	// Create a reading record
 	reading := models.GPIOReading{
@@ -338,12 +357,12 @@ func (s *GPIOService) Write(id uint, value int) error {
 		return errors.Wrapf(ErrValidationFailed, "GPIO device %d is not configured as output", id)
 	}
 
-	// TODO: Implement actual GPIO writing to hardware
-	// For now, we'll just update the stored value
-	// In a real implementation, this would:
-	// 1. Connect to the node's agent via gRPC
-	// 2. Send a GPIO write command
-	// 3. Update the device value upon success
+	if s.agent != nil {
+		if err := s.agent.WriteGPIO(context.Background(), device.Node.IPAddress, device, value); err != nil {
+			s.logger.WithFields(map[string]interface{}{"device_id": id, "value": value, "error": err}).Error("Agent GPIO write failed")
+			return errors.Wrapf(ErrAgentUnavailable, "%v", err)
+		}
+	}
 
 	// Update device value
 	device.SetValue(value)

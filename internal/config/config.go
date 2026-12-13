@@ -45,6 +45,7 @@ type Config struct {
 
 	// Pi Agent gRPC server configuration
 	AgentServer AgentServerConfig `yaml:"agent_server"`
+	AgentClient AgentClientConfig `yaml:"agent_client"`
 }
 
 // AppConfig contains general application settings
@@ -164,6 +165,18 @@ type GRPCClientConfig struct {
 	// Node information
 	NodeID   string `yaml:"node_id"`
 	NodeName string `yaml:"node_name"`
+}
+
+// AgentClientConfig controls how the control plane reaches node agents for
+// hardware operations such as GPIO reads and writes.
+type AgentClientConfig struct {
+	// Enabled makes GPIO read/write go to the node's agent. When false they
+	// only update the database (useful for development without hardware).
+	Enabled bool `yaml:"enabled"`
+	// Port is the port node agents listen on.
+	Port int `yaml:"port"`
+	// Timeout bounds each agent call (Go duration, e.g. "5s").
+	Timeout string `yaml:"timeout"`
 }
 
 // AgentServerConfig contains Pi Agent gRPC server settings
@@ -380,6 +393,11 @@ func getProductionDefaults() Config {
 			Insecure:          true,
 			NodeID:            "",
 			NodeName:          "",
+		},
+		AgentClient: AgentClientConfig{
+			Enabled: true,
+			Port:    9091,
+			Timeout: "5s",
 		},
 		AgentServer: AgentServerConfig{
 			Address:    "0.0.0.0",

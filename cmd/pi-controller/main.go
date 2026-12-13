@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dsyorkd/pi-controller/internal/agentclient"
 	"github.com/dsyorkd/pi-controller/internal/api"
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/config"
@@ -169,6 +170,16 @@ func runServer(cmd *cobra.Command, args []string) error {
 	if authManager != nil {
 		apiOpts = append(apiOpts, api.WithAuthManager(authManager))
 		grpcOpts = append(grpcOpts, grpcserver.WithAuthManager(authManager))
+	}
+
+	if cfg.AgentClient.Enabled {
+		timeout, perr := time.ParseDuration(cfg.AgentClient.Timeout)
+		if perr != nil {
+			timeout = 5 * time.Second
+		}
+		agents := agentclient.New(cfg.AgentClient.Port, timeout)
+		defer agents.Close()
+		apiOpts = append(apiOpts, api.WithAgentGPIO(agents))
 	}
 
 	apiServer := api.New(&cfg.API, log, db, apiOpts...)

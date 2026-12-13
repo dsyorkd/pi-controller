@@ -82,6 +82,8 @@ func respondServiceError(c *gin.Context, log logger.Interface, err error, resour
 		c.JSON(http.StatusNotFound, gin.H{"error": "Not Found", "message": resource + " not found"})
 	case services.IsAlreadyExists(err):
 		c.JSON(http.StatusConflict, gin.H{"error": "Conflict", "message": resource + " already exists"})
+	case services.IsAgentUnavailable(err):
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Bad Gateway", "message": "Node agent unavailable: " + err.Error()})
 	case services.IsConflict(err) || err == services.ErrHasAssociatedResources:
 		c.JSON(http.StatusConflict, gin.H{"error": "Conflict", "message": err.Error()})
 	case services.IsValidationFailed(err) || services.IsInvalidInput(err):

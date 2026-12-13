@@ -28,6 +28,9 @@ var (
 	// ErrValidationFailed indicates input validation failed
 	ErrValidationFailed = errors.New("validation failed")
 
+	// ErrAgentUnavailable indicates the node's agent could not be reached or failed
+	ErrAgentUnavailable = errors.New("node agent unavailable")
+
 	// ErrInternalError indicates an internal server error
 	ErrInternalError = errors.New("internal server error")
 )
@@ -65,4 +68,9 @@ func IsConflict(err error) bool {
 // IsValidationFailed checks if error is ErrValidationFailed
 func IsValidationFailed(err error) bool {
 	return errors.Is(err, ErrValidationFailed)
+}
+
+// IsAgentUnavailable checks if error is ErrAgentUnavailable
+func IsAgentUnavailable(err error) bool {
+	return errors.Is(err, ErrAgentUnavailable)
 }

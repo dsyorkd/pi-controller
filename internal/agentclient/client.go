@@ -1,0 +1,178 @@
+// Package agentclient lets the control plane call GPIO operations on a node's
+// pi-agent over gRPC.
+package agentclient
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	"github.com/dsyorkd/pi-controller/internal/models"
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+// Client talks to pi-agents. It keeps one connection per agent address and
+// remembers which pins it has already configured on which agent.
+type Client struct {
+	port    int
+	timeout time.Duration
+
+	mu         sync.Mutex
+	conns      map[string]*grpc.ClientConn
+	configured map[string]struct{}
+}
+
+// New creates a Client that reaches agents on the given port.
+func New(port int, timeout time.Duration) *Client {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	return &Client{
+		port:       port,
+		timeout:    timeout,
+		conns:      make(map[string]*grpc.ClientConn),
+		configured: make(map[string]struct{}),
+	}
+}
+
+// Close closes all agent connections.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var firstErr error
+	for addr, conn := range c.conns {
+		if err := conn.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		delete(c.conns, addr)
+	}
+	return firstErr
+}
+
+// ReadGPIO reads a pin on the node's agent.
+func (c *Client) ReadGPIO(ctx context.Context, nodeAddr string, dev *models.GPIODevice) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	addr, agent, err := c.agent(nodeAddr)
+	if err != nil {
+		return 0, err
+	}
+	if err := c.ensureConfigured(ctx, addr, agent, dev); err != nil {
+		return 0, err
+	}
+
+	resp, err := agent.ReadGPIOPin(ctx, &pb.ReadGPIOPinRequest{Pin: int32(dev.PinNumber)})
+	if err != nil {
+		c.forget(addr, dev.PinNumber)
+		return 0, fmt.Errorf("agent %s read pin %d: %w", addr, dev.PinNumber, err)
+	}
+	return int(resp.Value), nil
+}
+
+// WriteGPIO writes a pin on the node's agent.
+func (c *Client) WriteGPIO(ctx context.Context, nodeAddr string, dev *models.GPIODevice, value int) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	addr, agent, err := c.agent(nodeAddr)
+	if err != nil {
+		return err
+	}
+	if err := c.ensureConfigured(ctx, addr, agent, dev); err != nil {
+		return err
+	}
+
+	if _, err := agent.WriteGPIOPin(ctx, &pb.WriteGPIOPinRequest{Pin: int32(dev.PinNumber), Value: int32(value)}); err != nil {
+		c.forget(addr, dev.PinNumber)
+		return fmt.Errorf("agent %s write pin %d: %w", addr, dev.PinNumber, err)
+	}
+	return nil
+}
+
+// agent returns the agent's address and a stub, dialing lazily.
+func (c *Client) agent(nodeAddr string) (string, pb.PiAgentServiceClient, error) {
+	if nodeAddr == "" {
+		return "", nil, fmt.Errorf("node has no IP address")
+	}
+	addr := net.JoinHostPort(nodeAddr, strconv.Itoa(c.port))
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	conn, ok := c.conns[addr]
+	if !ok {
+		// TODO: TLS once the control plane issues per-node certificates.
+		var err error
+		conn, err = grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			return "", nil, fmt.Errorf("dial agent %s: %w", addr, err)
+		}
+		c.conns[addr] = conn
+	}
+	return addr, pb.NewPiAgentServiceClient(conn), nil
+}
+
+// ensureConfigured configures the pin on the agent the first time it is used.
+// Reconfiguring would reset the pin's value, so it is done only once; if an
+// operation later fails the pin is forgotten and re-configured on the next use
+// (for example after the agent restarts).
+func (c *Client) ensureConfigured(ctx context.Context, addr string, agent pb.PiAgentServiceClient, dev *models.GPIODevice) error {
+	key := pinKey(addr, dev.PinNumber)
+
+	c.mu.Lock()
+	_, done := c.configured[key]
+	c.mu.Unlock()
+	if done {
+		return nil
+	}
+
+	resp, err := agent.ConfigureGPIOPin(ctx, &pb.ConfigureGPIOPinRequest{
+		Pin:       int32(dev.PinNumber),
+		Direction: direction(dev.Direction),
+		PullMode:  pullMode(dev.PullMode),
+	})
+	if err != nil {
+		return fmt.Errorf("agent %s configure pin %d: %w", addr, dev.PinNumber, err)
+	}
+	if !resp.Success {
+		return fmt.Errorf("agent %s configure pin %d: %s", addr, dev.PinNumber, resp.Message)
+	}
+
+	c.mu.Lock()
+	c.configured[key] = struct{}{}
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *Client) forget(addr string, pin int) {
+	c.mu.Lock()
+	delete(c.configured, pinKey(addr, pin))
+	c.mu.Unlock()
+}
+
+func pinKey(addr string, pin int) string { return fmt.Sprintf("%s/%d", addr, pin) }
+
+func direction(d models.GPIODirection) pb.AgentGPIODirection {
+	if d == models.GPIODirectionOutput {
+		return pb.AgentGPIODirection_AGENT_GPIO_DIRECTION_OUTPUT
+	}
+	return pb.AgentGPIODirection_AGENT_GPIO_DIRECTION_INPUT
+}
+
+func pullMode(p models.GPIOPullMode) pb.AgentGPIOPullMode {
+	switch p {
+	case models.GPIOPullUp:
+		return pb.AgentGPIOPullMode_AGENT_GPIO_PULL_MODE_UP
+	case models.GPIOPullDown:
+		return pb.AgentGPIOPullMode_AGENT_GPIO_PULL_MODE_DOWN
+	default:
+		return pb.AgentGPIOPullMode_AGENT_GPIO_PULL_MODE_NONE
+	}
+}
