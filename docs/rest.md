@@ -92,7 +92,7 @@ POST /api/v1/join          (public)  {"join_token": "pij_...", "name": "pi-1", "
                                       -> {"node": {...}, "agent_token": "..."}
 ```
 
-On the node: `pi-agent join --controller https://host:8080 --token pij_...`
+On the node: `pi-agent join --controller https://host:8080 --token pij_...` (plain `http://` is refused unless you pass `--insecure`)
 writes the agent token to `agent_server.auth_token_file` (mode 0600). Tokens
 last 1 hour by default (at most 24 hours) and work once. Joining again with the
 same MAC address keeps the node and rotates its agent token. The control plane

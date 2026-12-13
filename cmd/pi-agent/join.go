@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,7 @@ var (
 	joinCAFile     string
 	joinTokenFile  string
 	joinName       string
+	joinInsecure   bool
 )
 
 var joinCmd = &cobra.Command{
@@ -41,6 +43,7 @@ func init() {
 	joinCmd.Flags().StringVar(&joinToken, "token", "", "join token created by an admin (or set PI_JOIN_TOKEN)")
 	joinCmd.Flags().StringVar(&joinCAFile, "ca-file", "", "PEM CA bundle to verify the control plane's TLS certificate")
 	joinCmd.Flags().StringVar(&joinTokenFile, "token-file", "", "where to write the agent token (default: agent_server.auth_token_file from config)")
+	joinCmd.Flags().BoolVar(&joinInsecure, "insecure", false, "allow an http:// controller URL (the join token and agent token are sent unencrypted)")
 	joinCmd.Flags().StringVar(&joinName, "name", "", "node name (default: hostname)")
 	joinCmd.Flags().StringVarP(&configFile, "config", "c", "", "config file path")
 	_ = joinCmd.MarkFlagRequired("controller")
@@ -54,6 +57,10 @@ func runJoin(cmd *cobra.Command, args []string) error {
 	}
 	if token == "" {
 		return fmt.Errorf("a join token is required (--token or PI_JOIN_TOKEN)")
+	}
+
+	if err := checkControllerURL(joinController, joinInsecure); err != nil {
+		return err
 	}
 
 	cfg, err := config.Load(configFile)
@@ -148,4 +155,24 @@ func joinHTTPClient(caFile string) (*http.Client, error) {
 	}
 	c.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
 	return c, nil
+}
+
+// checkControllerURL refuses plaintext controller URLs unless the user opted in,
+// because the join exchange carries the join token and the new agent token.
+func checkControllerURL(raw string, allowInsecure bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("--controller must be a URL such as https://host:8080")
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if allowInsecure {
+			return nil
+		}
+		return fmt.Errorf("refusing to send credentials over plain http; use https:// or pass --insecure")
+	default:
+		return fmt.Errorf("--controller must start with https:// (or http:// with --insecure)")
+	}
 }
