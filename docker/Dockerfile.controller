@@ -5,7 +5,7 @@ ARG KUBES_AURA_REPO=https://github.com/dsyorkd/kubes-aura.git
 ARG KUBES_AURA_REF=main
 RUN git clone --quiet "${KUBES_AURA_REPO}" /ui && git -C /ui checkout --quiet "${KUBES_AURA_REF}"
 WORKDIR /ui
-RUN npm ci && npm run build
+RUN npm ci --ignore-scripts && npm run build
 
 # Build stage
 FROM golang:1.25-alpine AS builder
