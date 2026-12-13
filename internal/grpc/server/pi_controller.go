@@ -47,6 +47,10 @@ func (s *PiControllerServer) Health(ctx context.Context, req *pb.HealthRequest) 
 
 // CreateCluster creates a new cluster
 func (s *PiControllerServer) CreateCluster(ctx context.Context, req *pb.CreateClusterRequest) (*pb.Cluster, error) {
+	if _, err := s.authorize(ctx, middleware.RoleOperator); err != nil {
+		return nil, err
+	}
+
 	cluster := models.Cluster{
 		Name:           req.Name,
 		Description:    req.Description,
@@ -66,6 +70,10 @@ func (s *PiControllerServer) CreateCluster(ctx context.Context, req *pb.CreateCl
 
 // GetCluster retrieves a cluster by ID
 func (s *PiControllerServer) GetCluster(ctx context.Context, req *pb.GetClusterRequest) (*pb.Cluster, error) {
+	if _, err := s.authorize(ctx, middleware.RoleViewer); err != nil {
+		return nil, err
+	}
+
 	var cluster models.Cluster
 	result := s.database.DB().Preload("Nodes").First(&cluster, req.Id)
 	if result.Error != nil {
@@ -81,6 +89,10 @@ func (s *PiControllerServer) GetCluster(ctx context.Context, req *pb.GetClusterR
 
 // ListClusters retrieves all clusters
 func (s *PiControllerServer) ListClusters(ctx context.Context, req *pb.ListClustersRequest) (*pb.ListClustersResponse, error) {
+	if _, err := s.authorize(ctx, middleware.RoleViewer); err != nil {
+		return nil, err
+	}
+
 	var clusters []models.Cluster
 
 	query := s.database.DB().Preload("Nodes")
@@ -118,6 +130,10 @@ func (s *PiControllerServer) ListClusters(ctx context.Context, req *pb.ListClust
 
 // CreateNode creates a new node
 func (s *PiControllerServer) CreateNode(ctx context.Context, req *pb.CreateNodeRequest) (*pb.Node, error) {
+	if _, err := s.authorize(ctx, middleware.RoleOperator); err != nil {
+		return nil, err
+	}
+
 	node := models.Node{
 		Name:         req.Name,
 		IPAddress:    req.IpAddress,
@@ -147,6 +163,10 @@ func (s *PiControllerServer) CreateNode(ctx context.Context, req *pb.CreateNodeR
 
 // GetNode retrieves a node by ID
 func (s *PiControllerServer) GetNode(ctx context.Context, req *pb.GetNodeRequest) (*pb.Node, error) {
+	if _, err := s.authorize(ctx, middleware.RoleViewer); err != nil {
+		return nil, err
+	}
+
 	var node models.Node
 	result := s.database.DB().First(&node, req.Id)
 	if result.Error != nil {
@@ -388,4 +408,16 @@ func (s *PiControllerServer) requireRole(claims *middleware.JWTClaims, requiredR
 	}
 
 	return status.Error(codes.PermissionDenied, "Insufficient permissions")
+}
+
+// authorize authenticates the caller and requires at least the given role.
+func (s *PiControllerServer) authorize(ctx context.Context, role string) (*middleware.JWTClaims, error) {
+	claims, err := s.validateAuthentication(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireRole(claims, role); err != nil {
+		return nil, err
+	}
+	return claims, nil
 }
