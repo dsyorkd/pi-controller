@@ -48,10 +48,14 @@ type Options struct {
 	LogFormat  string
 }
 
+// SetOptions sets the config and logging options used by subcommands such as
+// migrate, which read them without going through Run.
+func SetOptions(o Options) { configFile, logLevel, logFormat = o.ConfigFile, o.LogLevel, o.LogFormat }
+
 // Run starts the control plane with the given options and blocks until it is
 // stopped.
 func Run(o Options, cmd *cobra.Command, args []string) error {
-	configFile, logLevel, logFormat = o.ConfigFile, o.LogLevel, o.LogFormat
+	SetOptions(o)
 	return runServer(cmd, args)
 }
 
@@ -71,9 +75,9 @@ var (
 )
 
 func init() {
-	rootCmd.Flags().StringVarP(&configFile, "config", "c", "", "config file path")
-	rootCmd.Flags().StringVar(&logLevel, "log-level", "info", "log level (debug, info, warn, error)")
-	rootCmd.Flags().StringVar(&logFormat, "log-format", "json", "log format (json, text)")
+	rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "", "config file path")
+	rootCmd.PersistentFlags().StringVar(&logLevel, "log-level", "info", "log level (debug, info, warn, error)")
+	rootCmd.PersistentFlags().StringVar(&logFormat, "log-format", "json", "log format (json, text)")
 
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(NewMigrateCommand())

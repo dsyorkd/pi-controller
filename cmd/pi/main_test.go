@@ -38,3 +38,23 @@ func TestResolveRole(t *testing.T) {
 		}
 	}
 }
+
+// pi migrate must honour the root --config flag, not fall back to a default
+// config search path (and so possibly the wrong database).
+func TestMigrateHonoursConfigFlag(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "custom.db")
+	cfg := filepath.Join(dir, "c.yaml")
+	if err := os.WriteFile(cfg, []byte("role: control-plane\ndatabase:\n  path: "+db+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root := newRootCommand()
+	root.SetArgs([]string{"migrate", "up", "--config", cfg})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+	if _, err := os.Stat(db); err != nil {
+		t.Fatalf("expected the database at the configured path: %v", err)
+	}
+}

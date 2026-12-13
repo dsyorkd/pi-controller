@@ -50,6 +50,11 @@ or "role:" in the config file).
   pi --role control-plane     serve the API and manage the fleet
   pi --role client            run the node agent on this machine
   pi join --controller URL    enroll this machine with a control plane`,
+		// Subcommands like migrate read their settings from the controller
+		// package, so hand it the root flags before any command runs.
+		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			controller.SetOptions(controller.Options{ConfigFile: configFile, LogLevel: logLevel, LogFormat: logFormat})
+		},
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -66,9 +71,9 @@ or "role:" in the config file).
 		},
 	}
 	root.Flags().StringVar(&role, "role", "", `what to run: "control-plane" or "client"`)
-	root.Flags().StringVarP(&configFile, "config", "c", "", "config file path")
-	root.Flags().StringVar(&logLevel, "log-level", "info", "log level (debug, info, warn, error)")
-	root.Flags().StringVar(&logFormat, "log-format", "json", "log format (json, text)")
+	root.PersistentFlags().StringVarP(&configFile, "config", "c", "", "config file path")
+	root.PersistentFlags().StringVar(&logLevel, "log-level", "info", "log level (debug, info, warn, error)")
+	root.PersistentFlags().StringVar(&logFormat, "log-format", "json", "log format (json, text)")
 	root.Flags().StringVar(&server, "server", "", "control plane address (client role)")
 	root.Flags().StringVar(&nodeID, "node-id", "", "unique node identifier (client role)")
 
