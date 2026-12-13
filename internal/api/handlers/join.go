@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -38,6 +39,9 @@ type CreateJoinTokenRequest struct {
 	Description string `json:"description"`
 	// TTL is a Go duration such as "30m". Defaults to 1h, at most 24h.
 	TTL string `json:"ttl"`
+	// Insecure asks for an install command even though the control plane is
+	// reached over plain http.
+	Insecure bool `json:"insecure"`
 }
 
 // CreateToken issues a single-use join token (admin only).
@@ -69,7 +73,7 @@ func (h *JoinHandler) CreateToken(c *gin.Context) {
 	}
 	// The token is already issued, so a command that cannot be built is
 	// reported next to it rather than failing the request.
-	command, warning, err := h.installCommand(c.Request, plain)
+	command, warning, err := h.installCommand(c.Request, plain, req.Insecure)
 	if err != nil {
 		h.logger.WithError(err).Warn("Could not build the install command")
 		resp["install_warning"] = err.Error()
@@ -82,7 +86,7 @@ func (h *JoinHandler) CreateToken(c *gin.Context) {
 	c.JSON(http.StatusCreated, resp)
 }
 
-func (h *JoinHandler) installCommand(r *http.Request, token string) (command, warning string, err error) {
+func (h *JoinHandler) installCommand(r *http.Request, token string, insecure bool) (command, warning string, err error) {
 	raw := h.install.PublicURL
 	if raw == "" {
 		scheme := "http"
@@ -95,6 +99,11 @@ func (h *JoinHandler) installCommand(r *http.Request, token string) (command, wa
 	if err != nil {
 		return "", "", err
 	}
+	// Over plain http the token and the binary that runs as root can be read or
+	// replaced on the way, so the admin has to ask for that.
+	if strings.HasPrefix(server, "http://") && !insecure {
+		return "", "", errors.New(`no install command: the control plane is not using TLS; enable TLS, or send "insecure": true on a network you trust`)
+	}
 	var pin string
 	if h.install.TLSCertFile != "" && strings.HasPrefix(server, "https://") {
 		if pin, err = enroll.PinFromFile(h.install.TLSCertFile); err != nil {
@@ -105,7 +114,7 @@ func (h *JoinHandler) installCommand(r *http.Request, token string) (command, wa
 	case enroll.IsLoopback(server):
 		warning = "this command points at localhost and only works on the control plane itself; set api.public_url"
 	case strings.HasPrefix(server, "http://"):
-		warning = "the control plane is not using TLS, so the join token is sent unencrypted"
+		warning = "the control plane is not using TLS, so the join token, agent token and binary are sent unprotected"
 	}
 	return enroll.InstallCommand(server, pin, token), warning, nil
 }

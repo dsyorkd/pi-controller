@@ -26,8 +26,8 @@ func TestInstallCommandAndDownloads(t *testing.T) {
 	}
 
 	// The command is built from the address the admin used
-	create := func(host string) (command, warning string) {
-		req, err := http.NewRequest("POST", "/api/v1/join-tokens", strings.NewReader("{}"))
+	create := func(host, body string) (command, warning string) {
+		req, err := http.NewRequest("POST", "/api/v1/join-tokens", strings.NewReader(body))
 		require.NoError(t, err)
 		req.Host = host
 		req.Header.Set("Content-Type", "application/json")
@@ -48,15 +48,20 @@ func TestInstallCommandAndDownloads(t *testing.T) {
 		return out.Command, out.Warning
 	}
 
-	command, warning := create("cp.lan:8080")
+	// No command over plain http unless the admin asks for one
+	command, warning := create("cp.lan:8080", "{}")
+	assert.Empty(t, command)
+	assert.Contains(t, warning, "not using TLS")
+
+	command, warning = create("cp.lan:8080", `{"insecure":true}`)
 	assert.Contains(t, command, "'http://cp.lan:8080/install.sh' | sudo sh")
 	assert.Contains(t, warning, "not using TLS")
 
-	_, warning = create("localhost:8080")
+	_, warning = create("localhost:8080", `{"insecure":true}`)
 	assert.Contains(t, warning, "localhost")
 
 	// A Host header that would break out of the shell command is not used
-	command, warning = create("cp;reboot")
+	command, warning = create("cp;reboot", `{"insecure":true}`)
 	assert.Empty(t, command)
 	assert.NotEmpty(t, warning)
 }

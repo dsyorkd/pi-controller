@@ -37,6 +37,10 @@ curl -X POST https://pi-controller.lan:8080/api/v1/join-tokens \
 Paste the `install_command` from the response into a shell on the new machine.
 The token works once and expires after an hour.
 
+Without TLS no command is returned unless the request body is
+`{"insecure": true}`, because the token and the binary could then be read or
+replaced on the network.
+
 With TLS on, the command pins the control plane's public key, so a self-signed
 certificate is safe to use. If a proxy in front of the control plane presents a
 different certificate, leave TLS off on the control plane itself (no
