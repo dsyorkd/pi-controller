@@ -1,7 +1,12 @@
 package handlers
 
 import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
 
@@ -17,4 +22,177 @@ func NewNodeHandler(service *services.NodeService, logger logger.Interface) *Nod
 		service: service,
 		logger:  logger.WithField("handler", "node"),
 	}
+}
+
+func (h *NodeHandler) fail(c *gin.Context, err error, message string) {
+	respondServiceError(c, h.logger, err, "Node", message)
+}
+
+// List returns all nodes
+func (h *NodeHandler) List(c *gin.Context) {
+	limit, offset := parsePaging(c)
+	opts := services.NodeListOptions{
+		IncludeGPIO: c.Query("include_gpio") == "true",
+		Limit:       limit,
+		Offset:      offset,
+	}
+
+	clusterID, ok := queryUint(c, "cluster_id")
+	if !ok {
+		return
+	}
+	opts.ClusterID = clusterID
+	if s := c.Query("status"); s != "" {
+		status := models.NodeStatus(s)
+		opts.Status = &status
+	}
+	if r := c.Query("role"); r != "" {
+		role := models.NodeRole(r)
+		opts.Role = &role
+	}
+
+	nodes, total, err := h.service.List(opts)
+	if err != nil {
+		h.fail(c, err, "Failed to list nodes")
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"nodes":  nodes,
+		"count":  len(nodes),
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
+	})
+}
+
+// Create creates a new node
+func (h *NodeHandler) Create(c *gin.Context) {
+	var req services.CreateNodeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
+		return
+	}
+
+	node, err := h.service.Create(req)
+	if err != nil {
+		h.fail(c, err, "Failed to create node")
+		return
+	}
+
+	h.logger.WithField("node_id", node.ID).Info("Created new node")
+	c.JSON(http.StatusCreated, node)
+}
+
+// Get returns a specific node by ID
+func (h *NodeHandler) Get(c *gin.Context) {
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+
+	node, err := h.service.GetByID(id, c.Query("include_gpio") == "true")
+	if err != nil {
+		h.fail(c, err, "Failed to get node")
+		return
+	}
+	c.JSON(http.StatusOK, node)
+}
+
+// Update updates a node
+func (h *NodeHandler) Update(c *gin.Context) {
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+
+	var req services.UpdateNodeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
+		return
+	}
+
+	node, err := h.service.Update(id, req)
+	if err != nil {
+		h.fail(c, err, "Failed to update node")
+		return
+	}
+
+	h.logger.WithField("node_id", node.ID).Info("Updated node")
+	c.JSON(http.StatusOK, node)
+}
+
+// Delete deletes a node
+func (h *NodeHandler) Delete(c *gin.Context) {
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+
+	if err := h.service.Delete(id); err != nil {
+		h.fail(c, err, "Failed to delete node")
+		return
+	}
+
+	h.logger.WithField("node_id", id).Info("Deleted node")
+	c.Status(http.StatusNoContent)
+}
+
+// ListGPIO returns all GPIO devices for a node
+func (h *NodeHandler) ListGPIO(c *gin.Context) {
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+
+	devices, err := h.service.GetGPIODevices(id)
+	if err != nil {
+		h.fail(c, err, "Failed to list node GPIO devices")
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"devices": devices, "count": len(devices), "total": len(devices), "node_id": id})
+}
+
+// ProvisionRequest is the body for provisioning a node into a cluster
+type ProvisionRequest struct {
+	ClusterID uint `json:"cluster_id" binding:"required"`
+}
+
+// Provision provisions a node to a cluster
+func (h *NodeHandler) Provision(c *gin.Context) {
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+
+	var req ProvisionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
+		return
+	}
+
+	if err := h.service.Provision(id, req.ClusterID); err != nil {
+		h.fail(c, err, "Failed to provision node")
+		return
+	}
+
+	h.logger.WithFields(map[string]interface{}{"node_id": id, "cluster_id": req.ClusterID}).Info("Provisioned node")
+	c.JSON(http.StatusOK, gin.H{"message": "Node provisioned", "node_id": id, "cluster_id": req.ClusterID})
+}
+
+// Deprovision removes a node from its cluster
+func (h *NodeHandler) Deprovision(c *gin.Context) {
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+
+	if err := h.service.Deprovision(id); err != nil {
+		h.fail(c, err, "Failed to deprovision node")
+		return
+	}
+
+	h.logger.WithField("node_id", id).Info("Deprovisioned node")
+	c.JSON(http.StatusOK, gin.H{"message": "Node deprovisioned", "node_id": id})
 }

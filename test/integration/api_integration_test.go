@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/dsyorkd/pi-controller/internal/api/handlers"
 	"github.com/dsyorkd/pi-controller/internal/logger"
@@ -95,7 +96,7 @@ func (suite *APIIntegrationTestSuite) SetupSuite() {
 			gpio.GET("/:id", gpioHandler.Get)
 			gpio.PUT("/:id", gpioHandler.Update)
 			gpio.DELETE("/:id", gpioHandler.Delete)
-			gpio.GET("/:id/read", gpioHandler.Read)
+			gpio.POST("/:id/read", gpioHandler.Read)
 			gpio.POST("/:id/write", gpioHandler.Write)
 			gpio.GET("/:id/readings", gpioHandler.GetReadings)
 		}
@@ -260,9 +261,10 @@ func (suite *APIIntegrationTestSuite) TestAPIIntegration_ClusterWorkflow() {
 
 // TestAPIIntegration_NodeWorkflow tests the complete node workflow
 func (suite *APIIntegrationTestSuite) TestAPIIntegration_NodeWorkflow() {
-	suite.T().Skip("node REST handlers are still 501 stubs; re-enable in Phase 1")
 	// First create a cluster to associate nodes with
 	cluster := testutils.CreateTestCluster(suite.T())
+	cluster.ID = 0
+	cluster.Name = fmt.Sprintf("it-cluster-%d", time.Now().UnixNano())
 	require.NoError(suite.T(), suite.db.DB().Create(cluster).Error)
 
 	// 1. Create a node
@@ -287,16 +289,16 @@ func (suite *APIIntegrationTestSuite) TestAPIIntegration_NodeWorkflow() {
 	assert.Equal(suite.T(), http.StatusCreated, w.Code)
 
 	var createResponse struct {
-		Data models.Node `json:"data"`
+		models.Node
 	}
 	err = json.Unmarshal(w.Body.Bytes(), &createResponse)
 	require.NoError(suite.T(), err)
 
-	nodeID := createResponse.Data.ID
+	nodeID := createResponse.ID
 	assert.NotZero(suite.T(), nodeID)
-	assert.Equal(suite.T(), createReq.Name, createResponse.Data.Name)
-	assert.Equal(suite.T(), createReq.IPAddress, createResponse.Data.IPAddress)
-	assert.Equal(suite.T(), models.NodeStatusDiscovered, createResponse.Data.Status)
+	assert.Equal(suite.T(), createReq.Name, createResponse.Name)
+	assert.Equal(suite.T(), createReq.IPAddress, createResponse.IPAddress)
+	assert.Equal(suite.T(), models.NodeStatusDiscovered, createResponse.Status)
 
 	// 2. Get the node by ID
 	req, err = http.NewRequest("GET", fmt.Sprintf("/api/v1/nodes/%d", nodeID), nil)
@@ -334,12 +336,18 @@ func (suite *APIIntegrationTestSuite) TestAPIIntegration_NodeWorkflow() {
 	assert.Equal(suite.T(), http.StatusOK, w.Code)
 
 	var listResponse struct {
-		Data  []models.Node `json:"data"`
+		Data  []models.Node `json:"nodes"`
 		Total int64         `json:"total"`
 	}
 	err = json.Unmarshal(w.Body.Bytes(), &listResponse)
 	require.NoError(suite.T(), err)
-	assert.Len(suite.T(), listResponse.Data, 1)
+	found := false
+	for _, n := range listResponse.Data {
+		if n.ID == nodeID {
+			found = true
+		}
+	}
+	assert.True(suite.T(), found, "created node should be listed")
 
 	// 5. Delete the node
 	req, err = http.NewRequest("DELETE", fmt.Sprintf("/api/v1/nodes/%d", nodeID), nil)
@@ -353,12 +361,17 @@ func (suite *APIIntegrationTestSuite) TestAPIIntegration_NodeWorkflow() {
 
 // TestAPIIntegration_GPIOWorkflow tests the complete GPIO workflow
 func (suite *APIIntegrationTestSuite) TestAPIIntegration_GPIOWorkflow() {
-	suite.T().Skip("GPIO REST handlers are still 501 stubs; re-enable in Phase 1")
 	// Setup test data
 	cluster := testutils.CreateTestCluster(suite.T())
+	cluster.ID = 0
+	cluster.Name = fmt.Sprintf("it-cluster-%d", time.Now().UnixNano())
 	require.NoError(suite.T(), suite.db.DB().Create(cluster).Error)
 
 	node := testutils.CreateTestNode(suite.T(), cluster.ID)
+	node.ID = 0
+	node.Name = fmt.Sprintf("it-node-%d", time.Now().UnixNano())
+	node.IPAddress = "192.168.77.10"
+	node.MACAddress = "02:00:00:00:77:10"
 	require.NoError(suite.T(), suite.db.DB().Create(node).Error)
 
 	// 1. Create a GPIO device
@@ -385,15 +398,15 @@ func (suite *APIIntegrationTestSuite) TestAPIIntegration_GPIOWorkflow() {
 	assert.Equal(suite.T(), http.StatusCreated, w.Code)
 
 	var createResponse struct {
-		Data models.GPIODevice `json:"data"`
+		models.GPIODevice
 	}
 	err = json.Unmarshal(w.Body.Bytes(), &createResponse)
 	require.NoError(suite.T(), err)
 
-	deviceID := createResponse.Data.ID
+	deviceID := createResponse.ID
 	assert.NotZero(suite.T(), deviceID)
-	assert.Equal(suite.T(), createReq.Name, createResponse.Data.Name)
-	assert.Equal(suite.T(), createReq.PinNumber, createResponse.Data.PinNumber)
+	assert.Equal(suite.T(), createReq.Name, createResponse.Name)
+	assert.Equal(suite.T(), createReq.PinNumber, createResponse.PinNumber)
 
 	// 2. Write to GPIO device
 	writeReq := struct {
@@ -413,7 +426,7 @@ func (suite *APIIntegrationTestSuite) TestAPIIntegration_GPIOWorkflow() {
 	assert.Equal(suite.T(), http.StatusOK, w.Code)
 
 	// 3. Read from GPIO device
-	req, err = http.NewRequest("GET", fmt.Sprintf("/api/v1/gpio/%d/read", deviceID), nil)
+	req, err = http.NewRequest("POST", fmt.Sprintf("/api/v1/gpio/%d/read", deviceID), nil)
 	require.NoError(suite.T(), err)
 
 	w = httptest.NewRecorder()
@@ -431,7 +444,7 @@ func (suite *APIIntegrationTestSuite) TestAPIIntegration_GPIOWorkflow() {
 	assert.Equal(suite.T(), http.StatusOK, w.Code)
 
 	var readingsResponse struct {
-		Data  []models.GPIOReading `json:"data"`
+		Data  []models.GPIOReading `json:"readings"`
 		Total int64                `json:"total"`
 	}
 	err = json.Unmarshal(w.Body.Bytes(), &readingsResponse)
