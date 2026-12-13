@@ -177,6 +177,11 @@ type AgentClientConfig struct {
 	Port int `yaml:"port"`
 	// Timeout bounds each agent call (Go duration, e.g. "5s").
 	Timeout string `yaml:"timeout"`
+	// TokenFile holds the shared agent token (PI_AGENT_TOKEN overrides it).
+	TokenFile string `yaml:"token_file"`
+	// CAFile is a PEM CA bundle used to verify agents' TLS certificates.
+	// When empty, agents are dialed without TLS.
+	CAFile string `yaml:"ca_file"`
 }
 
 // AgentServerConfig contains Pi Agent gRPC server settings
@@ -191,6 +196,9 @@ type AgentServerConfig struct {
 	// Security
 	TLSCertFile string `yaml:"tls_cert_file"`
 	TLSKeyFile  string `yaml:"tls_key_file"`
+	// AuthTokenFile holds the shared token callers must present
+	// (PI_AGENT_TOKEN overrides it). Required.
+	AuthTokenFile string `yaml:"auth_token_file"`
 }
 
 // Load loads configuration from YAML file with defaults

@@ -6,8 +6,9 @@ import (
 	"net"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 
+	"github.com/dsyorkd/pi-controller/internal/agentauth"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -24,6 +25,14 @@ type Server struct {
 type Config struct {
 	Address string `yaml:"address" mapstructure:"address"`
 	Port    int    `yaml:"port" mapstructure:"port"`
+
+	// Token is the shared secret every caller must present as a bearer
+	// token. It is required: the agent controls hardware, so it refuses to
+	// start without one.
+	Token string `yaml:"-" mapstructure:"-"`
+	// TLSCertFile and TLSKeyFile enable TLS when both are set.
+	TLSCertFile string `yaml:"tls_cert_file" mapstructure:"tls_cert_file"`
+	TLSKeyFile  string `yaml:"tls_key_file" mapstructure:"tls_key_file"`
 }
 
 // DefaultConfig returns default server configuration
@@ -45,6 +54,13 @@ func NewServer(config *Config, logger logger.Interface) (*Server, error) {
 		config = DefaultConfig()
 	}
 
+	if config.Token == "" {
+		return nil, fmt.Errorf("agent auth token is required (set %s or agent_server.auth_token_file)", agentauth.TokenEnvVar)
+	}
+	if (config.TLSCertFile == "") != (config.TLSKeyFile == "") {
+		return nil, fmt.Errorf("both tls_cert_file and tls_key_file must be set to enable TLS")
+	}
+
 	// Create agent service (includes GPIO and metrics)
 	agentService, err := NewAgentService(logger)
 	if err != nil {
@@ -52,11 +68,20 @@ func NewServer(config *Config, logger logger.Interface) (*Server, error) {
 	}
 
 	// Create gRPC server with logging interceptors
-	grpcServer := grpc.NewServer(
-		grpc.Creds(insecure.NewCredentials()),
-		grpc.UnaryInterceptor(loggingInterceptor(logger)),
-		grpc.StreamInterceptor(streamLoggingInterceptor(logger)),
-	)
+	serverOpts := []grpc.ServerOption{
+		grpc.ChainUnaryInterceptor(authUnaryInterceptor(config.Token), loggingInterceptor(logger)),
+		grpc.ChainStreamInterceptor(authStreamInterceptor(config.Token), streamLoggingInterceptor(logger)),
+	}
+	if config.TLSCertFile != "" {
+		creds, err := credentials.NewServerTLSFromFile(config.TLSCertFile, config.TLSKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load agent TLS credentials: %w", err)
+		}
+		serverOpts = append(serverOpts, grpc.Creds(creds))
+	} else {
+		logger.Warn("Agent TLS is not configured: traffic and the auth token are sent in plaintext")
+	}
+	grpcServer := grpc.NewServer(serverOpts...)
 
 	// Register the agent service
 	pb.RegisterPiAgentServiceServer(grpcServer, agentService)

@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dsyorkd/pi-controller/internal/agent"
+	"github.com/dsyorkd/pi-controller/internal/agentauth"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/grpc/client"
 	"github.com/dsyorkd/pi-controller/internal/logger"
@@ -166,9 +167,16 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	// Start GPIO gRPC server if enabled
 	var agentServer *agent.Server
 	if cfg.AgentServer.EnableGPIO {
+		token, terr := agentauth.LoadToken(cfg.AgentServer.AuthTokenFile)
+		if terr != nil {
+			return terr
+		}
 		agentConfig := &agent.Config{
-			Address: cfg.AgentServer.Address,
-			Port:    cfg.AgentServer.Port,
+			Address:     cfg.AgentServer.Address,
+			Port:        cfg.AgentServer.Port,
+			Token:       token,
+			TLSCertFile: cfg.AgentServer.TLSCertFile,
+			TLSKeyFile:  cfg.AgentServer.TLSKeyFile,
 		}
 
 		agentServer, err = agent.NewServer(agentConfig, structuredLogger)

@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"google.golang.org/grpc/credentials"
 
+	"github.com/dsyorkd/pi-controller/internal/agentauth"
 	"github.com/dsyorkd/pi-controller/internal/agentclient"
 	"github.com/dsyorkd/pi-controller/internal/api"
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
@@ -177,7 +179,22 @@ func runServer(cmd *cobra.Command, args []string) error {
 		if perr != nil {
 			timeout = 5 * time.Second
 		}
-		agents := agentclient.New(cfg.AgentClient.Port, timeout)
+		token, terr := agentauth.LoadToken(cfg.AgentClient.TokenFile)
+		if terr != nil {
+			return terr
+		}
+		if token == "" {
+			log.Warn("No agent token configured: agents will reject GPIO calls")
+		}
+		agentOpts := []agentclient.Option{agentclient.WithToken(token)}
+		if cfg.AgentClient.CAFile != "" {
+			creds, cerr := credentials.NewClientTLSFromFile(cfg.AgentClient.CAFile, "")
+			if cerr != nil {
+				return errors.Wrap(cerr, "load agent CA file")
+			}
+			agentOpts = append(agentOpts, agentclient.WithTLS(creds))
+		}
+		agents := agentclient.New(cfg.AgentClient.Port, timeout, agentOpts...)
 		defer agents.Close()
 		apiOpts = append(apiOpts, api.WithAgentGPIO(agents))
 	}

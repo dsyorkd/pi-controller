@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
@@ -22,6 +23,8 @@ import (
 type Client struct {
 	port    int
 	timeout time.Duration
+	token   string
+	creds   credentials.TransportCredentials
 
 	mu         sync.Mutex
 	conns      map[string]*grpc.ClientConn
@@ -29,17 +32,44 @@ type Client struct {
 }
 
 // New creates a Client that reaches agents on the given port.
-func New(port int, timeout time.Duration) *Client {
+func New(port int, timeout time.Duration, opts ...Option) *Client {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	return &Client{
+	c := &Client{
 		port:       port,
 		timeout:    timeout,
 		conns:      make(map[string]*grpc.ClientConn),
 		configured: make(map[string]struct{}),
 	}
+	for _, o := range opts {
+		o(c)
+	}
+	return c
 }
+
+// Option customises a Client.
+type Option func(*Client)
+
+// WithToken sends the shared agent token as a bearer token on every call.
+func WithToken(token string) Option { return func(c *Client) { c.token = token } }
+
+// WithTLS verifies agents' certificates against the given CA bundle.
+func WithTLS(creds credentials.TransportCredentials) Option {
+	return func(c *Client) { c.creds = creds }
+}
+
+// tokenAuth attaches the bearer token to each RPC.
+type tokenAuth struct {
+	token string
+	tls   bool
+}
+
+func (t tokenAuth) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	return map[string]string{"authorization": "Bearer " + t.token}, nil
+}
+
+func (t tokenAuth) RequireTransportSecurity() bool { return t.tls }
 
 // Close closes all agent connections.
 func (c *Client) Close() error {
@@ -108,9 +138,15 @@ func (c *Client) agent(nodeAddr string) (string, pb.PiAgentServiceClient, error)
 
 	conn, ok := c.conns[addr]
 	if !ok {
-		// TODO: TLS once the control plane issues per-node certificates.
+		dialOpts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+		if c.creds != nil {
+			dialOpts = []grpc.DialOption{grpc.WithTransportCredentials(c.creds)}
+		}
+		if c.token != "" {
+			dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(tokenAuth{token: c.token, tls: c.creds != nil}))
+		}
 		var err error
-		conn, err = grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err = grpc.NewClient(addr, dialOpts...)
 		if err != nil {
 			return "", nil, fmt.Errorf("dial agent %s: %w", addr, err)
 		}
