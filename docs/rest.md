@@ -70,3 +70,13 @@ Endpoints for interacting with GPIO resources. These are abstractions over the `
 | `GET`  | `/api/v1/gpio/{id}`              | Get the state of a GPIO resource. |
 | `PUT`  | `/api/v1/gpio/{id}`              | Update the state of a GPIO resource. |
 | `DELETE`| `/api/v1/gpio/{id}`              | Delete a GPIO resource.      |
+## Controller-to-agent security
+
+The node agent controls hardware, so its gRPC port requires a shared bearer
+token and refuses to start without one.
+
+- Agent: set `PI_AGENT_TOKEN` or `agent_server.auth_token_file`. Optional TLS via
+  `agent_server.tls_cert_file` and `agent_server.tls_key_file`.
+- Control plane: set the same token with `PI_AGENT_TOKEN` or
+  `agent_client.token_file`. To verify agents over TLS, set `agent_client.ca_file`.
+  Without it, agents are dialed in plaintext (the token is then sent unencrypted).

@@ -45,9 +45,16 @@ func gpioFixture(t *testing.T) (*services.GPIOService, *models.GPIODevice, *mode
 	return services.NewGPIOService(store, logger.Default()), out, in
 }
 
+const testAgentToken = "test-agent-token"
+
 func startAgent(t *testing.T, port int) {
 	t.Helper()
-	srv, err := agent.NewServer(&agent.Config{Address: "127.0.0.1", Port: port}, logger.Default())
+	startAgentWith(t, &agent.Config{Address: "127.0.0.1", Port: port, Token: testAgentToken})
+}
+
+func startAgentWith(t *testing.T, cfg *agent.Config) {
+	t.Helper()
+	srv, err := agent.NewServer(cfg, logger.Default())
 	require.NoError(t, err)
 	ctx := context.Background()
 	require.NoError(t, srv.Initialize(ctx))
@@ -60,7 +67,7 @@ func TestControllerDrivesAgentGPIO(t *testing.T) {
 	port := freePort(t)
 	startAgent(t, port)
 
-	client := agentclient.New(port, 3*time.Second)
+	client := agentclient.New(port, 3*time.Second, agentclient.WithToken(testAgentToken))
 	t.Cleanup(func() { _ = client.Close() })
 	svc.SetAgent(client)
 
