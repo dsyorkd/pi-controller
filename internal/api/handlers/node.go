@@ -151,7 +151,7 @@ func (h *NodeHandler) ListGPIO(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"devices": devices, "count": len(devices), "node_id": id})
+	c.JSON(http.StatusOK, gin.H{"devices": devices, "count": len(devices), "total": len(devices), "node_id": id})
 }
 
 // ProvisionRequest is the body for provisioning a node into a cluster
