@@ -90,6 +90,31 @@ func NewClient(config *Config, logger *logrus.Logger) (*Client, error) {
 	return client, nil
 }
 
+// NewClientFromKubeconfig creates a client from the contents of a kubeconfig,
+// for clusters whose credentials the controller holds itself.
+func NewClientFromKubeconfig(kubeconfig []byte, logger *logrus.Logger) (*Client, error) {
+	restConfig, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse kubeconfig: %w", err)
+	}
+	clientset, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create Kubernetes clientset: %w", err)
+	}
+	return NewClientWithClientset(clientset, restConfig, logger), nil
+}
+
+// NewClientWithClientset wraps an existing clientset (used by tests, which pass
+// a fake one).
+func NewClientWithClientset(clientset kubernetes.Interface, restConfig *rest.Config, logger *logrus.Logger) *Client {
+	return &Client{
+		clientset: clientset,
+		config:    restConfig,
+		logger:    logger.WithField("component", "k8s-client"),
+		namespace: "default",
+	}
+}
+
 // HealthCheck performs a basic health check against the Kubernetes API
 func (c *Client) HealthCheck(ctx context.Context) error {
 	_, err := c.clientset.Discovery().ServerVersion()

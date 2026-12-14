@@ -14,7 +14,31 @@ import (
 type ClusterHandler struct {
 	service *services.ClusterService
 	k3s     *services.K3sService
+	monitor *services.ClusterMonitor
 	logger  logger.Interface
+}
+
+// SetMonitor enables the live Kubernetes endpoint.
+func (h *ClusterHandler) SetMonitor(m *services.ClusterMonitor) { h.monitor = m }
+
+// Kubernetes returns the cluster's live state (nodes, pods, version) read
+// from its Kubernetes API rather than from the database.
+func (h *ClusterHandler) Kubernetes(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "Invalid cluster ID"})
+		return
+	}
+	if h.monitor == nil {
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "K3s management is not enabled on this controller"})
+		return
+	}
+	info, err := h.monitor.Live(c.Request.Context(), uint(id))
+	if err != nil {
+		respondServiceError(c, h.logger, err, "Cluster", "Failed to read Kubernetes state")
+		return
+	}
+	c.JSON(http.StatusOK, info)
 }
 
 // SetK3s enables the bootstrap endpoint.

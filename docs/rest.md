@@ -35,6 +35,7 @@ Endpoints for creating, managing, and monitoring K3s clusters.
 | `PUT`  | `/api/v1/clusters/{id}`                | Update a cluster's configuration. |
 | `DELETE`| `/api/v1/clusters/{id}`                | Delete a cluster.            |
 | `POST` | `/api/v1/clusters/{id}/bootstrap`      | Install a K3s server on a node (operator). |
+| `GET`  | `/api/v1/clusters/{id}/kubernetes`     | Live nodes, pods and version read from the cluster's own Kubernetes API. |
 
 ### Running Kubernetes
 
@@ -62,6 +63,17 @@ and the node is left as it was.
 The cluster's join token and kubeconfig are stored in the controller database
 (in plaintext, like the agent tokens) and are never returned by the API.
 Controller restarts resume any install that was in flight.
+
+### Live status
+
+Every 30 seconds the controller asks each `active` or `degraded` cluster's
+Kubernetes API how it is doing. If the API cannot be reached, or some nodes are
+not `Ready`, the cluster becomes `degraded` and `status_message` says why; it
+returns to `active` by itself when things recover. Node rows follow the
+Kubernetes node they match (by recorded Kubernetes name, then by node name):
+`ready` or `not_ready`, plus `kube_version`. Nodes being provisioned, in
+maintenance or failed keep the status the controller set. Changes are pushed
+over the WebSocket like any other update.
 
 ### Cluster Nodes
 

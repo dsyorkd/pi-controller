@@ -158,3 +158,8 @@ func TestNewClient(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
+
+func TestNewClientFromKubeconfigRejectsGarbage(t *testing.T) {
+	_, err := NewClientFromKubeconfig([]byte("not a kubeconfig"), logrus.New())
+	assert.Error(t, err)
+}
