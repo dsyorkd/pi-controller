@@ -55,7 +55,7 @@ func (s *ClusterService) Create(req CreateClusterRequest) (*models.Cluster, erro
 	cluster := &models.Cluster{
 		Name:        req.Name,
 		Description: req.Description,
-		Status:      models.ClusterStatusActive,
+		Status:      models.ClusterStatusPending,
 	}
 
 	err = s.store.DB().Create(cluster).Error

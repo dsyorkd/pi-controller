@@ -1,6 +1,11 @@
 package services
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+
+	"gorm.io/gorm"
+)
 
 // Common service errors
 var (
@@ -73,4 +78,12 @@ func IsValidationFailed(err error) bool {
 // IsAgentUnavailable checks if error is ErrAgentUnavailable
 func IsAgentUnavailable(err error) bool {
 	return errors.Is(err, ErrAgentUnavailable)
+}
+
+// notFoundOr maps a missing row to ErrNotFound and wraps any other error.
+func notFoundOr(err error, what string) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("%w: %s", ErrNotFound, what)
+	}
+	return fmt.Errorf("failed to load %s: %w", what, err)
 }

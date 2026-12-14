@@ -50,6 +50,12 @@ func getAllMigrations() []MigrationDefinition {
 			Down:        dropJoinTokens,
 		},
 		{
+			ID:          "20241201000008",
+			Description: "Add clusters.node_token and clusters.status_message",
+			Up:          addClusterK3sColumns,
+			Down:        dropClusterK3sColumns,
+		},
+		{
 			ID:          "20261214000001",
 			Description: "Drop the partial index that made every GPIO reading insert fail",
 			Up:          dropRecentReadingsIndex,
@@ -326,4 +332,20 @@ func createJoinTokens(db *gorm.DB) error {
 // dropJoinTokens drops the join_tokens table and the agent token column
 func dropJoinTokens(db *gorm.DB) error {
 	return db.Exec("DROP TABLE IF EXISTS join_tokens; ALTER TABLE nodes DROP COLUMN agent_token;").Error
+}
+
+// addClusterK3sColumns adds the K3s join token and a status message to clusters
+func addClusterK3sColumns(db *gorm.DB) error {
+	return db.Exec(`
+	ALTER TABLE clusters ADD COLUMN node_token TEXT;
+	ALTER TABLE clusters ADD COLUMN status_message TEXT;
+	`).Error
+}
+
+// dropClusterK3sColumns removes the columns added by addClusterK3sColumns
+func dropClusterK3sColumns(db *gorm.DB) error {
+	return db.Exec(`
+	ALTER TABLE clusters DROP COLUMN status_message;
+	ALTER TABLE clusters DROP COLUMN node_token;
+	`).Error
 }

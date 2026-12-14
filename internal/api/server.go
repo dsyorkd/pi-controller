@@ -28,6 +28,8 @@ type Server struct {
 	gpioService    *services.GPIOService
 	authManager    *middleware.AuthManager
 	agentGPIO      services.AgentGPIO
+	k3sAgent       services.K3sAgent
+	k3sService     *services.K3sService
 	validator      *middleware.Validator
 	rateLimiter    *middleware.RateLimiter
 	hub            *websocket.Hub
@@ -49,6 +51,13 @@ func WithAuthManager(am *middleware.AuthManager) Option {
 // only updating the database.
 func WithAgentGPIO(agent services.AgentGPIO) Option {
 	return func(s *Server) { s.agentGPIO = agent }
+}
+
+// WithK3sAgent lets the controller bootstrap clusters and provision workers by
+// running K3s through the nodes' agents. Without it, cluster and node
+// provisioning only change the database.
+func WithK3sAgent(agent services.K3sAgent) Option {
+	return func(s *Server) { s.k3sAgent = agent }
 }
 
 // New creates a new API server instance
@@ -104,6 +113,13 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 			log.WithError(err).Fatalf("Failed to initialize authentication manager")
 		}
 		s.authManager = am
+	}
+
+	if s.k3sAgent != nil {
+		s.k3sService = services.NewK3sService(db, log, s.k3sAgent)
+		s.k3sService.SetPublisher(hub)
+		s.nodeService.SetK3s(s.k3sService)
+		s.k3sService.Resume()
 	}
 
 	s.setupRoutes()
@@ -167,6 +183,7 @@ func (s *Server) setupRoutes() {
 
 		// Cluster management
 		clusterHandler := handlers.NewClusterHandler(s.clusterService, s.logger)
+		clusterHandler.SetK3s(s.k3sService)
 		clusters := v1.Group("/clusters")
 		{
 			// Read operations - require viewer role
@@ -178,6 +195,7 @@ func (s *Server) setupRoutes() {
 			// Write operations - require operator role
 			clusters.POST("", s.requireRole("operator"), clusterHandler.Create)
 			clusters.PUT("/:id", s.requireRole("operator"), clusterHandler.Update)
+			clusters.POST("/:id/bootstrap", s.requireRole("operator"), clusterHandler.Bootstrap)
 
 			// Delete operations - require admin role
 			clusters.DELETE("/:id", s.requireRole("admin"), clusterHandler.Delete)
@@ -279,6 +297,9 @@ func (s *Server) Start() error {
 func (s *Server) Stop(ctx context.Context) error {
 	s.logger.Info("Shutting down API server")
 	s.hub.Close()
+	if s.k3sService != nil {
+		s.k3sService.Close()
+	}
 	return s.server.Shutdown(ctx)
 }
 

@@ -21,6 +21,12 @@ type Cluster struct {
 	KubeConfig     string `json:"-" gorm:"type:text"` // Base64 encoded kubeconfig
 	MasterEndpoint string `json:"master_endpoint"`
 
+	// NodeToken is the K3s join token workers present to the server. It is
+	// never serialised.
+	NodeToken string `json:"-" gorm:"type:text"`
+	// StatusMessage explains the current status, such as why a bootstrap failed.
+	StatusMessage string `json:"status_message"`
+
 	// Relationships
 	Nodes []Node `json:"nodes,omitempty" gorm:"foreignKey:ClusterID"`
 }
