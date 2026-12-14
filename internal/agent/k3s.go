@@ -1,0 +1,336 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+const (
+	k3sInstallScriptURL = "https://get.k3s.io"
+	k3sInstallTimeout   = 15 * time.Minute
+	maxInstallScript    = 1 << 20
+)
+
+// k3sVersionPattern matches release tags such as v1.31.4+k3s1.
+var k3sVersionPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?\+k3s\d+$`)
+
+// k3sTokenPattern limits tokens to printable characters with no whitespace, so
+// a token can never smuggle extra shell syntax or environment entries.
+var k3sTokenPattern = regexp.MustCompile(`^[\x21-\x7e]{1,512}$`)
+
+// CommandRunner runs a command with extra environment entries and returns its
+// combined output.
+type CommandRunner interface {
+	Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
+}
+
+type execRunner struct{}
+
+func (execRunner) Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), env...)
+	return cmd.CombinedOutput()
+}
+
+// K3sPaths are the files the manager inspects. They are fields so tests can
+// point them at a temporary directory.
+type K3sPaths struct {
+	Binary           string // installed k3s binary
+	ServerUnit       string // systemd unit present on servers
+	AgentUnit        string // systemd unit present on workers
+	NodeToken        string // server's node token
+	Kubeconfig       string // server's kubeconfig
+	UninstallServer  string
+	UninstallAgent   string
+	ScriptDir        string // where the downloaded install script is written
+	InstallScriptURL string
+}
+
+// DefaultK3sPaths returns where the official install script puts things.
+func DefaultK3sPaths() K3sPaths {
+	return K3sPaths{
+		Binary:           "/usr/local/bin/k3s",
+		ServerUnit:       "/etc/systemd/system/k3s.service",
+		AgentUnit:        "/etc/systemd/system/k3s-agent.service",
+		NodeToken:        "/var/lib/rancher/k3s/server/node-token",
+		Kubeconfig:       "/etc/rancher/k3s/k3s.yaml",
+		UninstallServer:  "/usr/local/bin/k3s-uninstall.sh",
+		UninstallAgent:   "/usr/local/bin/k3s-agent-uninstall.sh",
+		ScriptDir:        os.TempDir(),
+		InstallScriptURL: k3sInstallScriptURL,
+	}
+}
+
+// K3sManager installs, removes and reports on K3s on this node. Install and
+// uninstall run in the background so a controller call returns at once.
+type K3sManager struct {
+	logger  logger.Interface
+	paths   K3sPaths
+	runner  CommandRunner
+	fetch   func(ctx context.Context, url string) ([]byte, error)
+	timeout time.Duration
+
+	mu      sync.Mutex
+	busy    pb.K3SPhase // INSTALLING, UNINSTALLING or unspecified
+	failure string      // message from the last failed operation
+	role    pb.K3SRole  // role being installed
+	done    chan struct{}
+}
+
+// NewK3sManager creates a manager that uses the real filesystem and shell.
+func NewK3sManager(log logger.Interface) *K3sManager {
+	return &K3sManager{
+		logger:  log.WithField("component", "k3s"),
+		paths:   DefaultK3sPaths(),
+		runner:  execRunner{},
+		fetch:   httpFetch,
+		timeout: k3sInstallTimeout,
+	}
+}
+
+func httpFetch(ctx context.Context, target string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch %s: HTTP %d", target, resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxInstallScript))
+}
+
+// Install starts installing K3s in the background. It returns an error for a
+// request that is invalid or that conflicts with work already in progress.
+func (m *K3sManager) Install(req *pb.InstallK3SRequest) error {
+	if err := validateInstall(req); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.busy != pb.K3SPhase_K3S_PHASE_UNSPECIFIED {
+		return fmt.Errorf("a K3s operation is already in progress")
+	}
+	if m.installedRoleLocked() != pb.K3SRole_K3S_ROLE_UNSPECIFIED {
+		return fmt.Errorf("K3s is already installed; uninstall it first")
+	}
+
+	m.busy = pb.K3SPhase_K3S_PHASE_INSTALLING
+	m.role = req.Role
+	m.failure = ""
+	m.done = make(chan struct{})
+	go m.runInstall(req, m.done)
+	return nil
+}
+
+func validateInstall(req *pb.InstallK3SRequest) error {
+	if req.Role != pb.K3SRole_K3S_ROLE_SERVER && req.Role != pb.K3SRole_K3S_ROLE_AGENT {
+		return fmt.Errorf("role must be server or agent")
+	}
+	if req.Version != "" && !k3sVersionPattern.MatchString(req.Version) {
+		return fmt.Errorf("version %q is not a K3s release such as v1.31.4+k3s1", req.Version)
+	}
+	if req.Role == pb.K3SRole_K3S_ROLE_AGENT {
+		u, err := url.Parse(req.ServerUrl)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" && u.Path != "/" {
+			return fmt.Errorf("server_url must be an https URL such as https://10.0.0.5:6443")
+		}
+		if !k3sTokenPattern.MatchString(req.Token) {
+			return fmt.Errorf("token is required and must be printable text without spaces")
+		}
+	}
+	return nil
+}
+
+func (m *K3sManager) runInstall(req *pb.InstallK3SRequest, done chan struct{}) {
+	defer close(done)
+	err := m.install(req)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.busy = pb.K3SPhase_K3S_PHASE_UNSPECIFIED
+	if err != nil {
+		m.failure = err.Error()
+		m.logger.WithError(err).Error("K3s install failed")
+		return
+	}
+	m.logger.Info("K3s installed")
+}
+
+func (m *K3sManager) install(req *pb.InstallK3SRequest) error {
+	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
+	defer cancel()
+
+	script, err := m.fetch(ctx, m.paths.InstallScriptURL)
+	if err != nil {
+		return fmt.Errorf("download install script: %w", err)
+	}
+	f, err := os.CreateTemp(m.paths.ScriptDir, "k3s-install-*.sh")
+	if err != nil {
+		return fmt.Errorf("write install script: %w", err)
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(script); err != nil {
+		f.Close()
+		return fmt.Errorf("write install script: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("write install script: %w", err)
+	}
+
+	// The token travels in the environment, never on the command line.
+	env := []string{}
+	if req.Version != "" {
+		env = append(env, "INSTALL_K3S_VERSION="+req.Version)
+	}
+	args := []string{f.Name()}
+	if req.Role == pb.K3SRole_K3S_ROLE_AGENT {
+		env = append(env, "K3S_URL="+req.ServerUrl, "K3S_TOKEN="+req.Token)
+		args = append(args, "agent")
+	} else {
+		args = append(args, "server")
+	}
+
+	out, err := m.runner.Run(ctx, env, "sh", args...)
+	if err != nil {
+		return fmt.Errorf("install script failed: %w: %s", err, tail(string(out)))
+	}
+	return nil
+}
+
+// Uninstall removes K3s in the background.
+func (m *K3sManager) Uninstall() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.busy != pb.K3SPhase_K3S_PHASE_UNSPECIFIED {
+		return fmt.Errorf("a K3s operation is already in progress")
+	}
+	role := m.installedRoleLocked()
+	if role == pb.K3SRole_K3S_ROLE_UNSPECIFIED {
+		return fmt.Errorf("K3s is not installed")
+	}
+
+	script := m.paths.UninstallServer
+	if role == pb.K3SRole_K3S_ROLE_AGENT {
+		script = m.paths.UninstallAgent
+	}
+	m.busy = pb.K3SPhase_K3S_PHASE_UNINSTALLING
+	m.failure = ""
+	m.done = make(chan struct{})
+	go func(done chan struct{}) {
+		defer close(done)
+		ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
+		defer cancel()
+		out, err := m.runner.Run(ctx, nil, "sh", script)
+
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.busy = pb.K3SPhase_K3S_PHASE_UNSPECIFIED
+		if err != nil {
+			m.failure = fmt.Sprintf("uninstall failed: %v: %s", err, tail(string(out)))
+			m.logger.WithError(err).Error("K3s uninstall failed")
+		}
+	}(m.done)
+	return nil
+}
+
+// installedRoleLocked reports the role of an installed K3s, judged by the
+// systemd unit the installer wrote, or unspecified when nothing is installed.
+func (m *K3sManager) installedRoleLocked() pb.K3SRole {
+	if _, err := os.Stat(m.paths.Binary); err != nil {
+		return pb.K3SRole_K3S_ROLE_UNSPECIFIED
+	}
+	if _, err := os.Stat(m.paths.ServerUnit); err == nil {
+		return pb.K3SRole_K3S_ROLE_SERVER
+	}
+	if _, err := os.Stat(m.paths.AgentUnit); err == nil {
+		return pb.K3SRole_K3S_ROLE_AGENT
+	}
+	return pb.K3SRole_K3S_ROLE_UNSPECIFIED
+}
+
+// Status reports the node's K3s state. Credentials are included only for an
+// installed server and only when asked for.
+func (m *K3sManager) Status(ctx context.Context, includeCredentials bool) *pb.GetK3SStatusResponse {
+	m.mu.Lock()
+	busy, failure, installing := m.busy, m.failure, m.role
+	role := m.installedRoleLocked()
+	m.mu.Unlock()
+
+	resp := &pb.GetK3SStatusResponse{Message: failure}
+	switch {
+	case busy == pb.K3SPhase_K3S_PHASE_INSTALLING:
+		resp.Phase, resp.Role = busy, installing
+		return resp
+	case busy == pb.K3SPhase_K3S_PHASE_UNINSTALLING:
+		resp.Phase, resp.Role = busy, role
+		return resp
+	case role == pb.K3SRole_K3S_ROLE_UNSPECIFIED && failure != "":
+		resp.Phase = pb.K3SPhase_K3S_PHASE_FAILED
+		return resp
+	case role == pb.K3SRole_K3S_ROLE_UNSPECIFIED:
+		resp.Phase = pb.K3SPhase_K3S_PHASE_NOT_INSTALLED
+		return resp
+	}
+
+	resp.Phase, resp.Role = pb.K3SPhase_K3S_PHASE_INSTALLED, role
+	if out, err := m.runner.Run(ctx, nil, m.paths.Binary, "--version"); err == nil {
+		resp.Version = parseK3sVersion(string(out))
+	}
+	if includeCredentials && role == pb.K3SRole_K3S_ROLE_SERVER {
+		if b, err := os.ReadFile(m.paths.NodeToken); err == nil {
+			resp.NodeToken = strings.TrimSpace(string(b))
+		}
+		if b, err := os.ReadFile(m.paths.Kubeconfig); err == nil {
+			resp.Kubeconfig = string(b)
+		}
+	}
+	return resp
+}
+
+// parseK3sVersion pulls "v1.31.4+k3s1" out of `k3s --version` output.
+func parseK3sVersion(out string) string {
+	for _, f := range strings.Fields(out) {
+		if k3sVersionPattern.MatchString(f) {
+			return f
+		}
+	}
+	return ""
+}
+
+// tail keeps the end of command output, where the error usually is.
+func tail(s string) string {
+	s = strings.TrimSpace(s)
+	const max = 500
+	if len(s) > max {
+		return "..." + s[len(s)-max:]
+	}
+	return s
+}
+
+// Wait blocks until the running operation finishes. It exists for tests.
+func (m *K3sManager) Wait() {
+	m.mu.Lock()
+	done := m.done
+	m.mu.Unlock()
+	if done != nil {
+		<-done
+	}
+}

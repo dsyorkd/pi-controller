@@ -61,10 +61,15 @@ func WithTLS(creds credentials.TransportCredentials) Option {
 	return func(c *Client) { c.creds = creds }
 }
 
-// authCtx adds the bearer token for dev's node to the outgoing call: the
-// node's own token if it has one, else the client's default token.
+// authCtx adds the bearer token for dev's node to the outgoing call.
 func (c *Client) authCtx(ctx context.Context, dev *models.GPIODevice) context.Context {
-	token := dev.Node.AgentToken
+	return c.tokenCtx(ctx, dev.Node.AgentToken)
+}
+
+// tokenCtx adds a bearer token to the outgoing call: nodeToken if it is set,
+// else the client's default token.
+func (c *Client) tokenCtx(ctx context.Context, nodeToken string) context.Context {
+	token := nodeToken
 	if token == "" {
 		token = c.token
 	}
@@ -211,4 +216,49 @@ func pullMode(p models.GPIOPullMode) pb.AgentGPIOPullMode {
 	default:
 		return pb.AgentGPIOPullMode_AGENT_GPIO_PULL_MODE_NONE
 	}
+}
+
+// InstallK3s asks the node's agent to start installing K3s. It returns once the
+// agent has accepted the request; poll K3sStatus for progress.
+func (c *Client) InstallK3s(ctx context.Context, node *models.Node, req *pb.InstallK3SRequest) error {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node.IPAddress)
+	if err != nil {
+		return err
+	}
+	if _, err := stub.InstallK3S(ctx, req); err != nil {
+		return fmt.Errorf("agent %s install k3s: %w", node.IPAddress, err)
+	}
+	return nil
+}
+
+// UninstallK3s asks the node's agent to remove K3s.
+func (c *Client) UninstallK3s(ctx context.Context, node *models.Node) error {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node.IPAddress)
+	if err != nil {
+		return err
+	}
+	if _, err := stub.UninstallK3S(ctx, &pb.UninstallK3SRequest{}); err != nil {
+		return fmt.Errorf("agent %s uninstall k3s: %w", node.IPAddress, err)
+	}
+	return nil
+}
+
+// K3sStatus reports the node's K3s state. includeCredentials asks a server
+// node for its node token and kubeconfig.
+func (c *Client) K3sStatus(ctx context.Context, node *models.Node, includeCredentials bool) (*pb.GetK3SStatusResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetK3SStatus(ctx, &pb.GetK3SStatusRequest{IncludeCredentials: includeCredentials})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s k3s status: %w", node.IPAddress, err)
+	}
+	return resp, nil
 }
