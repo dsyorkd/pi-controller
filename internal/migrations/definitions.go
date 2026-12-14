@@ -49,8 +49,25 @@ func getAllMigrations() []MigrationDefinition {
 			Up:          createJoinTokens,
 			Down:        dropJoinTokens,
 		},
+		{
+			ID:          "20261214000001",
+			Description: "Drop the partial index that made every GPIO reading insert fail",
+			Up:          dropRecentReadingsIndex,
+			Down:        keepRecentReadingsIndexDropped,
+		},
 	}
 }
+
+// dropRecentReadingsIndex removes idx_gpio_readings_recent. Its WHERE clause
+// calls datetime('now'), which SQLite rejects when a row is inserted. The other
+// gpio_readings indexes already cover queries by time.
+func dropRecentReadingsIndex(db *gorm.DB) error {
+	return db.Exec("DROP INDEX IF EXISTS idx_gpio_readings_recent").Error
+}
+
+// keepRecentReadingsIndexDropped is the rollback: recreating the index would
+// break inserts again.
+func keepRecentReadingsIndexDropped(*gorm.DB) error { return nil }
 
 // createClustersTable creates the clusters table
 func createClustersTable(db *gorm.DB) error {
