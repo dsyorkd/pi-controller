@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -69,7 +68,7 @@ func New(config *Config, logger applogger.Interface) (*Database, error) {
 	}
 
 	// Open database connection
-	db, err := gorm.Open(sqlite.Open(config.Path), &gorm.Config{
+	db, err := gorm.Open(SQLite(config.Path), &gorm.Config{
 		Logger: &gormSlogAdapter{
 			logger: gormLogger,
 			level:  logLevel,
@@ -141,7 +140,7 @@ func NewWithoutMigration(config *Config, logger applogger.Interface) (*Database,
 	}
 
 	// Open database connection
-	db, err := gorm.Open(sqlite.Open(config.Path), &gorm.Config{
+	db, err := gorm.Open(SQLite(config.Path), &gorm.Config{
 		Logger: &gormSlogAdapter{
 			logger: gormLogger,
 			level:  logLevel,
@@ -325,7 +324,7 @@ func NewForTest(logger applogger.Interface) (*Database, error) {
 		LogLevel:        "error", // Reduce noise in tests
 	}
 
-	db, err := gorm.Open(sqlite.Open(config.Path), &gorm.Config{
+	db, err := gorm.Open(SQLite(config.Path), &gorm.Config{
 		Logger: &gormSlogAdapter{
 			logger: logger.WithField("component", "database"),
 			level:  logger.Error,

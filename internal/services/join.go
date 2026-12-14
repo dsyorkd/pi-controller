@@ -130,6 +130,15 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 			return ErrUnauthorized
 		}
 
+		// Removing a node only marks its row deleted, and the row still holds
+		// the unique name and MAC address. Purge it so the machine, or a
+		// replacement with the same name, can join again.
+		if err := tx.Unscoped().
+			Where("deleted_at IS NOT NULL AND (mac_address = ? OR name = ?)", req.MACAddress, req.Name).
+			Delete(&models.Node{}).Error; err != nil {
+			return err
+		}
+
 		var node models.Node
 		lookup := tx.Where("mac_address = ?", req.MACAddress).First(&node)
 		switch {
