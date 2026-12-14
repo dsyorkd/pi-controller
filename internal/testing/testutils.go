@@ -9,11 +9,11 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/storage"
 )
 
 // TestDB holds test database connection and mock
@@ -27,7 +27,7 @@ func SetupTestDB(t *testing.T) *TestDB {
 	_, mock, err := sqlmock.New()
 	require.NoError(t, err)
 
-	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+	gormDB, err := gorm.Open(storage.SQLite(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	require.NoError(t, err)
@@ -43,7 +43,7 @@ func SetupTestDBFile(t *testing.T) (*gorm.DB, func()) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test.db")
 
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
+	db, err := gorm.Open(storage.SQLite(dbPath), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	require.NoError(t, err)

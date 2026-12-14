@@ -37,6 +37,11 @@ jobs:
       - name: Test
         run: go test -short -race ./...
 
+      - name: Database works without cgo, as release binaries are built
+        env:
+          CGO_ENABLED: "0"
+        run: go test ./internal/storage/ ./internal/migrations/
+
   cross-build:
     name: Cross-build (arm64, armv7)
     runs-on: ubuntu-latest
