@@ -30,6 +30,7 @@ type Client struct {
 	mu         sync.Mutex
 	conns      map[string]*grpc.ClientConn
 	configured map[string]pinSetup
+	pinLocks   sync.Map // pin key to *sync.Mutex
 }
 
 // New creates a Client that reaches agents on the given port.
@@ -166,6 +167,12 @@ func (c *Client) agent(nodeAddr string) (string, pb.PiAgentServiceClient, error)
 // and configured again on the next use (for example after the agent restarts).
 func (c *Client) ensureConfigured(ctx context.Context, addr string, agent pb.PiAgentServiceClient, dev *models.GPIODevice) error {
 	key := pinKey(addr, dev.PinNumber)
+
+	// One caller at a time per pin, so that what is recorded is what the pin
+	// was last configured with.
+	lock, _ := c.pinLocks.LoadOrStore(key, &sync.Mutex{})
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
 
 	c.mu.Lock()
 	applied, done := c.configured[key]
