@@ -3,6 +3,9 @@ package agent
 import (
 	"context"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -13,6 +16,7 @@ type AgentService struct {
 	pb.UnimplementedPiAgentServiceServer
 	gpio    *GPIOService
 	metrics *MetricsService
+	k3s     *K3sManager
 	logger  logger.Interface
 }
 
@@ -28,6 +32,7 @@ func NewAgentService(logger logger.Interface) (*AgentService, error) {
 	return &AgentService{
 		gpio:    gpio,
 		metrics: metrics,
+		k3s:     NewK3sManager(logger),
 		logger:  logger.WithField("component", "agent-service"),
 	}, nil
 }
@@ -85,4 +90,24 @@ func (s *AgentService) GetSystemMetrics(ctx context.Context, req *pb.GetSystemMe
 
 func (s *AgentService) StreamSystemMetrics(req *pb.StreamSystemMetricsRequest, stream pb.PiAgentService_StreamSystemMetricsServer) error {
 	return s.metrics.StreamSystemMetrics(req, stream)
+}
+
+// K3s lifecycle - delegate to the K3s manager
+
+func (s *AgentService) InstallK3S(ctx context.Context, req *pb.InstallK3SRequest) (*pb.InstallK3SResponse, error) {
+	if err := s.k3s.Install(req); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
+	return &pb.InstallK3SResponse{Accepted: true, Message: "install started"}, nil
+}
+
+func (s *AgentService) UninstallK3S(ctx context.Context, req *pb.UninstallK3SRequest) (*pb.UninstallK3SResponse, error) {
+	if err := s.k3s.Uninstall(); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
+	return &pb.UninstallK3SResponse{Accepted: true, Message: "uninstall started"}, nil
+}
+
+func (s *AgentService) GetK3SStatus(ctx context.Context, req *pb.GetK3SStatusRequest) (*pb.GetK3SStatusResponse, error) {
+	return s.k3s.Status(ctx, req.IncludeCredentials), nil
 }

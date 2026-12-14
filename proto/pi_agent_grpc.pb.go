@@ -28,6 +28,9 @@ const (
 	PiAgentService_GetSystemInfo_FullMethodName       = "/pi_agent.PiAgentService/GetSystemInfo"
 	PiAgentService_GetSystemMetrics_FullMethodName    = "/pi_agent.PiAgentService/GetSystemMetrics"
 	PiAgentService_StreamSystemMetrics_FullMethodName = "/pi_agent.PiAgentService/StreamSystemMetrics"
+	PiAgentService_InstallK3S_FullMethodName          = "/pi_agent.PiAgentService/InstallK3s"
+	PiAgentService_UninstallK3S_FullMethodName        = "/pi_agent.PiAgentService/UninstallK3s"
+	PiAgentService_GetK3SStatus_FullMethodName        = "/pi_agent.PiAgentService/GetK3sStatus"
 )
 
 // PiAgentServiceClient is the client API for PiAgentService service.
@@ -48,6 +51,11 @@ type PiAgentServiceClient interface {
 	// System metrics
 	GetSystemMetrics(ctx context.Context, in *GetSystemMetricsRequest, opts ...grpc.CallOption) (*GetSystemMetricsResponse, error)
 	StreamSystemMetrics(ctx context.Context, in *StreamSystemMetricsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SystemMetricsResponse], error)
+	// K3s lifecycle. Install and uninstall run in the background; poll
+	// GetK3sStatus for progress.
+	InstallK3S(ctx context.Context, in *InstallK3SRequest, opts ...grpc.CallOption) (*InstallK3SResponse, error)
+	UninstallK3S(ctx context.Context, in *UninstallK3SRequest, opts ...grpc.CallOption) (*UninstallK3SResponse, error)
+	GetK3SStatus(ctx context.Context, in *GetK3SStatusRequest, opts ...grpc.CallOption) (*GetK3SStatusResponse, error)
 }
 
 type piAgentServiceClient struct {
@@ -157,6 +165,36 @@ func (c *piAgentServiceClient) StreamSystemMetrics(ctx context.Context, in *Stre
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type PiAgentService_StreamSystemMetricsClient = grpc.ServerStreamingClient[SystemMetricsResponse]
 
+func (c *piAgentServiceClient) InstallK3S(ctx context.Context, in *InstallK3SRequest, opts ...grpc.CallOption) (*InstallK3SResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InstallK3SResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_InstallK3S_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) UninstallK3S(ctx context.Context, in *UninstallK3SRequest, opts ...grpc.CallOption) (*UninstallK3SResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UninstallK3SResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_UninstallK3S_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetK3SStatus(ctx context.Context, in *GetK3SStatusRequest, opts ...grpc.CallOption) (*GetK3SStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetK3SStatusResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetK3SStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PiAgentServiceServer is the server API for PiAgentService service.
 // All implementations must embed UnimplementedPiAgentServiceServer
 // for forward compatibility.
@@ -175,6 +213,11 @@ type PiAgentServiceServer interface {
 	// System metrics
 	GetSystemMetrics(context.Context, *GetSystemMetricsRequest) (*GetSystemMetricsResponse, error)
 	StreamSystemMetrics(*StreamSystemMetricsRequest, grpc.ServerStreamingServer[SystemMetricsResponse]) error
+	// K3s lifecycle. Install and uninstall run in the background; poll
+	// GetK3sStatus for progress.
+	InstallK3S(context.Context, *InstallK3SRequest) (*InstallK3SResponse, error)
+	UninstallK3S(context.Context, *UninstallK3SRequest) (*UninstallK3SResponse, error)
+	GetK3SStatus(context.Context, *GetK3SStatusRequest) (*GetK3SStatusResponse, error)
 	mustEmbedUnimplementedPiAgentServiceServer()
 }
 
@@ -211,6 +254,15 @@ func (UnimplementedPiAgentServiceServer) GetSystemMetrics(context.Context, *GetS
 }
 func (UnimplementedPiAgentServiceServer) StreamSystemMetrics(*StreamSystemMetricsRequest, grpc.ServerStreamingServer[SystemMetricsResponse]) error {
 	return status.Errorf(codes.Unimplemented, "method StreamSystemMetrics not implemented")
+}
+func (UnimplementedPiAgentServiceServer) InstallK3S(context.Context, *InstallK3SRequest) (*InstallK3SResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method InstallK3S not implemented")
+}
+func (UnimplementedPiAgentServiceServer) UninstallK3S(context.Context, *UninstallK3SRequest) (*UninstallK3SResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UninstallK3S not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetK3SStatus(context.Context, *GetK3SStatusRequest) (*GetK3SStatusResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetK3SStatus not implemented")
 }
 func (UnimplementedPiAgentServiceServer) mustEmbedUnimplementedPiAgentServiceServer() {}
 func (UnimplementedPiAgentServiceServer) testEmbeddedByValue()                        {}
@@ -388,6 +440,60 @@ func _PiAgentService_StreamSystemMetrics_Handler(srv interface{}, stream grpc.Se
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type PiAgentService_StreamSystemMetricsServer = grpc.ServerStreamingServer[SystemMetricsResponse]
 
+func _PiAgentService_InstallK3S_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InstallK3SRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).InstallK3S(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_InstallK3S_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).InstallK3S(ctx, req.(*InstallK3SRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_UninstallK3S_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UninstallK3SRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).UninstallK3S(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_UninstallK3S_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).UninstallK3S(ctx, req.(*UninstallK3SRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetK3SStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetK3SStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetK3SStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetK3SStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetK3SStatus(ctx, req.(*GetK3SStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PiAgentService_ServiceDesc is the grpc.ServiceDesc for PiAgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -426,6 +532,18 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSystemMetrics",
 			Handler:    _PiAgentService_GetSystemMetrics_Handler,
+		},
+		{
+			MethodName: "InstallK3s",
+			Handler:    _PiAgentService_InstallK3S_Handler,
+		},
+		{
+			MethodName: "UninstallK3s",
+			Handler:    _PiAgentService_UninstallK3S_Handler,
+		},
+		{
+			MethodName: "GetK3sStatus",
+			Handler:    _PiAgentService_GetK3SStatus_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

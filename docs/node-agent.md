@@ -54,3 +54,19 @@ graph TD
 *   **Health Checks**: Reports the health of the node and the agent itself back to the control plane.
 *   **Secure Communication**: Establishes a secure mTLS-encrypted gRPC connection to the control plane for all communication.
 *   **Log & Metrics Collection**: Gathers logs and metrics from the node and forwards them to a central location as configured by the control plane.
+## K3s lifecycle
+
+The agent can install, remove and report on K3s on its node, so the control
+plane can build and grow clusters. These calls need the node's agent token, like
+every agent call, and the agent must run as root to install.
+
+- `InstallK3s` (server or agent role) starts the official installer in the
+  background and returns at once. Worker installs need `server_url` (https) and
+  the server's node `token`; the token is passed in the environment, never on a
+  command line. Versions must be K3s release tags such as `v1.31.4+k3s1`.
+- `UninstallK3s` runs the matching uninstall script.
+- `GetK3sStatus` reports `not_installed`, `installing`, `installed`,
+  `uninstalling` or `failed` with the last error. With `include_credentials`, an
+  installed server also returns its node token and kubeconfig.
+
+The installer is fetched from `https://get.k3s.io` when an install is requested.

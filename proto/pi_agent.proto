@@ -22,6 +22,12 @@ service PiAgentService {
   // System metrics
   rpc GetSystemMetrics(GetSystemMetricsRequest) returns (GetSystemMetricsResponse);
   rpc StreamSystemMetrics(StreamSystemMetricsRequest) returns (stream SystemMetricsResponse);
+
+  // K3s lifecycle. Install and uninstall run in the background; poll
+  // GetK3sStatus for progress.
+  rpc InstallK3s(InstallK3sRequest) returns (InstallK3sResponse);
+  rpc UninstallK3s(UninstallK3sRequest) returns (UninstallK3sResponse);
+  rpc GetK3sStatus(GetK3sStatusRequest) returns (GetK3sStatusResponse);
 }
 
 // GPIO pin configuration request
@@ -248,4 +254,56 @@ message ProcessMetrics {
   uint32 sleeping = 3;           // Number of sleeping processes
   uint32 stopped = 4;            // Number of stopped processes
   uint32 zombie = 5;             // Number of zombie processes
+}
+
+// K3s lifecycle
+
+enum K3sRole {
+  K3S_ROLE_UNSPECIFIED = 0;
+  K3S_ROLE_SERVER = 1;   // Runs the control plane
+  K3S_ROLE_AGENT = 2;    // Joins an existing server as a worker
+}
+
+enum K3sPhase {
+  K3S_PHASE_UNSPECIFIED = 0;
+  K3S_PHASE_NOT_INSTALLED = 1;
+  K3S_PHASE_INSTALLING = 2;
+  K3S_PHASE_INSTALLED = 3;
+  K3S_PHASE_UNINSTALLING = 4;
+  K3S_PHASE_FAILED = 5;
+}
+
+message InstallK3sRequest {
+  K3sRole role = 1;
+  string version = 2;     // e.g. v1.31.4+k3s1; empty means the stable channel
+  string server_url = 3;  // Required for the agent role, e.g. https://10.0.0.5:6443
+  string token = 4;       // Required for the agent role: the server's node token
+}
+
+message InstallK3sResponse {
+  bool accepted = 1;
+  string message = 2;
+}
+
+message UninstallK3sRequest {}
+
+message UninstallK3sResponse {
+  bool accepted = 1;
+  string message = 2;
+}
+
+message GetK3sStatusRequest {
+  // When true and this node is an installed server, the response carries the
+  // node token and kubeconfig so the controller can join workers and manage
+  // the cluster.
+  bool include_credentials = 1;
+}
+
+message GetK3sStatusResponse {
+  K3sPhase phase = 1;
+  K3sRole role = 2;
+  string version = 3;      // Installed K3s version
+  string message = 4;      // Last error or progress note
+  string node_token = 5;   // Server only, when include_credentials is set
+  string kubeconfig = 6;   // Server only, when include_credentials is set
 }
