@@ -183,7 +183,7 @@ func (suite *APIIntegrationTestSuite) TestAPIIntegration_ClusterWorkflow() {
 	clusterID := createResponse.ID
 	assert.NotZero(suite.T(), clusterID)
 	assert.Equal(suite.T(), createReq.Name, createResponse.Name)
-	assert.Equal(suite.T(), models.ClusterStatusActive, createResponse.Status)
+	assert.Equal(suite.T(), models.ClusterStatusPending, createResponse.Status)
 
 	// 3. Get the cluster by ID
 	req, err = http.NewRequest("GET", fmt.Sprintf("/api/v1/clusters/%d", clusterID), nil)
