@@ -1,0 +1,332 @@
+package services
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/storage"
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+type fakeK3sAgent struct {
+	mu         sync.Mutex
+	installErr error
+	status     *pb.GetK3SStatusResponse
+	installs   []*pb.InstallK3SRequest
+	uninstalls int
+}
+
+func (f *fakeK3sAgent) InstallK3s(_ context.Context, _ *models.Node, req *pb.InstallK3SRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.installs = append(f.installs, req)
+	return f.installErr
+}
+
+func (f *fakeK3sAgent) UninstallK3s(context.Context, *models.Node) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.uninstalls++
+	return nil
+}
+
+func (f *fakeK3sAgent) K3sStatus(context.Context, *models.Node, bool) (*pb.GetK3SStatusResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status, nil
+}
+
+type recordingPub struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (r *recordingPub) Publish(_, event string, _ interface{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, event)
+}
+
+type k3sFixture struct {
+	db      *storage.Database
+	agent   *fakeK3sAgent
+	k3s     *K3sService
+	nodes   *NodeService
+	pub     *recordingPub
+	cluster *models.Cluster
+}
+
+func newK3sFixture(t *testing.T) *k3sFixture {
+	t.Helper()
+	log := logger.Default()
+	db, err := storage.New(&storage.Config{
+		Path: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error",
+	}, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+
+	agent := &fakeK3sAgent{status: &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLING}}
+	k3s := NewK3sService(db, log, agent)
+	k3s.pollInterval = time.Millisecond
+	k3s.timeout = 2 * time.Second
+	pub := &recordingPub{}
+	k3s.SetPublisher(pub)
+	t.Cleanup(k3s.Close)
+
+	nodes := NewNodeService(db, log)
+	nodes.SetK3s(k3s)
+
+	cluster := &models.Cluster{Name: "home", Status: models.ClusterStatusPending}
+	require.NoError(t, db.DB().Create(cluster).Error)
+	return &k3sFixture{db: db, agent: agent, k3s: k3s, nodes: nodes, pub: pub, cluster: cluster}
+}
+
+func (f *k3sFixture) addNode(t *testing.T, name, ip, mac string) *models.Node {
+	t.Helper()
+	n := &models.Node{Name: name, IPAddress: ip, MACAddress: mac, AgentToken: "tok-" + name, Status: models.NodeStatusDiscovered, Role: models.NodeRoleWorker}
+	require.NoError(t, f.db.DB().Create(n).Error)
+	return n
+}
+
+func (f *k3sFixture) installed(server bool) {
+	f.agent.mu.Lock()
+	defer f.agent.mu.Unlock()
+	f.agent.status = &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLED, Version: "v1.31.4+k3s1"}
+	if server {
+		f.agent.status.NodeToken = "K10secret::server:abc"
+		f.agent.status.Kubeconfig = "server: https://127.0.0.1:6443\n"
+	}
+}
+
+func (f *k3sFixture) reload(t *testing.T) (models.Cluster, []models.Node) {
+	t.Helper()
+	var c models.Cluster
+	require.NoError(t, f.db.DB().First(&c, f.cluster.ID).Error)
+	var ns []models.Node
+	require.NoError(t, f.db.DB().Order("id").Find(&ns).Error)
+	return c, ns
+}
+
+func bootstrapped(t *testing.T, f *k3sFixture) *models.Node {
+	t.Helper()
+	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+	f.installed(true)
+	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	require.NoError(t, err)
+	f.k3s.Wait()
+	return master
+}
+
+func TestK3s_BootstrapSuccess(t *testing.T) {
+	f := newK3sFixture(t)
+	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+	f.installed(true)
+
+	got, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "v1.31.4+k3s1")
+	require.NoError(t, err)
+	assert.Equal(t, models.ClusterStatusProvisioning, got.Status)
+	f.k3s.Wait()
+
+	require.Len(t, f.agent.installs, 1)
+	assert.Equal(t, pb.K3SRole_K3S_ROLE_SERVER, f.agent.installs[0].Role)
+	assert.Equal(t, "v1.31.4+k3s1", f.agent.installs[0].Version)
+
+	c, ns := f.reload(t)
+	assert.Equal(t, models.ClusterStatusActive, c.Status)
+	assert.Equal(t, "https://10.0.0.10:6443", c.MasterEndpoint)
+	assert.Equal(t, "K10secret::server:abc", c.NodeToken)
+	assert.Equal(t, "v1.31.4+k3s1", c.Version)
+	assert.Empty(t, c.StatusMessage)
+	kc, err := base64.StdEncoding.DecodeString(c.KubeConfig)
+	require.NoError(t, err)
+	assert.Equal(t, "server: https://10.0.0.10:6443\n", string(kc), "kubeconfig must point at the node, not loopback")
+
+	require.Len(t, ns, 1)
+	assert.Equal(t, models.NodeStatusReady, ns[0].Status)
+	assert.Equal(t, models.NodeRoleMaster, ns[0].Role)
+	assert.Equal(t, &c.ID, ns[0].ClusterID)
+	assert.Equal(t, "v1.31.4+k3s1", ns[0].KubeVersion)
+	assert.Contains(t, f.pub.events, EventClusterUpdated)
+}
+
+func TestK3s_BootstrapFailureIsRecorded(t *testing.T) {
+	f := newK3sFixture(t)
+	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+	f.agent.status = &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_FAILED, Message: "installer exited 1"}
+
+	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	require.NoError(t, err)
+	f.k3s.Wait()
+
+	c, ns := f.reload(t)
+	assert.Equal(t, models.ClusterStatusFailed, c.Status)
+	assert.Equal(t, "installer exited 1", c.StatusMessage)
+	assert.Equal(t, models.NodeStatusFailed, ns[0].Status)
+}
+
+func TestK3s_BootstrapTimesOut(t *testing.T) {
+	f := newK3sFixture(t)
+	f.k3s.timeout = 30 * time.Millisecond
+	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+
+	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	require.NoError(t, err)
+	f.k3s.Wait()
+
+	c, _ := f.reload(t)
+	assert.Equal(t, models.ClusterStatusFailed, c.Status)
+	assert.Contains(t, c.StatusMessage, "timed out")
+}
+
+func TestK3s_BootstrapAgentUnreachable(t *testing.T) {
+	f := newK3sFixture(t)
+	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+	f.agent.installErr = errors.New("connection refused")
+
+	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	require.Error(t, err)
+	assert.True(t, IsAgentUnavailable(err))
+
+	c, ns := f.reload(t)
+	assert.Equal(t, models.ClusterStatusFailed, c.Status)
+	assert.Contains(t, c.StatusMessage, "connection refused")
+	assert.Equal(t, models.NodeStatusFailed, ns[0].Status)
+}
+
+func TestK3s_BootstrapValidation(t *testing.T) {
+	f := newK3sFixture(t)
+	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+
+	_, err := f.k3s.Bootstrap(999, master.ID, "")
+	assert.True(t, IsNotFound(err))
+	_, err = f.k3s.Bootstrap(f.cluster.ID, 999, "")
+	assert.True(t, IsNotFound(err))
+
+	noToken := &models.Node{Name: "raw", IPAddress: "10.0.0.11", MACAddress: "02:00:00:00:00:11"}
+	require.NoError(t, f.db.DB().Create(noToken).Error)
+	_, err = f.k3s.Bootstrap(f.cluster.ID, noToken.ID, "")
+	assert.True(t, IsInvalidInput(err))
+
+	other := &models.Cluster{Name: "other"}
+	require.NoError(t, f.db.DB().Create(other).Error)
+	taken := f.addNode(t, "taken", "10.0.0.12", "02:00:00:00:00:12")
+	require.NoError(t, f.db.DB().Model(taken).Update("cluster_id", other.ID).Error)
+	_, err = f.k3s.Bootstrap(f.cluster.ID, taken.ID, "")
+	assert.True(t, IsConflict(err))
+
+	assert.Empty(t, f.agent.installs, "nothing is installed when validation fails")
+
+	f.installed(true)
+	_, err = f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	require.NoError(t, err)
+	f.k3s.Wait()
+	_, err = f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	assert.True(t, IsConflict(err), "an active cluster cannot be bootstrapped again")
+}
+
+func TestK3s_ProvisionJoinsWorker(t *testing.T) {
+	f := newK3sFixture(t)
+	bootstrapped(t, f)
+	worker := f.addNode(t, "worker", "10.0.0.20", "02:00:00:00:00:20")
+	f.agent.mu.Lock()
+	f.agent.status = &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLING}
+	f.agent.mu.Unlock()
+
+	require.NoError(t, f.nodes.Provision(worker.ID, f.cluster.ID))
+	got, err := f.nodes.GetByID(worker.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, models.NodeStatusProvisioning, got.Status)
+
+	f.installed(false)
+	f.k3s.Wait()
+
+	req := f.agent.installs[len(f.agent.installs)-1]
+	assert.Equal(t, pb.K3SRole_K3S_ROLE_AGENT, req.Role)
+	assert.Equal(t, "https://10.0.0.10:6443", req.ServerUrl)
+	assert.Equal(t, "K10secret::server:abc", req.Token)
+
+	got, err = f.nodes.GetByID(worker.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, models.NodeStatusReady, got.Status)
+	assert.Equal(t, f.cluster.ID, *got.ClusterID)
+	assert.Equal(t, "v1.31.4+k3s1", got.KubeVersion)
+}
+
+func TestK3s_ProvisionRefusedUntilClusterActive(t *testing.T) {
+	f := newK3sFixture(t)
+	worker := f.addNode(t, "worker", "10.0.0.20", "02:00:00:00:00:20")
+
+	err := f.nodes.Provision(worker.ID, f.cluster.ID)
+	assert.True(t, IsConflict(err))
+	got, _ := f.nodes.GetByID(worker.ID, false)
+	assert.Nil(t, got.ClusterID)
+	assert.Equal(t, models.NodeStatusDiscovered, got.Status)
+}
+
+func TestK3s_ProvisionRevertsWhenAgentUnreachable(t *testing.T) {
+	f := newK3sFixture(t)
+	bootstrapped(t, f)
+	worker := f.addNode(t, "worker", "10.0.0.20", "02:00:00:00:00:20")
+	f.agent.installErr = errors.New("no route to host")
+
+	err := f.nodes.Provision(worker.ID, f.cluster.ID)
+	require.Error(t, err)
+	assert.True(t, IsAgentUnavailable(err))
+
+	got, _ := f.nodes.GetByID(worker.ID, false)
+	assert.Nil(t, got.ClusterID, "the node is not left half-assigned")
+	assert.Equal(t, models.NodeStatusDiscovered, got.Status)
+}
+
+func TestK3s_DeprovisionUninstallsWorkerButNotActiveServer(t *testing.T) {
+	f := newK3sFixture(t)
+	master := bootstrapped(t, f)
+	worker := f.addNode(t, "worker", "10.0.0.20", "02:00:00:00:00:20")
+	require.NoError(t, f.db.DB().Model(worker).Updates(map[string]interface{}{"cluster_id": f.cluster.ID, "status": models.NodeStatusReady}).Error)
+
+	require.NoError(t, f.nodes.Deprovision(worker.ID))
+	f.k3s.Wait()
+	assert.Equal(t, 1, f.agent.uninstalls)
+	got, _ := f.nodes.GetByID(worker.ID, false)
+	assert.Nil(t, got.ClusterID)
+
+	err := f.nodes.Deprovision(master.ID)
+	assert.True(t, IsConflict(err))
+	f.k3s.Wait()
+	assert.Equal(t, 1, f.agent.uninstalls, "the active server is left alone")
+}
+
+func TestK3s_ResumeFinishesInterruptedBootstrap(t *testing.T) {
+	f := newK3sFixture(t)
+	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+	require.NoError(t, f.db.DB().Model(master).Updates(map[string]interface{}{"cluster_id": f.cluster.ID, "role": models.NodeRoleMaster, "status": models.NodeStatusProvisioning}).Error)
+	require.NoError(t, f.db.DB().Model(f.cluster).Update("status", models.ClusterStatusProvisioning).Error)
+	f.installed(true)
+
+	f.k3s.Resume()
+	f.k3s.Wait()
+
+	c, _ := f.reload(t)
+	assert.Equal(t, models.ClusterStatusActive, c.Status)
+}
+
+func TestNodeService_WithoutK3sOnlyTouchesDatabase(t *testing.T) {
+	f := newK3sFixture(t)
+	plain := NewNodeService(f.db, logger.Default())
+	worker := f.addNode(t, "worker", "10.0.0.20", "02:00:00:00:00:20")
+
+	require.NoError(t, plain.Provision(worker.ID, f.cluster.ID))
+	got, _ := plain.GetByID(worker.ID, false)
+	assert.Equal(t, models.NodeStatusProvisioning, got.Status)
+	assert.Equal(t, f.cluster.ID, *got.ClusterID)
+	assert.Empty(t, f.agent.installs)
+}

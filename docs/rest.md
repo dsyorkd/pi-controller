@@ -34,6 +34,34 @@ Endpoints for creating, managing, and monitoring K3s clusters.
 | `GET`  | `/api/v1/clusters/{id}`                | Get details for a specific cluster. |
 | `PUT`  | `/api/v1/clusters/{id}`                | Update a cluster's configuration. |
 | `DELETE`| `/api/v1/clusters/{id}`                | Delete a cluster.            |
+| `POST` | `/api/v1/clusters/{id}/bootstrap`      | Install a K3s server on a node (operator). |
+
+### Running Kubernetes
+
+A new cluster starts `pending`. Bootstrapping it installs K3s on one joined node
+through that node's agent:
+
+```
+POST /api/v1/clusters/{id}/bootstrap
+{"node_id": 3, "version": "v1.31.4+k3s1"}     # version is optional
+```
+
+The call answers `202` with the cluster in `provisioning`. The controller then
+watches the agent; when K3s is up the cluster turns `active` (and its node
+`ready`), with `master_endpoint` set to `https://<node ip>:6443`. If the install
+fails or takes longer than 20 minutes the cluster turns `failed` and
+`status_message` says why. A failed cluster can be bootstrapped again.
+
+Once a cluster is `active`, `POST /api/v1/nodes/{id}/provision` with
+`{"cluster_id": ...}` installs the K3s agent on that node and joins it as a
+worker, and `deprovision` uninstalls it again. Provisioning into a cluster that
+is not `active` returns `409`, and so does deprovisioning the server of an
+active cluster. If the node's agent cannot be reached the call returns `502`
+and the node is left as it was.
+
+The cluster's join token and kubeconfig are stored in the controller database
+(in plaintext, like the agent tokens) and are never returned by the API.
+Controller restarts resume any install that was in flight.
 
 ### Cluster Nodes
 

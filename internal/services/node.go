@@ -16,7 +16,18 @@ type NodeService struct {
 	events
 	db     *storage.Database
 	logger logger.Interface
+	k3s    NodeK3s
 }
+
+// NodeK3s joins and removes worker nodes in a real K3s cluster. When a
+// NodeService has none, Provision and Deprovision only update the database.
+type NodeK3s interface {
+	JoinWorker(node *models.Node, cluster *models.Cluster) error
+	Remove(node models.Node)
+}
+
+// SetK3s makes Provision and Deprovision act on the node's agent too.
+func (s *NodeService) SetK3s(k NodeK3s) { s.k3s = k }
 
 // NewNodeService creates a new node service
 func NewNodeService(db *storage.Database, logger logger.Interface) *NodeService {
@@ -415,17 +426,48 @@ func (s *NodeService) Provision(id uint, clusterID uint) error {
 		return errors.Wrapf(err, "failed to validate cluster")
 	}
 
-	// Update node status and cluster assignment
-	node.Status = models.NodeStatusProvisioning
-	node.ClusterID = &clusterID
+	// With K3s enabled, a worker can only join a cluster that is running.
+	joinK3s := s.k3s != nil && cluster.IsActive()
+	if s.k3s != nil && !cluster.IsActive() {
+		return errors.Wrapf(ErrConflict, "cluster %q is not active; bootstrap it first", cluster.Name)
+	}
+	if joinK3s && node.IsMaster() && node.ClusterID != nil && *node.ClusterID == clusterID {
+		return errors.Wrapf(ErrConflict, "node %q is already the server of this cluster", node.Name)
+	}
 
-	if err := s.db.DB().Save(node).Error; err != nil {
+	// GetByID loads the Cluster association; update only the relevant columns
+	// so the node is not re-linked to a stale copy of it.
+	previous := map[string]interface{}{
+		"status":     node.Status,
+		"role":       node.Role,
+		"cluster_id": node.ClusterID,
+	}
+	updates := map[string]interface{}{
+		"status":     models.NodeStatusProvisioning,
+		"cluster_id": clusterID,
+	}
+	if joinK3s {
+		updates["role"] = models.NodeRoleWorker
+	}
+	if err := s.db.DB().Model(&models.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"node_id":    id,
 			"cluster_id": clusterID,
 			"error":      err,
 		}).Error("Failed to provision node")
 		return errors.Wrapf(err, "failed to provision node")
+	}
+
+	if joinK3s {
+		node.ClusterID = &clusterID
+		node.Cluster = nil
+		if err := s.k3s.JoinWorker(node, &cluster); err != nil {
+			if rerr := s.db.DB().Model(&models.Node{}).Where("id = ?", id).Updates(previous).Error; rerr != nil {
+				s.logger.WithError(rerr).Error("Failed to revert node after join error")
+			}
+			s.publishCurrent(id)
+			return err
+		}
 	}
 
 	s.logger.WithFields(map[string]interface{}{
@@ -447,6 +489,11 @@ func (s *NodeService) Deprovision(id uint) error {
 	}
 
 	oldClusterID := node.ClusterID
+
+	if s.k3s != nil && node.IsMaster() && node.Cluster != nil && node.Cluster.IsActive() {
+		return errors.Wrapf(ErrConflict, "node %q is the server of active cluster %q; delete or rebuild the cluster instead", node.Name, node.Cluster.Name)
+	}
+	inCluster := oldClusterID != nil
 
 	// Update node status and remove cluster assignment
 	// GetByID loads the Cluster association; saving the whole struct would
@@ -475,6 +522,10 @@ func (s *NodeService) Deprovision(id uint) error {
 		"node_name":  node.Name,
 		"cluster_id": oldClusterID,
 	}).Info("Node deprovisioned successfully")
+
+	if s.k3s != nil && inCluster {
+		s.k3s.Remove(*node)
+	}
 
 	s.publishCurrent(id)
 	return nil

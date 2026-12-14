@@ -13,7 +13,43 @@ import (
 // ClusterHandler handles cluster-related API operations
 type ClusterHandler struct {
 	service *services.ClusterService
+	k3s     *services.K3sService
 	logger  logger.Interface
+}
+
+// SetK3s enables the bootstrap endpoint.
+func (h *ClusterHandler) SetK3s(k *services.K3sService) { h.k3s = k }
+
+// BootstrapRequest is the body for bootstrapping a cluster on a node.
+type BootstrapRequest struct {
+	NodeID  uint   `json:"node_id" binding:"required"`
+	Version string `json:"version"`
+}
+
+// Bootstrap installs a K3s server on the chosen node. It answers 202 with the
+// cluster, which turns active (or failed) once the install finishes.
+func (h *ClusterHandler) Bootstrap(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "Invalid cluster ID"})
+		return
+	}
+	if h.k3s == nil {
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "K3s management is not enabled on this controller"})
+		return
+	}
+	var req BootstrapRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
+		return
+	}
+	cluster, err := h.k3s.Bootstrap(uint(id), req.NodeID, req.Version)
+	if err != nil {
+		respondServiceError(c, h.logger, err, "Cluster or node", "Failed to bootstrap cluster")
+		return
+	}
+	h.logger.WithFields(map[string]interface{}{"cluster_id": id, "node_id": req.NodeID}).Info("Cluster bootstrap started")
+	c.JSON(http.StatusAccepted, cluster)
 }
 
 // NewClusterHandler creates a new cluster handler
