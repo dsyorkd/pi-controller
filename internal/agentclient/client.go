@@ -29,7 +29,7 @@ type Client struct {
 
 	mu         sync.Mutex
 	conns      map[string]*grpc.ClientConn
-	configured map[string]struct{}
+	configured map[string]pinSetup
 }
 
 // New creates a Client that reaches agents on the given port.
@@ -41,7 +41,7 @@ func New(port int, timeout time.Duration, opts ...Option) *Client {
 		port:       port,
 		timeout:    timeout,
 		conns:      make(map[string]*grpc.ClientConn),
-		configured: make(map[string]struct{}),
+		configured: make(map[string]pinSetup),
 	}
 	for _, o := range opts {
 		o(c)
@@ -160,17 +160,18 @@ func (c *Client) agent(nodeAddr string) (string, pb.PiAgentServiceClient, error)
 	return addr, pb.NewPiAgentServiceClient(conn), nil
 }
 
-// ensureConfigured configures the pin on the agent the first time it is used.
-// Reconfiguring would reset the pin's value, so it is done only once; if an
-// operation later fails the pin is forgotten and re-configured on the next use
-// (for example after the agent restarts).
+// ensureConfigured configures the pin on the agent before it is used.
+// Reconfiguring would reset the pin's value, so it is done only when the pin's
+// direction or pull changes. If an operation later fails the pin is forgotten
+// and configured again on the next use (for example after the agent restarts).
 func (c *Client) ensureConfigured(ctx context.Context, addr string, agent pb.PiAgentServiceClient, dev *models.GPIODevice) error {
 	key := pinKey(addr, dev.PinNumber)
 
 	c.mu.Lock()
-	_, done := c.configured[key]
+	applied, done := c.configured[key]
 	c.mu.Unlock()
-	if done {
+	want := pinSetup{dev.Direction, dev.PullMode}
+	if done && applied == want {
 		return nil
 	}
 
@@ -187,7 +188,7 @@ func (c *Client) ensureConfigured(ctx context.Context, addr string, agent pb.PiA
 	}
 
 	c.mu.Lock()
-	c.configured[key] = struct{}{}
+	c.configured[key] = want
 	c.mu.Unlock()
 	return nil
 }
@@ -196,6 +197,13 @@ func (c *Client) forget(addr string, pin int) {
 	c.mu.Lock()
 	delete(c.configured, pinKey(addr, pin))
 	c.mu.Unlock()
+}
+
+// pinSetup is what a pin was last configured with, so that a changed device
+// definition is applied to the hardware.
+type pinSetup struct {
+	direction models.GPIODirection
+	pull      models.GPIOPullMode
 }
 
 func pinKey(addr string, pin int) string { return fmt.Sprintf("%s/%d", addr, pin) }
