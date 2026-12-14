@@ -88,10 +88,10 @@ func NewController(config *Config, securityConfig *SecurityConfig, logger *logru
 		controller.available = true
 		controller.logger.Info("Initialized GPIO controller in mock mode")
 	} else {
-		// Initialize real GPIO implementation using periph.io
-		controller.impl = NewPeriphGPIO(config)
+		impl, backend := newHardware(config)
+		controller.impl = impl
 		controller.available = true
-		controller.logger.Info("Initialized GPIO controller with periph.io implementation")
+		controller.logger.WithField("backend", backend).Info("Initialized GPIO controller")
 	}
 
 	controller.logger.WithFields(logrus.Fields{
