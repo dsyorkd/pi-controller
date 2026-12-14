@@ -301,6 +301,9 @@ func (m *MetricsService) collectThermalMetrics() (*pb.ThermalMetrics, error) {
 	var zones []*pb.ThermalZone
 
 	for _, temp := range temps {
+		if !plausibleTemperature(temp.Temperature) {
+			continue
+		}
 		zone := &pb.ThermalZone{
 			Name:               temp.SensorKey,
 			TemperatureCelsius: temp.Temperature,
@@ -314,6 +317,13 @@ func (m *MetricsService) collectThermalMetrics() (*pb.ThermalMetrics, error) {
 	return &pb.ThermalMetrics{
 		Zones: zones,
 	}, nil
+}
+
+// plausibleTemperature rejects readings no real sensor can produce. Some
+// virtual machines expose thermal zones that report absolute zero (-273.15 C)
+// as a placeholder, which would otherwise show up as a real temperature.
+func plausibleTemperature(celsius float64) bool {
+	return celsius > -273.0
 }
 
 // collectLoadMetrics gathers system load averages

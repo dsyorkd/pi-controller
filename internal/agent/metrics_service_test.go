@@ -264,3 +264,9 @@ func TestMetricsServiceRobustness(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, metrics)
 }
+
+func TestPlausibleTemperature(t *testing.T) {
+	assert.False(t, plausibleTemperature(-273.15), "absolute zero is a placeholder, not a reading")
+	assert.True(t, plausibleTemperature(-20))
+	assert.True(t, plausibleTemperature(48.5))
+}

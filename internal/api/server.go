@@ -30,6 +30,8 @@ type Server struct {
 	agentGPIO      services.AgentGPIO
 	k3sAgent       services.K3sAgent
 	k3sService     *services.K3sService
+	monitor        *services.ClusterMonitor
+	kubeFactory    services.KubeInspectorFactory
 	validator      *middleware.Validator
 	rateLimiter    *middleware.RateLimiter
 	hub            *websocket.Hub
@@ -58,6 +60,12 @@ func WithAgentGPIO(agent services.AgentGPIO) Option {
 // provisioning only change the database.
 func WithK3sAgent(agent services.K3sAgent) Option {
 	return func(s *Server) { s.k3sAgent = agent }
+}
+
+// WithKubeInspector overrides how the controller connects to cluster
+// Kubernetes APIs (tests use a fake).
+func WithKubeInspector(f services.KubeInspectorFactory) Option {
+	return func(s *Server) { s.kubeFactory = f }
 }
 
 // New creates a new API server instance
@@ -120,6 +128,10 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.k3sService.SetPublisher(hub)
 		s.nodeService.SetK3s(s.k3sService)
 		s.k3sService.Resume()
+
+		s.monitor = services.NewClusterMonitor(db, log, s.kubeFactory)
+		s.monitor.SetPublisher(hub)
+		s.monitor.Start()
 	}
 
 	s.setupRoutes()
@@ -184,6 +196,7 @@ func (s *Server) setupRoutes() {
 		// Cluster management
 		clusterHandler := handlers.NewClusterHandler(s.clusterService, s.logger)
 		clusterHandler.SetK3s(s.k3sService)
+		clusterHandler.SetMonitor(s.monitor)
 		clusters := v1.Group("/clusters")
 		{
 			// Read operations - require viewer role
@@ -191,6 +204,7 @@ func (s *Server) setupRoutes() {
 			clusters.GET("/:id", s.requireRole("viewer"), clusterHandler.Get)
 			clusters.GET("/:id/nodes", s.requireRole("viewer"), clusterHandler.ListNodes)
 			clusters.GET("/:id/status", s.requireRole("viewer"), clusterHandler.Status)
+			clusters.GET("/:id/kubernetes", s.requireRole("viewer"), clusterHandler.Kubernetes)
 
 			// Write operations - require operator role
 			clusters.POST("", s.requireRole("operator"), clusterHandler.Create)
@@ -297,6 +311,9 @@ func (s *Server) Start() error {
 func (s *Server) Stop(ctx context.Context) error {
 	s.logger.Info("Shutting down API server")
 	s.hub.Close()
+	if s.monitor != nil {
+		s.monitor.Close()
+	}
 	if s.k3sService != nil {
 		s.k3sService.Close()
 	}

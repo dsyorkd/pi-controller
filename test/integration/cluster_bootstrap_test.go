@@ -17,7 +17,9 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
+	"github.com/dsyorkd/pi-controller/pkg/k8s"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
@@ -95,4 +97,36 @@ func TestClusterBootstrapAndProvisionOverREST(t *testing.T) {
 	assert.Equal(t, http.StatusOK, got.Code)
 	assert.Contains(t, got.Body.String(), `"status":"active"`)
 	assert.NotContains(t, got.Body.String(), "K10tok")
+}
+
+type staticInspector struct{ info *k8s.ClusterInfo }
+
+func (s staticInspector) GetClusterInfo(context.Context) (*k8s.ClusterInfo, error) {
+	return s.info, nil
+}
+
+// The live Kubernetes view is served from the cluster's own API.
+func TestClusterKubernetesEndpoint(t *testing.T) {
+	t.Setenv("PI_CONTROLLER_ENVIRONMENT", "development")
+	log := logger.Default()
+	db, err := storage.New(&storage.Config{
+		Path: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error",
+	}, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+
+	factory := func([]byte) (services.KubeInspector, error) {
+		return staticInspector{&k8s.ClusterInfo{Version: "v1.31.4+k3s1", TotalNodes: 2, ReadyNodes: 2}}, nil
+	}
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"},
+		log, db, api.WithK3sAgent(&installedAgent{}), api.WithKubeInspector(factory))
+
+	c := &models.Cluster{Name: "live", Status: models.ClusterStatusActive, KubeConfig: "a2M="}
+	require.NoError(t, db.DB().Create(c).Error)
+
+	req := httptest.NewRequest("GET", "/api/v1/clusters/"+strconv.Itoa(int(c.ID))+"/kubernetes", nil)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"ready_nodes":2`)
 }
