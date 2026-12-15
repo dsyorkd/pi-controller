@@ -26,6 +26,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/migrations"
 	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
+	"github.com/dsyorkd/pi-controller/pkg/discovery"
 )
 
 var (
@@ -222,6 +223,25 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}()
 
 	log.Info("All servers started successfully")
+
+	// Announce on the local network so nodes can find this control plane with `pi discover`.
+	if cfg.Discovery.Enabled && cfg.Discovery.Method == "mdns" {
+		scheme := "http"
+		if cfg.API.IsTLSEnabled() {
+			scheme = "https"
+		}
+		instance := cfg.Discovery.ServiceName
+		if instance == "" {
+			instance = "pi-controller"
+		}
+		if adv, err := discovery.Advertise(instance, cfg.API.Port, scheme, version); err != nil {
+			// Not fatal: containers and some networks have no multicast.
+			log.WithError(err).Warn("Could not announce this control plane on the local network (mDNS); nodes must be given its address")
+		} else {
+			defer adv.Close()
+			log.WithField("service", discovery.ServiceType).Info("Announcing this control plane on the local network")
+		}
+	}
 
 	// Wait for shutdown signal or server error
 	select {

@@ -73,6 +73,7 @@ func init() {
 
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(NewJoinCommand())
+	rootCmd.AddCommand(NewDiscoverCommand())
 }
 
 var versionCmd = &cobra.Command{

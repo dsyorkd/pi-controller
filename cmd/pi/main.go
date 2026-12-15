@@ -87,6 +87,7 @@ or "role:" in the config file).
 			},
 		},
 		agentcmd.NewJoinCommand(),
+		agentcmd.NewDiscoverCommand(),
 		agentcmd.NewBootConfigCommand(),
 		controller.NewMigrateCommand(),
 	)
