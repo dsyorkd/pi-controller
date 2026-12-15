@@ -130,44 +130,15 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 			return ErrUnauthorized
 		}
 
-		// Removing a node only marks its row deleted, and the row still holds
-		// the unique name and MAC address. Purge it so the machine, or a
-		// replacement with the same name, can join again.
-		if err := tx.Unscoped().
-			Where("deleted_at IS NOT NULL AND (mac_address = ? OR name = ?)", req.MACAddress, req.Name).
-			Delete(&models.Node{}).Error; err != nil {
+		node, created, err := upsertNode(tx, req, agentToken)
+		if err != nil {
 			return err
 		}
-
-		var node models.Node
-		lookup := tx.Where("mac_address = ?", req.MACAddress).First(&node)
-		switch {
-		case lookup.Error == nil:
-		case errors.Is(lookup.Error, gorm.ErrRecordNotFound):
-			node = models.Node{MACAddress: req.MACAddress, Status: models.NodeStatusDiscovered, Role: models.NodeRoleWorker}
-			isNew = true
-		default:
-			return lookup.Error
-		}
-		node.Name = req.Name
-		node.IPAddress = req.IPAddress
-		node.Architecture = req.Architecture
-		node.Model = req.Model
-		node.SerialNumber = req.SerialNumber
-		node.CPUCores = req.CPUCores
-		node.Memory = req.Memory
-		node.AgentToken = agentToken
-		node.LastSeen = now
-		if err := tx.Save(&node).Error; err != nil {
-			if strings.Contains(strings.ToLower(err.Error()), "unique") {
-				return errors.Wrap(ErrAlreadyExists, "a node with that name already exists")
-			}
-			return err
-		}
+		isNew = created
 		if err := tx.Model(&models.JoinToken{}).Where("token_hash = ?", hashToken(req.Token)).Update("node_id", node.ID).Error; err != nil {
 			return err
 		}
-		result = &JoinResult{Node: &node, AgentToken: agentToken}
+		result = &JoinResult{Node: node, AgentToken: agentToken}
 		return nil
 	})
 	if err != nil {
@@ -180,4 +151,45 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 		s.publish(TopicNodes, EventNodeUpdated, result.Node)
 	}
 	return result, nil
+}
+
+// upsertNode registers the node, or re-registers it when its MAC address is
+// already known, and stores its new agent token.
+func upsertNode(tx *gorm.DB, req JoinRequest, agentToken string) (*models.Node, bool, error) {
+	// Removing a node only marks its row deleted, and the row still holds
+	// the unique name and MAC address. Purge it so the machine, or a
+	// replacement with the same name, can join again.
+	if err := tx.Unscoped().
+		Where("deleted_at IS NOT NULL AND (mac_address = ? OR name = ?)", req.MACAddress, req.Name).
+		Delete(&models.Node{}).Error; err != nil {
+		return nil, false, err
+	}
+
+	var node models.Node
+	isNew := false
+	lookup := tx.Where("mac_address = ?", req.MACAddress).First(&node)
+	switch {
+	case lookup.Error == nil:
+	case errors.Is(lookup.Error, gorm.ErrRecordNotFound):
+		node = models.Node{MACAddress: req.MACAddress, Status: models.NodeStatusDiscovered, Role: models.NodeRoleWorker}
+		isNew = true
+	default:
+		return nil, false, lookup.Error
+	}
+	node.Name = req.Name
+	node.IPAddress = req.IPAddress
+	node.Architecture = req.Architecture
+	node.Model = req.Model
+	node.SerialNumber = req.SerialNumber
+	node.CPUCores = req.CPUCores
+	node.Memory = req.Memory
+	node.AgentToken = agentToken
+	node.LastSeen = time.Now()
+	if err := tx.Save(&node).Error; err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return nil, false, errors.Wrap(ErrAlreadyExists, "a node with that name already exists")
+		}
+		return nil, false, err
+	}
+	return &node, isNew, nil
 }

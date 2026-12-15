@@ -194,6 +194,9 @@ func (s *Server) setupRoutes() {
 	}
 	joinHandler := handlers.NewJoinHandler(joinService, installOpts, s.logger)
 	v1.POST("/join", joinHandler.Join)
+	// Approve-in-UI enrollment: a node asks, an admin approves, the node polls for its token.
+	v1.POST("/join-requests", joinHandler.CreateRequest)
+	v1.POST("/join-requests/poll", joinHandler.PollRequest)
 
 	{
 		// Authentication middleware for protected routes
@@ -251,6 +254,9 @@ func (s *Server) setupRoutes() {
 
 		// Join tokens - admin only
 		v1.POST("/join-tokens", s.requireRole("admin"), joinHandler.CreateToken)
+		v1.GET("/join-requests", s.requireRole("admin"), joinHandler.ListRequests)
+		v1.POST("/join-requests/:id/approve", s.requireRole("admin"), joinHandler.ApproveRequest)
+		v1.POST("/join-requests/:id/deny", s.requireRole("admin"), joinHandler.DenyRequest)
 
 		// GPIO management
 		gpioHandler := handlers.NewGPIOHandler(s.gpioService, s.logger)

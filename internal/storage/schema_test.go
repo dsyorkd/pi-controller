@@ -22,7 +22,7 @@ func TestFreshDatabaseHasEveryModelColumn(t *testing.T) {
 
 	for _, model := range []interface{}{
 		&models.Cluster{}, &models.Node{}, &models.GPIODevice{}, &models.GPIOReading{},
-		&models.User{}, &models.JoinToken{},
+		&models.User{}, &models.JoinToken{}, &models.JoinRequest{},
 	} {
 		parsed, err := schema.Parse(model, &sync.Map{}, db.DB().NamingStrategy)
 		require.NoError(t, err)

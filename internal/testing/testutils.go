@@ -56,6 +56,7 @@ func SetupTestDBFile(t *testing.T) (*gorm.DB, func()) {
 		&models.GPIOReading{},
 		&models.User{},
 		&models.JoinToken{},
+		&models.JoinRequest{},
 	)
 	require.NoError(t, err)
 
