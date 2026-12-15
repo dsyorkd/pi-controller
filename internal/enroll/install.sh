@@ -127,10 +127,8 @@ RestartSec=5
 # Root, because the agent drives GPIO hardware.
 NoNewPrivileges=yes
 ProtectHome=yes
-ProtectSystem=full
-# ProtectSystem makes /usr and /etc read-only; the K3s installer the agent runs
-# needs to write these. A missing path is skipped.
-ReadWritePaths=-/usr/local/bin -/etc/systemd/system -/etc/rancher -/etc/cni -/opt/cni -/var/lib/rancher -/var/lib/kubelet -/var/lib/cni
+# No ProtectSystem: the agent installs software (K3s, Docker), which writes to
+# /usr and /etc.
 PrivateTmp=yes
 
 [Install]
