@@ -178,6 +178,33 @@ last 1 hour by default (at most 24 hours) and work once. Joining again with the
 same MAC address keeps the node and rotates its agent token. The control plane
 stores agent tokens in its database, so protect the data directory.
 
+### Joining without a token (approve in the UI)
+
+A node can ask to join and wait for an admin to say yes: `pi join --request`
+(add `--controller` or let mDNS find it, and `--pin`/`--ca-file` as usual). The
+node prints a six-digit code. In the web UI an admin sees the request with the
+same code and approves or denies it; the node then receives its own agent token
+and writes it to disk.
+
+```
+POST /api/v1/join-requests               (public)  {"name": "pi-1", "mac_address": "...", ...}
+                                                    -> {"id": 3, "poll_token": "pirp_...", "code": "123 456", "expires_at": "..."}
+POST /api/v1/join-requests/poll          (public)  {"poll_token": "pirp_..."}
+                                                    -> {"status": "pending|approved|denied|expired"}
+GET  /api/v1/join-requests               (admin)   requests waiting for a decision
+POST /api/v1/join-requests/{id}/approve  (admin)   -> {"node": {...}}
+POST /api/v1/join-requests/{id}/deny     (admin)
+```
+
+The poll token travels in the body, never the URL (URLs are logged), and only
+its hash is stored. The first poll after approval returns the agent token once;
+the control plane keeps no copy afterwards, and the admin never sees it. Because
+the two public endpoints take no credential, a request lasts 10 minutes, at most
+20 can wait at once and 3 per source address, and a retry from the same machine
+replaces its earlier request. The admin should compare the code with the one on
+the node's own screen, and look at the source address, before approving: a
+request is only as trustworthy as the person who matches it.
+
 ### Finding the control plane (mDNS)
 
 A control plane announces itself on the local network as

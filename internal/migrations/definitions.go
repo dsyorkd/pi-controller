@@ -69,6 +69,36 @@ func getAllMigrations() []MigrationDefinition {
 			},
 			Down: func(db *gorm.DB) error { return db.Exec("ALTER TABLE clusters DROP COLUMN ha").Error },
 		},
+		{
+			ID:          "20261215000002",
+			Description: "Create join_requests table for approve-in-UI enrollment",
+			Up: func(db *gorm.DB) error {
+				return db.Exec(`
+				CREATE TABLE IF NOT EXISTS join_requests (
+					id INTEGER PRIMARY KEY AUTOINCREMENT,
+					poll_hash TEXT NOT NULL,
+					code TEXT NOT NULL,
+					status TEXT NOT NULL DEFAULT 'pending',
+					name TEXT NOT NULL,
+					ip_address TEXT,
+					mac_address TEXT NOT NULL,
+					architecture TEXT,
+					model TEXT,
+					serial_number TEXT,
+					cpu_cores INTEGER,
+					memory INTEGER,
+					remote_addr TEXT,
+					expires_at DATETIME NOT NULL,
+					node_id INTEGER,
+					agent_token TEXT,
+					delivered BOOLEAN NOT NULL DEFAULT 0,
+					created_at DATETIME
+				);
+				CREATE UNIQUE INDEX IF NOT EXISTS idx_join_requests_poll_hash ON join_requests(poll_hash);
+				`).Error
+			},
+			Down: func(db *gorm.DB) error { return db.Exec("DROP TABLE IF EXISTS join_requests").Error },
+		},
 	}
 }
 

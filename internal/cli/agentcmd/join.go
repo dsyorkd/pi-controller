@@ -29,6 +29,7 @@ var (
 	joinName       string
 	joinInsecure   bool
 	joinPin        string
+	joinRequest    bool
 )
 
 // NewJoinCommand builds the `join` command.
@@ -52,6 +53,7 @@ with --pin or --ca-file, or over plain http when you pass --insecure.`,
 	joinCmd.Flags().StringVar(&joinTokenFile, "token-file", "", "where to write the agent token (default: agent_server.auth_token_file from config)")
 	joinCmd.Flags().StringVar(&joinPin, "pin", "", "trust the control plane by its public key pin (sha256//...), for self-signed certificates")
 	joinCmd.Flags().BoolVar(&joinInsecure, "insecure", false, "allow an http:// controller URL (the join token and agent token are sent unencrypted)")
+	joinCmd.Flags().BoolVar(&joinRequest, "request", false, "ask to join without a token: an admin approves this node in the web UI")
 	joinCmd.Flags().StringVar(&joinName, "name", "", "node name (default: hostname)")
 	joinCmd.Flags().StringVarP(&configFile, "config", "c", "", "config file path")
 	return joinCmd
@@ -62,8 +64,11 @@ func runJoin(cmd *cobra.Command, args []string) error {
 	if token == "" {
 		token = os.Getenv("PI_JOIN_TOKEN")
 	}
-	if token == "" {
-		return fmt.Errorf("a join token is required (--token or PI_JOIN_TOKEN)")
+	if joinRequest && token != "" {
+		return fmt.Errorf("use either --request or a join token, not both")
+	}
+	if token == "" && !joinRequest {
+		return fmt.Errorf("a join token is required (--token or PI_JOIN_TOKEN), or use --request to ask an admin to approve this node")
 	}
 
 	if joinController == "" {
@@ -101,8 +106,7 @@ func runJoin(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("collect node info: %w", err)
 	}
 
-	body, err := json.Marshal(map[string]interface{}{
-		"join_token":    token,
+	fields := map[string]interface{}{
 		"name":          name,
 		"ip_address":    info.IPAddress,
 		"mac_address":   info.MACAddress,
@@ -111,29 +115,47 @@ func runJoin(cmd *cobra.Command, args []string) error {
 		"serial_number": info.SerialNumber,
 		"cpu_cores":     info.CPUCores,
 		"memory":        info.Memory,
-	})
-	if err != nil {
-		return err
 	}
-
 	httpClient, err := joinHTTPClient(joinCAFile, joinPin)
 	if err != nil {
 		return err
 	}
-	url := strings.TrimRight(joinController, "/") + "/api/v1/join"
-	resp, err := httpClient.Post(url, "application/json", bytes.NewReader(body))
+	base := strings.TrimRight(joinController, "/") + "/api/v1"
+	if joinRequest {
+		return runRequestFlow(cmd.Context(), httpClient, base, fields, tokenFile)
+	}
+
+	fields["join_token"] = token
+	status, respBody, err := postJSON(httpClient, base+"/join", fields)
 	if err != nil {
-		return fmt.Errorf("contact control plane: %w", err)
+		return err
+	}
+	if status != http.StatusCreated {
+		return fmt.Errorf("control plane refused the join (HTTP %d): %s", status, strings.TrimSpace(string(respBody)))
+	}
+	return finishJoin(respBody, tokenFile)
+}
+
+// postJSON sends a JSON body and returns the status and (size-limited) reply.
+func postJSON(c *http.Client, url string, body interface{}) (int, []byte, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, err
+	}
+	resp, err := c.Post(url, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, fmt.Errorf("contact control plane: %w", err)
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return fmt.Errorf("read response: %w", err)
+		return 0, nil, fmt.Errorf("read response: %w", err)
 	}
-	if resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("control plane refused the join (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
-	}
+	return resp.StatusCode, respBody, nil
+}
 
+// finishJoin reads the control plane's reply and writes the agent token.
+func finishJoin(respBody []byte, tokenFile string) error {
 	var out struct {
 		Node struct {
 			ID   uint   `json:"id"`
@@ -144,7 +166,6 @@ func runJoin(cmd *cobra.Command, args []string) error {
 	if err := json.Unmarshal(respBody, &out); err != nil || out.AgentToken == "" {
 		return fmt.Errorf("unexpected response from control plane")
 	}
-
 	if err := os.MkdirAll(filepath.Dir(tokenFile), 0o700); err != nil {
 		return fmt.Errorf("create token directory: %w", err)
 	}

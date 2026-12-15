@@ -1,0 +1,37 @@
+package models
+
+import "time"
+
+// Join request statuses.
+const (
+	JoinRequestPending  = "pending"
+	JoinRequestApproved = "approved"
+	JoinRequestDenied   = "denied"
+)
+
+// JoinRequest is a node asking to join without a token: an admin looks at it
+// and approves or denies it. The node proves it is the one that asked with a
+// poll token whose hash is stored here, and tells the admin apart from other
+// requests with the short Code it shows on its own screen.
+type JoinRequest struct {
+	ID           uint   `json:"id" gorm:"primarykey"`
+	PollHash     string `json:"-" gorm:"uniqueIndex;not null"`
+	Code         string `json:"code" gorm:"not null"`
+	Status       string `json:"status" gorm:"not null;default:pending"`
+	Name         string `json:"name" gorm:"not null"`
+	IPAddress    string `json:"ip_address"`
+	MACAddress   string `json:"mac_address" gorm:"not null"`
+	Architecture string `json:"architecture"`
+	Model        string `json:"model"`
+	SerialNumber string `json:"serial_number"`
+	CPUCores     int    `json:"cpu_cores"`
+	Memory       int64  `json:"memory"`
+	// RemoteAddr is where the request really came from, as the control plane saw it.
+	RemoteAddr string    `json:"remote_addr"`
+	ExpiresAt  time.Time `json:"expires_at" gorm:"not null"`
+	NodeID     *uint     `json:"node_id,omitempty"`
+	// AgentToken is held only between approval and the node collecting it.
+	AgentToken string    `json:"-"`
+	Delivered  bool      `json:"-" gorm:"not null;default:false"`
+	CreatedAt  time.Time `json:"created_at"`
+}
