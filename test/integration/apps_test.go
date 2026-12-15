@@ -31,7 +31,7 @@ type fakeAppAgent struct {
 func (a *fakeAppAgent) DeployApp(_ context.Context, _ *models.Node, req *pb.DeployAppRequest) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if req.App != "pihole" {
+	if req.App != "pihole" && req.App != "mariadb" && req.App != "wordpress" {
 		return status.Error(codes.InvalidArgument, `unknown app "`+req.App+`"`)
 	}
 	if a.deployed {
@@ -128,4 +128,29 @@ func TestAppsNotEnabledWithoutAgent(t *testing.T) {
 	db, log := newTestDB(t)
 	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"}, log, db)
 	assert.Equal(t, http.StatusNotImplemented, doRequest(srv, "GET", "/api/v1/nodes/1/apps/pihole").Code)
+}
+
+// A database gets a generated password like Pi-hole does; a web app is given the one the caller chose.
+func TestMariaDBPasswordIsGeneratedAndWordPressKeepsTheCallers(t *testing.T) {
+	db, log := newTestDB(t)
+	agent := &fakeAppAgent{}
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"},
+		log, db, api.WithAppAgent(agent))
+	node := &models.Node{Name: "db1", IPAddress: "10.3.0.3", MACAddress: "02:00:00:00:03:03", AgentToken: "a"}
+	require.NoError(t, db.DB().Create(node).Error)
+	id := strconv.Itoa(int(node.ID))
+
+	rec := doRequest(srv, "POST", "/api/v1/nodes/"+id+"/apps/mariadb")
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.Len(t, agent.deploys[0].Settings["password"], 16)
+
+	agent.mu.Lock()
+	agent.deployed = false
+	agent.mu.Unlock()
+	rec = postJSON(t, srv, "/api/v1/nodes/"+id+"/apps/wordpress",
+		map[string]interface{}{"settings": map[string]string{"db_host": "10.3.0.3", "db_password": "chosenpass1"}}, "")
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	last := agent.deploys[len(agent.deploys)-1]
+	assert.Equal(t, "chosenpass1", last.Settings["db_password"])
+	assert.NotContains(t, last.Settings, "password", "no password is invented for an app that does not take one")
 }

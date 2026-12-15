@@ -122,7 +122,8 @@ Endpoints for managing individual Raspberry Pi nodes discovered on the network.
 
 The controller can deploy apps from a built-in catalog onto a node. The agent
 runs them as Docker containers, installing Docker first if the node has none.
-Today the catalog has one app, `pihole` (Pi-hole DNS ad blocker).
+The catalog has `pihole` (Pi-hole DNS ad blocker), `mariadb` (a database) and
+`wordpress` (a web app that needs a database).
 
 | Method and path | Role | What it does |
 |---|---|---|
@@ -130,7 +131,11 @@ Today the catalog has one app, `pihole` (Pi-hole DNS ad blocker).
 | `POST /nodes/{id}/apps/{app}` | operator | Starts a deploy and answers 202 |
 | `DELETE /nodes/{id}/apps/{app}` | operator | Starts a removal and answers 202; `?purge=true` also deletes the app's data |
 
-Deploy takes an optional body `{"settings": {...}}`. For `pihole`: `password`
+Deploy takes an optional body `{"settings": {...}}`. For `mariadb`: `password`
+(for the app user; generated when left out), `database` and `user` (both default
+`app`) and `db_port` (default 3306). Root gets a random password nobody needs.
+For `wordpress`: `db_host` and `db_password` (required), `db_port`, `db_name`,
+`db_user` (defaults 3306, `app`, `app`) and `web_port` (default 80). For `pihole`: `password`
 (8 to 128 printable characters; generated when left out), `timezone` (default
 `UTC`) and `web_port` (default `8081`, so port 80 stays free). DNS listens on
 port 53, so another DNS server on the node (such as `systemd-resolved`'s stub

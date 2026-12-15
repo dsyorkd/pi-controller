@@ -230,3 +230,75 @@ func TestAppBusyRefusesSecondOperation(t *testing.T) {
 	close(block)
 	m.Wait()
 }
+
+func deployedRun(t *testing.T, req *pb.DeployAppRequest) runCall {
+	t.Helper()
+	d := &dockerState{hasDocker: true}
+	runner := &fakeRunner{hook: d.hook}
+	m := newTestApps(t, runner)
+	require.NoError(t, m.Deploy(req))
+	m.Wait()
+	for _, c := range runner.calls {
+		if c.name == "docker" && c.args[0] == "run" {
+			return c
+		}
+	}
+	t.Fatal("docker run was not called")
+	return runCall{}
+}
+
+func TestDeployMariaDB(t *testing.T) {
+	run := deployedRun(t, &pb.DeployAppRequest{App: "mariadb", Settings: map[string]string{"password": "s3cr3tpass", "database": "shop"}})
+	joined := strings.Join(run.args, " ")
+	assert.Contains(t, joined, "mariadb:11")
+	assert.Contains(t, joined, "3306:3306/tcp")
+	assert.Contains(t, joined, "MARIADB_DATABASE=shop")
+	assert.Contains(t, joined, "MARIADB_USER=app")
+	assert.Contains(t, joined, "MARIADB_RANDOM_ROOT_PASSWORD=1")
+	assert.NotContains(t, joined, "s3cr3tpass")
+	assert.Contains(t, run.env, "MARIADB_PASSWORD=s3cr3tpass")
+}
+
+func TestDeployWordPressPointsAtTheDatabase(t *testing.T) {
+	run := deployedRun(t, &pb.DeployAppRequest{App: "wordpress", Settings: map[string]string{
+		"db_host": "192.168.1.50", "db_password": "s3cr3tpass", "db_name": "shop", "web_port": "8080"}})
+	joined := strings.Join(run.args, " ")
+	assert.Contains(t, joined, "WORDPRESS_DB_HOST=192.168.1.50:3306")
+	assert.Contains(t, joined, "WORDPRESS_DB_NAME=shop")
+	assert.Contains(t, joined, "8080:80/tcp")
+	assert.NotContains(t, joined, "s3cr3tpass")
+	assert.Contains(t, run.env, "WORDPRESS_DB_PASSWORD=s3cr3tpass")
+}
+
+func TestCatalogAppsRejectBadSettings(t *testing.T) {
+	m := newTestApps(t, &fakeRunner{})
+	good := "longenough"
+	cases := map[string]*pb.DeployAppRequest{
+		"mariadb no password":     {App: "mariadb"},
+		"mariadb bad database":    {App: "mariadb", Settings: map[string]string{"password": good, "database": "Robert'); DROP"}},
+		"mariadb bad port":        {App: "mariadb", Settings: map[string]string{"password": good, "db_port": "0"}},
+		"mariadb unknown setting": {App: "mariadb", Settings: map[string]string{"password": good, "image": "x"}},
+		"wordpress no db host":    {App: "wordpress", Settings: map[string]string{"db_password": good}},
+		"wordpress bad db host":   {App: "wordpress", Settings: map[string]string{"db_host": "host; rm -rf /", "db_password": good}},
+		"wordpress no password":   {App: "wordpress", Settings: map[string]string{"db_host": "10.0.0.5"}},
+		"wordpress dns web port":  {App: "wordpress", Settings: map[string]string{"db_host": "10.0.0.5", "db_password": good, "web_port": "53"}},
+	}
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := m.Deploy(req)
+			require.Error(t, err)
+			var invalid invalidAppError
+			assert.ErrorAs(t, err, &invalid)
+		})
+	}
+}
+
+func TestStatusReportsEachAppsEndpoints(t *testing.T) {
+	d := &dockerState{hasDocker: true, exists: true, status: "running"}
+	m := newTestApps(t, &fakeRunner{hook: d.hook})
+	st, err := m.Status(context.Background(), "mariadb")
+	require.NoError(t, err)
+	require.Len(t, st.Endpoints, 1)
+	assert.Equal(t, "database", st.Endpoints[0].Name)
+	assert.EqualValues(t, 8081, st.Endpoints[0].Port, "the fake reports port 8081 on its label")
+}

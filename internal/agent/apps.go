@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,81 +17,9 @@ import (
 const (
 	dockerInstallScriptURL = "https://get.docker.com"
 	appOperationTimeout    = 20 * time.Minute
-	webPortLabel           = "pi-controller.web-port"
+	// portLabel records the app's main port on its container, so status can report it later.
+	portLabel = "pi-controller.web-port"
 )
-
-var (
-	appPasswordPattern = regexp.MustCompile(`^[\x21-\x7e]{8,128}$`)
-	appTimezonePattern = regexp.MustCompile(`^[A-Za-z0-9_+\-/]{1,64}$`)
-)
-
-// appSpec describes one app the agent knows how to run as a container. The
-// catalog is fixed in code, so a controller can never ask for an arbitrary image.
-type appSpec struct {
-	name      string
-	container string
-	image     string
-	// prepare checks the caller's settings, fills in defaults and returns the
-	// docker run arguments, the environment for secrets, and the web port.
-	prepare func(settings map[string]string, dataDir string) (args []string, env []string, webPort int, err error)
-	// endpoints lists the ports the app listens on for a given web port.
-	endpoints func(webPort int) []*pb.AppEndpoint
-}
-
-var appCatalog = map[string]*appSpec{
-	"pihole": {
-		name:      "pihole",
-		container: "pihole",
-		image:     "pihole/pihole:latest",
-		prepare:   preparePihole,
-		endpoints: func(web int) []*pb.AppEndpoint {
-			return []*pb.AppEndpoint{
-				{Name: "web", Port: int32(web), Protocol: "tcp"},
-				{Name: "dns", Port: 53, Protocol: "udp"},
-				{Name: "dns", Port: 53, Protocol: "tcp"},
-			}
-		},
-	},
-}
-
-// preparePihole validates Pi-hole's settings: password (required),
-// timezone (default UTC) and web_port (default 8081, so port 80 stays free).
-func preparePihole(settings map[string]string, dataDir string) ([]string, []string, int, error) {
-	for key := range settings {
-		if key != "password" && key != "timezone" && key != "web_port" {
-			return nil, nil, 0, fmt.Errorf("unknown setting %q for pihole", key)
-		}
-	}
-	password := settings["password"]
-	if !appPasswordPattern.MatchString(password) {
-		return nil, nil, 0, fmt.Errorf("password must be 8 to 128 printable characters without spaces")
-	}
-	tz := settings["timezone"]
-	if tz == "" {
-		tz = "UTC"
-	}
-	if !appTimezonePattern.MatchString(tz) {
-		return nil, nil, 0, fmt.Errorf("timezone %q is not a valid name such as Europe/London", tz)
-	}
-	web := 8081
-	if v := settings["web_port"]; v != "" {
-		p, err := strconv.Atoi(v)
-		if err != nil || p < 1 || p > 65535 || p == 53 {
-			return nil, nil, 0, fmt.Errorf("web_port must be a port number other than 53")
-		}
-		web = p
-	}
-	args := []string{
-		"-p", "53:53/tcp", "-p", "53:53/udp",
-		"-p", fmt.Sprintf("%d:80/tcp", web),
-		"-e", "TZ=" + tz,
-		"-e", "FTLCONF_dns_listeningMode=ALL",
-		// The password travels in the environment, never on the command line.
-		"-e", "FTLCONF_webserver_api_password",
-		"-v", filepath.Join(dataDir, "etc-pihole") + ":/etc/pihole",
-	}
-	return args, []string{"FTLCONF_webserver_api_password=" + password}, web, nil
-}
 
 // AppManager deploys and removes catalog apps as Docker containers. Deploy and
 // remove run in the background so a controller call returns at once.
@@ -195,7 +122,7 @@ func (m *AppManager) deploy(spec *appSpec, appDir string, args, env []string, we
 	}
 	runArgs := []string{
 		"run", "-d", "--name", spec.container, "--restart", "unless-stopped",
-		"--label", webPortLabel + "=" + strconv.Itoa(web),
+		"--label", portLabel + "=" + strconv.Itoa(web),
 	}
 	runArgs = append(runArgs, args...)
 	runArgs = append(runArgs, spec.image)
@@ -298,7 +225,7 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 		resp.Phase = busy
 		return resp, nil
 	}
-	format := `{{.State.Status}} {{index .Config.Labels "` + webPortLabel + `"}}`
+	format := `{{.State.Status}} {{index .Config.Labels "` + portLabel + `"}}`
 	out, err := m.runner.Run(ctx, nil, "docker", "inspect", "-f", format, spec.container)
 	if err != nil {
 		resp.Phase = pb.AppPhase_APP_PHASE_NOT_DEPLOYED
