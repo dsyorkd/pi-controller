@@ -120,7 +120,7 @@ func bootstrapped(t *testing.T, f *k3sFixture) *models.Node {
 	t.Helper()
 	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
 	f.installed(true)
-	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "", false)
 	require.NoError(t, err)
 	f.k3s.Wait()
 	return master
@@ -131,7 +131,7 @@ func TestK3s_BootstrapSuccess(t *testing.T) {
 	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
 	f.installed(true)
 
-	got, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "v1.31.4+k3s1")
+	got, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "v1.31.4+k3s1", false)
 	require.NoError(t, err)
 	assert.Equal(t, models.ClusterStatusProvisioning, got.Status)
 	f.k3s.Wait()
@@ -163,7 +163,7 @@ func TestK3s_BootstrapFailureIsRecorded(t *testing.T) {
 	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
 	f.agent.status = &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_FAILED, Message: "installer exited 1"}
 
-	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "", false)
 	require.NoError(t, err)
 	f.k3s.Wait()
 
@@ -178,7 +178,7 @@ func TestK3s_BootstrapTimesOut(t *testing.T) {
 	f.k3s.timeout = 30 * time.Millisecond
 	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
 
-	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "", false)
 	require.NoError(t, err)
 	f.k3s.Wait()
 
@@ -192,7 +192,7 @@ func TestK3s_BootstrapAgentUnreachable(t *testing.T) {
 	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
 	f.agent.installErr = errors.New("connection refused")
 
-	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "", false)
 	require.Error(t, err)
 	assert.True(t, IsAgentUnavailable(err))
 
@@ -206,30 +206,30 @@ func TestK3s_BootstrapValidation(t *testing.T) {
 	f := newK3sFixture(t)
 	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
 
-	_, err := f.k3s.Bootstrap(999, master.ID, "")
+	_, err := f.k3s.Bootstrap(999, master.ID, "", false)
 	assert.True(t, IsNotFound(err))
-	_, err = f.k3s.Bootstrap(f.cluster.ID, 999, "")
+	_, err = f.k3s.Bootstrap(f.cluster.ID, 999, "", false)
 	assert.True(t, IsNotFound(err))
 
 	noToken := &models.Node{Name: "raw", IPAddress: "10.0.0.11", MACAddress: "02:00:00:00:00:11"}
 	require.NoError(t, f.db.DB().Create(noToken).Error)
-	_, err = f.k3s.Bootstrap(f.cluster.ID, noToken.ID, "")
+	_, err = f.k3s.Bootstrap(f.cluster.ID, noToken.ID, "", false)
 	assert.True(t, IsInvalidInput(err))
 
 	other := &models.Cluster{Name: "other"}
 	require.NoError(t, f.db.DB().Create(other).Error)
 	taken := f.addNode(t, "taken", "10.0.0.12", "02:00:00:00:00:12")
 	require.NoError(t, f.db.DB().Model(taken).Update("cluster_id", other.ID).Error)
-	_, err = f.k3s.Bootstrap(f.cluster.ID, taken.ID, "")
+	_, err = f.k3s.Bootstrap(f.cluster.ID, taken.ID, "", false)
 	assert.True(t, IsConflict(err))
 
 	assert.Empty(t, f.agent.installs, "nothing is installed when validation fails")
 
 	f.installed(true)
-	_, err = f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	_, err = f.k3s.Bootstrap(f.cluster.ID, master.ID, "", false)
 	require.NoError(t, err)
 	f.k3s.Wait()
-	_, err = f.k3s.Bootstrap(f.cluster.ID, master.ID, "")
+	_, err = f.k3s.Bootstrap(f.cluster.ID, master.ID, "", false)
 	assert.True(t, IsConflict(err), "an active cluster cannot be bootstrapped again")
 }
 
@@ -329,4 +329,54 @@ func TestNodeService_WithoutK3sOnlyTouchesDatabase(t *testing.T) {
 	assert.Equal(t, models.NodeStatusProvisioning, got.Status)
 	assert.Equal(t, f.cluster.ID, *got.ClusterID)
 	assert.Empty(t, f.agent.installs)
+}
+
+func TestK3s_HABootstrapAndServerJoin(t *testing.T) {
+	f := newK3sFixture(t)
+	first := f.addNode(t, "server1", "10.0.0.10", "02:00:00:00:00:10")
+	f.installed(true)
+
+	_, err := f.k3s.Bootstrap(f.cluster.ID, first.ID, "", true)
+	require.NoError(t, err)
+	f.k3s.Wait()
+	require.Len(t, f.agent.installs, 1)
+	assert.True(t, f.agent.installs[0].ClusterInit, "the first server starts etcd")
+	c, _ := f.reload(t)
+	assert.True(t, c.HA)
+	assert.Equal(t, models.ClusterStatusActive, c.Status)
+
+	second := f.addNode(t, "server2", "10.0.0.11", "02:00:00:00:00:11")
+	f.agent.mu.Lock()
+	f.agent.status = &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLING}
+	f.agent.mu.Unlock()
+	require.NoError(t, f.nodes.ProvisionAs(second.ID, f.cluster.ID, models.NodeRoleMaster))
+	f.installed(false)
+	f.k3s.Wait()
+
+	req := f.agent.installs[len(f.agent.installs)-1]
+	assert.Equal(t, pb.K3SRole_K3S_ROLE_SERVER, req.Role)
+	assert.False(t, req.ClusterInit)
+	assert.Equal(t, "https://10.0.0.10:6443", req.ServerUrl)
+	assert.Equal(t, "K10secret::server:abc", req.Token)
+	got, err := f.nodes.GetByID(second.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, models.NodeRoleMaster, got.Role)
+	assert.Equal(t, models.NodeStatusReady, got.Status)
+
+	// Removing a control plane server is refused rather than leaving a dead etcd member
+	assert.True(t, IsConflict(f.nodes.Deprovision(second.ID)))
+}
+
+func TestK3s_ExtraServerRefusedOnSingleServerCluster(t *testing.T) {
+	f := newK3sFixture(t)
+	bootstrapped(t, f)
+	extra := f.addNode(t, "extra", "10.0.0.30", "02:00:00:00:00:30")
+
+	err := f.nodes.ProvisionAs(extra.ID, f.cluster.ID, models.NodeRoleMaster)
+	require.Error(t, err)
+	assert.True(t, IsConflict(err))
+	got, _ := f.nodes.GetByID(extra.ID, false)
+	assert.Nil(t, got.ClusterID, "the node is left as it was")
+
+	assert.True(t, IsInvalidInput(f.nodes.ProvisionAs(extra.ID, f.cluster.ID, "boss")))
 }

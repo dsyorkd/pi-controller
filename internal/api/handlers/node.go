@@ -157,6 +157,9 @@ func (h *NodeHandler) ListGPIO(c *gin.Context) {
 // ProvisionRequest is the body for provisioning a node into a cluster
 type ProvisionRequest struct {
 	ClusterID uint `json:"cluster_id" binding:"required"`
+	// Role is "worker" (the default) or "master" to join as another control
+	// plane server of a multi-server cluster.
+	Role string `json:"role"`
 }
 
 // Provision provisions a node to a cluster
@@ -172,7 +175,11 @@ func (h *NodeHandler) Provision(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.Provision(id, req.ClusterID); err != nil {
+	role := models.NodeRole(req.Role)
+	if req.Role == "" {
+		role = models.NodeRoleWorker
+	}
+	if err := h.service.ProvisionAs(id, req.ClusterID, role); err != nil {
 		h.fail(c, err, "Failed to provision node")
 		return
 	}

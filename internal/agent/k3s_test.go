@@ -96,6 +96,10 @@ func TestK3sInstallValidation(t *testing.T) {
 		"agent without token":   {Role: pb.K3SRole_K3S_ROLE_AGENT, ServerUrl: "https://10.0.0.5:6443"},
 		"token with whitespace": {Role: pb.K3SRole_K3S_ROLE_AGENT, ServerUrl: "https://10.0.0.5:6443", Token: "a b"},
 		"token with newline":    {Role: pb.K3SRole_K3S_ROLE_AGENT, ServerUrl: "https://10.0.0.5:6443", Token: "a\nINSTALL_K3S_EXEC=x"},
+		"cluster init on agent": {Role: pb.K3SRole_K3S_ROLE_AGENT, ClusterInit: true, ServerUrl: "https://10.0.0.5:6443", Token: "abc"},
+		"cluster init and join": {Role: pb.K3SRole_K3S_ROLE_SERVER, ClusterInit: true, ServerUrl: "https://10.0.0.5:6443", Token: "abc"},
+		"server join no token":  {Role: pb.K3SRole_K3S_ROLE_SERVER, ServerUrl: "https://10.0.0.5:6443"},
+		"server join http url":  {Role: pb.K3SRole_K3S_ROLE_SERVER, ServerUrl: "http://10.0.0.5:6443", Token: "abc"},
 	}
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -141,6 +145,38 @@ func TestK3sInstallServer(t *testing.T) {
 
 	// Installing again is refused while K3s is present
 	assert.Error(t, m.Install(&pb.InstallK3SRequest{Role: pb.K3SRole_K3S_ROLE_SERVER}))
+}
+
+func TestK3sMultiServerModes(t *testing.T) {
+	run := func(req *pb.InstallK3SRequest) runCall {
+		var paths K3sPaths
+		runner := &fakeRunner{}
+		runner.hook = func(c runCall) ([]byte, error) {
+			if c.name == "sh" {
+				touch(t, paths.Binary, "")
+				touch(t, paths.ServerUnit, "")
+			}
+			return nil, nil
+		}
+		m, p := newTestK3s(t, runner)
+		paths = p
+		require.NoError(t, m.Install(req))
+		m.Wait()
+		return runner.installCall(t)
+	}
+
+	first := run(&pb.InstallK3SRequest{Role: pb.K3SRole_K3S_ROLE_SERVER, ClusterInit: true})
+	assert.Equal(t, []string{"server", "--cluster-init"}, first.args[len(first.args)-2:])
+	for _, e := range first.env {
+		assert.NotContains(t, e, "K3S_URL", "the first server joins nothing")
+	}
+
+	extra := run(&pb.InstallK3SRequest{Role: pb.K3SRole_K3S_ROLE_SERVER, ServerUrl: "https://10.0.0.5:6443", Token: "s3cr3t"})
+	assert.Contains(t, extra.env, "K3S_URL=https://10.0.0.5:6443")
+	assert.Contains(t, extra.env, "K3S_TOKEN=s3cr3t")
+	assert.Equal(t, "server", extra.args[len(extra.args)-1])
+	assert.NotContains(t, strings.Join(extra.args, " "), "s3cr3t")
+	assert.NotContains(t, strings.Join(extra.args, " "), "--cluster-init")
 }
 
 func TestK3sAgentTokenStaysOutOfArguments(t *testing.T) {

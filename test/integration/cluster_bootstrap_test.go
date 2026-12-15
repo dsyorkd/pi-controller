@@ -130,3 +130,50 @@ func TestClusterKubernetesEndpoint(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), `"ready_nodes":2`)
 }
+
+// A multi-server cluster: bootstrap with ha, then add a second control plane server by REST.
+func TestHAClusterOverREST(t *testing.T) {
+	t.Setenv("PI_CONTROLLER_ENVIRONMENT", "development")
+	log := logger.Default()
+	db, err := storage.New(&storage.Config{
+		Path: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error",
+	}, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+
+	agent := &installedAgent{}
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"},
+		log, db, api.WithK3sAgent(agent))
+
+	s1 := &models.Node{Name: "s1", IPAddress: "10.2.0.1", MACAddress: "02:00:00:00:02:01", AgentToken: "a"}
+	s2 := &models.Node{Name: "s2", IPAddress: "10.2.0.2", MACAddress: "02:00:00:00:02:02", AgentToken: "b"}
+	require.NoError(t, db.DB().Create(s1).Error)
+	require.NoError(t, db.DB().Create(s2).Error)
+
+	rec := postJSON(t, srv, "/api/v1/clusters", map[string]string{"name": "ha"}, "")
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var cluster models.Cluster
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cluster))
+	base := "/api/v1/clusters/" + strconv.Itoa(int(cluster.ID))
+
+	rec = postJSON(t, srv, base+"/bootstrap", map[string]interface{}{"node_id": s1.ID, "ha": true}, "")
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	require.Eventually(t, func() bool {
+		var c models.Cluster
+		return db.DB().First(&c, cluster.ID).Error == nil && c.Status == models.ClusterStatusActive
+	}, 15*time.Second, 50*time.Millisecond)
+
+	rec = postJSON(t, srv, "/api/v1/nodes/"+strconv.Itoa(int(s2.ID))+"/provision", map[string]interface{}{"cluster_id": cluster.ID, "role": "master"}, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	require.Len(t, agent.installs, 2)
+	assert.True(t, agent.installs[0].ClusterInit)
+	assert.Equal(t, pb.K3SRole_K3S_ROLE_SERVER, agent.installs[1].Role)
+	assert.Equal(t, "https://10.2.0.1:6443", agent.installs[1].ServerUrl)
+
+	var c models.Cluster
+	require.NoError(t, db.DB().First(&c, cluster.ID).Error)
+	assert.True(t, c.HA)
+}

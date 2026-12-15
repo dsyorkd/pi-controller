@@ -147,7 +147,14 @@ func validateInstall(req *pb.InstallK3SRequest) error {
 	if req.Version != "" && !k3sVersionPattern.MatchString(req.Version) {
 		return fmt.Errorf("version %q is not a K3s release such as v1.31.4+k3s1", req.Version)
 	}
-	if req.Role == pb.K3SRole_K3S_ROLE_AGENT {
+	if req.ClusterInit && req.Role != pb.K3SRole_K3S_ROLE_SERVER {
+		return fmt.Errorf("cluster_init applies to the server role only")
+	}
+	if req.ClusterInit && req.ServerUrl != "" {
+		return fmt.Errorf("cluster_init starts a new cluster and cannot be combined with server_url")
+	}
+	// Agents always join a server; a server joins one only when adding to a multi-server cluster.
+	if req.Role == pb.K3SRole_K3S_ROLE_AGENT || req.ServerUrl != "" {
 		u, err := url.Parse(req.ServerUrl)
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" && u.Path != "/" {
 			return fmt.Errorf("server_url must be an https URL such as https://10.0.0.5:6443")
@@ -201,10 +208,16 @@ func (m *K3sManager) install(req *pb.InstallK3SRequest) error {
 		env = append(env, "INSTALL_K3S_VERSION="+req.Version)
 	}
 	args := []string{f.Name()}
-	if req.Role == pb.K3SRole_K3S_ROLE_AGENT {
+	switch {
+	case req.Role == pb.K3SRole_K3S_ROLE_AGENT:
 		env = append(env, "K3S_URL="+req.ServerUrl, "K3S_TOKEN="+req.Token)
 		args = append(args, "agent")
-	} else {
+	case req.ServerUrl != "": // an extra server joining a multi-server cluster
+		env = append(env, "K3S_URL="+req.ServerUrl, "K3S_TOKEN="+req.Token)
+		args = append(args, "server")
+	case req.ClusterInit: // the first server of a multi-server cluster
+		args = append(args, "server", "--cluster-init")
+	default:
 		args = append(args, "server")
 	}
 

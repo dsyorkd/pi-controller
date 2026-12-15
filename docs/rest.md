@@ -53,6 +53,25 @@ watches the agent; when K3s is up the cluster turns `active` (and its node
 fails or takes longer than 20 minutes the cluster turns `failed` and
 `status_message` says why. A failed cluster can be bootstrapped again.
 
+### Multi-server (HA) clusters
+
+Bootstrap with `"ha": true` to start the control plane with embedded etcd
+(`k3s server --cluster-init`). The cluster is then marked `ha`, and more Pis can
+join its control plane:
+
+```
+POST /api/v1/nodes/{id}/provision
+{"cluster_id": 1, "role": "master"}           # role defaults to "worker"
+```
+
+Run an odd number of servers (3 or 5) so etcd keeps a quorum when one fails.
+A cluster is either single-server or multi-server for good, because K3s cannot
+convert one in place; asking a single-server cluster for another server returns
+`409`. Removing a control plane server is not supported yet and returns `409`,
+since it would leave a dead etcd member behind. The cluster's `master_endpoint`
+is the first server; clients of a multi-server cluster should point at all
+servers or a load balancer in front of them.
+
 Once a cluster is `active`, `POST /api/v1/nodes/{id}/provision` with
 `{"cluster_id": ...}` installs the K3s agent on that node and joins it as a
 worker, and `deprovision` uninstalls it again. Provisioning into a cluster that
