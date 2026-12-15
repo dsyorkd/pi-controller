@@ -43,9 +43,9 @@ func (a *installedAgent) K3sStatus(_ context.Context, _ *models.Node, _ bool) (*
 	}, nil
 }
 
-// An operator bootstraps a cluster on a node and then provisions a worker into
-// it, entirely through the REST API.
-func TestClusterBootstrapAndProvisionOverREST(t *testing.T) {
+// newTestDB opens an in-memory database for the test.
+func newTestDB(t *testing.T) (*storage.Database, *logger.Logger) {
+	t.Helper()
 	t.Setenv("PI_CONTROLLER_ENVIRONMENT", "development")
 	log := logger.Default()
 	db, err := storage.New(&storage.Config{
@@ -53,10 +53,23 @@ func TestClusterBootstrapAndProvisionOverREST(t *testing.T) {
 	}, log)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
+	return db, log
+}
 
+// newBootstrapServer is a REST server whose K3s agent is a fake that always succeeds.
+func newBootstrapServer(t *testing.T) (*storage.Database, *api.Server, *installedAgent) {
+	t.Helper()
+	db, log := newTestDB(t)
 	agent := &installedAgent{}
 	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"},
 		log, db, api.WithK3sAgent(agent))
+	return db, srv, agent
+}
+
+// An operator bootstraps a cluster on a node and then provisions a worker into
+// it, entirely through the REST API.
+func TestClusterBootstrapAndProvisionOverREST(t *testing.T) {
+	db, srv, agent := newBootstrapServer(t)
 
 	master := &models.Node{Name: "m", IPAddress: "10.1.0.1", MACAddress: "02:00:00:00:01:01", AgentToken: "a"}
 	worker := &models.Node{Name: "w", IPAddress: "10.1.0.2", MACAddress: "02:00:00:00:01:02", AgentToken: "b"}
@@ -107,13 +120,7 @@ func (s staticInspector) GetClusterInfo(context.Context) (*k8s.ClusterInfo, erro
 
 // The live Kubernetes view is served from the cluster's own API.
 func TestClusterKubernetesEndpoint(t *testing.T) {
-	t.Setenv("PI_CONTROLLER_ENVIRONMENT", "development")
-	log := logger.Default()
-	db, err := storage.New(&storage.Config{
-		Path: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error",
-	}, log)
-	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
+	db, log := newTestDB(t)
 
 	factory := func([]byte) (services.KubeInspector, error) {
 		return staticInspector{&k8s.ClusterInfo{Version: "v1.31.4+k3s1", TotalNodes: 2, ReadyNodes: 2}}, nil
@@ -133,17 +140,7 @@ func TestClusterKubernetesEndpoint(t *testing.T) {
 
 // A multi-server cluster: bootstrap with ha, then add a second control plane server by REST.
 func TestHAClusterOverREST(t *testing.T) {
-	t.Setenv("PI_CONTROLLER_ENVIRONMENT", "development")
-	log := logger.Default()
-	db, err := storage.New(&storage.Config{
-		Path: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error",
-	}, log)
-	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
-
-	agent := &installedAgent{}
-	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"},
-		log, db, api.WithK3sAgent(agent))
+	db, srv, agent := newBootstrapServer(t)
 
 	s1 := &models.Node{Name: "s1", IPAddress: "10.2.0.1", MACAddress: "02:00:00:00:02:01", AgentToken: "a"}
 	s2 := &models.Node{Name: "s2", IPAddress: "10.2.0.2", MACAddress: "02:00:00:00:02:02", AgentToken: "b"}
