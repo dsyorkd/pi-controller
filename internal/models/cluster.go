@@ -24,6 +24,9 @@ type Cluster struct {
 	// NodeToken is the K3s join token workers present to the server. It is
 	// never serialised.
 	NodeToken string `json:"-" gorm:"type:text"`
+	// HA is true for a multi-server cluster (embedded etcd): more servers can
+	// join its control plane.
+	HA bool `json:"ha" gorm:"column:ha;default:false"`
 	// StatusMessage explains the current status, such as why a bootstrap failed.
 	StatusMessage string `json:"status_message"`
 

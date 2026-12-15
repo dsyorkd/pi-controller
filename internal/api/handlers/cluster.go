@@ -48,6 +48,8 @@ func (h *ClusterHandler) SetK3s(k *services.K3sService) { h.k3s = k }
 type BootstrapRequest struct {
 	NodeID  uint   `json:"node_id" binding:"required"`
 	Version string `json:"version"`
+	// HA starts a multi-server cluster (embedded etcd) so more servers can join.
+	HA bool `json:"ha"`
 }
 
 // Bootstrap installs a K3s server on the chosen node. It answers 202 with the
@@ -67,7 +69,7 @@ func (h *ClusterHandler) Bootstrap(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
 		return
 	}
-	cluster, err := h.k3s.Bootstrap(uint(id), req.NodeID, req.Version)
+	cluster, err := h.k3s.Bootstrap(uint(id), req.NodeID, req.Version, req.HA)
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Cluster or node", "Failed to bootstrap cluster")
 		return

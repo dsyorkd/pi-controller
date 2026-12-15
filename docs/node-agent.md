@@ -64,6 +64,8 @@ every agent call, and the agent must run as root to install.
   background and returns at once. Worker installs need `server_url` (https) and
   the server's node `token`; the token is passed in the environment, never on a
   command line. Versions must be K3s release tags such as `v1.31.4+k3s1`.
+  For multi-server clusters, the first server sets `cluster_init` (embedded
+  etcd), and further servers use the server role with `server_url` and `token`.
 - `UninstallK3s` runs the matching uninstall script.
 - `GetK3sStatus` reports `not_installed`, `installing`, `installed`,
   `uninstalling` or `failed` with the last error. With `include_credentials`, an

@@ -276,8 +276,12 @@ enum K3sPhase {
 message InstallK3sRequest {
   K3sRole role = 1;
   string version = 2;     // e.g. v1.31.4+k3s1; empty means the stable channel
-  string server_url = 3;  // Required for the agent role, e.g. https://10.0.0.5:6443
-  string token = 4;       // Required for the agent role: the server's node token
+  string server_url = 3;  // Required for the agent role and for joining an extra server, e.g. https://10.0.0.5:6443
+  string token = 4;       // Required whenever server_url is set: the cluster's node token
+  // Server role only: start a multi-server cluster (embedded etcd) instead of a
+  // single server. More servers can then join with server_url and token.
+  // Cannot be combined with server_url.
+  bool cluster_init = 5;
 }
 
 message InstallK3sResponse {

@@ -61,6 +61,14 @@ func getAllMigrations() []MigrationDefinition {
 			Up:          dropRecentReadingsIndex,
 			Down:        keepRecentReadingsIndexDropped,
 		},
+		{
+			ID:          "20261215000001",
+			Description: "Add clusters.ha for multi-server clusters",
+			Up: func(db *gorm.DB) error {
+				return db.Exec("ALTER TABLE clusters ADD COLUMN ha BOOLEAN NOT NULL DEFAULT 0").Error
+			},
+			Down: func(db *gorm.DB) error { return db.Exec("ALTER TABLE clusters DROP COLUMN ha").Error },
+		},
 	}
 }
 

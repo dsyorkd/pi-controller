@@ -19,10 +19,10 @@ type NodeService struct {
 	k3s    NodeK3s
 }
 
-// NodeK3s joins and removes worker nodes in a real K3s cluster. When a
-// NodeService has none, Provision and Deprovision only update the database.
+// NodeK3s joins and removes nodes in a real K3s cluster. When a NodeService
+// has none, Provision and Deprovision only update the database.
 type NodeK3s interface {
-	JoinWorker(node *models.Node, cluster *models.Cluster) error
+	Join(node *models.Node, cluster *models.Cluster, role models.NodeRole) error
 	Remove(node models.Node)
 }
 
@@ -410,8 +410,18 @@ func (s *NodeService) GetGPIODevices(nodeID uint) ([]models.GPIODevice, error) {
 	return devices, nil
 }
 
-// Provision marks a node as being provisioned and updates its cluster assignment
+// Provision marks a node as being provisioned and updates its cluster
+// assignment. With K3s enabled it joins the cluster as a worker.
 func (s *NodeService) Provision(id uint, clusterID uint) error {
+	return s.ProvisionAs(id, clusterID, models.NodeRoleWorker)
+}
+
+// ProvisionAs is Provision with an explicit role. The master role adds the node
+// as another control plane server, which needs a multi-server cluster.
+func (s *NodeService) ProvisionAs(id uint, clusterID uint, role models.NodeRole) error {
+	if role != models.NodeRoleWorker && role != models.NodeRoleMaster {
+		return errors.Wrapf(ErrInvalidInput, "role must be worker or master")
+	}
 	node, err := s.GetByID(id, false)
 	if err != nil {
 		return err
@@ -431,8 +441,8 @@ func (s *NodeService) Provision(id uint, clusterID uint) error {
 	if s.k3s != nil && !cluster.IsActive() {
 		return errors.Wrapf(ErrConflict, "cluster %q is not active; bootstrap it first", cluster.Name)
 	}
-	if joinK3s && node.IsMaster() && node.ClusterID != nil && *node.ClusterID == clusterID {
-		return errors.Wrapf(ErrConflict, "node %q is already the server of this cluster", node.Name)
+	if joinK3s && node.ClusterID != nil && *node.ClusterID == clusterID && node.Status != models.NodeStatusFailed && node.Status != models.NodeStatusDiscovered {
+		return errors.Wrapf(ErrConflict, "node %q is already part of this cluster", node.Name)
 	}
 
 	// GetByID loads the Cluster association; update only the relevant columns
@@ -447,7 +457,7 @@ func (s *NodeService) Provision(id uint, clusterID uint) error {
 		"cluster_id": clusterID,
 	}
 	if joinK3s {
-		updates["role"] = models.NodeRoleWorker
+		updates["role"] = role
 	}
 	if err := s.db.DB().Model(&models.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 		s.logger.WithFields(map[string]interface{}{
@@ -461,7 +471,7 @@ func (s *NodeService) Provision(id uint, clusterID uint) error {
 	if joinK3s {
 		node.ClusterID = &clusterID
 		node.Cluster = nil
-		if err := s.k3s.JoinWorker(node, &cluster); err != nil {
+		if err := s.k3s.Join(node, &cluster, role); err != nil {
 			if rerr := s.db.DB().Model(&models.Node{}).Where("id = ?", id).Updates(previous).Error; rerr != nil {
 				s.logger.WithError(rerr).Error("Failed to revert node after join error")
 			}
@@ -491,7 +501,7 @@ func (s *NodeService) Deprovision(id uint) error {
 	oldClusterID := node.ClusterID
 
 	if s.k3s != nil && node.IsMaster() && node.Cluster != nil && node.Cluster.IsActive() {
-		return errors.Wrapf(ErrConflict, "node %q is the server of active cluster %q; delete or rebuild the cluster instead", node.Name, node.Cluster.Name)
+		return errors.Wrapf(ErrConflict, "node %q is a server of active cluster %q; removing control plane servers is not supported yet", node.Name, node.Cluster.Name)
 	}
 	inCluster := oldClusterID != nil
 

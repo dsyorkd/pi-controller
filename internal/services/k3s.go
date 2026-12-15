@@ -72,7 +72,11 @@ func (s *K3sService) Wait() { s.wg.Wait() }
 // Bootstrap installs a K3s server on the node and makes it the cluster's
 // control plane. It returns once the agent has accepted the install; the
 // cluster turns active, or failed, when the watcher sees the outcome.
-func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string) (*models.Cluster, error) {
+//
+// With ha, the first server starts a multi-server cluster (embedded etcd) so
+// that more servers can join its control plane later. A cluster is one or the
+// other for good: K3s cannot convert a single server to etcd in place.
+func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string, ha bool) (*models.Cluster, error) {
 	var cluster models.Cluster
 	if err := s.db.DB().First(&cluster, clusterID).Error; err != nil {
 		return nil, notFoundOr(err, "cluster")
@@ -99,6 +103,7 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string) (*models.
 		"status":         models.ClusterStatusProvisioning,
 		"status_message": "installing K3s server on " + node.Name,
 		"version":        version,
+		"ha":             ha,
 	}); err != nil {
 		return nil, err
 	}
@@ -110,7 +115,7 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string) (*models.
 		return nil, err
 	}
 
-	req := &pb.InstallK3SRequest{Role: pb.K3SRole_K3S_ROLE_SERVER, Version: version}
+	req := &pb.InstallK3SRequest{Role: pb.K3SRole_K3S_ROLE_SERVER, Version: version, ClusterInit: ha}
 	if err := s.agent.InstallK3s(s.ctx, &node, req); err != nil {
 		s.failBootstrap(clusterID, nodeID, err.Error())
 		return nil, fmt.Errorf("%w: %v", ErrAgentUnavailable, err)
@@ -122,17 +127,26 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string) (*models.
 	return s.cluster(clusterID)
 }
 
-// JoinWorker installs a K3s agent on the node, pointed at the cluster's
-// server. The node must already be assigned to the cluster in the database.
-func (s *K3sService) JoinWorker(node *models.Node, cluster *models.Cluster) error {
+// Join adds the node to the cluster: as a K3s agent for the worker role, or as
+// another server (control plane member) for the master role, which only a
+// multi-server cluster allows. The node must already be assigned to the
+// cluster in the database.
+func (s *K3sService) Join(node *models.Node, cluster *models.Cluster, role models.NodeRole) error {
 	if !cluster.IsActive() || cluster.NodeToken == "" || cluster.MasterEndpoint == "" {
 		return fmt.Errorf("%w: cluster %q has no running K3s server to join", ErrConflict, cluster.Name)
+	}
+	if role == models.NodeRoleMaster && !cluster.HA {
+		return fmt.Errorf("%w: cluster %q was bootstrapped with a single server; create a multi-server cluster to add servers", ErrConflict, cluster.Name)
 	}
 	if node.AgentToken == "" {
 		return fmt.Errorf("%w: node %q has not joined (no agent token)", ErrInvalidInput, node.Name)
 	}
+	k3sRole := pb.K3SRole_K3S_ROLE_AGENT
+	if role == models.NodeRoleMaster {
+		k3sRole = pb.K3SRole_K3S_ROLE_SERVER
+	}
 	req := &pb.InstallK3SRequest{
-		Role:      pb.K3SRole_K3S_ROLE_AGENT,
+		Role:      k3sRole,
 		Version:   cluster.Version,
 		ServerUrl: cluster.MasterEndpoint,
 		Token:     cluster.NodeToken,
