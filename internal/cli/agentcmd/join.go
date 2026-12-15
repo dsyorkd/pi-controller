@@ -38,7 +38,12 @@ func NewJoinCommand() *cobra.Command {
 		Short: "Enroll this node with a control plane using a join token",
 		Long: `Enroll this node with a control plane. The control plane issues this node its
 own agent token, which is written to the agent token file (mode 0600). Start the
-agent afterwards to begin serving.`,
+agent afterwards to begin serving.
+
+Without --controller, the node looks for a control plane on the local network
+(mDNS) and uses it if exactly one answers. Anyone on the network can claim to be
+a control plane, so the join token is only sent over https to a host you verify
+with --pin or --ca-file, or over plain http when you pass --insecure.`,
 		RunE: runJoin,
 	}
 	joinCmd.Flags().StringVar(&joinController, "controller", "", "control plane REST base URL, e.g. https://pi-controller:8080")
@@ -49,7 +54,6 @@ agent afterwards to begin serving.`,
 	joinCmd.Flags().BoolVar(&joinInsecure, "insecure", false, "allow an http:// controller URL (the join token and agent token are sent unencrypted)")
 	joinCmd.Flags().StringVar(&joinName, "name", "", "node name (default: hostname)")
 	joinCmd.Flags().StringVarP(&configFile, "config", "c", "", "config file path")
-	_ = joinCmd.MarkFlagRequired("controller")
 	return joinCmd
 }
 
@@ -62,6 +66,14 @@ func runJoin(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("a join token is required (--token or PI_JOIN_TOKEN)")
 	}
 
+	if joinController == "" {
+		found, err := discoverController(cmd.Context())
+		if err != nil {
+			return err
+		}
+		joinController = found.URL()
+		fmt.Printf("Found control plane %q at %s\n", found.Name, joinController)
+	}
 	if err := checkControllerURL(joinController, joinInsecure); err != nil {
 		return err
 	}

@@ -178,6 +178,23 @@ last 1 hour by default (at most 24 hours) and work once. Joining again with the
 same MAC address keeps the node and rotates its agent token. The control plane
 stores agent tokens in its database, so protect the data directory.
 
+### Finding the control plane (mDNS)
+
+A control plane announces itself on the local network as
+`_pi-controller._tcp` (port = the API port, TXT `scheme=http|https` and
+`version`). It is on by default (`discovery.enabled`, `discovery.method: mdns`,
+`discovery.service_name` for the instance name) and logs a warning, without
+failing, where multicast is unavailable.
+
+On a node, `pi discover` lists the control planes that answer, and
+`pi join --token pij_...` with no `--controller` uses the only one found (with
+several, it lists them and asks for `--controller`). Discovery only says where
+a control plane might be; anyone on the network can claim to be one. So the join
+token still goes only to a host you verify with `--pin` or `--ca-file` over
+https, or over plain http when you pass `--insecure`. Addresses, names and
+versions from the network are checked and stripped of control characters before
+they are shown or used.
+
 The controller's gRPC API (`:9090`) requires the same JWT access tokens as REST,
 except `Health`, which stays public for heartbeats. Viewers can read clusters
 and nodes, and operators can create them. The agent no longer registers itself
