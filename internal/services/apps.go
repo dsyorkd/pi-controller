@@ -24,6 +24,10 @@ type AppAgent interface {
 	AppStatus(ctx context.Context, node *models.Node, app string) (*pb.GetAppStatusResponse, error)
 }
 
+// generatesPassword lists the apps whose "password" setting is made up for the
+// user when they leave it out.
+var generatesPassword = map[string]bool{"pihole": true, "mariadb": true}
+
 // AppService deploys catalog apps (such as Pi-hole) onto nodes through their
 // agents. The agent is the source of truth for what is running, so the
 // controller keeps no state of its own about apps.
@@ -77,7 +81,7 @@ func (s *AppService) Deploy(ctx context.Context, nodeID uint, app string, settin
 	for k, v := range settings {
 		used[k] = v
 	}
-	if app == "pihole" && used["password"] == "" {
+	if generatesPassword[app] && used["password"] == "" {
 		pw, err := randomPassword()
 		if err != nil {
 			return nil, err
