@@ -128,6 +128,9 @@ RestartSec=5
 NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=full
+# ProtectSystem makes /usr and /etc read-only; the K3s installer the agent runs
+# needs to write these. A missing path is skipped.
+ReadWritePaths=-/usr/local/bin -/etc/systemd/system -/etc/rancher -/etc/cni -/opt/cni -/var/lib/rancher -/var/lib/kubelet -/var/lib/cni
 PrivateTmp=yes
 
 [Install]
