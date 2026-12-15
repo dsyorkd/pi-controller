@@ -30,6 +30,8 @@ type Server struct {
 	agentGPIO      services.AgentGPIO
 	k3sAgent       services.K3sAgent
 	k3sService     *services.K3sService
+	appAgent       services.AppAgent
+	appService     *services.AppService
 	monitor        *services.ClusterMonitor
 	kubeFactory    services.KubeInspectorFactory
 	validator      *middleware.Validator
@@ -53,6 +55,12 @@ func WithAuthManager(am *middleware.AuthManager) Option {
 // only updating the database.
 func WithAgentGPIO(agent services.AgentGPIO) Option {
 	return func(s *Server) { s.agentGPIO = agent }
+}
+
+// WithAppAgent lets the controller deploy apps such as Pi-hole onto nodes by
+// asking their agents. Without it the app endpoints answer 501.
+func WithAppAgent(agent services.AppAgent) Option {
+	return func(s *Server) { s.appAgent = agent }
 }
 
 // WithK3sAgent lets the controller bootstrap clusters and provision workers by
@@ -123,6 +131,9 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.authManager = am
 	}
 
+	if s.appAgent != nil {
+		s.appService = services.NewAppService(db, s.appAgent)
+	}
 	if s.k3sAgent != nil {
 		s.k3sService = services.NewK3sService(db, log, s.k3sAgent)
 		s.k3sService.SetPublisher(hub)
@@ -217,18 +228,22 @@ func (s *Server) setupRoutes() {
 
 		// Node management
 		nodeHandler := handlers.NewNodeHandler(s.nodeService, s.logger)
+		appHandler := handlers.NewAppHandler(s.appService, s.logger)
 		nodes := v1.Group("/nodes")
 		{
 			// Read operations - require viewer role
 			nodes.GET("", s.requireRole("viewer"), nodeHandler.List)
 			nodes.GET("/:id", s.requireRole("viewer"), nodeHandler.Get)
 			nodes.GET("/:id/gpio", s.requireRole("viewer"), nodeHandler.ListGPIO)
+			nodes.GET("/:id/apps/:app", s.requireRole("viewer"), appHandler.Status)
 
 			// Write operations - require operator role
 			nodes.POST("", s.requireRole("operator"), nodeHandler.Create)
 			nodes.PUT("/:id", s.requireRole("operator"), nodeHandler.Update)
 			nodes.POST("/:id/provision", s.requireRole("operator"), nodeHandler.Provision)
 			nodes.POST("/:id/deprovision", s.requireRole("operator"), nodeHandler.Deprovision)
+			nodes.POST("/:id/apps/:app", s.requireRole("operator"), appHandler.Deploy)
+			nodes.DELETE("/:id/apps/:app", s.requireRole("operator"), appHandler.Remove)
 
 			// Delete operations - require admin role
 			nodes.DELETE("/:id", s.requireRole("admin"), nodeHandler.Delete)

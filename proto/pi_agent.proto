@@ -28,6 +28,12 @@ service PiAgentService {
   rpc InstallK3s(InstallK3sRequest) returns (InstallK3sResponse);
   rpc UninstallK3s(UninstallK3sRequest) returns (UninstallK3sResponse);
   rpc GetK3sStatus(GetK3sStatusRequest) returns (GetK3sStatusResponse);
+
+  // Apps from the agent's built-in catalog (such as Pi-hole), run as containers.
+  // Deploy and remove run in the background; poll GetAppStatus for progress.
+  rpc DeployApp(DeployAppRequest) returns (DeployAppResponse);
+  rpc RemoveApp(RemoveAppRequest) returns (RemoveAppResponse);
+  rpc GetAppStatus(GetAppStatusRequest) returns (GetAppStatusResponse);
 }
 
 // GPIO pin configuration request
@@ -310,4 +316,51 @@ message GetK3sStatusResponse {
   string message = 4;      // Last error or progress note
   string node_token = 5;   // Server only, when include_credentials is set
   string kubeconfig = 6;   // Server only, when include_credentials is set
+}
+
+enum AppPhase {
+  APP_PHASE_UNSPECIFIED = 0;
+  APP_PHASE_NOT_DEPLOYED = 1;
+  APP_PHASE_DEPLOYING = 2;
+  APP_PHASE_RUNNING = 3;
+  APP_PHASE_STOPPED = 4;
+  APP_PHASE_REMOVING = 5;
+  APP_PHASE_FAILED = 6;
+}
+
+message DeployAppRequest {
+  string app = 1;                    // catalog name, e.g. pihole
+  map<string, string> settings = 2;  // app settings; the catalog says which are allowed
+}
+
+message DeployAppResponse {
+  bool accepted = 1;
+  string message = 2;
+}
+
+message RemoveAppRequest {
+  string app = 1;
+  bool delete_data = 2;  // also delete the app's stored data
+}
+
+message RemoveAppResponse {
+  bool accepted = 1;
+  string message = 2;
+}
+
+message GetAppStatusRequest {
+  string app = 1;
+}
+
+message AppEndpoint {
+  string name = 1;      // e.g. web, dns
+  int32 port = 2;
+  string protocol = 3;  // tcp or udp
+}
+
+message GetAppStatusResponse {
+  AppPhase phase = 1;
+  string message = 2;  // last error or progress note
+  string image = 3;
+  repeated AppEndpoint endpoints = 4;
 }

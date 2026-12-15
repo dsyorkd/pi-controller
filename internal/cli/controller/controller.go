@@ -193,7 +193,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 		}
 		agents := agentclient.New(cfg.AgentClient.Port, timeout, agentOpts...)
 		defer agents.Close()
-		apiOpts = append(apiOpts, api.WithAgentGPIO(agents), api.WithK3sAgent(agents))
+		apiOpts = append(apiOpts, api.WithAgentGPIO(agents), api.WithK3sAgent(agents), api.WithAppAgent(agents))
 	}
 
 	apiServer := api.New(&cfg.API, log, db, apiOpts...)
