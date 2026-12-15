@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -17,6 +18,7 @@ type AgentService struct {
 	gpio    *GPIOService
 	metrics *MetricsService
 	k3s     *K3sManager
+	apps    *AppManager
 	logger  logger.Interface
 }
 
@@ -33,6 +35,7 @@ func NewAgentService(logger logger.Interface) (*AgentService, error) {
 		gpio:    gpio,
 		metrics: metrics,
 		k3s:     NewK3sManager(logger),
+		apps:    NewAppManager(logger),
 		logger:  logger.WithField("component", "agent-service"),
 	}, nil
 }
@@ -110,4 +113,36 @@ func (s *AgentService) UninstallK3S(ctx context.Context, req *pb.UninstallK3SReq
 
 func (s *AgentService) GetK3SStatus(ctx context.Context, req *pb.GetK3SStatusRequest) (*pb.GetK3SStatusResponse, error) {
 	return s.k3s.Status(ctx, req.IncludeCredentials), nil
+}
+
+// Apps - delegate to the app manager
+
+func appError(err error) error {
+	var invalid invalidAppError
+	if errors.As(err, &invalid) {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	return status.Error(codes.FailedPrecondition, err.Error())
+}
+
+func (s *AgentService) DeployApp(ctx context.Context, req *pb.DeployAppRequest) (*pb.DeployAppResponse, error) {
+	if err := s.apps.Deploy(req); err != nil {
+		return nil, appError(err)
+	}
+	return &pb.DeployAppResponse{Accepted: true, Message: "deploy started"}, nil
+}
+
+func (s *AgentService) RemoveApp(ctx context.Context, req *pb.RemoveAppRequest) (*pb.RemoveAppResponse, error) {
+	if err := s.apps.Remove(req); err != nil {
+		return nil, appError(err)
+	}
+	return &pb.RemoveAppResponse{Accepted: true, Message: "remove started"}, nil
+}
+
+func (s *AgentService) GetAppStatus(ctx context.Context, req *pb.GetAppStatusRequest) (*pb.GetAppStatusResponse, error) {
+	resp, err := s.apps.Status(ctx, req.App)
+	if err != nil {
+		return nil, appError(err)
+	}
+	return resp, nil
 }

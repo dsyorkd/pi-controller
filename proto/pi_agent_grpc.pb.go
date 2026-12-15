@@ -31,6 +31,9 @@ const (
 	PiAgentService_InstallK3S_FullMethodName          = "/pi_agent.PiAgentService/InstallK3s"
 	PiAgentService_UninstallK3S_FullMethodName        = "/pi_agent.PiAgentService/UninstallK3s"
 	PiAgentService_GetK3SStatus_FullMethodName        = "/pi_agent.PiAgentService/GetK3sStatus"
+	PiAgentService_DeployApp_FullMethodName           = "/pi_agent.PiAgentService/DeployApp"
+	PiAgentService_RemoveApp_FullMethodName           = "/pi_agent.PiAgentService/RemoveApp"
+	PiAgentService_GetAppStatus_FullMethodName        = "/pi_agent.PiAgentService/GetAppStatus"
 )
 
 // PiAgentServiceClient is the client API for PiAgentService service.
@@ -56,6 +59,11 @@ type PiAgentServiceClient interface {
 	InstallK3S(ctx context.Context, in *InstallK3SRequest, opts ...grpc.CallOption) (*InstallK3SResponse, error)
 	UninstallK3S(ctx context.Context, in *UninstallK3SRequest, opts ...grpc.CallOption) (*UninstallK3SResponse, error)
 	GetK3SStatus(ctx context.Context, in *GetK3SStatusRequest, opts ...grpc.CallOption) (*GetK3SStatusResponse, error)
+	// Apps from the agent's built-in catalog (such as Pi-hole), run as containers.
+	// Deploy and remove run in the background; poll GetAppStatus for progress.
+	DeployApp(ctx context.Context, in *DeployAppRequest, opts ...grpc.CallOption) (*DeployAppResponse, error)
+	RemoveApp(ctx context.Context, in *RemoveAppRequest, opts ...grpc.CallOption) (*RemoveAppResponse, error)
+	GetAppStatus(ctx context.Context, in *GetAppStatusRequest, opts ...grpc.CallOption) (*GetAppStatusResponse, error)
 }
 
 type piAgentServiceClient struct {
@@ -195,6 +203,36 @@ func (c *piAgentServiceClient) GetK3SStatus(ctx context.Context, in *GetK3SStatu
 	return out, nil
 }
 
+func (c *piAgentServiceClient) DeployApp(ctx context.Context, in *DeployAppRequest, opts ...grpc.CallOption) (*DeployAppResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeployAppResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_DeployApp_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) RemoveApp(ctx context.Context, in *RemoveAppRequest, opts ...grpc.CallOption) (*RemoveAppResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RemoveAppResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_RemoveApp_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetAppStatus(ctx context.Context, in *GetAppStatusRequest, opts ...grpc.CallOption) (*GetAppStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAppStatusResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetAppStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PiAgentServiceServer is the server API for PiAgentService service.
 // All implementations must embed UnimplementedPiAgentServiceServer
 // for forward compatibility.
@@ -218,6 +256,11 @@ type PiAgentServiceServer interface {
 	InstallK3S(context.Context, *InstallK3SRequest) (*InstallK3SResponse, error)
 	UninstallK3S(context.Context, *UninstallK3SRequest) (*UninstallK3SResponse, error)
 	GetK3SStatus(context.Context, *GetK3SStatusRequest) (*GetK3SStatusResponse, error)
+	// Apps from the agent's built-in catalog (such as Pi-hole), run as containers.
+	// Deploy and remove run in the background; poll GetAppStatus for progress.
+	DeployApp(context.Context, *DeployAppRequest) (*DeployAppResponse, error)
+	RemoveApp(context.Context, *RemoveAppRequest) (*RemoveAppResponse, error)
+	GetAppStatus(context.Context, *GetAppStatusRequest) (*GetAppStatusResponse, error)
 	mustEmbedUnimplementedPiAgentServiceServer()
 }
 
@@ -263,6 +306,15 @@ func (UnimplementedPiAgentServiceServer) UninstallK3S(context.Context, *Uninstal
 }
 func (UnimplementedPiAgentServiceServer) GetK3SStatus(context.Context, *GetK3SStatusRequest) (*GetK3SStatusResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetK3SStatus not implemented")
+}
+func (UnimplementedPiAgentServiceServer) DeployApp(context.Context, *DeployAppRequest) (*DeployAppResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeployApp not implemented")
+}
+func (UnimplementedPiAgentServiceServer) RemoveApp(context.Context, *RemoveAppRequest) (*RemoveAppResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RemoveApp not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetAppStatus(context.Context, *GetAppStatusRequest) (*GetAppStatusResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetAppStatus not implemented")
 }
 func (UnimplementedPiAgentServiceServer) mustEmbedUnimplementedPiAgentServiceServer() {}
 func (UnimplementedPiAgentServiceServer) testEmbeddedByValue()                        {}
@@ -494,6 +546,60 @@ func _PiAgentService_GetK3SStatus_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_DeployApp_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeployAppRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).DeployApp(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_DeployApp_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).DeployApp(ctx, req.(*DeployAppRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_RemoveApp_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveAppRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).RemoveApp(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_RemoveApp_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).RemoveApp(ctx, req.(*RemoveAppRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetAppStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAppStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetAppStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetAppStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetAppStatus(ctx, req.(*GetAppStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PiAgentService_ServiceDesc is the grpc.ServiceDesc for PiAgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -544,6 +650,18 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetK3sStatus",
 			Handler:    _PiAgentService_GetK3SStatus_Handler,
+		},
+		{
+			MethodName: "DeployApp",
+			Handler:    _PiAgentService_DeployApp_Handler,
+		},
+		{
+			MethodName: "RemoveApp",
+			Handler:    _PiAgentService_RemoveApp_Handler,
+		},
+		{
+			MethodName: "GetAppStatus",
+			Handler:    _PiAgentService_GetAppStatus_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

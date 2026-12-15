@@ -72,3 +72,15 @@ every agent call, and the agent must run as root to install.
   installed server also returns its node token and kubeconfig.
 
 The installer is fetched from `https://get.k3s.io` when an install is requested.
+
+## Apps
+
+`DeployApp`, `RemoveApp` and `GetAppStatus` run apps from a catalog compiled
+into the agent (today `pihole`) as Docker containers named after the app. The
+catalog fixes the image, so a controller cannot ask for an arbitrary one. Deploy
+and remove run in the background; `GetAppStatus` reports `not_deployed`,
+`deploying`, `running`, `stopped`, `removing` or `failed` with the last error and
+the ports. If Docker is missing, deploy installs it with `https://get.docker.com`
+first. Secrets such as the Pi-hole password reach `docker run` through the
+environment, never the command line. App data lives in
+`/var/lib/pi-agent/apps/<app>`; `RemoveApp` keeps it unless `delete_data` is set.

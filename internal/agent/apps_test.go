@@ -1,0 +1,232 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+func newTestApps(t *testing.T, runner *fakeRunner) *AppManager {
+	t.Helper()
+	m := NewAppManager(logger.Default())
+	m.runner = runner
+	m.dataDir = t.TempDir()
+	m.fetch = func(context.Context, string) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
+	return m
+}
+
+// dockerState fakes docker: a container exists once `docker run` has been called.
+type dockerState struct {
+	hasDocker bool
+	exists    bool
+	status    string
+	runErr    error
+}
+
+func (d *dockerState) hook(c runCall) ([]byte, error) {
+	switch {
+	case c.name == "docker" && c.args[0] == "--version":
+		if d.hasDocker {
+			return []byte("Docker version 27"), nil
+		}
+		return nil, errors.New("not found")
+	case c.name == "sh":
+		d.hasDocker = true
+	case c.name == "docker" && c.args[0] == "inspect":
+		if !d.exists {
+			return []byte("Error: No such object"), errors.New("exit 1")
+		}
+		return []byte(d.status + " 8081\n"), nil
+	case c.name == "docker" && c.args[0] == "run":
+		if d.runErr != nil {
+			return []byte("port is already allocated"), d.runErr
+		}
+		d.exists, d.status = true, "running"
+	case c.name == "docker" && c.args[0] == "rm":
+		d.exists = false
+	}
+	return nil, nil
+}
+
+func piholeRequest(settings map[string]string) *pb.DeployAppRequest {
+	return &pb.DeployAppRequest{App: "pihole", Settings: settings}
+}
+
+func TestAppDeployValidation(t *testing.T) {
+	m := newTestApps(t, &fakeRunner{})
+	cases := map[string]*pb.DeployAppRequest{
+		"unknown app":      {App: "nope"},
+		"no password":      piholeRequest(nil),
+		"short password":   piholeRequest(map[string]string{"password": "short"}),
+		"space in pass":    piholeRequest(map[string]string{"password": "has a space1"}),
+		"bad timezone":     piholeRequest(map[string]string{"password": "longenough", "timezone": "A B; rm"}),
+		"bad web port":     piholeRequest(map[string]string{"password": "longenough", "web_port": "70000"}),
+		"dns port as web":  piholeRequest(map[string]string{"password": "longenough", "web_port": "53"}),
+		"unknown setting":  piholeRequest(map[string]string{"password": "longenough", "image": "evil:latest"}),
+		"non numeric port": piholeRequest(map[string]string{"password": "longenough", "web_port": "abc"}),
+	}
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := m.Deploy(req)
+			require.Error(t, err)
+			var invalid invalidAppError
+			assert.ErrorAs(t, err, &invalid)
+		})
+	}
+}
+
+func TestAppDeployPihole(t *testing.T) {
+	d := &dockerState{hasDocker: true}
+	runner := &fakeRunner{hook: d.hook}
+	m := newTestApps(t, runner)
+
+	require.NoError(t, m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass", "timezone": "Europe/London", "web_port": "8088"})))
+	m.Wait()
+
+	var run runCall
+	for _, c := range runner.calls {
+		if c.name == "docker" && c.args[0] == "run" {
+			run = c
+		}
+	}
+	require.NotEmpty(t, run.args, "docker run was not called")
+	joined := strings.Join(run.args, " ")
+	assert.Contains(t, joined, "--name pihole")
+	assert.Contains(t, joined, "--restart unless-stopped")
+	assert.Contains(t, joined, "8088:80/tcp")
+	assert.Contains(t, joined, "TZ=Europe/London")
+	assert.Contains(t, joined, "pihole/pihole:latest")
+	assert.NotContains(t, joined, "s3cr3tpass", "the password must not be on the command line")
+	assert.Contains(t, run.env, "FTLCONF_webserver_api_password=s3cr3tpass")
+
+	st, err := m.Status(context.Background(), "pihole")
+	require.NoError(t, err)
+	assert.Equal(t, pb.AppPhase_APP_PHASE_RUNNING, st.Phase)
+	assert.Equal(t, "pihole/pihole:latest", st.Image)
+	require.NotEmpty(t, st.Endpoints)
+	assert.Equal(t, "web", st.Endpoints[0].Name)
+
+	// A second deploy is refused until the first is removed.
+	err = m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass"}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already deployed")
+}
+
+func TestAppDeployInstallsDockerFirst(t *testing.T) {
+	d := &dockerState{}
+	runner := &fakeRunner{hook: d.hook}
+	m := newTestApps(t, runner)
+
+	require.NoError(t, m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass"})))
+	m.Wait()
+
+	var names []string
+	for _, c := range runner.calls {
+		names = append(names, c.name+" "+c.args[0])
+	}
+	shIdx, runIdx := -1, -1
+	for i, n := range names {
+		if strings.HasPrefix(n, "sh ") && shIdx < 0 {
+			shIdx = i
+		}
+		if n == "docker run" {
+			runIdx = i
+		}
+	}
+	require.GreaterOrEqual(t, shIdx, 0, "Docker install script should run: %v", names)
+	assert.Less(t, shIdx, runIdx)
+	st, _ := m.Status(context.Background(), "pihole")
+	assert.Equal(t, pb.AppPhase_APP_PHASE_RUNNING, st.Phase)
+}
+
+func TestAppDeployFailureIsReportedAndRetryable(t *testing.T) {
+	d := &dockerState{hasDocker: true, runErr: errors.New("exit 125")}
+	m := newTestApps(t, &fakeRunner{hook: d.hook})
+
+	require.NoError(t, m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass"})))
+	m.Wait()
+	st, err := m.Status(context.Background(), "pihole")
+	require.NoError(t, err)
+	assert.Equal(t, pb.AppPhase_APP_PHASE_FAILED, st.Phase)
+	assert.Contains(t, st.Message, "port is already allocated")
+
+	d.runErr = nil
+	require.NoError(t, m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass"})))
+	m.Wait()
+	st, _ = m.Status(context.Background(), "pihole")
+	assert.Equal(t, pb.AppPhase_APP_PHASE_RUNNING, st.Phase)
+	assert.Empty(t, st.Message)
+}
+
+func TestAppStatusStoppedAndNotDeployed(t *testing.T) {
+	d := &dockerState{hasDocker: true}
+	m := newTestApps(t, &fakeRunner{hook: d.hook})
+
+	st, err := m.Status(context.Background(), "pihole")
+	require.NoError(t, err)
+	assert.Equal(t, pb.AppPhase_APP_PHASE_NOT_DEPLOYED, st.Phase)
+
+	d.exists, d.status = true, "exited"
+	st, _ = m.Status(context.Background(), "pihole")
+	assert.Equal(t, pb.AppPhase_APP_PHASE_STOPPED, st.Phase)
+
+	_, err = m.Status(context.Background(), "nope")
+	assert.Error(t, err)
+}
+
+func TestAppRemove(t *testing.T) {
+	d := &dockerState{hasDocker: true, exists: true, status: "running"}
+	m := newTestApps(t, &fakeRunner{hook: d.hook})
+
+	dataDir := filepath.Join(m.dataDir, "pihole")
+	require.NoError(t, os.MkdirAll(dataDir, 0o750))
+	touch(t, filepath.Join(dataDir, "gravity.db"), "x")
+
+	require.NoError(t, m.Remove(&pb.RemoveAppRequest{App: "pihole"}))
+	m.Wait()
+	st, _ := m.Status(context.Background(), "pihole")
+	assert.Equal(t, pb.AppPhase_APP_PHASE_NOT_DEPLOYED, st.Phase)
+	_, err := os.Stat(filepath.Join(dataDir, "gravity.db"))
+	assert.NoError(t, err, "data is kept unless asked to delete it")
+
+	err = m.Remove(&pb.RemoveAppRequest{App: "pihole"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not deployed")
+
+	require.NoError(t, m.Remove(&pb.RemoveAppRequest{App: "pihole", DeleteData: true}))
+	m.Wait()
+	_, err = os.Stat(dataDir)
+	assert.True(t, os.IsNotExist(err))
+}
+
+func TestAppBusyRefusesSecondOperation(t *testing.T) {
+	d := &dockerState{hasDocker: true}
+	block := make(chan struct{})
+	runner := &fakeRunner{hook: d.hook}
+	m := newTestApps(t, runner)
+	// Block only the docker run step so the deploy stays in progress.
+	runner.hook = func(c runCall) ([]byte, error) {
+		if c.name == "docker" && c.args[0] == "run" {
+			<-block
+		}
+		return d.hook(c)
+	}
+
+	require.NoError(t, m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass"})))
+	st, _ := m.Status(context.Background(), "pihole")
+	assert.Equal(t, pb.AppPhase_APP_PHASE_DEPLOYING, st.Phase)
+	err := m.Remove(&pb.RemoveAppRequest{App: "pihole"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "in progress")
+	close(block)
+	m.Wait()
+}

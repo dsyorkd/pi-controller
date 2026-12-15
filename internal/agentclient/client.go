@@ -277,3 +277,47 @@ func (c *Client) K3sStatus(ctx context.Context, node *models.Node, includeCreden
 	}
 	return resp, nil
 }
+
+// DeployApp asks the node's agent to start deploying a catalog app. It returns
+// once the agent has accepted the request; poll AppStatus for progress.
+func (c *Client) DeployApp(ctx context.Context, node *models.Node, req *pb.DeployAppRequest) error {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node.IPAddress)
+	if err != nil {
+		return err
+	}
+	if _, err := stub.DeployApp(ctx, req); err != nil {
+		return fmt.Errorf("agent %s deploy %s: %w", node.IPAddress, req.App, err)
+	}
+	return nil
+}
+
+// RemoveApp asks the node's agent to remove an app.
+func (c *Client) RemoveApp(ctx context.Context, node *models.Node, req *pb.RemoveAppRequest) error {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node.IPAddress)
+	if err != nil {
+		return err
+	}
+	if _, err := stub.RemoveApp(ctx, req); err != nil {
+		return fmt.Errorf("agent %s remove %s: %w", node.IPAddress, req.App, err)
+	}
+	return nil
+}
+
+// AppStatus reports whether an app is deployed on the node and how it is doing.
+func (c *Client) AppStatus(ctx context.Context, node *models.Node, app string) (*pb.GetAppStatusResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetAppStatus(ctx, &pb.GetAppStatusRequest{App: app})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s status of %s: %w", node.IPAddress, app, err)
+	}
+	return resp, nil
+}

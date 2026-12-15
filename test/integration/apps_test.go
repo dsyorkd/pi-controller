@@ -1,0 +1,131 @@
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/dsyorkd/pi-controller/internal/api"
+	"github.com/dsyorkd/pi-controller/internal/config"
+	"github.com/dsyorkd/pi-controller/internal/models"
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+// fakeAppAgent stands in for a node's agent and reports whatever it was last told.
+type fakeAppAgent struct {
+	mu       sync.Mutex
+	deploys  []*pb.DeployAppRequest
+	removes  []*pb.RemoveAppRequest
+	deployed bool
+}
+
+func (a *fakeAppAgent) DeployApp(_ context.Context, _ *models.Node, req *pb.DeployAppRequest) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if req.App != "pihole" {
+		return status.Error(codes.InvalidArgument, `unknown app "`+req.App+`"`)
+	}
+	if a.deployed {
+		return status.Error(codes.FailedPrecondition, "pihole is already deployed; remove it first")
+	}
+	a.deploys = append(a.deploys, req)
+	a.deployed = true
+	return nil
+}
+
+func (a *fakeAppAgent) RemoveApp(_ context.Context, _ *models.Node, req *pb.RemoveAppRequest) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.removes = append(a.removes, req)
+	a.deployed = false
+	return nil
+}
+
+func (a *fakeAppAgent) AppStatus(_ context.Context, _ *models.Node, _ string) (*pb.GetAppStatusResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.deployed {
+		return &pb.GetAppStatusResponse{Phase: pb.AppPhase_APP_PHASE_NOT_DEPLOYED, Image: "pihole/pihole:latest"}, nil
+	}
+	return &pb.GetAppStatusResponse{
+		Phase: pb.AppPhase_APP_PHASE_RUNNING, Image: "pihole/pihole:latest",
+		Endpoints: []*pb.AppEndpoint{{Name: "web", Port: 8081, Protocol: "tcp"}},
+	}, nil
+}
+
+func doRequest(srv *api.Server, method, path string) *httptest.ResponseRecorder {
+	req, _ := http.NewRequest(method, path, nil)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+	return w
+}
+
+// An operator deploys Pi-hole to a node, watches it come up and removes it,
+// entirely through the REST API.
+func TestPiholeDeployOverREST(t *testing.T) {
+	db, log := newTestDB(t)
+	agent := &fakeAppAgent{}
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"},
+		log, db, api.WithAppAgent(agent))
+
+	node := &models.Node{Name: "pi-dns", IPAddress: "10.3.0.1", MACAddress: "02:00:00:00:03:01", AgentToken: "a"}
+	require.NoError(t, db.DB().Create(node).Error)
+	base := "/api/v1/nodes/" + strconv.Itoa(int(node.ID)) + "/apps/pihole"
+
+	rec := doRequest(srv, "GET", base)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"phase":"not_deployed"`)
+
+	// No password given: the controller generates one and returns it once.
+	rec = doRequest(srv, "POST", base)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	var deployed struct {
+		Settings map[string]string `json:"settings"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &deployed))
+	assert.Len(t, deployed.Settings["password"], 16)
+	require.Len(t, agent.deploys, 1)
+	assert.Equal(t, deployed.Settings["password"], agent.deploys[0].Settings["password"])
+
+	rec = doRequest(srv, "GET", base)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"phase":"running"`)
+	assert.Contains(t, rec.Body.String(), `"port":8081`)
+	assert.NotContains(t, rec.Body.String(), deployed.Settings["password"], "status never repeats the password")
+
+	rec = doRequest(srv, "POST", base)
+	assert.Equal(t, http.StatusConflict, rec.Code, "a second deploy conflicts")
+
+	rec = doRequest(srv, "DELETE", base+"?purge=true")
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	require.Len(t, agent.removes, 1)
+	assert.True(t, agent.removes[0].DeleteData)
+}
+
+func TestAppDeployErrorsOverREST(t *testing.T) {
+	db, log := newTestDB(t)
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"},
+		log, db, api.WithAppAgent(&fakeAppAgent{}))
+	node := &models.Node{Name: "n", IPAddress: "10.3.0.2", MACAddress: "02:00:00:00:03:02", AgentToken: "a"}
+	require.NoError(t, db.DB().Create(node).Error)
+	id := strconv.Itoa(int(node.ID))
+
+	assert.Equal(t, http.StatusBadRequest, doRequest(srv, "POST", "/api/v1/nodes/"+id+"/apps/nope").Code, "unknown app")
+	assert.Equal(t, http.StatusNotFound, doRequest(srv, "POST", "/api/v1/nodes/999/apps/pihole").Code, "unknown node")
+	assert.Equal(t, http.StatusBadRequest, doRequest(srv, "GET", "/api/v1/nodes/abc/apps/pihole").Code, "bad node id")
+}
+
+func TestAppsNotEnabledWithoutAgent(t *testing.T) {
+	db, log := newTestDB(t)
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"}, log, db)
+	assert.Equal(t, http.StatusNotImplemented, doRequest(srv, "GET", "/api/v1/nodes/1/apps/pihole").Code)
+}

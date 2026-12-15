@@ -118,6 +118,27 @@ Endpoints for managing individual Raspberry Pi nodes discovered on the network.
 
 ---
 
+## Apps on nodes
+
+The controller can deploy apps from a built-in catalog onto a node. The agent
+runs them as Docker containers, installing Docker first if the node has none.
+Today the catalog has one app, `pihole` (Pi-hole DNS ad blocker).
+
+| Method and path | Role | What it does |
+|---|---|---|
+| `GET /nodes/{id}/apps/{app}` | viewer | Phase (`not_deployed`, `deploying`, `running`, `stopped`, `removing`, `failed`), last error, image and ports |
+| `POST /nodes/{id}/apps/{app}` | operator | Starts a deploy and answers 202 |
+| `DELETE /nodes/{id}/apps/{app}` | operator | Starts a removal and answers 202; `?purge=true` also deletes the app's data |
+
+Deploy takes an optional body `{"settings": {...}}`. For `pihole`: `password`
+(8 to 128 printable characters; generated when left out), `timezone` (default
+`UTC`) and `web_port` (default `8081`, so port 80 stays free). DNS listens on
+port 53, so another DNS server on the node (such as `systemd-resolved`'s stub
+listener) must be off. The response lists the settings used. A generated
+password appears there once and is not stored by the controller; reset it on
+the node with `docker exec pihole pihole setpassword`. A second deploy while
+the app exists answers 409. Without an app agent the endpoints answer 501.
+
 ## GPIO Resources
 
 Endpoints for interacting with GPIO resources. These are abstractions over the `GPIOPin` Kubernetes CRDs.
