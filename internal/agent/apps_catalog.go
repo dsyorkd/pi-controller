@@ -173,7 +173,7 @@ var appCatalog = map[string]*appSpec{
 			{name: "db_name", def: "app", check: identCheck},
 			{name: "db_user", def: "app", check: identCheck},
 			{name: "db_password", required: true, secretEnv: "WORDPRESS_DB_PASSWORD", check: passwordCheck},
-			webPortSetting("80"),
+			webPortSetting("8082"), // 80 belongs to K3s's ingress on cluster nodes
 		},
 		run: func(v map[string]string, dir string) []string {
 			return []string{

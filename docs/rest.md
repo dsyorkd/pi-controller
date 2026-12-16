@@ -135,13 +135,16 @@ Deploy takes an optional body `{"settings": {...}}`. For `mariadb`: `password`
 (for the app user; generated when left out), `database` and `user` (both default
 `app`) and `db_port` (default 3306). Root gets a random password nobody needs.
 For `wordpress`: `db_host` and `db_password` (required), `db_port`, `db_name`,
-`db_user` (defaults 3306, `app`, `app`) and `web_port` (default 80). For `pihole`: `password`
+`db_user` (defaults 3306, `app`, `app`) and `web_port` (default `8082`). For `pihole`: `password`
 (8 to 128 printable characters; generated when left out), `timezone` (default
 `UTC`) and `web_port` (default `8081`, so port 80 stays free). DNS listens on
 port 53, so another DNS server on the node (such as `systemd-resolved`'s stub
 listener) must be off. The response lists the settings used. A generated
 password appears there once and is not stored by the controller; reset it on
-the node with `docker exec pihole pihole setpassword`. A second deploy while
+the node with `docker exec pihole pihole setpassword`. A port the node already uses is refused with 400 and a free one is
+suggested in the message ("web_port 80 is already used by the K3s ingress
+(Traefik) on this node; try 8080"). On a node with K3s, ports 80, 443, 2379,
+2380, 6443 and 10250 are taken. A second deploy while
 the app exists answers 409. Without an app agent the endpoints answer 501.
 
 ## GPIO Resources

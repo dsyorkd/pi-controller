@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -81,7 +82,7 @@ func TestMonitor_NotReadyNodeDegradesThenRecovers(t *testing.T) {
 	var got models.Cluster
 	require.NoError(t, db.DB().First(&got, c.ID).Error)
 	assert.Equal(t, models.ClusterStatusDegraded, got.Status)
-	assert.Equal(t, "1 of 2 nodes not ready", got.StatusMessage)
+	assert.Equal(t, "pi2 not ready (1 of 2 nodes ready)", got.StatusMessage)
 	var n2 models.Node
 	require.NoError(t, db.DB().Where("name = ?", "pi2").First(&n2).Error)
 	assert.Equal(t, models.NodeStatusNotReady, n2.Status)
@@ -148,4 +149,33 @@ func TestMonitor_Live(t *testing.T) {
 	insp.err = errors.New("down")
 	_, err = m.Live(context.Background(), c.ID)
 	assert.True(t, IsAgentUnavailable(err))
+}
+
+func TestMonitor_HAFallsBackToAnotherServerWhenFirstIsDown(t *testing.T) {
+	m, db, c, _ := newMonitorFixture(t, &fakeInspector{})
+	require.NoError(t, db.DB().Model(c).Updates(map[string]interface{}{
+		"ha": true, "master_endpoint": "https://10.0.0.4:6443",
+		"kube_config": base64.StdEncoding.EncodeToString([]byte("server: https://10.0.0.4:6443\n")),
+	}).Error)
+	for _, n := range []struct{ name, ip string }{{"pi-04", "10.0.0.4"}, {"pi-05", "10.0.0.5"}} {
+		require.NoError(t, db.DB().Create(&models.Node{Name: n.name, IPAddress: n.ip, MACAddress: "02:00:00:00:00:" + n.name[3:], ClusterID: &c.ID,
+			Role: models.NodeRoleMaster, Status: models.NodeStatusReady}).Error)
+	}
+	up := &fakeInspector{info: &k8s.ClusterInfo{TotalNodes: 2, ReadyNodes: 1, Nodes: []k8s.NodeInfo{
+		{Name: "pi-04", Ready: false}, {Name: "pi-05", Ready: true},
+	}}}
+	m.factory = func(kc []byte) (KubeInspector, error) {
+		if strings.Contains(string(kc), "10.0.0.4") {
+			return &fakeInspector{err: errors.New("connection refused")}, nil
+		}
+		return up, nil
+	}
+
+	m.CheckAll(context.Background())
+
+	var got models.Cluster
+	require.NoError(t, db.DB().First(&got, c.ID).Error)
+	assert.Equal(t, models.ClusterStatusDegraded, got.Status)
+	assert.Equal(t, "pi-04 not ready (1 of 2 nodes ready)", got.StatusMessage)
+	assert.NotContains(t, got.StatusMessage, "unreachable")
 }
