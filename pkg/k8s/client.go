@@ -271,6 +271,15 @@ func (c *Client) ListPods(ctx context.Context, namespace string) ([]PodInfo, err
 	if namespace == "" {
 		namespace = c.namespace
 	}
+	return c.listPods(ctx, namespace)
+}
+
+// ListAllPods lists the pods of every namespace.
+func (c *Client) ListAllPods(ctx context.Context) ([]PodInfo, error) {
+	return c.listPods(ctx, metav1.NamespaceAll)
+}
+
+func (c *Client) listPods(ctx context.Context, namespace string) ([]PodInfo, error) {
 
 	pods, err := c.clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -447,7 +456,7 @@ func (c *Client) GetClusterInfo(ctx context.Context) (*ClusterInfo, error) {
 	}
 
 	// Get all pods
-	allPods, err := c.ListPods(ctx, "")
+	allPods, err := c.ListAllPods(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list pods: %w", err)
 	}

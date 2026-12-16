@@ -20,6 +20,7 @@ func newTestApps(t *testing.T, runner *fakeRunner) *AppManager {
 	m := NewAppManager(logger.Default())
 	m.runner = runner
 	m.dataDir = t.TempDir()
+	m.k3sBinary = "" // tests choose whether K3s is installed
 	m.fetch = func(context.Context, string) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
 	return m
 }
@@ -301,4 +302,49 @@ func TestStatusReportsEachAppsEndpoints(t *testing.T) {
 	require.Len(t, st.Endpoints, 1)
 	assert.Equal(t, "database", st.Endpoints[0].Name)
 	assert.EqualValues(t, 8081, st.Endpoints[0].Port, "the fake reports port 8081 on its label")
+}
+
+func TestAppDeployRefusesK3sPort(t *testing.T) {
+	d := &dockerState{hasDocker: true}
+	m := newTestApps(t, &fakeRunner{hook: d.hook})
+	bin := filepath.Join(t.TempDir(), "k3s")
+	require.NoError(t, os.WriteFile(bin, nil, 0o755))
+	m.k3sBinary = bin
+
+	err := m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass", "web_port": "80"}))
+	require.Error(t, err)
+	var invalid invalidAppError
+	require.ErrorAs(t, err, &invalid)
+	assert.Contains(t, err.Error(), "K3s ingress")
+	assert.Contains(t, err.Error(), "try 8080")
+
+	// Without K3s on the node, port 80 is fine.
+	m.k3sBinary = ""
+	require.NoError(t, m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass", "web_port": "80"})))
+	m.Wait()
+}
+
+func TestAppDeployRefusesListeningPortAndSuggestsFreeOne(t *testing.T) {
+	d := &dockerState{hasDocker: true}
+	hook := func(c runCall) ([]byte, error) {
+		if c.name == "ss" {
+			return []byte("LISTEN 0 4096 0.0.0.0:8081 0.0.0.0:*\nLISTEN 0 4096 [::]:8080 [::]:*\n"), nil
+		}
+		return d.hook(c)
+	}
+	m := newTestApps(t, &fakeRunner{hook: hook})
+
+	err := m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass"})) // default 8081
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already used by another program")
+	assert.Contains(t, err.Error(), "try 8082")
+}
+
+func TestWordpressDefaultPortLeavesK3sIngressAlone(t *testing.T) {
+	st := appCatalog["wordpress"].settings
+	for _, s := range st {
+		if s.name == "web_port" {
+			assert.Equal(t, "8082", s.def)
+		}
+	}
 }

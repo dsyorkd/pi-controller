@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -124,13 +125,52 @@ func (m *ClusterMonitor) inspect(ctx context.Context, c *models.Cluster) (*k8s.C
 	if err != nil {
 		return nil, fmt.Errorf("stored kubeconfig is not valid: %w", err)
 	}
-	kc, err := m.factory(raw)
+	info, err := m.inspectVia(ctx, raw)
+	if err == nil {
+		return info, nil
+	}
+	// The stored kubeconfig points at the first server. In an HA cluster the
+	// others serve the same API, so a dead first server must not make the
+	// whole cluster look unreachable.
+	for _, endpoint := range m.otherServerEndpoints(c) {
+		alt := []byte(strings.ReplaceAll(string(raw), c.MasterEndpoint, endpoint))
+		if altInfo, altErr := m.inspectVia(ctx, alt); altErr == nil {
+			return altInfo, nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, err
+}
+
+func (m *ClusterMonitor) inspectVia(ctx context.Context, kubeconfig []byte) (*k8s.ClusterInfo, error) {
+	kc, err := m.factory(kubeconfig)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, monitorCallTimeout)
 	defer cancel()
 	return kc.GetClusterInfo(ctx)
+}
+
+// otherServerEndpoints lists the API endpoints of the cluster's other servers.
+func (m *ClusterMonitor) otherServerEndpoints(c *models.Cluster) []string {
+	if !c.HA || c.MasterEndpoint == "" {
+		return nil
+	}
+	var servers []models.Node
+	if err := m.db.DB().Where("cluster_id = ? AND role = ?", c.ID, models.NodeRoleMaster).Find(&servers).Error; err != nil {
+		return nil
+	}
+	var out []string
+	for _, n := range servers {
+		endpoint := "https://" + net.JoinHostPort(n.IPAddress, k3sAPIPort)
+		if n.IPAddress != "" && endpoint != c.MasterEndpoint {
+			out = append(out, endpoint)
+		}
+	}
+	return out
 }
 
 func (m *ClusterMonitor) check(ctx context.Context, c *models.Cluster) {
@@ -143,7 +183,7 @@ func (m *ClusterMonitor) check(ctx context.Context, c *models.Cluster) {
 	status, msg := models.ClusterStatusActive, ""
 	if info.ReadyNodes < info.TotalNodes {
 		status = models.ClusterStatusDegraded
-		msg = fmt.Sprintf("%d of %d nodes not ready", info.TotalNodes-info.ReadyNodes, info.TotalNodes)
+		msg = notReadyMessage(info)
 	}
 	m.setCluster(c, status, msg)
 	m.syncNodes(c, info.Nodes)
@@ -217,4 +257,19 @@ func matchKubeNode(n *models.Node, kubeNodes []k8s.NodeInfo) *k8s.NodeInfo {
 		}
 	}
 	return nil
+}
+
+// notReadyMessage says which nodes are down, such as "pi-04 not ready", or
+// counts them when there are several.
+func notReadyMessage(info *k8s.ClusterInfo) string {
+	var down []string
+	for _, n := range info.Nodes {
+		if !n.Ready {
+			down = append(down, n.Name)
+		}
+	}
+	if len(down) == 1 {
+		return fmt.Sprintf("%s not ready (%d of %d nodes ready)", down[0], info.ReadyNodes, info.TotalNodes)
+	}
+	return fmt.Sprintf("%d of %d nodes not ready", info.TotalNodes-info.ReadyNodes, info.TotalNodes)
 }

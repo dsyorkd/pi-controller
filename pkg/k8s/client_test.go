@@ -163,3 +163,22 @@ func TestNewClientFromKubeconfigRejectsGarbage(t *testing.T) {
 	_, err := NewClientFromKubeconfig([]byte("not a kubeconfig"), logrus.New())
 	assert.Error(t, err)
 }
+
+func TestClusterInfoCountsPodsInEveryNamespace(t *testing.T) {
+	pod := func(ns, name string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
+				{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+			}},
+		}
+	}
+	// Nothing runs in "default", as on a fresh K3s cluster.
+	clientset := fake.NewSimpleClientset(pod("kube-system", "coredns"), pod("kube-system", "traefik"), pod("pihole", "pihole"))
+	client := &Client{clientset: clientset, logger: logrus.New().WithField("component", "k8s-client"), namespace: "default"}
+
+	info, err := client.GetClusterInfo(context.Background())
+	assert.NoError(t, err)
+	assert.Equal(t, 3, info.TotalPods)
+	assert.Equal(t, 3, info.RunningPods)
+}

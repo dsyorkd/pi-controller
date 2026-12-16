@@ -29,6 +29,8 @@ type AppManager struct {
 	fetch   func(ctx context.Context, url string) ([]byte, error)
 	dataDir string // root for app data, one directory per app
 	timeout time.Duration
+	// k3sBinary is where K3s would be installed; its presence reserves K3s's ports.
+	k3sBinary string
 
 	mu      sync.Mutex
 	busy    map[string]pb.AppPhase
@@ -39,13 +41,14 @@ type AppManager struct {
 // NewAppManager creates a manager that uses the real shell and filesystem.
 func NewAppManager(log logger.Interface) *AppManager {
 	return &AppManager{
-		logger:  log.WithField("component", "apps"),
-		runner:  execRunner{},
-		fetch:   httpFetch,
-		dataDir: "/var/lib/pi-agent/apps",
-		timeout: appOperationTimeout,
-		busy:    map[string]pb.AppPhase{},
-		failure: map[string]string{},
+		logger:    log.WithField("component", "apps"),
+		runner:    execRunner{},
+		fetch:     httpFetch,
+		dataDir:   "/var/lib/pi-agent/apps",
+		timeout:   appOperationTimeout,
+		k3sBinary: DefaultK3sPaths().Binary,
+		busy:      map[string]pb.AppPhase{},
+		failure:   map[string]string{},
 	}
 }
 
@@ -82,6 +85,9 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	}
 	if m.existsLocked(spec) {
 		return fmt.Errorf("%s is already deployed; remove it first", spec.name)
+	}
+	if err := m.checkPort(spec, web); err != nil {
+		return invalidAppError{err.Error()}
 	}
 	m.busy[spec.name] = pb.AppPhase_APP_PHASE_DEPLOYING
 	delete(m.failure, spec.name)
