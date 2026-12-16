@@ -36,6 +36,9 @@ var (
 	// ErrAgentUnavailable indicates the node's agent could not be reached or failed
 	ErrAgentUnavailable = errors.New("node agent unavailable")
 
+	// ErrClusterUnreachable indicates a cluster's Kubernetes API could not be reached
+	ErrClusterUnreachable = errors.New("cluster API unreachable")
+
 	// ErrInternalError indicates an internal server error
 	ErrInternalError = errors.New("internal server error")
 )

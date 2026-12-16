@@ -132,7 +132,7 @@ func (m *ClusterMonitor) inspect(ctx context.Context, c *models.Cluster) (*k8s.C
 	// The stored kubeconfig points at the first server. In an HA cluster the
 	// others serve the same API, so a dead first server must not make the
 	// whole cluster look unreachable.
-	for _, endpoint := range m.otherServerEndpoints(c) {
+	for _, endpoint := range otherServerEndpoints(m.db, c) {
 		alt := []byte(strings.ReplaceAll(string(raw), c.MasterEndpoint, endpoint))
 		if altInfo, altErr := m.inspectVia(ctx, alt); altErr == nil {
 			return altInfo, nil
@@ -155,12 +155,12 @@ func (m *ClusterMonitor) inspectVia(ctx context.Context, kubeconfig []byte) (*k8
 }
 
 // otherServerEndpoints lists the API endpoints of the cluster's other servers.
-func (m *ClusterMonitor) otherServerEndpoints(c *models.Cluster) []string {
+func otherServerEndpoints(db *storage.Database, c *models.Cluster) []string {
 	if !c.HA || c.MasterEndpoint == "" {
 		return nil
 	}
 	var servers []models.Node
-	if err := m.db.DB().Where("cluster_id = ? AND role = ?", c.ID, models.NodeRoleMaster).Find(&servers).Error; err != nil {
+	if err := db.DB().Where("cluster_id = ? AND role = ?", c.ID, models.NodeRoleMaster).Find(&servers).Error; err != nil {
 		return nil
 	}
 	var out []string

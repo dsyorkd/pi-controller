@@ -87,6 +87,8 @@ func respondServiceError(c *gin.Context, log logger.Interface, err error, resour
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized", "message": "invalid or expired credentials"})
 	case services.IsAgentUnavailable(err):
 		c.JSON(http.StatusBadGateway, gin.H{"error": "Bad Gateway", "message": "Node agent unavailable: " + err.Error()})
+	case errors.Is(err, services.ErrClusterUnreachable):
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Bad Gateway", "message": "Kubernetes API unreachable: " + err.Error()})
 	case services.IsConflict(err) || err == services.ErrHasAssociatedResources:
 		c.JSON(http.StatusConflict, gin.H{"error": "Conflict", "message": err.Error()})
 	case services.IsValidationFailed(err) || services.IsInvalidInput(err):

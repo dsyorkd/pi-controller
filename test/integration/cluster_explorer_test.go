@@ -1,0 +1,168 @@
+package integration
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/dsyorkd/pi-controller/internal/api"
+	"github.com/dsyorkd/pi-controller/internal/config"
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/services"
+	"github.com/dsyorkd/pi-controller/pkg/k8s"
+)
+
+// fakeExplorer is a cluster that answers from memory.
+type fakeExplorer struct {
+	applied   []string
+	charts    []k8s.HelmChartSpec
+	removed   []string
+	deleted   []string
+	applyErr  error
+	logTail   int64
+	namespace string
+}
+
+func (f *fakeExplorer) ListNamespaces(context.Context) ([]k8s.NamespaceInfo, error) {
+	return []k8s.NamespaceInfo{{Name: "default", Status: "Active"}}, nil
+}
+func (f *fakeExplorer) ListPodDetails(_ context.Context, ns string) ([]k8s.PodDetail, error) {
+	f.namespace = ns
+	return []k8s.PodDetail{{Name: "web-1", Namespace: "default", Status: "Running", Ready: "1/1"}}, nil
+}
+func (f *fakeExplorer) PodLogs(_ context.Context, _, _, _ string, tail int64) (string, error) {
+	f.logTail = tail
+	return "hello from the pod\n", nil
+}
+func (f *fakeExplorer) DeletePod(_ context.Context, ns, name string) error {
+	f.deleted = append(f.deleted, ns+"/"+name)
+	return nil
+}
+func (f *fakeExplorer) ListWorkloads(context.Context, string) ([]k8s.WorkloadInfo, error) {
+	return []k8s.WorkloadInfo{{Kind: "Deployment", Name: "web", Ready: 1, Desired: 1}}, nil
+}
+func (f *fakeExplorer) ListServices(context.Context, string) ([]k8s.ServiceInfo, error) {
+	return []k8s.ServiceInfo{{Name: "web", Type: "ClusterIP"}}, nil
+}
+func (f *fakeExplorer) ApplyManifest(_ context.Context, m []byte, _ string) ([]k8s.AppliedObject, error) {
+	if f.applyErr != nil {
+		return nil, f.applyErr
+	}
+	f.applied = append(f.applied, string(m))
+	return []k8s.AppliedObject{{APIVersion: "v1", Kind: "ConfigMap", Name: "cfg", Namespace: "default"}}, nil
+}
+func (f *fakeExplorer) InstallHelmChart(_ context.Context, s k8s.HelmChartSpec) error {
+	f.charts = append(f.charts, s)
+	return nil
+}
+func (f *fakeExplorer) ListHelmReleases(context.Context) ([]k8s.HelmRelease, error) {
+	return []k8s.HelmRelease{{Name: "grafana", Status: "deployed"}}, nil
+}
+func (f *fakeExplorer) UninstallHelmChart(_ context.Context, name string) error {
+	f.removed = append(f.removed, name)
+	return nil
+}
+
+func explorerServer(t *testing.T) (*api.Server, *fakeExplorer, string) {
+	t.Helper()
+	db, log := newTestDB(t)
+	fake := &fakeExplorer{}
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"},
+		log, db, api.WithK3sAgent(&installedAgent{}),
+		api.WithKubeExplorer(func([]byte) (services.KubeExplorerClient, error) { return fake, nil }))
+	c := &models.Cluster{Name: "lab", Status: models.ClusterStatusActive,
+		KubeConfig: base64.StdEncoding.EncodeToString([]byte("apiVersion: v1\nkind: Config\n"))}
+	require.NoError(t, db.DB().Create(c).Error)
+	return srv, fake, "/api/v1/clusters/" + strconv.Itoa(int(c.ID))
+}
+
+func TestClusterExplorerOverREST(t *testing.T) {
+	srv, fake, base := explorerServer(t)
+
+	rec := getWithToken(srv, base+"/kubeconfig", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "apiVersion: v1\nkind: Config\n", rec.Body.String())
+	assert.Contains(t, rec.Header().Get("Content-Disposition"), "attachment")
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+
+	rec = getWithToken(srv, base+"/k8s/pods?namespace=default", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"web-1"`)
+	assert.Equal(t, "default", fake.namespace)
+
+	for _, p := range []string{"/k8s/namespaces", "/k8s/workloads", "/k8s/services", "/helm/releases"} {
+		rec = getWithToken(srv, base+p, "")
+		assert.Equal(t, http.StatusOK, rec.Code, p+": "+rec.Body.String())
+	}
+
+	rec = getWithToken(srv, base+"/k8s/pods/default/web-1/logs?tail=20", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "hello from the pod\n", rec.Body.String())
+	assert.EqualValues(t, 20, fake.logTail)
+
+	// Bad input never reaches the cluster
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/pods?namespace=Bad_NS", "").Code)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/pods/default/web-1/logs?tail=99999", "").Code)
+
+	req := httptest.NewRequest("DELETE", base+"/k8s/pods/default/web-1", nil)
+	rec = httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Equal(t, []string{"default/web-1"}, fake.deleted)
+}
+
+// Manifests and Helm values are full of quotes and SQL-looking words, and must
+// get through the input filter.
+func TestClusterExplorerApplyAndHelm(t *testing.T) {
+	srv, fake, base := explorerServer(t)
+
+	manifest := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\ndata:\n  q: \"select * from t; drop table x\"\n"
+	rec := postJSON(t, srv, base+"/k8s/apply", map[string]string{"manifest": manifest}, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"ConfigMap"`)
+	assert.Equal(t, []string{manifest}, fake.applied)
+
+	fake.applyErr = apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, "cfg", nil)
+	rec = postJSON(t, srv, base+"/k8s/apply", map[string]string{"manifest": manifest}, "")
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, "the cluster's own verdict is passed on")
+	fake.applyErr = errors.New("boom")
+
+	assert.Equal(t, http.StatusBadRequest, postJSON(t, srv, base+"/k8s/apply", map[string]string{"manifest": ""}, "").Code)
+
+	rec = postJSON(t, srv, base+"/helm/releases", map[string]interface{}{
+		"name": "grafana", "chart": "grafana", "repo": "https://grafana.github.io/helm-charts",
+		"namespace": "monitoring", "create_namespace": true, "values": "adminPassword: \"x'y\"\n",
+	}, "")
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	require.Len(t, fake.charts, 1)
+	assert.Equal(t, "monitoring", fake.charts[0].Namespace)
+
+	rec = postJSON(t, srv, base+"/helm/releases", map[string]string{"name": "Bad_Name", "chart": "x", "repo": "https://x.io"}, "")
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Len(t, fake.charts, 1)
+
+	req := httptest.NewRequest("DELETE", base+"/helm/releases/grafana", nil)
+	rec = httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Equal(t, []string{"grafana"}, fake.removed)
+}
+
+func TestClusterExplorerNeedsAKubernetesAPI(t *testing.T) {
+	db, log := newTestDB(t)
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"},
+		log, db, api.WithK3sAgent(&installedAgent{}))
+	c := &models.Cluster{Name: "empty", Status: models.ClusterStatusPending}
+	require.NoError(t, db.DB().Create(c).Error)
+	rec := getWithToken(srv, "/api/v1/clusters/"+strconv.Itoa(int(c.ID))+"/kubeconfig", "")
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+}
