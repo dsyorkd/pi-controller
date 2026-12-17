@@ -83,3 +83,12 @@ func TestExplorer_NoKubeconfigYet(t *testing.T) {
 	_, err := s.Kubeconfig(id)
 	assert.ErrorIs(t, err, ErrConflict)
 }
+
+func TestClassifyKubeError_WrongTypeIsTheManifestsFault(t *testing.T) {
+	err := apierrors.NewInternalError(errors.New(`failed to create typed patch object (/v1, Kind=Deployment): .spec.replicas: expected numeric (int or float), got string`))
+	var apiErr *KubeAPIError
+	require.ErrorAs(t, classifyKubeError(&k8s.ApplyError{Object: `Deployment "web"`, Err: err,
+		Applied: []k8s.AppliedObject{{Kind: "Namespace", Name: "demo"}}}), &apiErr)
+	assert.Equal(t, 422, apiErr.Status)
+	assert.Contains(t, apiErr.Message, "already applied and left in place: namespace/demo")
+}

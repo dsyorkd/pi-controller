@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -35,6 +36,27 @@ type AppliedObject struct {
 	Name       string `json:"name"`
 	Namespace  string `json:"namespace,omitempty"`
 }
+
+// ApplyError is a manifest that failed partway. Objects before the failing
+// one stay applied, and the message says which.
+type ApplyError struct {
+	Object  string
+	Applied []AppliedObject
+	Err     error
+}
+
+func (e *ApplyError) Error() string {
+	if len(e.Applied) == 0 {
+		return fmt.Sprintf("%s: %v (nothing was applied)", e.Object, e.Err)
+	}
+	names := make([]string, len(e.Applied))
+	for i, o := range e.Applied {
+		names[i] = strings.ToLower(o.Kind) + "/" + o.Name
+	}
+	return fmt.Sprintf("%s: %v (already applied and left in place: %s)", e.Object, e.Err, strings.Join(names, ", "))
+}
+
+func (e *ApplyError) Unwrap() error { return e.Err }
 
 // dynamicAccess gives a Client generic, kind-agnostic access to the API.
 type dynamicAccess struct {
@@ -141,7 +163,7 @@ func (c *Client) applyObjects(ctx context.Context, objs []*unstructured.Unstruct
 	applied := make([]AppliedObject, 0, len(objs))
 	for _, obj := range objs {
 		if err := dyn.apply(ctx, obj, defaultNamespace); err != nil {
-			return applied, fmt.Errorf("%s %q: %w", obj.GetKind(), obj.GetName(), err)
+			return applied, &ApplyError{Object: fmt.Sprintf("%s %q", obj.GetKind(), obj.GetName()), Applied: applied, Err: err}
 		}
 		applied = append(applied, AppliedObject{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace()})
 	}
