@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -178,4 +179,20 @@ func TestMonitor_HAFallsBackToAnotherServerWhenFirstIsDown(t *testing.T) {
 	assert.Equal(t, models.ClusterStatusDegraded, got.Status)
 	assert.Equal(t, "pi-04 not ready (1 of 2 nodes ready)", got.StatusMessage)
 	assert.NotContains(t, got.StatusMessage, "unreachable")
+}
+
+func TestMonitor_ReadyNodeIsSeenEveryCheck(t *testing.T) {
+	insp := &fakeInspector{info: &k8s.ClusterInfo{TotalNodes: 2, ReadyNodes: 1, Nodes: []k8s.NodeInfo{{Name: "pi1", Ready: true}, {Name: "pi2", Ready: false}}}}
+	m, db, c, _ := newMonitorFixture(t, insp)
+	addMonitored(t, db, c, "pi1", "02:00:00:00:00:01", models.NodeStatusReady)
+	addMonitored(t, db, c, "pi2", "02:00:00:00:00:02", models.NodeStatusNotReady)
+	old := time.Now().Add(-24 * time.Hour)
+	require.NoError(t, db.DB().Model(&models.Node{}).Where("1 = 1").Update("last_seen", old).Error)
+
+	m.CheckAll(context.Background())
+
+	var nodes []models.Node
+	require.NoError(t, db.DB().Order("id").Find(&nodes).Error)
+	assert.WithinDuration(t, time.Now(), nodes[0].LastSeen, time.Minute, "ready and unchanged: still seen")
+	assert.WithinDuration(t, old, nodes[1].LastSeen, time.Second, "a not-ready node was not seen")
 }
