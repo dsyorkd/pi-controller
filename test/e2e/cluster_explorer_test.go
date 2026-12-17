@@ -75,6 +75,7 @@ func (e *env) do(method, path string, body interface{}) *httptest.ResponseRecord
 	}
 	req := httptest.NewRequest(method, e.base+path, &buf)
 	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "127.0.0.1:40000" // loopback is exempt from the rate limiter, which polling would trip
 	rec := httptest.NewRecorder()
 	e.srv.Router().ServeHTTP(rec, req)
 	return rec
