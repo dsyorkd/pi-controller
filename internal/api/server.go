@@ -20,25 +20,27 @@ import (
 
 // Server represents the REST API server
 type Server struct {
-	config         *config.APIConfig
-	logger         logger.Interface
-	database       *storage.Database
-	clusterService *services.ClusterService
-	nodeService    *services.NodeService
-	gpioService    *services.GPIOService
-	authManager    *middleware.AuthManager
-	agentGPIO      services.AgentGPIO
-	k3sAgent       services.K3sAgent
-	k3sService     *services.K3sService
-	appAgent       services.AppAgent
-	appService     *services.AppService
-	monitor        *services.ClusterMonitor
-	kubeFactory    services.KubeInspectorFactory
-	validator      *middleware.Validator
-	rateLimiter    *middleware.RateLimiter
-	hub            *websocket.Hub
-	router         *gin.Engine
-	server         *http.Server
+	config          *config.APIConfig
+	logger          logger.Interface
+	database        *storage.Database
+	clusterService  *services.ClusterService
+	nodeService     *services.NodeService
+	gpioService     *services.GPIOService
+	authManager     *middleware.AuthManager
+	agentGPIO       services.AgentGPIO
+	k3sAgent        services.K3sAgent
+	k3sService      *services.K3sService
+	appAgent        services.AppAgent
+	appService      *services.AppService
+	monitor         *services.ClusterMonitor
+	kubeFactory     services.KubeInspectorFactory
+	explorerFactory services.KubeExplorerFactory
+	explorer        *services.ClusterExplorer
+	validator       *middleware.Validator
+	rateLimiter     *middleware.RateLimiter
+	hub             *websocket.Hub
+	router          *gin.Engine
+	server          *http.Server
 }
 
 // Option customizes a Server.
@@ -74,6 +76,12 @@ func WithK3sAgent(agent services.K3sAgent) Option {
 // Kubernetes APIs (tests use a fake).
 func WithKubeInspector(f services.KubeInspectorFactory) Option {
 	return func(s *Server) { s.kubeFactory = f }
+}
+
+// WithKubeExplorer overrides how the controller works inside clusters: browse,
+// apply manifests and install charts (tests use a fake).
+func WithKubeExplorer(f services.KubeExplorerFactory) Option {
+	return func(s *Server) { s.explorerFactory = f }
 }
 
 // New creates a new API server instance
@@ -143,6 +151,8 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.monitor = services.NewClusterMonitor(db, log, s.kubeFactory)
 		s.monitor.SetPublisher(hub)
 		s.monitor.Start()
+
+		s.explorer = services.NewClusterExplorer(db, log, s.explorerFactory)
 	}
 
 	s.setupRoutes()
@@ -211,6 +221,7 @@ func (s *Server) setupRoutes() {
 		clusterHandler := handlers.NewClusterHandler(s.clusterService, s.logger)
 		clusterHandler.SetK3s(s.k3sService)
 		clusterHandler.SetMonitor(s.monitor)
+		explorerHandler := handlers.NewClusterExplorerHandler(s.explorer, s.logger)
 		clusters := v1.Group("/clusters")
 		{
 			// Read operations - require viewer role
@@ -219,6 +230,9 @@ func (s *Server) setupRoutes() {
 			clusters.GET("/:id/nodes", s.requireRole("viewer"), clusterHandler.ListNodes)
 			clusters.GET("/:id/status", s.requireRole("viewer"), clusterHandler.Status)
 			clusters.GET("/:id/kubernetes", s.requireRole("viewer"), clusterHandler.Kubernetes)
+
+			// Inside the cluster: browse, logs, apply, Helm
+			explorerHandler.Routes(clusters, s.requireRole)
 
 			// Write operations - require operator role
 			clusters.POST("", s.requireRole("operator"), clusterHandler.Create)

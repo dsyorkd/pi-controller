@@ -22,6 +22,7 @@ type Client struct {
 	config    *rest.Config
 	logger    *logrus.Entry
 	namespace string
+	dyn       *dynamicAccess
 }
 
 // Config represents Kubernetes client configuration

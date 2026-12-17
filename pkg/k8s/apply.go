@@ -1,0 +1,199 @@
+package k8s
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/discovery/cached/memory"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/restmapper"
+)
+
+const (
+	// fieldManager names the controller as the owner of applied fields.
+	fieldManager = "pi-controller"
+	// maxManifestObjects bounds one apply so a typo can't flood the API.
+	maxManifestObjects = 200
+)
+
+// AppliedObject reports what happened to one object of an applied manifest.
+type AppliedObject struct {
+	APIVersion string `json:"api_version"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Namespace  string `json:"namespace,omitempty"`
+}
+
+// dynamicAccess gives a Client generic, kind-agnostic access to the API.
+type dynamicAccess struct {
+	mu     sync.Mutex
+	client dynamic.Interface
+	mapper meta.ResettableRESTMapper
+}
+
+// withDynamic installs a dynamic client and REST mapper (tests fake them).
+func (c *Client) withDynamic(client dynamic.Interface, mapper meta.ResettableRESTMapper) *Client {
+	c.dyn = &dynamicAccess{client: client, mapper: mapper}
+	return c
+}
+
+func (c *Client) dynamicAccess() (*dynamicAccess, error) {
+	if c.dyn != nil {
+		return c.dyn, nil
+	}
+	if c.config == nil {
+		return nil, errors.New("client has no REST config")
+	}
+	dc, err := dynamic.NewForConfig(c.config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create dynamic client: %w", err)
+	}
+	disc, err := discovery.NewDiscoveryClientForConfig(c.config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create discovery client: %w", err)
+	}
+	c.dyn = &dynamicAccess{client: dc, mapper: restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(disc))}
+	return c.dyn, nil
+}
+
+// ParseManifest splits YAML or JSON (one or many documents, `kind: List`
+// included) into objects.
+func ParseManifest(data []byte) ([]*unstructured.Unstructured, error) {
+	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+	var objs []*unstructured.Unstructured
+	for {
+		var raw map[string]interface{}
+		err := dec.Decode(&raw)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("invalid manifest: %w", err)
+		}
+		if len(raw) == 0 {
+			continue
+		}
+		obj := &unstructured.Unstructured{Object: raw}
+		if obj.IsList() {
+			if err := obj.EachListItem(func(o runtime.Object) error {
+				item, ok := o.(*unstructured.Unstructured)
+				if !ok {
+					return errors.New("unexpected list item")
+				}
+				objs = append(objs, item)
+				return nil
+			}); err != nil {
+				return nil, fmt.Errorf("invalid manifest: %w", err)
+			}
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	if len(objs) == 0 {
+		return nil, errors.New("manifest contains no objects")
+	}
+	if len(objs) > maxManifestObjects {
+		return nil, fmt.Errorf("manifest has %d objects; the limit is %d", len(objs), maxManifestObjects)
+	}
+	for i, o := range objs {
+		if o.GetAPIVersion() == "" || o.GetKind() == "" {
+			return nil, fmt.Errorf("object %d has no apiVersion or kind", i+1)
+		}
+		if o.GetName() == "" {
+			return nil, fmt.Errorf("%s object %d has no metadata.name", o.GetKind(), i+1)
+		}
+	}
+	return objs, nil
+}
+
+// ApplyManifest server-side-applies every object of a manifest, like
+// `kubectl apply --server-side`. Objects without a namespace go to
+// defaultNamespace (the cluster's "default" when that is empty). Objects are
+// applied in order, so a manifest may create a CRD before using it.
+func (c *Client) ApplyManifest(ctx context.Context, manifest []byte, defaultNamespace string) ([]AppliedObject, error) {
+	objs, err := ParseManifest(manifest)
+	if err != nil {
+		return nil, err
+	}
+	return c.applyObjects(ctx, objs, defaultNamespace)
+}
+
+func (c *Client) applyObjects(ctx context.Context, objs []*unstructured.Unstructured, defaultNamespace string) ([]AppliedObject, error) {
+	dyn, err := c.dynamicAccess()
+	if err != nil {
+		return nil, err
+	}
+	if defaultNamespace == "" {
+		defaultNamespace = "default"
+	}
+	applied := make([]AppliedObject, 0, len(objs))
+	for _, obj := range objs {
+		if err := dyn.apply(ctx, obj, defaultNamespace); err != nil {
+			return applied, fmt.Errorf("%s %q: %w", obj.GetKind(), obj.GetName(), err)
+		}
+		applied = append(applied, AppliedObject{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace()})
+	}
+	return applied, nil
+}
+
+func (d *dynamicAccess) resource(obj *unstructured.Unstructured, defaultNamespace string) (dynamic.ResourceInterface, error) {
+	gvk := obj.GroupVersionKind()
+	d.mu.Lock()
+	mapping, err := d.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	if meta.IsNoMatchError(err) {
+		// The kind may have been installed since discovery was cached.
+		d.mapper.Reset()
+		mapping, err = d.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	}
+	d.mu.Unlock()
+	if err != nil {
+		if meta.IsNoMatchError(err) {
+			return nil, fmt.Errorf("the cluster has no resource type %s (is its CRD installed?)", gvk.GroupKind())
+		}
+		return nil, err
+	}
+	if mapping.Scope.Name() == meta.RESTScopeNameRoot {
+		return d.client.Resource(mapping.Resource), nil
+	}
+	if obj.GetNamespace() == "" {
+		obj.SetNamespace(defaultNamespace)
+	}
+	return d.client.Resource(mapping.Resource).Namespace(obj.GetNamespace()), nil
+}
+
+func (d *dynamicAccess) apply(ctx context.Context, obj *unstructured.Unstructured, defaultNamespace string) error {
+	res, err := d.resource(obj, defaultNamespace)
+	if err != nil {
+		return err
+	}
+	data, err := obj.MarshalJSON()
+	if err != nil {
+		return err
+	}
+	force := true
+	_, err = res.Patch(ctx, obj.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{FieldManager: fieldManager, Force: &force})
+	return err
+}
+
+// IsAPIError reports whether err came from the Kubernetes API (as opposed to
+// failing to reach it), and with which HTTP status.
+func IsAPIError(err error) (int, string, bool) {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		s := status.Status()
+		return int(s.Code), s.Message, true
+	}
+	return 0, "", false
+}

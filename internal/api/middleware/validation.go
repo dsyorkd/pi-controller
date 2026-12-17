@@ -168,6 +168,10 @@ var errBodyTooLarge = errors.New("request body too large")
 var opaqueBodyFields = map[string]struct{}{
 	"password":      {},
 	"refresh_token": {},
+	// Kubernetes manifests and Helm values are YAML documents that go to a
+	// cluster, never to SQL or HTML, and full of quotes and keywords.
+	"manifest": {},
+	"values":   {},
 }
 
 // maxValidatedBodyBytes bounds how much of a request body is inspected.
