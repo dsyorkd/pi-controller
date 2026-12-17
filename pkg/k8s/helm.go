@@ -25,6 +25,11 @@ import (
 const (
 	helmNamespace = "kube-system"
 	helmAPIGroup  = "helm.cattle.io"
+
+	// managedByLabel marks the charts the controller installed, so that K3s's
+	// own charts (traefik and its CRDs) are neither listed nor removable here.
+	managedByLabel = "app.kubernetes.io/managed-by"
+	managedByValue = "pi-controller"
 )
 
 var helmChartGVR = schema.GroupVersionResource{Group: helmAPIGroup, Version: "v1", Resource: "helmcharts"}
@@ -47,12 +52,14 @@ type HelmChartSpec struct {
 
 // HelmRelease is a chart installed through the cluster's helm-controller.
 type HelmRelease struct {
-	Name      string    `json:"name"`
-	Chart     string    `json:"chart"`
-	Repo      string    `json:"repo,omitempty"`
-	Version   string    `json:"version,omitempty"`
-	Namespace string    `json:"namespace"`
-	Status    string    `json:"status"` // installing, deployed, failed or unknown
+	Name      string `json:"name"`
+	Chart     string `json:"chart"`
+	Repo      string `json:"repo,omitempty"`
+	Version   string `json:"version,omitempty"`
+	Namespace string `json:"namespace"`
+	Status    string `json:"status"` // installing, deployed, failed or unknown
+	// Message says why a release is failing, for example that its chart was not found.
+	Message   string    `json:"message,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -117,8 +124,11 @@ func BuildHelmChart(s HelmChartSpec) (*unstructured.Unstructured, error) {
 	return &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": helmAPIGroup + "/v1",
 		"kind":       "HelmChart",
-		"metadata":   map[string]interface{}{"name": s.Name, "namespace": helmNamespace},
-		"spec":       spec,
+		"metadata": map[string]interface{}{
+			"name": s.Name, "namespace": helmNamespace,
+			"labels": map[string]interface{}{managedByLabel: managedByValue},
+		},
+		"spec": spec,
 	}}, nil
 }
 
@@ -144,7 +154,7 @@ func (c *Client) ListHelmReleases(ctx context.Context) ([]HelmRelease, error) {
 	if err != nil {
 		return nil, err
 	}
-	list, err := dyn.client.Resource(helmChartGVR).Namespace(helmNamespace).List(ctx, metav1.ListOptions{})
+	list, err := dyn.client.Resource(helmChartGVR).Namespace(helmNamespace).List(ctx, metav1.ListOptions{LabelSelector: managedByLabel + "=" + managedByValue})
 	if err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 			return []HelmRelease{}, nil
@@ -161,26 +171,49 @@ func (c *Client) ListHelmReleases(ctx context.Context) ([]HelmRelease, error) {
 
 func (c *Client) helmRelease(ctx context.Context, o *unstructured.Unstructured) HelmRelease {
 	field := func(k string) string { v, _, _ := unstructured.NestedString(o.Object, "spec", k); return v }
+	status, msg := c.helmStatus(ctx, o.GetName())
 	return HelmRelease{
 		Name: o.GetName(), Chart: field("chart"), Repo: field("repo"), Version: field("version"),
-		Namespace: field("targetNamespace"), Status: c.helmStatus(ctx, o.GetName()), CreatedAt: o.GetCreationTimestamp().Time,
+		Namespace: field("targetNamespace"), Status: status, Message: msg, CreatedAt: o.GetCreationTimestamp().Time,
 	}
 }
 
-// helmStatus reads the outcome of the helm-controller's install Job.
-func (c *Client) helmStatus(ctx context.Context, name string) string {
+// helmStatus reads the outcome of the helm-controller's install Job. The Job
+// keeps retrying a failing install, so any failed attempt counts as failed.
+func (c *Client) helmStatus(ctx context.Context, name string) (string, string) {
 	job, err := c.clientset.BatchV1().Jobs(helmNamespace).Get(ctx, "helm-install-"+name, metav1.GetOptions{})
 	if err != nil {
-		return "unknown"
+		return "unknown", ""
 	}
 	switch {
 	case job.Status.Succeeded > 0:
-		return "deployed"
-	case job.Status.Failed > 0 && job.Status.Active == 0:
-		return "failed"
+		return "deployed", ""
+	case job.Status.Failed > 0:
+		return "failed", c.helmFailure(ctx, job.Name, job.Status.Failed)
 	default:
-		return "installing"
+		return "installing", ""
 	}
+}
+
+// helmFailure explains a failing install from the end of its newest pod's log.
+func (c *Client) helmFailure(ctx context.Context, job string, attempts int32) string {
+	msg := fmt.Sprintf("the install failed %d time(s) and is being retried", attempts)
+	pods, err := c.clientset.CoreV1().Pods(helmNamespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + job})
+	if err != nil || len(pods.Items) == 0 {
+		return msg
+	}
+	newest := pods.Items[0]
+	for _, p := range pods.Items[1:] {
+		if p.CreationTimestamp.After(newest.CreationTimestamp.Time) {
+			newest = p
+		}
+	}
+	tail := int64(3)
+	logs, err := c.PodLogs(ctx, helmNamespace, newest.Name, "", tail)
+	if err != nil || strings.TrimSpace(logs) == "" {
+		return msg
+	}
+	return msg + ": " + strings.TrimSpace(logs)
 }
 
 // UninstallHelmChart removes a chart installed through the helm-controller;
@@ -192,6 +225,13 @@ func (c *Client) UninstallHelmChart(ctx context.Context, name string) error {
 	dyn, err := c.dynamicAccess()
 	if err != nil {
 		return err
+	}
+	chart, err := dyn.client.Resource(helmChartGVR).Namespace(helmNamespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to remove helm chart %q: %w", name, err)
+	}
+	if chart.GetLabels()[managedByLabel] != managedByValue {
+		return fmt.Errorf("%q was not installed by the controller (K3s or you installed it directly), so it is not removed here", name)
 	}
 	if err := dyn.client.Resource(helmChartGVR).Namespace(helmNamespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
 		return fmt.Errorf("failed to remove helm chart %q: %w", name, err)

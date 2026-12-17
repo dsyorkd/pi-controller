@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -205,4 +206,42 @@ func TestHelmReleasesListWithStatus(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, rels)
 	_ = unstructured.Unstructured{}
+}
+
+func TestHelmFailureIsReportedAndK3sChartsAreLeftAlone(t *testing.T) {
+	c, dc := dynClient(t)
+	ctx := context.Background()
+	ours, err := BuildHelmChart(HelmChartSpec{Name: "nope", Chart: "does-not-exist", Repo: "https://x.io"})
+	require.NoError(t, err)
+	_, err = dc.Resource(helmChartGVR).Namespace("kube-system").Create(ctx, ours, metav1.CreateOptions{})
+	require.NoError(t, err)
+	k3s := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "helm.cattle.io/v1", "kind": "HelmChart",
+		"metadata": map[string]interface{}{"name": "traefik", "namespace": "kube-system"},
+		"spec":     map[string]interface{}{"chart": "traefik"},
+	}}
+	_, err = dc.Resource(helmChartGVR).Namespace("kube-system").Create(ctx, k3s, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = c.clientset.BatchV1().Jobs("kube-system").Create(ctx,
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "helm-install-nope"}, Status: batchv1.JobStatus{Failed: 3, Active: 1}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	rels, err := c.ListHelmReleases(ctx)
+	require.NoError(t, err)
+	require.Len(t, rels, 1, "K3s's own traefik chart is not listed")
+	assert.Equal(t, "failed", rels[0].Status)
+	assert.Contains(t, rels[0].Message, "failed 3 time(s)")
+
+	err = c.UninstallHelmChart(ctx, "traefik")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not installed by the controller")
+	require.NoError(t, c.UninstallHelmChart(ctx, "nope"))
+}
+
+func TestApplyErrorNamesWhatWasAlreadyApplied(t *testing.T) {
+	e := &ApplyError{Object: `Deployment "web"`, Err: errors.New("boom"),
+		Applied: []AppliedObject{{Kind: "Namespace", Name: "demo"}, {Kind: "ConfigMap", Name: "cfg"}}}
+	assert.Equal(t, `Deployment "web": boom (already applied and left in place: namespace/demo, configmap/cfg)`, e.Error())
+	assert.Equal(t, `Deployment "web": boom (nothing was applied)`, (&ApplyError{Object: `Deployment "web"`, Err: errors.New("boom")}).Error())
+	assert.ErrorIs(t, e, e.Err)
 }

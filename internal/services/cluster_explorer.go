@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -156,6 +157,15 @@ func isConnectionError(err error) bool {
 // classifyKubeError turns a Kubernetes API answer into a KubeAPIError.
 func classifyKubeError(err error) error {
 	if status, msg, ok := k8s.IsAPIError(err); ok {
+		var partial *k8s.ApplyError
+		if errors.As(err, &partial) {
+			msg = partial.Error()
+		}
+		// Server-side apply reports a manifest whose values have the wrong type
+		// (replicas: "two") as an internal error, but it is the manifest's fault.
+		if status == http.StatusInternalServerError && strings.Contains(msg, "typed patch object") {
+			status = http.StatusUnprocessableEntity
+		}
 		return &KubeAPIError{Status: status, Message: msg}
 	}
 	// Our own validation, such as a bad Helm chart spec.
