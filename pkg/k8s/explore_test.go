@@ -245,3 +245,35 @@ func TestApplyErrorNamesWhatWasAlreadyApplied(t *testing.T) {
 	assert.Equal(t, `Deployment "web": boom (nothing was applied)`, (&ApplyError{Object: `Deployment "web"`, Err: errors.New("boom")}).Error())
 	assert.ErrorIs(t, e, e.Err)
 }
+
+// K3s's helm install container restarts inside one pod, so the Job itself
+// never counts a failure.
+func TestHelmFailureFromRestartingContainer(t *testing.T) {
+	c, dc := dynClient(t)
+	ctx := context.Background()
+	obj, err := BuildHelmChart(HelmChartSpec{Name: "nope", Chart: "no-such-chart", Repo: "https://x.io"})
+	require.NoError(t, err)
+	_, err = dc.Resource(helmChartGVR).Namespace("kube-system").Create(ctx, obj, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = c.clientset.BatchV1().Jobs("kube-system").Create(ctx,
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "helm-install-nope"}, Status: batchv1.JobStatus{Active: 1}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "helm-install-nope-x1", Namespace: "kube-system", Labels: map[string]string{"job-name": "helm-install-nope"}},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "helm"}}}}
+	_, err = c.clientset.CoreV1().Pods("kube-system").Create(ctx, pod, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	rels, err := c.ListHelmReleases(ctx)
+	require.NoError(t, err)
+	require.Len(t, rels, 1)
+	assert.Equal(t, "installing", rels[0].Status, "no restarts yet")
+
+	pod.Status.ContainerStatuses[0].RestartCount = 5
+	_, err = c.clientset.CoreV1().Pods("kube-system").Update(ctx, pod, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	rels, err = c.ListHelmReleases(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rels[0].Status)
+	assert.Contains(t, rels[0].Message, "failed 5 time(s)")
+}

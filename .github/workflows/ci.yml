@@ -101,3 +101,50 @@ jobs:
           go build ./cmd/pi-controller ./cmd/pi
           go test -short ./internal/webui/... ./internal/api/...
           test -f internal/webui/dist/index.html
+
+  e2e:
+    name: End-to-end on a real K3s
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Start K3s
+        run: |
+          docker run -d --name k3s --privileged --network host rancher/k3s:v1.31.4-k3s1 server --disable=metrics-server
+          for i in $(seq 1 60); do
+            docker exec k3s kubectl get nodes 2>/dev/null | grep -q ' Ready' && break
+            sleep 3
+          done
+          docker exec k3s kubectl get nodes
+          # The node turns Ready before K3s has created its add-ons, so wait for them to exist first
+          for i in $(seq 1 60); do
+            docker exec k3s kubectl -n kube-system get deployment coredns >/dev/null 2>&1 && break
+            sleep 3
+          done
+          docker exec k3s kubectl -n kube-system wait --for=condition=available deployment/coredns --timeout=180s
+          docker cp k3s:/etc/rancher/k3s/k3s.yaml "$RUNNER_TEMP/kubeconfig.yaml"
+
+      - name: Package and serve the test chart
+        run: |
+          mkdir -p "$RUNNER_TEMP/charts"
+          helm package test/e2e/testdata/demo-chart -d "$RUNNER_TEMP/charts"
+          (cd "$RUNNER_TEMP/charts" && nohup python3 -m http.server 8099 --bind 0.0.0.0 >/dev/null 2>&1 &)
+          echo "E2E_CHART_ADDR=$(hostname -I | awk '{print $1}'):8099" >> "$GITHUB_ENV"
+          echo "E2E_KUBECONFIG=$RUNNER_TEMP/kubeconfig.yaml" >> "$GITHUB_ENV"
+
+      - name: Run the explorer against it
+        run: go test -tags e2e -count=1 -timeout 20m -v ./test/e2e/
+
+      - name: K3s logs on failure
+        if: failure()
+        run: |
+          docker exec k3s kubectl get pods -A || true
+          docker exec k3s kubectl -n kube-system logs -l job-name=helm-install-demo --tail=50 || true
+          docker logs k3s --tail 100 || true

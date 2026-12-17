@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -179,37 +180,52 @@ func (c *Client) helmRelease(ctx context.Context, o *unstructured.Unstructured) 
 }
 
 // helmStatus reads the outcome of the helm-controller's install Job. The Job
-// keeps retrying a failing install, so any failed attempt counts as failed.
+// retries a failing install, either with a new pod or by restarting the
+// container inside the same pod (K3s does the latter), so a failed attempt is
+// a failed pod or a restarted container.
 func (c *Client) helmStatus(ctx context.Context, name string) (string, string) {
 	job, err := c.clientset.BatchV1().Jobs(helmNamespace).Get(ctx, "helm-install-"+name, metav1.GetOptions{})
 	if err != nil {
 		return "unknown", ""
 	}
-	switch {
-	case job.Status.Succeeded > 0:
+	if job.Status.Succeeded > 0 {
 		return "deployed", ""
-	case job.Status.Failed > 0:
-		return "failed", c.helmFailure(ctx, job.Name, job.Status.Failed)
-	default:
+	}
+	pods := c.jobPods(ctx, job.Name)
+	attempts := job.Status.Failed
+	for i := range pods {
+		for _, cs := range pods[i].Status.ContainerStatuses {
+			attempts += cs.RestartCount
+		}
+	}
+	if attempts == 0 {
 		return "installing", ""
 	}
+	return "failed", c.helmFailure(ctx, pods, attempts)
+}
+
+func (c *Client) jobPods(ctx context.Context, job string) []corev1.Pod {
+	list, err := c.clientset.CoreV1().Pods(helmNamespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + job})
+	if err != nil {
+		return nil
+	}
+	return list.Items
 }
 
 // helmFailure explains a failing install from the end of its newest pod's log.
-func (c *Client) helmFailure(ctx context.Context, job string, attempts int32) string {
+func (c *Client) helmFailure(ctx context.Context, pods []corev1.Pod, attempts int32) string {
 	msg := fmt.Sprintf("the install failed %d time(s) and is being retried", attempts)
-	pods, err := c.clientset.CoreV1().Pods(helmNamespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + job})
-	if err != nil || len(pods.Items) == 0 {
+	if len(pods) == 0 {
 		return msg
 	}
-	newest := pods.Items[0]
-	for _, p := range pods.Items[1:] {
+	newest := pods[0]
+	for _, p := range pods[1:] {
 		if p.CreationTimestamp.After(newest.CreationTimestamp.Time) {
 			newest = p
 		}
 	}
-	tail := int64(3)
-	logs, err := c.PodLogs(ctx, helmNamespace, newest.Name, "", tail)
+	// While a container waits to restart, its log is the failed attempt's.
+	logs, err := c.PodLogs(ctx, helmNamespace, newest.Name, "", 3)
 	if err != nil || strings.TrimSpace(logs) == "" {
 		return msg
 	}
