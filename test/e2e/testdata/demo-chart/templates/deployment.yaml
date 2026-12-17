@@ -1,0 +1,15 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-chart
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: demo-chart }
+  template:
+    metadata:
+      labels: { app: demo-chart }
+    spec:
+      containers:
+        - name: pause
+          image: registry.k8s.io/pause:3.9
