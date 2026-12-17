@@ -10,6 +10,10 @@ spec:
     metadata:
       labels: { app: demo-chart }
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: pause
           image: registry.k8s.io/pause:3.9
+          resources:
+            requests: { cpu: 10m, memory: 8Mi, ephemeral-storage: 16Mi }
+            limits: { cpu: 50m, memory: 16Mi, ephemeral-storage: 32Mi }

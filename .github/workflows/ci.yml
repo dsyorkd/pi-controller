@@ -131,7 +131,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/charts"
           helm package test/e2e/testdata/demo-chart -d "$RUNNER_TEMP/charts"
           (cd "$RUNNER_TEMP/charts" && nohup python3 -m http.server 8099 --bind 0.0.0.0 >/dev/null 2>&1 &)
-          echo "E2E_CHART_URL=http://$(hostname -I | awk '{print $1}'):8099/demo-0.1.0.tgz" >> "$GITHUB_ENV"
+          echo "E2E_CHART_ADDR=$(hostname -I | awk '{print $1}'):8099" >> "$GITHUB_ENV"
           echo "E2E_KUBECONFIG=$RUNNER_TEMP/kubeconfig.yaml" >> "$GITHUB_ENV"
 
       - name: Run the explorer against it
