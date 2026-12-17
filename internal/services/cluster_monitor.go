@@ -228,10 +228,18 @@ func (m *ClusterMonitor) syncNodes(c *models.Cluster, kubeNodes []k8s.NodeInfo) 
 			want = models.NodeStatusReady
 		}
 		if n.Status == want && n.KubeVersion == kn.Version && n.NodeName == kn.Name {
+			// Nothing to announce, but a node Kubernetes sees as Ready was seen just now.
+			if kn.Ready {
+				m.touchLastSeen(n.ID)
+			}
 			continue
 		}
+		fields := map[string]interface{}{"status": want, "kube_version": kn.Version, "node_name": kn.Name}
+		if kn.Ready {
+			fields["last_seen"] = time.Now()
+		}
 		if err := m.db.DB().Model(&models.Node{}).Where("id = ?", n.ID).
-			Updates(map[string]interface{}{"status": want, "kube_version": kn.Version, "node_name": kn.Name}).Error; err != nil {
+			Updates(fields).Error; err != nil {
 			m.logger.WithError(err).Warn("Could not record node status")
 			continue
 		}
@@ -239,6 +247,12 @@ func (m *ClusterMonitor) syncNodes(c *models.Cluster, kubeNodes []k8s.NodeInfo) 
 		if err := m.db.DB().First(&fresh, n.ID).Error; err == nil {
 			m.publish(TopicNodes, EventNodeUpdated, &fresh)
 		}
+	}
+}
+
+func (m *ClusterMonitor) touchLastSeen(id uint) {
+	if err := m.db.DB().Model(&models.Node{}).Where("id = ?", id).Update("last_seen", time.Now()).Error; err != nil {
+		m.logger.WithError(err).Warn("Could not record when the node was last seen")
 	}
 }
 
