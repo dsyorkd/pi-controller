@@ -317,6 +317,12 @@ func (s *Server) setupRoutes() {
 			nodes.DELETE("/:id", s.requireRole("admin"), nodeHandler.Delete)
 		}
 
+		// Live fleet metrics for Observe, read from the configured Netdata server
+		metricsHandler := handlers.NewMetricsHandler(services.NewMetricsService(s.database), s.logger)
+		v1.GET("/observe/sources", s.requireRole("viewer"), metricsHandler.Sources)
+		v1.PUT("/observe/sources", s.requireRole("admin"), metricsHandler.SetSources)
+		v1.GET("/observe/metrics", s.requireRole("viewer"), metricsHandler.Fleet)
+
 		// Join tokens - admin only
 		v1.POST("/join-tokens", s.requireRole("admin"), joinHandler.CreateToken)
 		v1.GET("/join-requests", s.requireRole("admin"), joinHandler.ListRequests)
