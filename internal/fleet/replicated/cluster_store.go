@@ -63,7 +63,7 @@ func (s ClusterStore) Apply(cmd Command) error {
 		}
 		return s.DB.Transaction(func(tx *gorm.DB) error {
 			var c models.Cluster
-			if err := tx.Where("name = ?", cmd.Key).First(&c).Error; err != nil {
+			if err := tx.Where(whereName, cmd.Key).First(&c).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return nil // already gone: deleting twice is the same as once
 				}
@@ -93,13 +93,13 @@ func upsertCluster(tx *gorm.DB, r ClusterRecord) error {
 	planned := make([]models.PlannedNode, 0, len(r.PlannedNodes))
 	for _, p := range r.PlannedNodes {
 		var n models.Node
-		if err := tx.Select("id").Where("mac_address = ?", p.MAC).First(&n).Error; err != nil {
+		if err := tx.Select("id").Where(whereMAC, p.MAC).First(&n).Error; err != nil {
 			return fmt.Errorf("planned node %s is not in the fleet: %w", p.MAC, err)
 		}
 		planned = append(planned, models.PlannedNode{NodeID: n.ID, Role: p.Role})
 	}
 	var c models.Cluster
-	err := tx.Where("name = ?", r.Name).First(&c).Error
+	err := tx.Where(whereName, r.Name).First(&c).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
@@ -113,7 +113,7 @@ func upsertCluster(tx *gorm.DB, r ClusterRecord) error {
 
 func assign(tx *gorm.DB, m Membership) error {
 	var n models.Node
-	if err := tx.Where("mac_address = ?", m.MAC).First(&n).Error; err != nil {
+	if err := tx.Where(whereMAC, m.MAC).First(&n).Error; err != nil {
 		return fmt.Errorf("node %s is not in the fleet: %w", m.MAC, err)
 	}
 	updates := map[string]interface{}{"node_name": m.NodeName, "kube_version": m.KubeVersion}
@@ -121,7 +121,7 @@ func assign(tx *gorm.DB, m Membership) error {
 		updates["cluster_id"] = nil
 	} else {
 		var c models.Cluster
-		if err := tx.Select("id").Where("name = ?", m.Cluster).First(&c).Error; err != nil {
+		if err := tx.Select("id").Where(whereName, m.Cluster).First(&c).Error; err != nil {
 			return fmt.Errorf("cluster %q is not in the fleet: %w", m.Cluster, err)
 		}
 		updates["cluster_id"] = c.ID

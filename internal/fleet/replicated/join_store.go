@@ -123,7 +123,7 @@ func (s JoinStore) useToken(hash string, now time.Time, by *TokenRecord) error {
 		updates := map[string]interface{}{"used_at": now}
 		if by != nil && by.NodeMAC != "" {
 			var n models.Node
-			if err := tx.Select("id").Where("mac_address = ?", by.NodeMAC).First(&n).Error; err == nil {
+			if err := tx.Select("id").Where(whereMAC, by.NodeMAC).First(&n).Error; err == nil {
 				updates["node_id"] = n.ID
 			}
 		}
@@ -152,7 +152,7 @@ func (s JoinStore) approveRequest(r RequestRecord) error {
 		updates := map[string]interface{}{"status": models.JoinRequestApproved, "agent_token": r.AgentToken}
 		if r.NodeMAC != "" {
 			var n models.Node
-			if err := tx.Select("id").Where("mac_address = ?", r.NodeMAC).First(&n).Error; err == nil {
+			if err := tx.Select("id").Where(whereMAC, r.NodeMAC).First(&n).Error; err == nil {
 				updates["node_id"] = n.ID
 			}
 		}
@@ -241,7 +241,7 @@ func (s JoinStore) Restore(data []byte) error {
 				return nil
 			}
 			var n models.Node
-			if err := tx.Select("id").Where("mac_address = ?", mac).First(&n).Error; err != nil {
+			if err := tx.Select("id").Where(whereMAC, mac).First(&n).Error; err != nil {
 				return nil
 			}
 			return &n.ID

@@ -19,6 +19,12 @@ import (
 	boltdb "github.com/hashicorp/raft-boltdb/v2"
 )
 
+// SQL conditions used by several stores.
+const (
+	whereMAC  = "mac_address = ?"
+	whereName = "name = ?"
+)
+
 // Command types.
 const (
 	CmdSetSetting = "setting.set"
