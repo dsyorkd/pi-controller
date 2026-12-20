@@ -39,6 +39,9 @@ var (
 	// ErrClusterUnreachable indicates a cluster's Kubernetes API could not be reached
 	ErrClusterUnreachable = errors.New("cluster API unreachable")
 
+	// ErrMetricsUnavailable indicates the configured metrics server could not be read
+	ErrMetricsUnavailable = errors.New("metrics source unavailable")
+
 	// ErrInternalError indicates an internal server error
 	ErrInternalError = errors.New("internal server error")
 )

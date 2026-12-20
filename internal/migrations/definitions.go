@@ -119,6 +119,14 @@ func getAllMigrations() []MigrationDefinition {
 				`).Error
 			},
 		},
+		{
+			ID:          "20261220000002",
+			Description: "Create settings table for controller-wide settings",
+			Up: func(db *gorm.DB) error {
+				return db.Exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)").Error
+			},
+			Down: func(db *gorm.DB) error { return db.Exec("DROP TABLE IF EXISTS settings").Error },
+		},
 	}
 }
 
