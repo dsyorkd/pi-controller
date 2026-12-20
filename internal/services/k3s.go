@@ -191,7 +191,8 @@ func applyNetwork(req *pb.InstallK3SRequest, n models.ClusterNetwork) {
 
 // joinPlanned starts the nodes chosen when the cluster was defined, now that
 // its first server is running. The plan is cleared first so a restart does not
-// start the same nodes twice.
+// start the same nodes twice. Extra servers join one at a time, each only after
+// the previous one is up, as K3s recommends for etcd; workers follow together.
 func (s *K3sService) joinPlanned(clusterID, bootstrapNodeID uint) {
 	cluster, err := s.cluster(clusterID)
 	if err != nil || len(cluster.PlannedNodes) == 0 {
@@ -202,40 +203,57 @@ func (s *K3sService) joinPlanned(clusterID, bootstrapNodeID uint) {
 		s.logger.WithError(err).Error("Could not clear the planned nodes")
 		return
 	}
-	for _, p := range plan {
-		if p.NodeID == bootstrapNodeID {
-			continue
+	s.watch(func(ctx context.Context) {
+		var workers []models.PlannedNode
+		for _, p := range plan {
+			switch {
+			case p.NodeID == bootstrapNodeID:
+			case p.Role == models.NodeRoleMaster:
+				if s.joinOne(cluster, p) {
+					var node models.Node
+					if s.db.DB().First(&node, p.NodeID).Error == nil {
+						s.await(ctx, &node, false)
+					}
+				}
+			default:
+				workers = append(workers, p)
+			}
 		}
-		s.joinOne(cluster, p)
-	}
+		for _, p := range workers {
+			s.joinOne(cluster, p)
+		}
+	})
 }
 
-func (s *K3sService) joinOne(cluster *models.Cluster, p models.PlannedNode) {
+// joinOne starts one planned node and reports whether its install was accepted.
+func (s *K3sService) joinOne(cluster *models.Cluster, p models.PlannedNode) bool {
 	fields := map[string]interface{}{"cluster_id": cluster.ID, "node_id": p.NodeID}
 	var node models.Node
 	if err := s.db.DB().First(&node, p.NodeID).Error; err != nil {
 		s.logger.WithFields(fields).Warn("Planned node no longer exists")
-		return
+		return false
 	}
 	if node.ClusterID != nil && *node.ClusterID != cluster.ID {
 		s.logger.WithFields(fields).Warn("Planned node joined another cluster meanwhile")
-		return
+		return false
 	}
 	if err := s.updateNode(p.NodeID, map[string]interface{}{
 		"status": models.NodeStatusProvisioning, "role": p.Role, "cluster_id": cluster.ID,
 	}); err != nil {
 		s.logger.WithError(err).Error("Could not assign planned node")
-		return
+		return false
 	}
 	node.ClusterID = &cluster.ID
 	node.Cluster = nil
-	if err := s.Join(&node, cluster, p.Role); err != nil {
+	err := s.Join(&node, cluster, p.Role)
+	if err != nil {
 		s.logger.WithError(err).WithFields(fields).Warn("Planned node could not join")
 		if uerr := s.updateNode(p.NodeID, map[string]interface{}{"status": models.NodeStatusFailed}); uerr != nil {
 			s.logger.WithError(uerr).Error("Could not record node failure")
 		}
 	}
 	s.publishNode(p.NodeID)
+	return err == nil
 }
 
 // SetKube lets the service take nodes out of Kubernetes (drain, delete) when
