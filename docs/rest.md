@@ -170,7 +170,7 @@ and `X-Pi-Node: <node name>`). See [Upgrading and removing nodes](agent-lifecycl
 The controller can deploy apps from a built-in catalog onto a node. The agent
 runs them as Docker containers, installing Docker first if the node has none.
 The catalog has `pihole` (Pi-hole DNS ad blocker), `mariadb` (a database) and
-`wordpress` (a web app that needs a database).
+`wordpress` (a web app that needs a database) and `loadbalancer` (nginx that spreads requests over web servers).
 
 | Method and path | Role | What it does |
 |---|---|---|
@@ -182,7 +182,7 @@ Deploy takes an optional body `{"settings": {...}}`. For `mariadb`: `password`
 (for the app user; generated when left out), `database` and `user` (both default
 `app`) and `db_port` (default 3306). Root gets a random password nobody needs.
 For `wordpress`: `db_host` and `db_password` (required), `db_port`, `db_name`,
-`db_user` (defaults 3306, `app`, `app`) and `web_port` (default `8082`). For `pihole`: `password`
+`db_user` (defaults 3306, `app`, `app`) and `web_port` (default `8082`). For `loadbalancer`: `backends` (required, up to 8 `host:port` servers separated by commas, such as `192.168.4.20:8082,192.168.4.21:8082`) and `web_port` (default `8085`); requests go round-robin and a server that stops answering is skipped. For `pihole`: `password`
 (8 to 128 printable characters; generated when left out), `timezone` (default
 `UTC`) and `web_port` (default `8081`, so port 80 stays free). DNS listens on
 port 53, so another DNS server on the node (such as `systemd-resolved`'s stub

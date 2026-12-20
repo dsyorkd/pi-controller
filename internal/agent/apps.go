@@ -73,7 +73,7 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 		return err
 	}
 	appDir := filepath.Join(m.dataDir, spec.name)
-	args, env, web, err := spec.prepare(req.Settings, appDir)
+	args, env, cmd, web, err := spec.prepare(req.Settings, appDir)
 	if err != nil {
 		return invalidAppError{err.Error()}
 	}
@@ -92,7 +92,7 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	m.busy[spec.name] = pb.AppPhase_APP_PHASE_DEPLOYING
 	delete(m.failure, spec.name)
 	m.done = make(chan struct{})
-	go m.runDeploy(spec, appDir, args, env, web, m.done)
+	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done)
 	return nil
 }
 
@@ -101,9 +101,9 @@ func (m *AppManager) existsLocked(spec *appSpec) bool {
 	return err == nil
 }
 
-func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env []string, web int, done chan struct{}) {
+func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}) {
 	defer close(done)
-	err := m.deploy(spec, appDir, args, env, web)
+	err := m.deploy(spec, appDir, args, env, cmd, web)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -116,7 +116,7 @@ func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env []string,
 	m.logger.WithField("app", spec.name).Info("App deployed")
 }
 
-func (m *AppManager) deploy(spec *appSpec, appDir string, args, env []string, web int) error {
+func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []string, web int) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 	defer cancel()
 
@@ -132,6 +132,7 @@ func (m *AppManager) deploy(spec *appSpec, appDir string, args, env []string, we
 	}
 	runArgs = append(runArgs, args...)
 	runArgs = append(runArgs, spec.image)
+	runArgs = append(runArgs, cmd...)
 	if out, err := m.runner.Run(ctx, env, "docker", runArgs...); err != nil {
 		// A failed run can leave a created container behind, which would block a retry.
 		_, _ = m.runner.Run(context.Background(), nil, "docker", "rm", "-f", spec.container)

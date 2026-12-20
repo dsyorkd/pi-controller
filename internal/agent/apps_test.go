@@ -271,6 +271,50 @@ func TestDeployWordPressPointsAtTheDatabase(t *testing.T) {
 	assert.Contains(t, run.env, "WORDPRESS_DB_PASSWORD=s3cr3tpass")
 }
 
+func TestDeployLoadBalancerSpreadsOverTheBackends(t *testing.T) {
+	run := deployedRun(t, &pb.DeployAppRequest{App: "loadbalancer", Settings: map[string]string{
+		"backends": "192.168.4.20:8082,web-2.lan:8082", "web_port": "8085"}})
+	joined := strings.Join(run.args, " ")
+	assert.Contains(t, joined, "8085:80/tcp")
+	assert.Contains(t, joined, "server 192.168.4.20:8082 max_fails=2")
+	assert.Contains(t, joined, "server web-2.lan:8082 max_fails=2")
+	assert.Contains(t, joined, "proxy_pass http://app;")
+	// The image comes before the command that writes the config and starts nginx.
+	image := indexOf(run.args, "nginx:alpine")
+	require.GreaterOrEqual(t, image, 0)
+	assert.Equal(t, "-c", run.args[image+1])
+	assert.Contains(t, run.args[image+2], "exec nginx")
+	assert.Empty(t, run.env)
+}
+
+func indexOf(list []string, want string) int {
+	for i, v := range list {
+		if v == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestLoadBalancerRejectsBadBackends(t *testing.T) {
+	m := newTestApps(t, &fakeRunner{})
+	for name, backends := range map[string]string{
+		"missing":        "",
+		"no port":        "192.168.4.20",
+		"bad port":       "192.168.4.20:99999",
+		"injection":      "10.0.0.1:80; } server { listen 22",
+		"newline":        "10.0.0.1:80\nserver evil:1",
+		"too many":       strings.Repeat("10.0.0.1:80,", 8) + "10.0.0.2:80",
+		"trailing comma": "10.0.0.1:80,",
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := m.Deploy(&pb.DeployAppRequest{App: "loadbalancer", Settings: map[string]string{"backends": backends}})
+			var invalid invalidAppError
+			require.ErrorAs(t, err, &invalid)
+		})
+	}
+}
+
 func TestCatalogAppsRejectBadSettings(t *testing.T) {
 	m := newTestApps(t, &fakeRunner{})
 	good := "longenough"
