@@ -50,16 +50,20 @@ type NetworkSegment struct {
 	CIDR    string `json:"cidr"`
 	VLANID  int32  `json:"vlan_id,omitempty"`
 	Gateway string `json:"gateway,omitempty"`
+	Name    string `json:"name,omitempty"` // from the router integration, for example UniFi's network name
 }
 
 // NetworkDevice is something on the network that is not a node. Slice 1 only
 // infers routers from the default gateway the nodes report.
 type NetworkDevice struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"` // router
-	Name string `json:"name"`
-	IP   string `json:"ip"`
-	MAC  string `json:"mac,omitempty"`
+	ID     string `json:"id"`
+	Kind   string `json:"kind"` // router, switch or ap
+	Name   string `json:"name"`
+	IP     string `json:"ip"`
+	MAC    string `json:"mac,omitempty"`
+	Model  string `json:"model,omitempty"`
+	State  string `json:"state,omitempty"`
+	Source string `json:"source,omitempty"` // empty when inferred, otherwise the integration, for example unifi
 }
 
 // NetworkLink joins a node or device to a segment.
@@ -78,6 +82,14 @@ type NetworkMap struct {
 	Segments []NetworkSegment  `json:"segments"`
 	Devices  []NetworkDevice   `json:"devices"`
 	Links    []NetworkLink     `json:"links"`
+	Unifi    *UnifiMapInfo     `json:"unifi,omitempty"`
+}
+
+// UnifiMapInfo says whether the UniFi integration contributed to the map.
+type UnifiMapInfo struct {
+	Connected bool   `json:"connected"`
+	Site      string `json:"site,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // NodeNetwork is one node with what its agent reported (nil when unreachable).
@@ -90,7 +102,11 @@ type NodeNetwork struct {
 type NetworkService struct {
 	db    *storage.Database
 	agent NetworkAgent
+	unifi *UnifiService
 }
+
+// SetUnifi lets the map include devices and VLAN names from UniFi.
+func (s *NetworkService) SetUnifi(u *UnifiService) { s.unifi = u }
 
 // NewNetworkService creates a network service.
 func NewNetworkService(db *storage.Database, agent NetworkAgent) *NetworkService {
@@ -120,7 +136,9 @@ func (s *NetworkService) Map(ctx context.Context) (*NetworkMap, error) {
 		}(i)
 	}
 	wg.Wait()
-	return BuildNetworkMap(results), nil
+	m := BuildNetworkMap(results)
+	s.addUnifi(ctx, m)
+	return m, nil
 }
 
 // layer2Kinds are the interface kinds that sit on a real network segment.
