@@ -156,7 +156,7 @@ func BuildNetworkMap(in []NodeNetwork) *NetworkMap {
 				Name: ifc.Name, MAC: ifc.Mac, MTU: ifc.Mtu, Up: ifc.Up, Addresses: ifc.Addresses,
 				Kind: ifc.Kind, VLANID: ifc.VlanId, Parent: ifc.Parent, SpeedMbps: ifc.SpeedMbps,
 			})
-			if !ifc.Up || !onSegment(ifc.Kind) {
+			if !ifc.Up || !onSegment(ifc.Kind) || (ifc.Kind == "bridge" && !bridgeOnLAN(ifc.Addresses, gw, nn.Node.IPAddress)) {
 				continue
 			}
 			for _, addr := range ifc.Addresses {
@@ -209,4 +209,21 @@ func BuildNetworkMap(in []NodeNetwork) *NetworkMap {
 	}
 	sort.Slice(m.Devices, func(i, j int) bool { return m.Devices[i].ID < m.Devices[j].ID })
 	return m
+}
+
+// bridgeOnLAN reports whether a Linux bridge carries the machine's own network
+// (it holds the node's address, or its subnet contains the default gateway), as
+// opposed to a container bridge such as docker0, br-<id> or cni0, whose
+// subnets exist only inside the host.
+func bridgeOnLAN(addresses []string, gw net.IP, nodeIP string) bool {
+	for _, addr := range addresses {
+		ip, ipnet, err := net.ParseCIDR(addr)
+		if err != nil {
+			continue
+		}
+		if ip.String() == nodeIP || (gw != nil && ipnet.Contains(gw)) {
+			return true
+		}
+	}
+	return false
 }
