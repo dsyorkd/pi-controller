@@ -151,7 +151,18 @@ func (d *delegate) NodeMeta(limit int) []byte {
 	}
 	return d.meta
 }
-func (*delegate) NotifyMsg([]byte)                           {}
+
+// The rest of memberlist's Delegate interface carries user data between nodes,
+// which slice 1 does not use: only the metadata above is gossiped.
+
+func (*delegate) NotifyMsg([]byte) {
+	// Nothing is broadcast yet, so there is nothing to receive.
+}
+
 func (*delegate) GetBroadcasts(overhead, limit int) [][]byte { return nil }
-func (*delegate) LocalState(join bool) []byte                { return nil }
-func (*delegate) MergeRemoteState(buf []byte, join bool)     {}
+
+func (*delegate) LocalState(join bool) []byte { return nil }
+
+func (*delegate) MergeRemoteState(buf []byte, join bool) {
+	// No state is exchanged on join yet, so there is nothing to merge.
+}
