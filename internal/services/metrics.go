@@ -204,6 +204,7 @@ func (s *MetricsService) Fleet(ctx context.Context, rangeSecs int) (*FleetMetric
 		}(i, host)
 	}
 	wg.Wait()
+	out.Hosts = dropEmptyStrangers(out.Hosts)
 	sort.SliceStable(out.Hosts, func(a, b int) bool { return out.Hosts[a].Host < out.Hosts[b].Host })
 
 	s.mu.Lock()
@@ -371,4 +372,22 @@ func dimension(name string, negate bool) func([]string, []float64) float64 {
 		}
 		return math.NaN()
 	}
+}
+
+// dropEmptyStrangers removes hosts that are neither registered nodes nor
+// answering with data. Netdata's own parent and Kubernetes-state collectors
+// show up as hosts like that, and as cards they are only noise. If nothing
+// else is left they stay, so a failing source still explains itself.
+func dropEmptyStrangers(hosts []HostMetrics) []HostMetrics {
+	kept := make([]HostMetrics, 0, len(hosts))
+	for _, h := range hosts {
+		if h.NodeID == nil && h.Error != "" {
+			continue
+		}
+		kept = append(kept, h)
+	}
+	if len(kept) == 0 {
+		return hosts
+	}
+	return kept
 }
