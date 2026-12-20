@@ -151,6 +151,7 @@ func (d *delegate) NodeMeta(limit int) []byte {
 	}
 	return d.meta
 }
+
 // The rest of memberlist's Delegate interface carries user data between nodes,
 // which slice 1 does not use: only the metadata above is gossiped.
 
