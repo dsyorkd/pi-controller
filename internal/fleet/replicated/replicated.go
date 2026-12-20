@@ -240,4 +240,6 @@ func (s snapshot) Persist(sink raft.SnapshotSink) error {
 	return sink.Close()
 }
 
-func (snapshot) Release() {}
+func (snapshot) Release() {
+	// The snapshot is an in-memory byte slice, so there is nothing to free.
+}
