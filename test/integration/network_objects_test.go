@@ -37,6 +37,7 @@ func TestNetworkCanvasObjectsOverREST(t *testing.T) {
 		"kind": "vlan", "name": "lab", "x": 10, "y": 20, "config": map[string]any{"vlan_id": 20, "cidr": "10.20.0.0/24"},
 	})
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"links":[]`, "empty lists are [] not null")
 	var vlan struct {
 		ID       uint `json:"id"`
 		Proposed bool `json:"proposed"`

@@ -37,6 +37,12 @@ func (s *NetworkObjectService) List() ([]models.NetworkObject, error) {
 
 func validateObject(o *models.NetworkObject) error {
 	o.Name = strings.TrimSpace(o.Name)
+	if o.Links == nil {
+		o.Links = models.JSONList{}
+	}
+	if o.Config == nil {
+		o.Config = models.JSONMap{}
+	}
 	if !models.NetworkObjectKinds[o.Kind] {
 		return fmt.Errorf("%w: unknown kind %q", ErrInvalidInput, o.Kind)
 	}

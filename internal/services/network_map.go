@@ -152,8 +152,12 @@ func BuildNetworkMap(in []NodeNetwork) *NetworkMap {
 		view.DNSServers = nn.Info.DnsServers
 		gw := net.ParseIP(nn.Info.DefaultGateway)
 		for _, ifc := range nn.Info.Interfaces {
+			addrs := ifc.Addresses
+			if addrs == nil {
+				addrs = []string{} // JSON null would crash clients that loop over it
+			}
 			view.Interfaces = append(view.Interfaces, NetworkInterfaceView{
-				Name: ifc.Name, MAC: ifc.Mac, MTU: ifc.Mtu, Up: ifc.Up, Addresses: ifc.Addresses,
+				Name: ifc.Name, MAC: ifc.Mac, MTU: ifc.Mtu, Up: ifc.Up, Addresses: addrs,
 				Kind: ifc.Kind, VLANID: ifc.VlanId, Parent: ifc.Parent, SpeedMbps: ifc.SpeedMbps,
 			})
 			if !ifc.Up || !onSegment(ifc.Kind) {

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -41,6 +42,15 @@ func TestBuildNetworkMapJoinsNodesIntoSegmentsAndInfersRouter(t *testing.T) {
 
 	require.Len(t, m.Nodes, 3)
 	assert.False(t, m.Nodes[2].Reachable)
+
+	// An interface with no address must serialise as [], not null: the UI loops over it.
+	noAddr := BuildNetworkMap([]NodeNetwork{{Node: node(9, "n"), Info: &pb.GetNetworkInfoResponse{
+		Interfaces: []*pb.NetworkInterfaceInfo{{Name: "veth1", Up: true, Kind: "virtual"}},
+	}}})
+	raw, err := json.Marshal(noAddr)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"addresses":[]`)
+	assert.NotContains(t, string(raw), `"addresses":null`)
 
 	// cni0 (virtual) and the down wifi interface do not make segments.
 	require.Len(t, m.Segments, 2)
