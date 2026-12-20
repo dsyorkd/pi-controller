@@ -42,6 +42,7 @@ func (h *ClusterExplorerHandler) Routes(g *gin.RouterGroup, role func(string) gi
 	g.GET("/:id/k8s/services", role("viewer"), h.Services)
 	g.GET("/:id/k8s/pods/:namespace/:name/logs", role("operator"), h.Logs)
 	g.DELETE("/:id/k8s/pods/:namespace/:name", role("operator"), h.DeletePod)
+	g.DELETE("/:id/k8s/namespaces/:namespace", role("admin"), h.DeleteProjectNamespace)
 	g.POST("/:id/k8s/apply", role("admin"), h.Apply)
 	g.GET("/:id/helm/releases", role("viewer"), h.Charts)
 	g.POST("/:id/helm/releases", role("admin"), h.InstallChart)
@@ -267,6 +268,26 @@ func (h *ClusterExplorerHandler) Apply(c *gin.Context) {
 	}
 	h.logger.WithField("cluster_id", id).WithField("objects", len(applied)).Info("Manifest applied")
 	c.JSON(http.StatusOK, gin.H{"applied": applied})
+}
+
+// DeleteProjectNamespace removes a namespace that a project created. It answers 202
+// because the cluster empties the namespace in the background.
+func (h *ClusterExplorerHandler) DeleteProjectNamespace(c *gin.Context) {
+	id, ok := h.clusterID(c)
+	if !ok {
+		return
+	}
+	ns := c.Param("namespace")
+	if !k8sNamePattern.MatchString(ns) {
+		badRequest(c, "Invalid namespace")
+		return
+	}
+	if err := h.service.DeleteProjectNamespace(c.Request.Context(), id, ns); err != nil {
+		h.fail(c, err, "Failed to remove the project")
+		return
+	}
+	h.logger.WithField("cluster_id", id).WithField("namespace", ns).Info("Project namespace removed")
+	c.JSON(http.StatusAccepted, gin.H{"namespace": ns, "status": "removing"})
 }
 
 // Charts lists installed Helm charts.

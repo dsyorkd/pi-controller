@@ -47,6 +47,13 @@ func (f *fakeExplorer) DeletePod(_ context.Context, ns, name string) error {
 	f.deleted = append(f.deleted, ns+"/"+name)
 	return nil
 }
+func (f *fakeExplorer) DeleteProjectNamespace(_ context.Context, name string) error {
+	if name != "pi-web-db" {
+		return k8s.ErrNotProjectNamespace
+	}
+	f.deleted = append(f.deleted, "ns/"+name)
+	return nil
+}
 func (f *fakeExplorer) ListWorkloads(context.Context, string) ([]k8s.WorkloadInfo, error) {
 	return []k8s.WorkloadInfo{{Kind: "Deployment", Name: "web", Ready: 1, Desired: 1}}, nil
 }
@@ -118,6 +125,21 @@ func TestClusterExplorerOverREST(t *testing.T) {
 	srv.Router().ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Equal(t, []string{"default/web-1"}, fake.deleted)
+}
+
+// A project can be removed, but only a namespace that a project made.
+func TestClusterExplorerRemovesOnlyProjectNamespaces(t *testing.T) {
+	srv, fake, base := explorerServer(t)
+	del := func(ns string) int {
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, httptest.NewRequest("DELETE", base+"/k8s/namespaces/"+ns, nil))
+		return rec.Code
+	}
+	assert.Equal(t, http.StatusAccepted, del("pi-web-db"))
+	assert.Equal(t, []string{"ns/pi-web-db"}, fake.deleted)
+	assert.Equal(t, http.StatusBadRequest, del("kube-system"), "a namespace the controller did not label is refused")
+	assert.Equal(t, http.StatusBadRequest, del("Bad_NS"))
+	assert.Len(t, fake.deleted, 1)
 }
 
 // Manifests and Helm values are full of quotes and SQL-looking words, and must

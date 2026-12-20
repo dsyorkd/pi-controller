@@ -125,6 +125,7 @@ func TestExplorerAgainstRealK3s(t *testing.T) {
 	t.Run("logs", e.logs)
 	t.Run("apply and restart a pod", e.applyAndRestart)
 	t.Run("bad manifests", e.badManifests)
+	t.Run("remove a project namespace", e.removeProjectNamespace)
 	t.Run("helm: K3s charts left alone", e.helmK3sChartsLeftAlone)
 	t.Run("helm: broken chart", e.helmBrokenChart)
 	t.Run("helm: good chart", func(t *testing.T) { e.helmGoodChart(t, chartURL) })
@@ -199,6 +200,22 @@ func (e *env) badManifests(t *testing.T) {
 	rec = e.apply(cm + "---\n" + deployment(`"two"`))
 	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "configmap/before", "the error names what was already applied")
+}
+
+// A project lives in a labelled namespace and is removed by deleting it; any other namespace is refused.
+func (e *env) removeProjectNamespace(t *testing.T) {
+	ns := "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: pi-demo\n  labels:\n    pi-controller.io/project: demo\n"
+	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\n  namespace: pi-demo\n"
+	require.Equal(t, http.StatusOK, e.apply(ns+"---\n"+cm).Code)
+
+	assert.Equal(t, http.StatusBadRequest, e.do("DELETE", "/k8s/namespaces/kube-system", nil).Code, "not made by a project")
+	assert.Equal(t, http.StatusBadRequest, e.do("DELETE", "/k8s/namespaces/e2e", nil).Code, "applied without the project label")
+	assert.Contains(t, names(e.list("/k8s/namespaces")), "kube-system")
+
+	require.Equal(t, http.StatusAccepted, e.do("DELETE", "/k8s/namespaces/pi-demo", nil).Code)
+	e.eventually("the project namespace is gone", 2*time.Minute, func() bool {
+		return !contains(names(e.list("/k8s/namespaces")), "pi-demo")
+	})
 }
 
 func (e *env) install(name, chart string) *httptest.ResponseRecorder {

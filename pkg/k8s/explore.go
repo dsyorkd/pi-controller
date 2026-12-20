@@ -10,8 +10,16 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+// ProjectLabel marks a namespace that a project made, so that the controller
+// removes only what it created and never someone else's namespace.
+const ProjectLabel = "pi-controller.io/project"
+
+// ErrNotProjectNamespace is returned when asked to delete a namespace the controller did not create.
+var ErrNotProjectNamespace = fmt.Errorf("namespace was not created by a project")
 
 // maxLogBytes caps how much of a pod's log is returned in one call.
 const maxLogBytes = 512 * 1024
@@ -70,6 +78,22 @@ func (c *Client) ListNamespaces(ctx context.Context) ([]NamespaceInfo, error) {
 		out = append(out, NamespaceInfo{Name: ns.Name, Status: string(ns.Status.Phase), CreatedAt: ns.CreationTimestamp.Time})
 	}
 	return out, nil
+}
+
+// DeleteProjectNamespace deletes a namespace that carries ProjectLabel, taking everything inside it along.
+// Deletion is asynchronous: the namespace shows as Terminating until its contents are gone.
+func (c *Client) DeleteProjectNamespace(ctx context.Context, name string) error {
+	ns, err := c.clientset.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if _, ok := ns.Labels[ProjectLabel]; !ok {
+		return ErrNotProjectNamespace
+	}
+	if err := c.clientset.CoreV1().Namespaces().Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 // ListPodDetails lists pods in a namespace, or in every namespace when empty.

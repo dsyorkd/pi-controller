@@ -28,6 +28,7 @@ type KubeExplorerClient interface {
 	ListPodDetails(ctx context.Context, namespace string) ([]k8s.PodDetail, error)
 	PodLogs(ctx context.Context, namespace, pod, container string, tail int64) (string, error)
 	DeletePod(ctx context.Context, namespace, name string) error
+	DeleteProjectNamespace(ctx context.Context, name string) error
 	ListWorkloads(ctx context.Context, namespace string) ([]k8s.WorkloadInfo, error)
 	ListServices(ctx context.Context, namespace string) ([]k8s.ServiceInfo, error)
 	ApplyManifest(ctx context.Context, manifest []byte, defaultNamespace string) ([]k8s.AppliedObject, error)
@@ -197,6 +198,15 @@ func (s *ClusterExplorer) Logs(ctx context.Context, id uint, namespace, pod, con
 func (s *ClusterExplorer) DeletePod(ctx context.Context, id uint, namespace, name string) error {
 	_, err := explore(ctx, s, id, func(ctx context.Context, c KubeExplorerClient) (struct{}, error) {
 		return struct{}{}, c.DeletePod(ctx, namespace, name)
+	})
+	return err
+}
+
+// DeleteProjectNamespace removes a namespace a project created, with everything in it.
+// Namespaces the controller did not label are refused.
+func (s *ClusterExplorer) DeleteProjectNamespace(ctx context.Context, id uint, name string) error {
+	_, err := explore(ctx, s, id, func(ctx context.Context, c KubeExplorerClient) (struct{}, error) {
+		return struct{}{}, c.DeleteProjectNamespace(ctx, name)
 	})
 	return err
 }
