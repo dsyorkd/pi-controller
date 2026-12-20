@@ -77,3 +77,40 @@ func TestBuildNetworkMapJoinsNodesIntoSegmentsAndInfersRouter(t *testing.T) {
 	assert.Equal(t, 2, toLAN)
 	assert.Equal(t, 1, tagged)
 }
+
+func TestContainerBridgesAreNotSegmentsButALANBridgeIs(t *testing.T) {
+	docker := &pb.GetNetworkInfoResponse{
+		DefaultGateway: "192.168.4.1", DefaultGatewayInterface: "ens18",
+		Interfaces: []*pb.NetworkInterfaceInfo{
+			{Name: "ens18", Up: true, Kind: "physical", Addresses: []string{"192.168.4.208/24"}},
+			{Name: "docker0", Up: true, Kind: "bridge", Addresses: []string{"172.17.0.1/16"}},
+			{Name: "cni0", Up: true, Kind: "bridge", Addresses: []string{"10.42.3.1/24"}},
+		},
+	}
+	// A node that uses a bridge as its main interface (br0 holds the address).
+	bridged := &pb.GetNetworkInfoResponse{
+		DefaultGateway: "192.168.4.1", DefaultGatewayInterface: "br0",
+		Interfaces: []*pb.NetworkInterfaceInfo{
+			{Name: "br0", Up: true, Kind: "bridge", Addresses: []string{"192.168.4.20/24"}},
+			{Name: "docker0", Up: true, Kind: "bridge", Addresses: []string{"172.17.0.1/16"}},
+		},
+	}
+	a := node(1, "k3s-01")
+	a.IPAddress = "192.168.4.208"
+	b := node(2, "pve")
+	b.IPAddress = "192.168.4.20"
+	m := BuildNetworkMap([]NodeNetwork{{Node: a, Info: docker}, {Node: b, Info: bridged}})
+
+	require.Len(t, m.Segments, 1)
+	assert.Equal(t, "192.168.4.0/24", m.Segments[0].ID)
+	assert.Equal(t, "192.168.4.1", m.Segments[0].Gateway)
+	var lanLinks int
+	for _, l := range m.Links {
+		if l.To == "192.168.4.0/24" && l.From[:4] == "node" {
+			lanLinks++
+		}
+	}
+	assert.Equal(t, 2, lanLinks)
+	// The interfaces are still listed on the node for its details.
+	assert.Len(t, m.Nodes[0].Interfaces, 3)
+}
