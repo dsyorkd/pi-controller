@@ -33,7 +33,7 @@ Endpoints for creating, managing, and monitoring K3s clusters.
 | `POST` | `/api/v1/clusters`                     | Create a new cluster.        |
 | `GET`  | `/api/v1/clusters/{id}`                | Get details for a specific cluster. |
 | `PUT`  | `/api/v1/clusters/{id}`                | Update a cluster's configuration. |
-| `DELETE`| `/api/v1/clusters/{id}`                | Delete a cluster.            |
+| `DELETE`| `/api/v1/clusters/{id}`                | Delete a cluster. Its nodes are freed to join another cluster and K3s is stopped on all of them, servers included. |
 | `POST` | `/api/v1/clusters/{id}/bootstrap`      | Install a K3s server on a node (operator). |
 | `GET`  | `/api/v1/clusters/{id}/kubernetes`     | Live nodes, pods and version read from the cluster's own Kubernetes API. |
 
@@ -114,7 +114,13 @@ Endpoints for managing individual Raspberry Pi nodes discovered on the network.
 | `GET`  | `/api/v1/nodes/{id}`             | Get details for a specific node. |
 | `PUT`  | `/api/v1/nodes/{id}`             | Update a node's configuration. |
 | `POST` | `/api/v1/nodes/{id}/provision`   | Provision K3s on a node.     |
-| `POST` | `/api/v1/nodes/{id}/deprovision` | Deprovision a node.          |
+| `POST` | `/api/v1/nodes/{id}/deprovision` | Deprovision a node: drain it, delete it from Kubernetes and uninstall K3s. |
+| `POST` | `/api/v1/nodes/{id}/maintenance` | Put a node in upgrade mode (`{"duration": "30m"}`, operator). |
+| `DELETE` | `/api/v1/nodes/{id}/maintenance` | Leave upgrade mode (operator). |
+
+A node's own agent can also call `POST` / `DELETE /api/v1/agent/maintenance` and
+`POST /api/v1/agent/uninstall` with its agent token (`Authorization: Bearer ...`
+and `X-Pi-Node: <node name>`). See [Upgrading and removing nodes](agent-lifecycle.md).
 
 ---
 

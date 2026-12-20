@@ -33,6 +33,10 @@ type Server struct {
 	appAgent        services.AppAgent
 	appService      *services.AppService
 	monitor         *services.ClusterMonitor
+	kubeNodeFactory services.KubeNodeFactory
+	agentGrace      time.Duration
+	agentLifecycle  *services.AgentLifecycle
+	agentWatcher    *services.AgentWatcher
 	kubeFactory     services.KubeInspectorFactory
 	explorerFactory services.KubeExplorerFactory
 	explorer        *services.ClusterExplorer
@@ -82,6 +86,26 @@ func WithKubeInspector(f services.KubeInspectorFactory) Option {
 // apply manifests and install charts (tests use a fake).
 func WithKubeExplorer(f services.KubeExplorerFactory) Option {
 	return func(s *Server) { s.explorerFactory = f }
+}
+
+// WithKubeNodes overrides how the controller removes nodes from Kubernetes and
+// keeps their PiNode resources (tests use a fake).
+func WithKubeNodes(f services.KubeNodeFactory) Option {
+	return func(s *Server) { s.kubeNodeFactory = f }
+}
+
+// CheckAgents probes every node's agent now and acts on the result, as the
+// background watcher does every 30 seconds (tests call it to avoid waiting).
+func (s *Server) CheckAgents(ctx context.Context) {
+	if s.agentWatcher != nil {
+		s.agentWatcher.CheckAll(ctx)
+	}
+}
+
+// WithAgentGrace sets how long a node's agent may stay silent before the node
+// is taken out of its cluster (default 10 minutes).
+func WithAgentGrace(d time.Duration) Option {
+	return func(s *Server) { s.agentGrace = d }
 }
 
 // New creates a new API server instance
@@ -153,6 +177,18 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.monitor.Start()
 
 		s.explorer = services.NewClusterExplorer(db, log, s.explorerFactory)
+
+		if s.kubeNodeFactory == nil {
+			s.kubeNodeFactory = services.DefaultKubeNodeFactory
+		}
+		s.k3sService.SetKube(s.kubeNodeFactory)
+		s.clusterService.SetTeardown(s.k3sService)
+
+		s.agentLifecycle = services.NewAgentLifecycle(db, s.k3sService)
+		s.agentLifecycle.SetPublisher(hub)
+		s.agentWatcher = services.NewAgentWatcher(db, log, s.k3sAgent, s.k3sService, s.kubeNodeFactory, s.agentGrace)
+		s.agentWatcher.SetPublisher(hub)
+		s.agentWatcher.Start()
 	}
 
 	s.setupRoutes()
@@ -208,6 +244,16 @@ func (s *Server) setupRoutes() {
 	v1.POST("/join-requests", joinHandler.CreateRequest)
 	v1.POST("/join-requests/poll", joinHandler.PollRequest)
 
+	// A node's agent speaks for itself with its agent token: upgrade mode, and
+	// uninstalling. The agent may be about to disappear, so there is no login.
+	if s.agentLifecycle != nil {
+		lifecycleHandler := handlers.NewAgentLifecycleHandler(s.agentLifecycle, s.logger)
+		agentAPI := v1.Group("/agent")
+		agentAPI.POST("/maintenance", lifecycleHandler.AgentStartMaintenance)
+		agentAPI.DELETE("/maintenance", lifecycleHandler.AgentEndMaintenance)
+		agentAPI.POST("/uninstall", lifecycleHandler.AgentUninstall)
+	}
+
 	{
 		// Authentication middleware for protected routes
 		if s.config.AuthEnabled && s.authManager != nil {
@@ -259,6 +305,11 @@ func (s *Server) setupRoutes() {
 			nodes.PUT("/:id", s.requireRole("operator"), nodeHandler.Update)
 			nodes.POST("/:id/provision", s.requireRole("operator"), nodeHandler.Provision)
 			nodes.POST("/:id/deprovision", s.requireRole("operator"), nodeHandler.Deprovision)
+			if s.agentLifecycle != nil {
+				lifecycle := handlers.NewAgentLifecycleHandler(s.agentLifecycle, s.logger)
+				nodes.POST("/:id/maintenance", s.requireRole("operator"), lifecycle.StartMaintenance)
+				nodes.DELETE("/:id/maintenance", s.requireRole("operator"), lifecycle.EndMaintenance)
+			}
 			nodes.POST("/:id/apps/:app", s.requireRole("operator"), appHandler.Deploy)
 			nodes.DELETE("/:id/apps/:app", s.requireRole("operator"), appHandler.Remove)
 
@@ -346,6 +397,9 @@ func (s *Server) Start() error {
 func (s *Server) Stop(ctx context.Context) error {
 	s.logger.Info("Shutting down API server")
 	s.hub.Close()
+	if s.agentWatcher != nil {
+		s.agentWatcher.Close()
+	}
 	if s.monitor != nil {
 		s.monitor.Close()
 	}

@@ -1,0 +1,142 @@
+package k8s
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+func pod(ns, name, node string, owner string) *corev1.Pod {
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: corev1.PodSpec{NodeName: node}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	if owner != "" {
+		p.OwnerReferences = []metav1.OwnerReference{{Kind: owner, Name: "o"}}
+	}
+	return p
+}
+
+// withEviction makes evicting a pod delete it, as a real API server does.
+func withEviction(cs *fake.Clientset) *[]string {
+	var evicted []string
+	cs.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		name := a.(k8stesting.CreateAction).GetObject().(interface{ GetName() string }).GetName()
+		evicted = append(evicted, a.GetNamespace()+"/"+name)
+		_ = cs.Tracker().Delete(schema.GroupVersionResource{Version: "v1", Resource: "pods"}, a.GetNamespace(), name)
+		return true, nil, nil
+	})
+	return &evicted
+}
+
+func TestDrainNode_CordonsAndEvictsOnlyWhatShouldGo(t *testing.T) {
+	drainPoll = time.Millisecond
+	cs := fake.NewSimpleClientset(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "pi4"}},
+		pod("apps", "web", "pi4", "ReplicaSet"),
+		pod("apps", "elsewhere", "pi5", "ReplicaSet"),
+		pod("kube-system", "svclb", "pi4", "DaemonSet"),
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "static", Namespace: "kube-system", Annotations: map[string]string{corev1.MirrorPodAnnotationKey: "x"}}, Spec: corev1.PodSpec{NodeName: "pi4"}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "done", Namespace: "apps"}, Spec: corev1.PodSpec{NodeName: "pi4"}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded}},
+	)
+	evicted := withEviction(cs)
+	c := NewClientWithClientset(cs, nil, logrus.New())
+
+	require.NoError(t, c.DrainNode(context.Background(), "pi4"))
+	assert.Equal(t, []string{"apps/web"}, *evicted)
+	n, err := cs.CoreV1().Nodes().Get(context.Background(), "pi4", metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.True(t, n.Spec.Unschedulable, "cordoned")
+}
+
+func TestDrainNode_GivesUpAfterTheTimeout(t *testing.T) {
+	drainPoll = time.Millisecond
+	cs := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "pi4"}}, pod("apps", "stuck", "pi4", "ReplicaSet"))
+	// Evictions are accepted but the pod never goes away.
+	cs.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return a.GetSubresource() == "eviction", nil, nil
+	})
+	c := NewClientWithClientset(cs, nil, logrus.New())
+	c.SetDrainTimeout(20 * time.Millisecond)
+
+	err := c.DrainNode(context.Background(), "pi4")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "1 pods still on pi4")
+}
+
+func TestDeleteNode_RemovesNodeAndK3sPasswordAndToleratesMissing(t *testing.T) {
+	cs := fake.NewSimpleClientset(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "pi4"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pi4.node-password.k3s", Namespace: "kube-system"}},
+	)
+	c := NewClientWithClientset(cs, nil, logrus.New())
+	ctx := context.Background()
+
+	require.NoError(t, c.DeleteNode(ctx, "pi4"))
+	_, err := cs.CoreV1().Nodes().Get(ctx, "pi4", metav1.GetOptions{})
+	assert.Error(t, err)
+	_, err = cs.CoreV1().Secrets("kube-system").Get(ctx, "pi4.node-password.k3s", metav1.GetOptions{})
+	assert.Error(t, err)
+	assert.NoError(t, c.DeleteNode(ctx, "pi4"), "already gone is fine")
+}
+
+func piNodeDyn(t *testing.T) (*Client, *dynamicfake.FakeDynamicClient) {
+	t.Helper()
+	crd := schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}
+	pn := schema.GroupVersionKind{Group: PiNodeGroup, Version: PiNodeVersion, Kind: PiNodeKind}
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(crd, meta.RESTScopeRoot)
+	mapper.Add(pn, meta.RESTScopeRoot)
+	dc := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{piNodeGVR: "PiNodeList"})
+	return NewClientWithClientset(fake.NewSimpleClientset(), nil, logrus.New()).withDynamic(dc, resettable{mapper}), dc
+}
+
+func TestPiNode_CRDAndResourceAreAppliedAndDeleted(t *testing.T) {
+	c, dc := piNodeDyn(t)
+	var patched []map[string]interface{}
+	dc.PrependReactor("patch", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		pa := a.(k8stesting.PatchAction)
+		assert.Equal(t, types.ApplyPatchType, pa.GetPatchType())
+		u := &unstructured.Unstructured{}
+		require.NoError(t, u.UnmarshalJSON(pa.GetPatch()))
+		patched = append(patched, u.Object)
+		return true, u, nil
+	})
+	ctx := context.Background()
+
+	require.NoError(t, c.EnsurePiNodeCRD(ctx))
+	seen := time.Date(2026, 12, 20, 1, 2, 3, 0, time.UTC)
+	until := seen.Add(15 * time.Minute)
+	require.NoError(t, c.SyncPiNode(ctx, PiNodeState{Name: "pi4", Phase: PiNodePhaseUpgrading, Message: "upgrade", LastHeartbeat: &seen, MaintenanceUntil: &until, GraceSeconds: 600}))
+
+	require.Len(t, patched, 2)
+	assert.Equal(t, "CustomResourceDefinition", patched[0]["kind"])
+	assert.Equal(t, "pinodes.pi-controller.io", patched[0]["metadata"].(map[string]interface{})["name"])
+	cr := patched[1]
+	assert.Equal(t, "pi-controller.io/v1alpha1", cr["apiVersion"])
+	status := cr["status"].(map[string]interface{})
+	assert.Equal(t, "Upgrading", status["phase"])
+	assert.Equal(t, "2026-12-20T01:02:03Z", status["lastHeartbeat"])
+	assert.Equal(t, "2026-12-20T01:17:03Z", status["maintenanceUntil"])
+	assert.NotContains(t, status, "removeAfter")
+
+	_, err := dc.Resource(piNodeGVR).Create(ctx, &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "pi-controller.io/v1alpha1", "kind": "PiNode", "metadata": map[string]interface{}{"name": "pi4"}}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	require.NoError(t, c.DeletePiNode(ctx, "pi4"))
+	assert.NoError(t, c.DeletePiNode(ctx, "pi4"), "already gone is fine")
+}

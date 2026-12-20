@@ -1,0 +1,349 @@
+package services
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/storage"
+	"github.com/dsyorkd/pi-controller/pkg/k8s"
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+// lifeAgent stands in for node agents: nodes in down do not answer, and K3s on
+// a node is installed until it is told to go.
+type lifeAgent struct {
+	mu        sync.Mutex
+	down      map[string]bool
+	installed map[string]bool
+	removed   []string
+}
+
+func newLifeAgent() *lifeAgent {
+	return &lifeAgent{down: map[string]bool{}, installed: map[string]bool{}}
+}
+
+func (a *lifeAgent) setDown(name string, v bool) { a.mu.Lock(); a.down[name] = v; a.mu.Unlock() }
+
+func (a *lifeAgent) InstallK3s(context.Context, *models.Node, *pb.InstallK3SRequest) error {
+	return nil
+}
+
+func (a *lifeAgent) UninstallK3s(_ context.Context, n *models.Node) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.down[n.Name] {
+		return errors.New("agent down")
+	}
+	a.installed[n.Name] = false
+	a.removed = append(a.removed, n.Name)
+	return nil
+}
+
+func (a *lifeAgent) K3sStatus(_ context.Context, n *models.Node, _ bool) (*pb.GetK3SStatusResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.down[n.Name] {
+		return nil, errors.New("agent down")
+	}
+	if a.installed[n.Name] {
+		return &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLED}, nil
+	}
+	return &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_NOT_INSTALLED}, nil
+}
+
+// fakeKube records what is done to the cluster.
+type fakeKube struct {
+	mu       sync.Mutex
+	calls    []string
+	piNodes  map[string]k8s.PiNodeState
+	drainErr error
+}
+
+func (f *fakeKube) rec(s string) { f.mu.Lock(); f.calls = append(f.calls, s); f.mu.Unlock() }
+func (f *fakeKube) DrainNode(_ context.Context, n string) error {
+	f.rec("drain " + n)
+	return f.drainErr
+}
+func (f *fakeKube) DeleteNode(_ context.Context, n string) error { f.rec("delete " + n); return nil }
+func (f *fakeKube) EnsurePiNodeCRD(context.Context) error        { f.rec("crd"); return nil }
+func (f *fakeKube) SyncPiNode(_ context.Context, s k8s.PiNodeState) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.piNodes == nil {
+		f.piNodes = map[string]k8s.PiNodeState{}
+	}
+	f.piNodes[s.Name] = s
+	return nil
+}
+func (f *fakeKube) DeletePiNode(_ context.Context, n string) error {
+	f.rec("delete-pinode " + n)
+	return nil
+}
+
+func (f *fakeKube) has(call string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.calls {
+		if c == call {
+			return true
+		}
+	}
+	return false
+}
+
+type lifeFixture struct {
+	db      *storage.Database
+	agent   *lifeAgent
+	kube    *fakeKube
+	k3s     *K3sService
+	watcher *AgentWatcher
+	life    *AgentLifecycle
+	clock   time.Time
+	cluster *models.Cluster
+	master  *models.Node
+	worker  *models.Node
+}
+
+const testGrace = 10 * time.Minute
+
+func newLifeFixture(t *testing.T) *lifeFixture {
+	t.Helper()
+	log := logger.Default()
+	db, err := storage.New(&storage.Config{Path: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error"}, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+
+	f := &lifeFixture{db: db, agent: newLifeAgent(), kube: &fakeKube{}, clock: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
+	factory := func([]byte) (KubeNodeManager, error) { return f.kube, nil }
+	f.k3s = NewK3sService(db, log, f.agent)
+	f.k3s.pollInterval = time.Millisecond
+	f.k3s.uninstallWait = time.Second
+	f.k3s.SetKube(factory)
+	t.Cleanup(f.k3s.Close)
+
+	f.watcher = NewAgentWatcher(db, log, f.agent, f.k3s, factory, testGrace)
+	f.watcher.now = func() time.Time { return f.clock }
+	f.life = NewAgentLifecycle(db, f.k3s)
+	f.life.now = func() time.Time { return f.clock }
+
+	f.cluster = &models.Cluster{Name: "home", Status: models.ClusterStatusActive, KubeConfig: base64.StdEncoding.EncodeToString([]byte("kc")), MasterEndpoint: "https://10.0.0.10:6443"}
+	require.NoError(t, db.DB().Create(f.cluster).Error)
+	f.master = f.addNode(t, "master", "10.0.0.10", models.NodeRoleMaster)
+	f.worker = f.addNode(t, "worker", "10.0.0.11", models.NodeRoleWorker)
+	return f
+}
+
+func (f *lifeFixture) addNode(t *testing.T, name, ip string, role models.NodeRole) *models.Node {
+	t.Helper()
+	cid := f.cluster.ID
+	n := &models.Node{Name: name, NodeName: name, IPAddress: ip, MACAddress: "02:00:00:00:00:" + ip[len(ip)-2:], AgentToken: "tok-" + name,
+		Status: models.NodeStatusReady, Role: role, ClusterID: &cid}
+	require.NoError(t, f.db.DB().Create(n).Error)
+	f.agent.installed[name] = true
+	return n
+}
+
+func (f *lifeFixture) node(t *testing.T, id uint) models.Node {
+	t.Helper()
+	var n models.Node
+	require.NoError(t, f.db.DB().Unscoped().First(&n, id).Error)
+	return n
+}
+
+func (f *lifeFixture) check() { f.watcher.CheckAll(context.Background()) }
+
+func (f *lifeFixture) advance(d time.Duration) { f.clock = f.clock.Add(d) }
+
+func TestWatcher_HealthyAgentsAreRecordedAndMirroredToPiNodes(t *testing.T) {
+	f := newLifeFixture(t)
+	f.check()
+
+	w := f.node(t, f.worker.ID)
+	require.NotNil(t, w.AgentSeenAt)
+	assert.Equal(t, AgentStateHealthy, w.AgentState)
+	assert.True(t, f.kube.has("crd"))
+	assert.Equal(t, k8s.PiNodePhaseHealthy, f.kube.piNodes["worker"].Phase)
+	assert.True(t, f.kube.piNodes["worker"].AgentReachable)
+}
+
+func TestWatcher_SilentAgentGetsGraceThenIsRemoved(t *testing.T) {
+	f := newLifeFixture(t)
+	f.check() // everyone answers
+	f.agent.setDown("worker", true)
+
+	f.advance(testGrace - time.Minute)
+	f.check()
+	w := f.node(t, f.worker.ID)
+	assert.Equal(t, AgentStateUnreachable, w.AgentState)
+	require.NotNil(t, w.ClusterID, "still inside the grace period")
+	assert.Equal(t, k8s.PiNodePhaseUnreachable, f.kube.piNodes["worker"].Phase)
+	assert.NotNil(t, f.kube.piNodes["worker"].RemoveAfter)
+
+	f.advance(2 * time.Minute)
+	f.check()
+	w = f.node(t, f.worker.ID)
+	assert.Nil(t, w.ClusterID, "unlinked so it can join a cluster again")
+	assert.Equal(t, models.NodeStatusDiscovered, w.Status)
+	assert.Empty(t, w.NodeName)
+	assert.True(t, w.K3sCleanupPending, "K3s is still on the machine")
+	for _, call := range []string{"drain worker", "delete worker", "delete-pinode worker"} {
+		assert.True(t, f.kube.has(call), call)
+	}
+	assert.False(t, f.kube.has("delete master"))
+}
+
+func TestWatcher_UpgradeModeProtectsTheNode(t *testing.T) {
+	f := newLifeFixture(t)
+	f.check()
+	_, err := f.life.StartMaintenance(f.worker.ID, 30*time.Minute)
+	require.NoError(t, err)
+	f.agent.setDown("worker", true)
+
+	// Well past the grace period, but inside upgrade mode.
+	f.advance(25 * time.Minute)
+	f.check()
+	w := f.node(t, f.worker.ID)
+	require.NotNil(t, w.ClusterID)
+	assert.Equal(t, AgentStateUpgrading, w.AgentState)
+	assert.Equal(t, k8s.PiNodePhaseUpgrading, f.kube.piNodes["worker"].Phase)
+
+	// Upgrade mode runs out; the grace period starts from then, not from before.
+	f.advance(6 * time.Minute)
+	f.check()
+	require.NotNil(t, f.node(t, f.worker.ID).ClusterID, "grace counts from the end of upgrade mode")
+	f.advance(testGrace)
+	f.check()
+	assert.Nil(t, f.node(t, f.worker.ID).ClusterID)
+}
+
+func TestWatcher_AgentBackAfterUpgradeKeepsTheNode(t *testing.T) {
+	f := newLifeFixture(t)
+	f.check()
+	_, err := f.life.StartMaintenance(f.worker.ID, 15*time.Minute)
+	require.NoError(t, err)
+	f.agent.setDown("worker", true)
+	f.advance(5 * time.Minute)
+	f.check()
+
+	f.agent.setDown("worker", false)
+	f.advance(time.Minute)
+	f.check()
+	require.NoError(t, f.life.EndMaintenance(f.worker.ID))
+	f.check()
+	w := f.node(t, f.worker.ID)
+	assert.Nil(t, w.MaintenanceUntil)
+	assert.Equal(t, AgentStateHealthy, w.AgentState)
+	assert.NotNil(t, w.ClusterID)
+}
+
+func TestWatcher_NeverRemovesServersOrActsWhenNobodyAnswers(t *testing.T) {
+	f := newLifeFixture(t)
+	f.check()
+	f.agent.setDown("master", true)
+	f.advance(testGrace + time.Minute)
+	f.check()
+	m := f.node(t, f.master.ID)
+	assert.NotNil(t, m.ClusterID, "servers are never removed automatically")
+	assert.Equal(t, AgentStateUnreachable, m.AgentState)
+	assert.Contains(t, f.kube.piNodes["master"].Message, "not removed automatically")
+
+	// Everything silent at once points at this machine's network.
+	f.agent.setDown("worker", true)
+	f.advance(testGrace + time.Minute)
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID)
+}
+
+func TestWatcher_NodeSeenForTheFirstTimeSilentStartsItsClockNow(t *testing.T) {
+	f := newLifeFixture(t)
+	f.agent.setDown("worker", true)
+	f.check() // controller has never heard from anyone, worker included... but master answers
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID)
+	require.NotNil(t, f.node(t, f.worker.ID).AgentSeenAt)
+	f.advance(testGrace + time.Minute)
+	f.check()
+	assert.Nil(t, f.node(t, f.worker.ID).ClusterID)
+}
+
+func TestWatcher_ReturningNodeHasK3sCleanedUp(t *testing.T) {
+	f := newLifeFixture(t)
+	f.check()
+	f.agent.setDown("worker", true)
+	f.advance(testGrace + time.Minute)
+	f.check()
+	require.True(t, f.node(t, f.worker.ID).K3sCleanupPending)
+
+	f.agent.setDown("worker", false)
+	f.check()
+	assert.Contains(t, f.agent.removed, "worker")
+	assert.False(t, f.node(t, f.worker.ID).K3sCleanupPending)
+}
+
+func TestLifecycle_UninstallRemovesNodeEverywhere(t *testing.T) {
+	f := newLifeFixture(t)
+	require.NoError(t, f.life.Uninstall(context.Background(), f.worker.ID))
+
+	assert.True(t, f.kube.has("drain worker"))
+	assert.True(t, f.kube.has("delete worker"))
+	assert.Contains(t, f.agent.removed, "worker", "K3s is removed through the agent")
+	var n models.Node
+	assert.ErrorIs(t, f.db.DB().First(&n, f.worker.ID).Error, gorm.ErrRecordNotFound)
+}
+
+func TestLifecycle_UninstallOfAServerIsRefused(t *testing.T) {
+	f := newLifeFixture(t)
+	err := f.life.Uninstall(context.Background(), f.master.ID)
+	require.ErrorIs(t, err, ErrConflict)
+	assert.NotNil(t, f.node(t, f.master.ID).ClusterID)
+	assert.False(t, f.kube.has("delete master"))
+}
+
+func TestLifecycle_AuthenticateAndBounds(t *testing.T) {
+	f := newLifeFixture(t)
+	n, err := f.life.Authenticate("worker", "tok-worker")
+	require.NoError(t, err)
+	assert.Equal(t, f.worker.ID, n.ID)
+	for _, bad := range [][2]string{{"worker", "nope"}, {"worker", ""}, {"ghost", "tok-worker"}, {"", "tok-worker"}} {
+		_, err := f.life.Authenticate(bad[0], bad[1])
+		assert.ErrorIs(t, err, ErrUnauthorized, bad)
+	}
+	_, err = f.life.StartMaintenance(f.worker.ID, time.Second)
+	assert.ErrorIs(t, err, ErrInvalidInput)
+	_, err = f.life.StartMaintenance(f.worker.ID, 48*time.Hour)
+	assert.ErrorIs(t, err, ErrInvalidInput)
+}
+
+func TestDeprovisionDeletesTheKubernetesNode(t *testing.T) {
+	f := newLifeFixture(t)
+	nodes := NewNodeService(f.db, logger.Default())
+	nodes.SetK3s(f.k3s)
+	require.NoError(t, nodes.Deprovision(f.worker.ID))
+	f.k3s.Wait()
+	assert.True(t, f.kube.has("delete worker"))
+	assert.Contains(t, f.agent.removed, "worker")
+}
+
+func TestClusterDeleteUnlinksNodesAndStopsK3s(t *testing.T) {
+	f := newLifeFixture(t)
+	clusters := NewClusterService(f.db, logger.Default())
+	clusters.SetTeardown(f.k3s)
+	require.NoError(t, clusters.Delete(f.cluster.ID))
+	f.k3s.Wait()
+
+	for _, n := range []*models.Node{f.master, f.worker} {
+		got := f.node(t, n.ID)
+		assert.Nil(t, got.ClusterID, n.Name)
+		assert.Equal(t, models.NodeStatusDiscovered, got.Status)
+	}
+	assert.ElementsMatch(t, []string{"master", "worker"}, f.agent.removed, "servers too")
+}

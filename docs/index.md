@@ -10,6 +10,7 @@ Pi-Controller is a comprehensive Kubernetes management platform designed specifi
 *   System Overview
 *   Control Plane
 *   Node Agent
+*   [Upgrading and removing nodes](agent-lifecycle.md)
 
 ### API Reference
 *   REST API

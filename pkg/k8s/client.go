@@ -23,6 +23,8 @@ type Client struct {
 	logger    *logrus.Entry
 	namespace string
 	dyn       *dynamicAccess
+
+	drainTimeout time.Duration
 }
 
 // Config represents Kubernetes client configuration
@@ -362,24 +364,6 @@ func (c *Client) ListPodsOnNode(ctx context.Context, nodeName string) ([]PodInfo
 	}).Debug("Listed pods on Kubernetes node")
 
 	return podInfos, nil
-}
-
-// DrainNode cordons and drains a node for maintenance
-func (c *Client) DrainNode(ctx context.Context, nodeName string) error {
-	// First, cordon the node
-	if err := c.CordonNode(ctx, nodeName); err != nil {
-		return fmt.Errorf("failed to cordon node: %w", err)
-	}
-
-	// TODO: Implement pod eviction logic
-	// This would typically involve:
-	// 1. Getting all pods on the node
-	// 2. Evicting pods that can be safely evicted
-	// 3. Waiting for pods to be terminated
-	// 4. Handling pods that cannot be evicted
-
-	c.logger.WithField("node_name", nodeName).Info("Node drained successfully")
-	return nil
 }
 
 // CordonNode marks a node as unschedulable
