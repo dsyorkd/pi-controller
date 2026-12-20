@@ -3,6 +3,7 @@ package middleware
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +32,25 @@ func DefaultRateLimitConfig() *RateLimitConfig {
 		EnableByIP:        true,
 		WhitelistedIPs:    []string{"127.0.0.1", "::1"},
 	}
+}
+
+// signedInMultiplier scales the rate limit for callers presenting a token.
+const signedInMultiplier = 10
+
+const signedInPrefix = "auth:"
+
+func hasBearer(c *gin.Context) bool {
+	return strings.HasPrefix(c.GetHeader("Authorization"), "Bearer ")
+}
+
+// isPublicAPIPath is true for endpoints that work without a login.
+func isPublicAPIPath(path string) bool {
+	for _, p := range []string{"/api/v1/auth/", "/api/v1/join", "/api/v1/agent/"} {
+		if strings.HasPrefix(path, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // RateLimiter manages rate limiting for clients
@@ -129,8 +149,14 @@ func (rl *RateLimiter) getClientID(c *gin.Context) string {
 		}
 	}
 
-	// Fall back to IP-based rate limiting if enabled
+	// Fall back to IP-based rate limiting if enabled. This runs before
+	// authentication, so a caller that presents a bearer token gets the
+	// larger signed-in budget, except on the public endpoints (login, join,
+	// agent calls) where a made-up header must not loosen the brute-force limit.
 	if rl.config.EnableByIP {
+		if hasBearer(c) && !isPublicAPIPath(c.Request.URL.Path) {
+			return signedInPrefix + "ip:" + c.ClientIP()
+		}
 		return "ip:" + c.ClientIP()
 	}
 
@@ -147,11 +173,15 @@ func (rl *RateLimiter) getLimiter(clientID string) *rate.Limiter {
 		return limiter
 	}
 
-	// Create new limiter
-	limiter := rate.NewLimiter(
-		rate.Every(time.Minute/time.Duration(rl.config.RequestsPerMinute)),
-		rl.config.BurstSize,
-	)
+	// Create new limiter. A signed-in user is accountable and a page of the
+	// UI makes a dozen calls at once and then polls, so users get ten times
+	// the budget of an anonymous IP (which is what brute-force limits are for).
+	perMinute, burst := rl.config.RequestsPerMinute, rl.config.BurstSize
+	if strings.HasPrefix(clientID, "user:") || strings.HasPrefix(clientID, signedInPrefix) {
+		perMinute *= signedInMultiplier
+		burst *= signedInMultiplier
+	}
+	limiter := rate.NewLimiter(rate.Every(time.Minute/time.Duration(perMinute)), burst)
 	rl.limiters[clientID] = limiter
 
 	return limiter
@@ -185,7 +215,7 @@ func (rl *RateLimiter) cleanup() {
 	now := time.Now()
 	for clientID, limiter := range rl.limiters {
 		// Remove limiter if it hasn't been used recently
-		if limiter.Tokens() >= float64(rl.config.BurstSize) && now.Sub(rl.lastClean) > rl.config.CleanupInterval {
+		if limiter.Tokens() >= float64(limiter.Burst()) && now.Sub(rl.lastClean) > rl.config.CleanupInterval {
 			delete(rl.limiters, clientID)
 		}
 	}
