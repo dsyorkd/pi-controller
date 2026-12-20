@@ -143,6 +143,28 @@ func getAllMigrations() []MigrationDefinition {
 			},
 			Down: func(db *gorm.DB) error { return db.Exec("DROP TABLE IF EXISTS settings").Error },
 		},
+		{
+			ID:          "20261220000003",
+			Description: "Create network_objects table for the network canvas",
+			Up: func(db *gorm.DB) error {
+				return db.Exec(`
+				CREATE TABLE IF NOT EXISTS network_objects (
+					id INTEGER PRIMARY KEY AUTOINCREMENT,
+					kind TEXT NOT NULL,
+					name TEXT NOT NULL,
+					x REAL, y REAL, w REAL, h REAL,
+					parent_id INTEGER,
+					links TEXT,
+					config TEXT,
+					proposed BOOLEAN NOT NULL DEFAULT 1,
+					created_at DATETIME,
+					updated_at DATETIME
+				);
+				CREATE INDEX IF NOT EXISTS idx_network_objects_kind ON network_objects(kind);
+				`).Error
+			},
+			Down: func(db *gorm.DB) error { return db.Exec("DROP TABLE IF EXISTS network_objects").Error },
+		},
 	}
 }
 

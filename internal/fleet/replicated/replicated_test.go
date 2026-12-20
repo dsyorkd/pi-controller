@@ -1,0 +1,173 @@
+package replicated
+
+import (
+	"errors"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/storage"
+)
+
+type member struct {
+	id    string
+	addr  string
+	dir   string
+	db    *storage.Database
+	node  *Node
+	store SettingsStore
+}
+
+func newMember(t *testing.T, id, addr string, bootstrap bool) *member {
+	t.Helper()
+	cfg := storage.DefaultConfig()
+	dir := t.TempDir()
+	cfg.Path = filepath.Join(dir, "pi.db")
+	db, err := storage.New(cfg, logger.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	store := SettingsStore{DB: db.DB()}
+	n, err := Start(Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true})
+	require.NoError(t, err)
+	m := &member{id: id, addr: addr, dir: dir, db: db, node: n, store: store}
+	t.Cleanup(func() { _ = m.node.Close() })
+	return m
+}
+
+func (m *member) setting(key string) (string, bool) {
+	var s models.Setting
+	if err := m.store.DB.First(&s, "key = ?", key).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", false
+	} else if err != nil {
+		return "", false
+	}
+	return s.Value, true
+}
+
+func waitLeader(t *testing.T, ms ...*member) *member {
+	t.Helper()
+	var leader *member
+	require.Eventually(t, func() bool {
+		leader = nil
+		for _, m := range ms {
+			if m.node.IsLeader() {
+				leader = m
+			}
+		}
+		return leader != nil
+	}, 10*time.Second, 50*time.Millisecond)
+	return leader
+}
+
+func threeNodes(t *testing.T, base int) (a, b, c *member) {
+	t.Helper()
+	a = newMember(t, "pi-03", addr(base), true)
+	waitLeader(t, a)
+	b = newMember(t, "pi-04", addr(base+1), false)
+	c = newMember(t, "pi-05", addr(base+2), false)
+	require.NoError(t, a.node.AddVoter(b.id, b.addr))
+	require.NoError(t, a.node.AddVoter(c.id, c.addr))
+	return
+}
+
+func addr(port int) string { return "127.0.0.1:" + strconv.Itoa(port) }
+
+func TestAWriteOnTheLeaderReachesEveryNode(t *testing.T) {
+	a, b, c := threeNodes(t, 18100)
+
+	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "netdata_url", Value: "http://10.0.0.5:19999"}, 5*time.Second))
+
+	for _, m := range []*member{a, b, c} {
+		m := m
+		require.Eventually(t, func() bool { v, ok := m.setting("netdata_url"); return ok && v == "http://10.0.0.5:19999" }, 5*time.Second, 50*time.Millisecond, m.id)
+	}
+
+	// An update replaces the value everywhere.
+	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "netdata_url", Value: "http://10.0.0.6:19999"}, 5*time.Second))
+	require.Eventually(t, func() bool { v, _ := c.setting("netdata_url"); return v == "http://10.0.0.6:19999" }, 5*time.Second, 50*time.Millisecond)
+}
+
+func TestAFollowerRefusesWritesAndNamesTheLeader(t *testing.T) {
+	a, b, _ := threeNodes(t, 18110)
+	err := b.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, time.Second)
+	var nl ErrNotLeader
+	require.ErrorAs(t, err, &nl)
+	assert.Equal(t, a.addr, nl.Leader)
+}
+
+func TestTheFleetKeepsWorkingAfterTheLeaderDies(t *testing.T) {
+	a, b, c := threeNodes(t, 18120)
+	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "before", Value: "1"}, 5*time.Second))
+	require.Eventually(t, func() bool { _, ok := c.setting("before"); return ok }, 5*time.Second, 50*time.Millisecond)
+
+	require.NoError(t, a.node.Close())
+
+	leader := waitLeader(t, b, c)
+	require.NoError(t, leader.node.Apply(Command{Type: CmdSetSetting, Key: "after", Value: "2"}, 5*time.Second))
+	other := b
+	if leader == b {
+		other = c
+	}
+	require.Eventually(t, func() bool { v, ok := other.setting("after"); return ok && v == "2" }, 5*time.Second, 50*time.Millisecond)
+	v, _ := other.setting("before")
+	assert.Equal(t, "1", v, "records written before the failure survive it")
+}
+
+func TestWithoutAMajorityWritesFailInsteadOfHanging(t *testing.T) {
+	a, b, c := threeNodes(t, 18130)
+	require.NoError(t, b.node.Close())
+	require.NoError(t, c.node.Close())
+
+	start := time.Now()
+	err := a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 2*time.Second)
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 8*time.Second)
+}
+
+func TestARestartedNodeKeepsItsState(t *testing.T) {
+	a := newMember(t, "pi-03", addr(18140), true)
+	waitLeader(t, a)
+	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 5*time.Second))
+	require.NoError(t, a.node.Close())
+
+	// Same data dir and database, started again without bootstrapping.
+	n, err := Start(Config{ID: a.id, Addr: a.addr, DataDir: filepath.Join(a.dir, "raft"), Store: a.store, Fast: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	a.node = n
+	waitLeader(t, a)
+	v, ok := a.setting("k")
+	assert.True(t, ok)
+	assert.Equal(t, "v", v)
+}
+
+func TestSnapshotRoundTrip(t *testing.T) {
+	a := newMember(t, "pi-03", addr(18150), true)
+	require.NoError(t, a.store.Apply(Command{Type: CmdSetSetting, Key: "x", Value: "1"}))
+	require.NoError(t, a.store.Apply(Command{Type: CmdSetSetting, Key: "y", Value: "2"}))
+	snap, err := a.store.Snapshot()
+	require.NoError(t, err)
+
+	b := newMember(t, "pi-04", addr(18151), true)
+	require.NoError(t, b.store.Apply(Command{Type: CmdSetSetting, Key: "stale", Value: "old"}))
+	require.NoError(t, b.store.Restore(snap))
+	_, stale := b.setting("stale")
+	assert.False(t, stale, "restore replaces what was there")
+	v, _ := b.setting("y")
+	assert.Equal(t, "2", v)
+}
+
+func TestInvalidConfigAndUnknownCommand(t *testing.T) {
+	_, err := Start(Config{})
+	assert.Error(t, err)
+	a := newMember(t, "pi-03", addr(18160), true)
+	waitLeader(t, a)
+	assert.Error(t, a.node.Apply(Command{Type: "nope"}, 2*time.Second))
+}

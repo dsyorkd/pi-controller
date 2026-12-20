@@ -32,6 +32,9 @@ type Server struct {
 	k3sService      *services.K3sService
 	appAgent        services.AppAgent
 	appService      *services.AppService
+	networkAgent    services.NetworkAgent
+	networkService  *services.NetworkService
+	netObjService   *services.NetworkObjectService
 	monitor         *services.ClusterMonitor
 	kubeNodeFactory services.KubeNodeFactory
 	agentGrace      time.Duration
@@ -68,6 +71,12 @@ func WithAgentGPIO(agent services.AgentGPIO) Option {
 // asking their agents. Without it the app endpoints answer 501.
 func WithAppAgent(agent services.AppAgent) Option {
 	return func(s *Server) { s.appAgent = agent }
+}
+
+// WithNetworkAgent lets the controller read each node's network layout from its
+// agent for the network map. Without it the map endpoint answers 501.
+func WithNetworkAgent(agent services.NetworkAgent) Option {
+	return func(s *Server) { s.networkAgent = agent }
 }
 
 // WithK3sAgent lets the controller bootstrap clusters and provision workers by
@@ -172,6 +181,10 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 	if s.appAgent != nil {
 		s.appService = services.NewAppService(db, s.appAgent)
 	}
+	if s.networkAgent != nil {
+		s.networkService = services.NewNetworkService(db, s.networkAgent)
+	}
+	s.netObjService = services.NewNetworkObjectService(db, s.networkService)
 	if s.k3sAgent != nil {
 		s.k3sService = services.NewK3sService(db, log, s.k3sAgent)
 		s.k3sService.SetPublisher(hub)
@@ -298,6 +311,15 @@ func (s *Server) setupRoutes() {
 		// Node management
 		nodeHandler := handlers.NewNodeHandler(s.nodeService, s.logger)
 		appHandler := handlers.NewAppHandler(s.appService, s.logger)
+		v1.GET("/network/map", s.requireRole("viewer"), handlers.NewNetworkHandler(s.networkService, s.logger).Map)
+		netObjs := handlers.NewNetworkObjectHandler(s.netObjService, s.logger)
+		v1.GET("/network/objects", s.requireRole("viewer"), netObjs.List)
+		v1.POST("/network/objects", s.requireRole("operator"), netObjs.Create)
+		v1.PUT("/network/objects/:id", s.requireRole("operator"), netObjs.Update)
+		v1.DELETE("/network/objects/:id", s.requireRole("operator"), netObjs.Delete)
+		v1.POST("/network/plan/commit", s.requireRole("operator"), netObjs.Commit)
+		v1.POST("/network/plan/discard", s.requireRole("operator"), netObjs.Discard)
+		v1.POST("/network/suggest", s.requireRole("viewer"), netObjs.Suggest)
 		nodes := v1.Group("/nodes")
 		{
 			// Read operations - require viewer role
