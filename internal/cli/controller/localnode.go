@@ -17,6 +17,11 @@ import (
 // registers itself in the database and runs the node agent in this process, so
 // it shows up with its health and GPIO. The returned function stops the agent.
 func startLocalNode(ctx context.Context, cfg *config.Config, db *storage.Database, log logger.Interface) (func(), error) {
+	if os.Geteuid() != 0 {
+		// GPIO, K3s and app installs all need root, so a non-root agent
+		// looks healthy but fails the first real job.
+		log.Warn("This process is not root: the node agent on this machine cannot install K3s or apps or reach GPIO. Run it as root (pi install-server sets that up)")
+	}
 	name, err := os.Hostname()
 	if err != nil {
 		return nil, fmt.Errorf("determine hostname: %w", err)

@@ -91,6 +91,8 @@ or "role:" in the config file).
 		agentcmd.NewJoinCommand(),
 		agentcmd.NewDiscoverCommand(),
 		agentcmd.NewBootConfigCommand(),
+		agentcmd.NewInstallServerCommand(),
+		agentcmd.NewInstallServerCommand(),
 		agentcmd.NewMaintenanceCommand(),
 		agentcmd.NewUpgradeCommand(),
 		agentcmd.NewUninstallCommand(),
