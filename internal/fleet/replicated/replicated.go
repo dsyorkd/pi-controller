@@ -19,11 +19,33 @@ import (
 	boltdb "github.com/hashicorp/raft-boltdb/v2"
 )
 
+// SQL conditions used by several stores.
+const (
+	whereMAC  = "mac_address = ?"
+	whereName = "name = ?"
+)
+
 // Command types.
 const (
 	CmdSetSetting = "setting.set"
 	CmdNodeUpsert = "node.upsert"
 	CmdNodeDelete = "node.delete"
+
+	CmdNodeAssign    = "node.assign"
+	CmdClusterUpsert = "cluster.upsert"
+	CmdClusterDelete = "cluster.delete"
+
+	CmdTokenCreate = "token.create"
+	CmdTokenUse    = "token.use"
+
+	CmdRequestCreate  = "request.create"
+	CmdRequestApprove = "request.approve"
+	CmdRequestDeny    = "request.deny"
+	CmdRequestDeliver = "request.deliver"
+	CmdRequestPurge   = "request.purge"
+
+	CmdUserUpsert = "user.upsert"
+	CmdUserDelete = "user.delete"
 )
 
 // Command is one change to a shared record.
@@ -33,7 +55,15 @@ type Command struct {
 	Value string `json:"value,omitempty"`
 	// Node is the payload of node.upsert. node.delete names the node by its
 	// MAC address in Key.
-	Node *NodeIdentity `json:"node,omitempty"`
+	Node       *NodeIdentity  `json:"node,omitempty"`
+	Membership *Membership    `json:"membership,omitempty"`
+	Cluster    *ClusterRecord `json:"cluster,omitempty"`
+	Token      *TokenRecord   `json:"token,omitempty"`
+	Request    *RequestRecord `json:"request,omitempty"`
+	User       *UserRecord    `json:"user,omitempty"`
+	// Now is the time the proposer decided on. Expiry checks use it, never the
+	// local clock, so every node reaches the same answer from the same log.
+	Now time.Time `json:"now,omitempty"`
 }
 
 // Store is where a node keeps the shared records. Apply must be deterministic:

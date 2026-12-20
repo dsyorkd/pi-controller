@@ -46,7 +46,7 @@ func (s NodeStore) Apply(cmd Command) error {
 			return errors.New("node.delete needs the node's MAC address")
 		}
 		// Soft delete, like removing a node anywhere else.
-		return s.DB.Where("mac_address = ?", cmd.Key).Delete(&models.Node{}).Error
+		return s.DB.Where(whereMAC, cmd.Key).Delete(&models.Node{}).Error
 	default:
 		return fmt.Errorf("unknown node command %q", cmd.Type)
 	}
@@ -63,7 +63,7 @@ func upsertIdentity(tx *gorm.DB, id NodeIdentity) error {
 		return err
 	}
 	var n models.Node
-	err := tx.Where("mac_address = ?", id.MACAddress).First(&n).Error
+	err := tx.Where(whereMAC, id.MACAddress).First(&n).Error
 	switch {
 	case err == nil:
 	case errors.Is(err, gorm.ErrRecordNotFound):
