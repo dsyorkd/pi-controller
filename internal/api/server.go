@@ -43,6 +43,7 @@ type Server struct {
 	validator       *middleware.Validator
 	rateLimiter     *middleware.RateLimiter
 	hub             *websocket.Hub
+	fleetMembers    handlers.FleetMembers
 	router          *gin.Engine
 	server          *http.Server
 }
@@ -100,6 +101,11 @@ func (s *Server) CheckAgents(ctx context.Context) {
 	if s.agentWatcher != nil {
 		s.agentWatcher.CheckAll(ctx)
 	}
+}
+
+// WithFleet makes the fleet's gossip membership available at /fleet/members.
+func WithFleet(m handlers.FleetMembers) Option {
+	return func(s *Server) { s.fleetMembers = m }
 }
 
 // WithAgentGrace sets how long a node's agent may stay silent before the node
@@ -347,6 +353,9 @@ func (s *Server) setupRoutes() {
 			// Delete operations - require admin role
 			gpio.DELETE("/:id", s.requireRole("admin"), gpioHandler.Delete)
 		}
+
+		// Fleet membership (gossip) - require viewer role
+		v1.GET("/fleet/members", s.requireRole("viewer"), handlers.NewFleetHandler(s.fleetMembers).Members)
 
 		// System information - require viewer role
 		system := v1.Group("/system")

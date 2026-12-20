@@ -49,6 +49,9 @@ type Config struct {
 	AgentServer AgentServerConfig `yaml:"agent_server"`
 	AgentClient AgentClientConfig `yaml:"agent_client"`
 
+	// Fleet configures gossip membership between nodes.
+	Fleet FleetConfig `yaml:"fleet"`
+
 	// LocalNode makes the machine serving the API a node too: it registers
 	// itself and runs the agent in-process. Nil means on for Linux (where a
 	// node is a real machine) and off elsewhere (a laptop running the UI).
@@ -130,6 +133,22 @@ type GPIOConfig struct {
 	RestrictedPins   []int  `yaml:"restricted_pins"`
 	DefaultDirection string `yaml:"default_direction"`
 	DefaultPullMode  string `yaml:"default_pull_mode"`
+}
+
+// FleetConfig controls how nodes find each other with gossip.
+type FleetConfig struct {
+	// Enabled turns gossip membership on. Off by default until nodes can be
+	// given the shared key automatically.
+	Enabled bool `yaml:"enabled"`
+	// Port is the gossip port (TCP and UDP).
+	Port int `yaml:"port"`
+	// Seeds are nodes to contact at start ("host" or "host:port").
+	Seeds []string `yaml:"seeds"`
+	// AdvertiseAddr is the address other nodes should use to reach this one.
+	AdvertiseAddr string `yaml:"advertise_addr"`
+	// SecretFile holds the shared gossip key (any text; the 32-byte key is
+	// derived from it). Without it gossip is unauthenticated.
+	SecretFile string `yaml:"secret_file"`
 }
 
 // DiscoveryConfig contains node discovery settings
