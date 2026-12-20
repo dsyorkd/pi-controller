@@ -53,6 +53,47 @@ watches the agent; when K3s is up the cluster turns `active` (and its node
 fails or takes longer than 20 minutes the cluster turns `failed` and
 `status_message` says why. A failed cluster can be bootstrapped again.
 
+### Defining a cluster with nodes and networking
+
+Everything beyond `name` is optional when creating a cluster, so the same call
+works for a bare placeholder or for a fully planned cluster:
+
+```json
+POST /api/v1/clusters
+{
+  "name": "lab",
+  "nodes": [
+    {"node_id": 1, "role": "master"},
+    {"node_id": 2, "role": "master"},
+    {"node_id": 3}
+  ],
+  "network": {
+    "pod_cidr": "10.50.0.0/16",
+    "service_cidr": "10.51.0.0/16",
+    "cluster_dns": "10.51.0.10",
+    "cni": "flannel",
+    "flannel_backend": "vxlan",
+    "tls_sans": ["k8s.home.lan"]
+  },
+  "start": true
+}
+```
+
+- `nodes` assigns nodes with a role (`worker`, the default, or `master`). Nothing
+  is installed until the cluster starts; more than one `master` makes it a
+  multi-server cluster. Nodes must have joined and not belong to another cluster.
+- `network` fields left empty use the K3s defaults (`10.42.0.0/16` pods,
+  `10.43.0.0/16` services). `cni: "none"` skips Flannel so you can install your
+  own CNI. The pod and service networks must not overlap, `cluster_dns` must lie
+  inside the service network, and no node address may sit inside either network.
+  Every server of the cluster is installed with the same values.
+- `start: true` installs K3s on the first `master` immediately and joins the
+  other assigned nodes once it is running. Without it the cluster stays
+  `pending`; `POST /clusters/{id}/bootstrap` with an empty body starts it later.
+  If starting fails, the call still answers `201` with the cluster and
+  `status_message` saying why.
+- Also accepted: `version` (a K3s release) and `ha`.
+
 ### Multi-server (HA) clusters
 
 Bootstrap with `"ha": true` to start the control plane with embedded etcd

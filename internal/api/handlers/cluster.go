@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
 
@@ -46,7 +47,9 @@ func (h *ClusterHandler) SetK3s(k *services.K3sService) { h.k3s = k }
 
 // BootstrapRequest is the body for bootstrapping a cluster on a node.
 type BootstrapRequest struct {
-	NodeID  uint   `json:"node_id" binding:"required"`
+	// NodeID is the node to install the first server on. Optional when the
+	// cluster was defined with a control plane node.
+	NodeID  uint   `json:"node_id"`
 	Version string `json:"version"`
 	// HA starts a multi-server cluster (embedded etcd) so more servers can join.
 	HA bool `json:"ha"`
@@ -132,7 +135,31 @@ func (h *ClusterHandler) Create(c *gin.Context) {
 	}
 
 	h.logger.WithField("cluster_id", cluster.ID).Info("Created new cluster")
+	if req.Start {
+		h.startCreated(c, cluster, req)
+		return
+	}
 	c.JSON(http.StatusCreated, cluster)
+}
+
+// startCreated installs K3s on the new cluster's first control plane node. The
+// cluster exists either way, so a failure to start still answers 201 with the
+// cluster, its status_message saying why; start it again with the bootstrap
+// endpoint.
+func (h *ClusterHandler) startCreated(c *gin.Context, cluster *models.Cluster, req services.CreateClusterRequest) {
+	if h.k3s == nil {
+		cluster.StatusMessage = "K3s management is not enabled on this controller"
+		c.JSON(http.StatusCreated, cluster)
+		return
+	}
+	started, err := h.k3s.Bootstrap(cluster.ID, 0, req.Version, req.HA)
+	if err != nil {
+		h.logger.WithError(err).WithField("cluster_id", cluster.ID).Warn("Cluster created but could not start")
+		cluster.StatusMessage = "Created, but not started: " + err.Error()
+		c.JSON(http.StatusCreated, cluster)
+		return
+	}
+	c.JSON(http.StatusCreated, started)
 }
 
 // Get returns a specific cluster by ID

@@ -120,6 +120,22 @@ func getAllMigrations() []MigrationDefinition {
 			},
 		},
 		{
+			ID:          "20261221000001",
+			Description: "Add clusters.network and clusters.planned_nodes for optional networking and node assignment",
+			Up: func(db *gorm.DB) error {
+				return db.Exec(`
+				ALTER TABLE clusters ADD COLUMN network TEXT;
+				ALTER TABLE clusters ADD COLUMN planned_nodes TEXT;
+				`).Error
+			},
+			Down: func(db *gorm.DB) error {
+				return db.Exec(`
+				ALTER TABLE clusters DROP COLUMN planned_nodes;
+				ALTER TABLE clusters DROP COLUMN network;
+				`).Error
+			},
+		},
+		{
 			ID:          "20261220000002",
 			Description: "Create settings table for controller-wide settings",
 			Up: func(db *gorm.DB) error {
