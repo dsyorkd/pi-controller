@@ -193,3 +193,34 @@ func upsertNode(tx *gorm.DB, req JoinRequest, agentToken string) (*models.Node, 
 	}
 	return &node, isNew, nil
 }
+
+// RegisterLocal registers the machine running the API as a node, without a
+// join token (it is this very process). It is matched by MAC address like any
+// other node and gets a fresh agent token, which the caller hands to its own
+// in-process agent.
+func (s *JoinService) RegisterLocal(req JoinRequest) (*JoinResult, error) {
+	if !nodeNamePattern.MatchString(req.Name) {
+		return nil, errors.Wrap(ErrInvalidInput, "node name must be 1-63 characters of letters, digits, '.', '_' or '-'")
+	}
+	if req.MACAddress == "" || req.IPAddress == "" {
+		return nil, errors.Wrap(ErrInvalidInput, "ip_address and mac_address are required")
+	}
+	agentToken, err := randomToken("")
+	if err != nil {
+		return nil, err
+	}
+	var result *JoinResult
+	err = s.db.DB().Transaction(func(tx *gorm.DB) error {
+		node, _, err := upsertNode(tx, req, agentToken)
+		if err != nil {
+			return err
+		}
+		result = &JoinResult{Node: node, AgentToken: agentToken}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.log.WithFields(map[string]interface{}{"node_id": result.Node.ID, "node": result.Node.Name}).Info("Local node registered")
+	return result, nil
+}

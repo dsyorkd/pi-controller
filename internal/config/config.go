@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
@@ -47,6 +48,20 @@ type Config struct {
 	// Pi Agent gRPC server configuration
 	AgentServer AgentServerConfig `yaml:"agent_server"`
 	AgentClient AgentClientConfig `yaml:"agent_client"`
+
+	// LocalNode makes the machine serving the API a node too: it registers
+	// itself and runs the agent in-process. Nil means on for Linux (where a
+	// node is a real machine) and off elsewhere (a laptop running the UI).
+	LocalNode *bool `yaml:"local_node"`
+}
+
+// LocalNodeEnabled reports whether this machine should register and run as a
+// node alongside serving the API.
+func (c *Config) LocalNodeEnabled() bool {
+	if c.LocalNode != nil {
+		return *c.LocalNode
+	}
+	return runtime.GOOS == "linux"
 }
 
 // AppConfig contains general application settings

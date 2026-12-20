@@ -197,6 +197,16 @@ func runServer(cmd *cobra.Command, args []string) error {
 		apiOpts = append(apiOpts, api.WithAgentGPIO(agents), api.WithK3sAgent(agents), api.WithAppAgent(agents))
 	}
 
+	if cfg.LocalNodeEnabled() {
+		stop, lerr := startLocalNode(context.Background(), cfg, db, log)
+		if lerr != nil {
+			// Not fatal: the API still works, this machine just is not a node.
+			log.WithError(lerr).Warn("Could not run this machine as a node")
+		} else {
+			defer stop()
+		}
+	}
+
 	apiServer := api.New(&cfg.API, log, db, apiOpts...)
 	wg.Add(1)
 	go func() {
