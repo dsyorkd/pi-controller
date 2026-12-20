@@ -1,0 +1,406 @@
+package services
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/storage"
+)
+
+const (
+	settingUnifiURL      = "unifi.url"
+	settingUnifiKey      = "unifi.api_key"
+	settingUnifiInsecure = "unifi.insecure_tls"
+
+	unifiCacheTTL  = 30 * time.Second
+	unifiPageSize  = 200
+	unifiMaxPages  = 20
+	unifiMaxBody   = 4 << 20
+	unifiAPIPrefix = "/proxy/network/integration"
+)
+
+// ErrUnifiRejected means the console answered but did not accept the API key.
+var ErrUnifiRejected = errors.New("UniFi rejected the API key")
+
+// ErrUnifiUnreachable means the console could not be reached or answered badly.
+var ErrUnifiUnreachable = errors.New("UniFi console unreachable")
+
+// UnifiStatus is what the settings screen may see. The key is never included.
+type UnifiStatus struct {
+	URL         string `json:"url"`
+	HasKey      bool   `json:"has_key"`
+	InsecureTLS bool   `json:"insecure_tls"`
+	Configured  bool   `json:"configured"`
+}
+
+// UnifiSettings is a request to change the saved connection. A nil APIKey keeps
+// the saved key.
+type UnifiSettings struct {
+	URL         string  `json:"url"`
+	APIKey      *string `json:"api_key"`
+	InsecureTLS bool    `json:"insecure_tls"`
+}
+
+// UnifiDevice is a router, switch or access point UniFi manages.
+type UnifiDevice struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Model    string   `json:"model"`
+	MAC      string   `json:"mac"`
+	IP       string   `json:"ip"`
+	State    string   `json:"state"`
+	Features []string `json:"features"`
+	Kind     string   `json:"kind"` // router, switch or ap
+}
+
+// UnifiNetwork is a network (VLAN) defined in UniFi.
+type UnifiNetwork struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	VLANID     int    `json:"vlan_id"`
+	Management string `json:"management"`
+	Enabled    bool   `json:"enabled"`
+}
+
+// UnifiInventory is what a read-only discovery found.
+type UnifiInventory struct {
+	Site     string         `json:"site"`
+	Devices  []UnifiDevice  `json:"devices"`
+	Networks []UnifiNetwork `json:"networks"`
+}
+
+// UnifiService stores the UniFi connection and reads the console's inventory.
+type UnifiService struct {
+	db  *storage.Database
+	box *SecretBox
+
+	mu       sync.Mutex
+	cached   *UnifiInventory
+	cachedAt time.Time
+}
+
+// NewUnifiService creates the service. The secret key sits next to the database
+// file, or lives in memory for an in-memory database.
+func NewUnifiService(db *storage.Database) (*UnifiService, error) {
+	keyPath := ""
+	var rows []struct{ File string }
+	if err := db.DB().Raw("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&rows).Error; err == nil && len(rows) == 1 && rows[0].File != "" {
+		keyPath = filepath.Join(filepath.Dir(rows[0].File), "secrets.key")
+	}
+	box, err := NewSecretBox(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	return &UnifiService{db: db, box: box}, nil
+}
+
+func (s *UnifiService) get(key string) (string, bool, error) {
+	var row models.Setting
+	err := s.db.DB().Where("key = ?", key).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", false, nil
+	}
+	return row.Value, err == nil, err
+}
+
+func (s *UnifiService) put(key, value string) error {
+	return s.db.DB().Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"}),
+	}).Create(&models.Setting{Key: key, Value: value}).Error
+}
+
+// Status reports what is saved without revealing the key.
+func (s *UnifiService) Status() (UnifiStatus, error) {
+	u, _, err := s.get(settingUnifiURL)
+	if err != nil {
+		return UnifiStatus{}, err
+	}
+	k, _, err := s.get(settingUnifiKey)
+	if err != nil {
+		return UnifiStatus{}, err
+	}
+	ins, _, err := s.get(settingUnifiInsecure)
+	if err != nil {
+		return UnifiStatus{}, err
+	}
+	return UnifiStatus{URL: u, HasKey: k != "", InsecureTLS: ins == "true", Configured: u != "" && k != ""}, nil
+}
+
+// cleanUnifiURL accepts "192.168.1.1" or "https://192.168.1.1" and returns the
+// origin only. Credentials and paths are refused.
+func cleanUnifiURL(raw string) (string, error) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return "", fmt.Errorf("%w: console address is required", ErrInvalidInput)
+	}
+	if !strings.Contains(text, "://") {
+		text = "https://" + text
+	}
+	u, err := url.Parse(text)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return "", fmt.Errorf("%w: console address must be an http or https URL", ErrInvalidInput)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("%w: address must not contain a username or password", ErrInvalidInput)
+	}
+	if p := strings.Trim(u.Path, "/"); p != "" {
+		return "", fmt.Errorf("%w: give just the console address, without a path", ErrInvalidInput)
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+// Save stores the connection. The key is encrypted; leaving APIKey nil keeps the old one.
+func (s *UnifiService) Save(in UnifiSettings) (UnifiStatus, error) {
+	clean, err := cleanUnifiURL(in.URL)
+	if err != nil {
+		return UnifiStatus{}, err
+	}
+	if in.APIKey != nil {
+		key := strings.TrimSpace(*in.APIKey)
+		if key == "" || len(key) > 512 || strings.ContainsAny(key, "\r\n") {
+			return UnifiStatus{}, fmt.Errorf("%w: API key is empty or invalid", ErrInvalidInput)
+		}
+		sealed, err := s.box.Seal(key)
+		if err != nil {
+			return UnifiStatus{}, err
+		}
+		if err := s.put(settingUnifiKey, sealed); err != nil {
+			return UnifiStatus{}, err
+		}
+	}
+	if err := s.put(settingUnifiURL, clean); err != nil {
+		return UnifiStatus{}, err
+	}
+	if err := s.put(settingUnifiInsecure, strconv.FormatBool(in.InsecureTLS)); err != nil {
+		return UnifiStatus{}, err
+	}
+	s.invalidate()
+	return s.Status()
+}
+
+// Forget removes the saved connection and key.
+func (s *UnifiService) Forget() error {
+	err := s.db.DB().Where("key IN ?", []string{settingUnifiURL, settingUnifiKey, settingUnifiInsecure}).Delete(&models.Setting{}).Error
+	s.invalidate()
+	return err
+}
+
+func (s *UnifiService) invalidate() {
+	s.mu.Lock()
+	s.cached = nil
+	s.mu.Unlock()
+}
+
+func (s *UnifiService) client() (*unifiClient, error) {
+	st, err := s.Status()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Configured {
+		return nil, fmt.Errorf("%w: UniFi isn't set up yet", ErrNotFound)
+	}
+	sealed, _, err := s.get(settingUnifiKey)
+	if err != nil {
+		return nil, err
+	}
+	key, err := s.box.Open(sealed)
+	if err != nil {
+		return nil, fmt.Errorf("saved UniFi key can't be read, enter it again: %w", err)
+	}
+	return newUnifiClient(st.URL, key, st.InsecureTLS), nil
+}
+
+// Inventory reads devices and networks from the console, cached briefly so the
+// map doesn't hit the console on every refresh. force skips the cache.
+func (s *UnifiService) Inventory(ctx context.Context, force bool) (*UnifiInventory, error) {
+	s.mu.Lock()
+	if !force && s.cached != nil && time.Since(s.cachedAt) < unifiCacheTTL {
+		inv := s.cached
+		s.mu.Unlock()
+		return inv, nil
+	}
+	s.mu.Unlock()
+	c, err := s.client()
+	if err != nil {
+		return nil, err
+	}
+	inv, err := c.inventory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.cached, s.cachedAt = inv, time.Now()
+	s.mu.Unlock()
+	return inv, nil
+}
+
+// unifiClient talks to UniFi's official local Network API with an API key.
+type unifiClient struct {
+	base string
+	key  string
+	http *http.Client
+}
+
+func newUnifiClient(base, key string, insecure bool) *unifiClient {
+	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure}} //nolint:gosec // consoles use self-signed certificates; the user opts in
+	return &unifiClient{
+		base: base + unifiAPIPrefix,
+		key:  key,
+		http: &http.Client{Timeout: 8 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+	}
+}
+
+type unifiPage struct {
+	Offset     int               `json:"offset"`
+	Count      int               `json:"count"`
+	TotalCount int               `json:"totalCount"`
+	Data       []json.RawMessage `json:"data"`
+}
+
+// list walks every page of a collection.
+func (c *unifiClient) list(ctx context.Context, path string, each func(json.RawMessage) error) error {
+	offset := 0
+	for page := 0; page < unifiMaxPages; page++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s%s?offset=%d&limit=%d", c.base, path, offset, unifiPageSize), nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("X-API-KEY", c.key)
+		req.Header.Set("Accept", "application/json")
+		res, err := c.http.Do(req)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrUnifiUnreachable, err)
+		}
+		body, rerr := io.ReadAll(io.LimitReader(res.Body, unifiMaxBody))
+		res.Body.Close()
+		switch {
+		case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
+			return ErrUnifiRejected
+		case res.StatusCode != http.StatusOK:
+			return fmt.Errorf("%w: console answered %d for %s", ErrUnifiUnreachable, res.StatusCode, path)
+		case rerr != nil:
+			return fmt.Errorf("%w: %v", ErrUnifiUnreachable, rerr)
+		}
+		var p unifiPage
+		if err := json.Unmarshal(body, &p); err != nil {
+			return fmt.Errorf("%w: unexpected answer for %s", ErrUnifiUnreachable, path)
+		}
+		for _, d := range p.Data {
+			if err := each(d); err != nil {
+				return err
+			}
+		}
+		offset += len(p.Data)
+		if len(p.Data) == 0 || offset >= p.TotalCount {
+			return nil
+		}
+	}
+	return nil
+}
+
+type unifiSiteWire struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+type unifiDeviceWire struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Model    string   `json:"model"`
+	MAC      string   `json:"macAddress"`
+	IP       string   `json:"ipAddress"`
+	State    string   `json:"state"`
+	Features []string `json:"features"`
+}
+type unifiNetworkWire struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	VLANID     int    `json:"vlanId"`
+	Management string `json:"management"`
+	Enabled    bool   `json:"enabled"`
+}
+
+func (c *unifiClient) inventory(ctx context.Context) (*UnifiInventory, error) {
+	var sites []unifiSiteWire
+	if err := c.list(ctx, "/v1/sites", func(r json.RawMessage) error {
+		var s unifiSiteWire
+		if err := json.Unmarshal(r, &s); err != nil {
+			return err
+		}
+		sites = append(sites, s)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if len(sites) == 0 {
+		return nil, fmt.Errorf("%w: the console has no sites", ErrUnifiUnreachable)
+	}
+	site := sites[0]
+	for _, s := range sites {
+		if strings.EqualFold(s.Name, "default") {
+			site = s
+		}
+	}
+	inv := &UnifiInventory{Site: site.Name, Devices: []UnifiDevice{}, Networks: []UnifiNetwork{}}
+	if err := c.list(ctx, "/v1/sites/"+url.PathEscape(site.ID)+"/devices", func(r json.RawMessage) error {
+		var d unifiDeviceWire
+		if err := json.Unmarshal(r, &d); err != nil {
+			return err
+		}
+		inv.Devices = append(inv.Devices, UnifiDevice{ID: d.ID, Name: d.Name, Model: d.Model, MAC: d.MAC, IP: d.IP, State: d.State, Features: d.Features, Kind: classifyUnifiDevice(d.Model, d.Features)})
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := c.list(ctx, "/v1/sites/"+url.PathEscape(site.ID)+"/networks", func(r json.RawMessage) error {
+		var n unifiNetworkWire
+		if err := json.Unmarshal(r, &n); err != nil {
+			return err
+		}
+		inv.Networks = append(inv.Networks, UnifiNetwork{ID: n.ID, Name: n.Name, VLANID: n.VLANID, Management: n.Management, Enabled: n.Enabled})
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return inv, nil
+}
+
+// classifyUnifiDevice guesses router, switch or access point from the model and
+// feature flags. Gateways are the UDM/UCG/UXG/UDR/USG families.
+func classifyUnifiDevice(model string, features []string) string {
+	m := strings.ToUpper(model)
+	for _, p := range []string{"UDM", "UCG", "UXG", "UDR", "USG", "UDW"} {
+		if strings.HasPrefix(m, p) {
+			return "router"
+		}
+	}
+	has := func(f string) bool {
+		for _, x := range features {
+			if strings.EqualFold(x, f) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has("switching"):
+		return "switch"
+	case has("accessPoint"):
+		return "ap"
+	}
+	return "switch"
+}

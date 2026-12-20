@@ -34,6 +34,7 @@ type Server struct {
 	appService      *services.AppService
 	networkAgent    services.NetworkAgent
 	networkService  *services.NetworkService
+	unifiService    *services.UnifiService
 	netObjService   *services.NetworkObjectService
 	monitor         *services.ClusterMonitor
 	kubeNodeFactory services.KubeNodeFactory
@@ -184,6 +185,14 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 	if s.networkAgent != nil {
 		s.networkService = services.NewNetworkService(db, s.networkAgent)
 	}
+	if u, err := services.NewUnifiService(db); err != nil {
+		log.WithError(err).Error("UniFi integration unavailable")
+	} else {
+		s.unifiService = u
+		if s.networkService != nil {
+			s.networkService.SetUnifi(u)
+		}
+	}
 	s.netObjService = services.NewNetworkObjectService(db, s.networkService)
 	if s.k3sAgent != nil {
 		s.k3sService = services.NewK3sService(db, log, s.k3sAgent)
@@ -320,6 +329,11 @@ func (s *Server) setupRoutes() {
 		v1.POST("/network/plan/commit", s.requireRole("operator"), netObjs.Commit)
 		v1.POST("/network/plan/discard", s.requireRole("operator"), netObjs.Discard)
 		v1.POST("/network/suggest", s.requireRole("viewer"), netObjs.Suggest)
+		unifi := handlers.NewUnifiHandler(s.unifiService, s.logger)
+		v1.GET("/network/integrations/unifi", s.requireRole("admin"), unifi.Status)
+		v1.PUT("/network/integrations/unifi", s.requireRole("admin"), unifi.Save)
+		v1.DELETE("/network/integrations/unifi", s.requireRole("admin"), unifi.Forget)
+		v1.POST("/network/integrations/unifi/test", s.requireRole("admin"), unifi.Test)
 		nodes := v1.Group("/nodes")
 		{
 			// Read operations - require viewer role
