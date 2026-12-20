@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -80,6 +81,7 @@ type lifeEnv struct {
 	kube    kubernetes.Interface
 	dyn     dynamic.Interface
 	cluster *models.Cluster
+	nodeSeq int
 }
 
 var piNodes = schema.GroupVersionResource{Group: "pi-controller.io", Version: "v1alpha1", Resource: "pinodes"}
@@ -128,9 +130,10 @@ func newLifeEnv(t *testing.T) *lifeEnv {
 // K3s, with the password record K3s keeps for it and one pod bound to it.
 func (e *lifeEnv) addNode(name string, role models.NodeRole) *models.Node {
 	e.t.Helper()
+	e.nodeSeq++
 	ctx := context.Background()
 	cid := e.cluster.ID
-	n := &models.Node{Name: name, NodeName: name, IPAddress: "10.99.0.1", MACAddress: "02:00:00:99:00:" + name[len(name)-2:], AgentToken: "tok-" + name,
+	n := &models.Node{Name: name, NodeName: name, IPAddress: "10.99.0.1", MACAddress: fmt.Sprintf("02:00:00:99:00:%02x", e.nodeSeq), AgentToken: "tok-" + name,
 		Status: models.NodeStatusReady, Role: role, ClusterID: &cid}
 	require.NoError(e.t, e.db.DB().Create(n).Error)
 
