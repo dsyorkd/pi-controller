@@ -321,3 +321,18 @@ func (c *Client) AppStatus(ctx context.Context, node *models.Node, app string) (
 	}
 	return resp, nil
 }
+
+// NetworkInfo asks the node's agent for its interfaces, gateway and neighbours.
+func (c *Client) NetworkInfo(ctx context.Context, node *models.Node) (*pb.GetNetworkInfoResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetNetworkInfo(ctx, &pb.GetNetworkInfoRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s network info: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}

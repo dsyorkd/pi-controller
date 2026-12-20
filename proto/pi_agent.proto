@@ -18,6 +18,9 @@ service PiAgentService {
   // Health and status
   rpc AgentHealth(AgentHealthRequest) returns (AgentHealthResponse);
   rpc GetSystemInfo(GetSystemInfoRequest) returns (GetSystemInfoResponse);
+
+  // Network layout of the node: interfaces, addresses, gateway and neighbours.
+  rpc GetNetworkInfo(GetNetworkInfoRequest) returns (GetNetworkInfoResponse);
   
   // System metrics
   rpc GetSystemMetrics(GetSystemMetricsRequest) returns (GetSystemMetricsResponse);
@@ -146,6 +149,36 @@ message GetSystemInfoResponse {
   float load_average_5m = 9;
   float load_average_15m = 10;
   google.protobuf.Timestamp timestamp = 11;
+}
+
+// Network layout reported by the node, used to draw the network map.
+message GetNetworkInfoRequest {}
+
+message NetworkInterfaceInfo {
+  string name = 1;
+  string mac = 2;
+  int32 mtu = 3;
+  bool up = 4;
+  repeated string addresses = 5;   // CIDR notation, for example 192.168.4.12/24
+  string kind = 6;                 // physical, wifi, vlan, bridge, bond, tunnel, virtual
+  int32 vlan_id = 7;               // 802.1Q id for kind "vlan", else 0
+  string parent = 8;               // parent interface of a VLAN sub-interface
+  int64 speed_mbps = 9;            // link speed when the driver reports it, else 0
+}
+
+message NetworkNeighbor {
+  string ip = 1;
+  string mac = 2;
+  string interface = 3;
+}
+
+message GetNetworkInfoResponse {
+  repeated NetworkInterfaceInfo interfaces = 1;
+  string default_gateway = 2;       // IPv4 default gateway, empty if none
+  string default_gateway_interface = 3;
+  repeated string dns_servers = 4;
+  repeated NetworkNeighbor neighbors = 5;  // ARP table entries
+  google.protobuf.Timestamp timestamp = 6;
 }
 
 // System metrics requests and responses
