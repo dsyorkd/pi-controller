@@ -129,3 +129,28 @@ func TestForgettingTheSourceClearsIt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got.NetdataURL)
 }
+
+func TestFleetHidesUnregisteredHostsWithNoData(t *testing.T) {
+	s, db := newMetricsFixture(t)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "192.0.2.4", MACAddress: "aa:bb:cc:00:00:04"}).Error)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/info", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"hostname":"netdata-parent","mirrored_hosts":["netdata-parent","pi-04"]}`))
+	})
+	mux.HandleFunc("/host/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/host/pi-04/api/v1/data" {
+			http.NotFound(w, r) // the parent has no system charts of its own
+			return
+		}
+		_, _ = w.Write([]byte(`{"labels":["time","user","system","idle"],"data":[[100,20,5,75]]}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	_, err := s.SetSources(MetricsSources{NetdataURL: srv.URL})
+	require.NoError(t, err)
+
+	got, err := s.Fleet(context.Background(), 600)
+	require.NoError(t, err)
+	require.Len(t, got.Hosts, 1)
+	assert.Equal(t, "pi-04", got.Hosts[0].Host)
+}
