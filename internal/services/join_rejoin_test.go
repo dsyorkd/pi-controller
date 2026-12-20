@@ -36,3 +36,26 @@ func TestJoinAfterNodeWasRemoved(t *testing.T) {
 	require.NoError(t, nodes.Delete(again.Node.ID))
 	join("pi", "aa:bb:cc:dd:ee:02")
 }
+
+func TestRegisterLocalIsIdempotentAndNeedsNoToken(t *testing.T) {
+	cfg := storage.DefaultConfig()
+	cfg.Path = filepath.Join(t.TempDir(), "test.db")
+	db, err := storage.New(cfg, logger.Default())
+	require.NoError(t, err)
+	defer db.Close()
+
+	joins := NewJoinService(db, logger.Default())
+	req := JoinRequest{Name: "pi-03", MACAddress: "aa:bb:cc:dd:ee:03", IPAddress: "192.0.2.3"}
+
+	first, err := joins.RegisterLocal(req)
+	require.NoError(t, err)
+	second, err := joins.RegisterLocal(req)
+	require.NoError(t, err)
+
+	// A restart is the same node with a rotated agent token, not a duplicate.
+	require.Equal(t, first.Node.ID, second.Node.ID)
+	require.NotEqual(t, first.AgentToken, second.AgentToken)
+
+	_, err = joins.RegisterLocal(JoinRequest{Name: "bad name!", MACAddress: "x", IPAddress: "y"})
+	require.Error(t, err)
+}
