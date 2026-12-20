@@ -74,6 +74,8 @@ func queryTime(c *gin.Context, name string) (*time.Time, bool) {
 	return &t, true
 }
 
+const badGatewayError = "Bad Gateway"
+
 // respondServiceError maps service-layer errors to HTTP responses.
 func respondServiceError(c *gin.Context, log logger.Interface, err error, resource, message string) {
 	log.WithError(err).Error(message)
@@ -86,11 +88,11 @@ func respondServiceError(c *gin.Context, log logger.Interface, err error, resour
 	case errors.Is(err, services.ErrUnauthorized):
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized", "message": "invalid or expired credentials"})
 	case services.IsAgentUnavailable(err):
-		c.JSON(http.StatusBadGateway, gin.H{"error": "Bad Gateway", "message": "Node agent unavailable: " + err.Error()})
+		c.JSON(http.StatusBadGateway, gin.H{"error": badGatewayError, "message": "Node agent unavailable: " + err.Error()})
 	case errors.Is(err, services.ErrClusterUnreachable):
-		c.JSON(http.StatusBadGateway, gin.H{"error": "Bad Gateway", "message": "Kubernetes API unreachable: " + err.Error()})
+		c.JSON(http.StatusBadGateway, gin.H{"error": badGatewayError, "message": "Kubernetes API unreachable: " + err.Error()})
 	case errors.Is(err, services.ErrMetricsUnavailable):
-		c.JSON(http.StatusBadGateway, gin.H{"error": "Bad Gateway", "message": "The metrics source could not be reached. Check its address under Observe."})
+		c.JSON(http.StatusBadGateway, gin.H{"error": badGatewayError, "message": "The metrics source could not be reached. Check its address under Observe."})
 	case services.IsConflict(err) || err == services.ErrHasAssociatedResources:
 		c.JSON(http.StatusConflict, gin.H{"error": "Conflict", "message": err.Error()})
 	case services.IsValidationFailed(err) || services.IsInvalidInput(err):

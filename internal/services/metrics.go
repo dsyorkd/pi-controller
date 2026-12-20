@@ -23,6 +23,7 @@ import (
 
 const (
 	settingNetdataURL = "observe.netdata_url"
+	plainScheme       = "http"
 
 	metricsCacheTTL   = 4 * time.Second
 	metricsTimeout    = 6 * time.Second
@@ -108,7 +109,8 @@ func CleanSourceURL(raw string) (string, error) {
 		return "", nil
 	}
 	if !strings.Contains(text, "://") {
-		text = "http://" + text
+		// Metrics servers on a home network are usually plain http; the user can type https://.
+		text = plainScheme + "://" + text
 	}
 	u, err := url.Parse(text)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
