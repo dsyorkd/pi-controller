@@ -50,9 +50,6 @@ func runInstallServer(s *system) error {
 		if err := copyFile(exe, dest+".new"); err != nil {
 			return err
 		}
-		if err := os.Chmod(dest+".new", 0o755); err != nil {
-			return err
-		}
 		if err := os.Rename(dest+".new", dest); err != nil {
 			return fmt.Errorf("install %s: %w", dest, err)
 		}
