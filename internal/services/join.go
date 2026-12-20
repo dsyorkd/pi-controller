@@ -41,15 +41,17 @@ func NewJoinService(db *storage.Database, log logger.Interface) *JoinService {
 
 // JoinRequest describes the node that is enrolling.
 type JoinRequest struct {
-	Token        string
-	Name         string
-	IPAddress    string
-	MACAddress   string
-	Architecture string
-	Model        string
-	SerialNumber string
-	CPUCores     int
-	Memory       int64
+	Token         string
+	Name          string
+	IPAddress     string
+	MACAddress    string
+	Architecture  string
+	Model         string
+	SerialNumber  string
+	CPUCores      int
+	Memory        int64
+	OSVersion     string
+	KernelVersion string
 }
 
 // JoinResult is returned to a node that has enrolled. AgentToken is the secret
@@ -183,6 +185,12 @@ func upsertNode(tx *gorm.DB, req JoinRequest, agentToken string) (*models.Node, 
 	node.SerialNumber = req.SerialNumber
 	node.CPUCores = req.CPUCores
 	node.Memory = req.Memory
+	if req.OSVersion != "" {
+		node.OSVersion = req.OSVersion
+	}
+	if req.KernelVersion != "" {
+		node.KernelVersion = req.KernelVersion
+	}
 	node.AgentToken = agentToken
 	node.LastSeen = time.Now()
 	if err := tx.Save(&node).Error; err != nil {
