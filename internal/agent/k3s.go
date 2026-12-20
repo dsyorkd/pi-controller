@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -153,6 +154,9 @@ func validateInstall(req *pb.InstallK3SRequest) error {
 	if req.ClusterInit && req.ServerUrl != "" {
 		return fmt.Errorf("cluster_init starts a new cluster and cannot be combined with server_url")
 	}
+	if err := validateNetwork(req); err != nil {
+		return err
+	}
 	// Agents always join a server; a server joins one only when adding to a multi-server cluster.
 	if req.Role == pb.K3SRole_K3S_ROLE_AGENT || req.ServerUrl != "" {
 		u, err := url.Parse(req.ServerUrl)
@@ -164,6 +168,66 @@ func validateInstall(req *pb.InstallK3SRequest) error {
 		}
 	}
 	return nil
+}
+
+var tlsSANPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.:-]{0,251}[A-Za-z0-9])?$`)
+
+// validateNetwork checks the networking fields of a server install request.
+// The controller validates them too; the agent never trusts the caller to have.
+func validateNetwork(req *pb.InstallK3SRequest) error {
+	hasAny := req.ClusterCidr != "" || req.ServiceCidr != "" || req.ClusterDns != "" || req.FlannelBackend != "" || len(req.TlsSan) > 0
+	if !hasAny {
+		return nil
+	}
+	if req.Role != pb.K3SRole_K3S_ROLE_SERVER {
+		return fmt.Errorf("network settings apply to the server role only")
+	}
+	for name, v := range map[string]string{"cluster_cidr": req.ClusterCidr, "service_cidr": req.ServiceCidr} {
+		if v == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(v); err != nil || !p.Addr().Is4() || p.Masked().Addr() != p.Addr() {
+			return fmt.Errorf("%s %q must be an IPv4 network such as 10.42.0.0/16", name, v)
+		}
+	}
+	if req.ClusterDns != "" {
+		if a, err := netip.ParseAddr(req.ClusterDns); err != nil || !a.Is4() {
+			return fmt.Errorf("cluster_dns %q must be an IPv4 address", req.ClusterDns)
+		}
+	}
+	switch req.FlannelBackend {
+	case "", "vxlan", "host-gw", "wireguard-native", "none":
+	default:
+		return fmt.Errorf("flannel_backend %q must be vxlan, host-gw, wireguard-native or none", req.FlannelBackend)
+	}
+	for _, san := range req.TlsSan {
+		if !tlsSANPattern.MatchString(san) {
+			return fmt.Errorf("tls_san %q is not a valid name or address", san)
+		}
+	}
+	return nil
+}
+
+// networkArgs turns validated networking fields into K3s server flags.
+func networkArgs(req *pb.InstallK3SRequest) []string {
+	var a []string
+	add := func(flag, v string) {
+		if v != "" {
+			a = append(a, flag+"="+v)
+		}
+	}
+	add("--cluster-cidr", req.ClusterCidr)
+	add("--service-cidr", req.ServiceCidr)
+	add("--cluster-dns", req.ClusterDns)
+	add("--flannel-backend", req.FlannelBackend)
+	if req.FlannelBackend == "none" {
+		// Without Flannel nothing enforces network policies either; the CNI the user installs does.
+		a = append(a, "--disable-network-policy")
+	}
+	for _, san := range req.TlsSan {
+		add("--tls-san", san)
+	}
+	return a
 }
 
 func (m *K3sManager) runInstall(req *pb.InstallK3SRequest, done chan struct{}) {
@@ -219,6 +283,10 @@ func (m *K3sManager) install(req *pb.InstallK3SRequest) error {
 		args = append(args, "server", "--cluster-init")
 	default:
 		args = append(args, "server")
+	}
+
+	if req.Role == pb.K3SRole_K3S_ROLE_SERVER {
+		args = append(args, networkArgs(req)...)
 	}
 
 	out, err := m.runner.Run(ctx, env, "sh", args...)

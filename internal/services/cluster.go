@@ -34,6 +34,70 @@ func NewClusterService(store *storage.Database, log logger.Interface) *ClusterSe
 type CreateClusterRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+
+	// Everything below is optional. Network sets the pod/service networking,
+	// Nodes assigns nodes (with a role each) before K3s is installed, Version
+	// pins K3s, and HA starts a multi-server cluster; assigning more than one
+	// control plane node implies HA.
+	Network *models.ClusterNetwork `json:"network"`
+	Nodes   []ClusterNodeRequest   `json:"nodes"`
+	Version string                 `json:"version"`
+	HA      bool                   `json:"ha"`
+	// Start installs K3s on the first control plane node right away; the other
+	// assigned nodes follow once it is running. Needs at least one master.
+	Start bool `json:"start"`
+}
+
+// ClusterNodeRequest assigns a node to a new cluster. Role is "worker" (the
+// default) or "master" for a control plane server.
+type ClusterNodeRequest struct {
+	NodeID uint   `json:"node_id"`
+	Role   string `json:"role"`
+}
+
+// planNodes validates the nodes chosen for a new cluster and returns them as a plan.
+func (s *ClusterService) planNodes(reqs []ClusterNodeRequest, network models.ClusterNetwork) ([]models.PlannedNode, error) {
+	seen := map[uint]bool{}
+	var plan []models.PlannedNode
+	for _, r := range reqs {
+		role := models.NodeRole(r.Role)
+		if r.Role == "" {
+			role = models.NodeRoleWorker
+		}
+		if role != models.NodeRoleWorker && role != models.NodeRoleMaster {
+			return nil, errors.Wrapf(ErrInvalidInput, "node %d: role must be worker or master", r.NodeID)
+		}
+		if seen[r.NodeID] {
+			return nil, errors.Wrapf(ErrInvalidInput, "node %d is listed twice", r.NodeID)
+		}
+		seen[r.NodeID] = true
+
+		var node models.Node
+		if err := s.store.DB().First(&node, r.NodeID).Error; err != nil {
+			return nil, errors.Wrapf(mapNotFound(err), "node %d", r.NodeID)
+		}
+		if node.AgentToken == "" {
+			return nil, errors.Wrapf(ErrInvalidInput, "node %q has not joined (no agent token)", node.Name)
+		}
+		if node.ClusterID != nil {
+			return nil, errors.Wrapf(ErrConflict, "node %q already belongs to a cluster", node.Name)
+		}
+		if cidr, hit := network.OverlapsHost(node.IPAddress); hit {
+			return nil, errors.Wrapf(ErrInvalidInput, "node %q (%s) sits inside %s, which the cluster would use for pods or services; pick other CIDRs", node.Name, node.IPAddress, cidr)
+		}
+		plan = append(plan, models.PlannedNode{NodeID: r.NodeID, Role: role})
+	}
+	return plan, nil
+}
+
+// firstMaster returns the control plane node a plan starts from.
+func firstMaster(plan []models.PlannedNode) (uint, bool) {
+	for _, p := range plan {
+		if p.Role == models.NodeRoleMaster {
+			return p.NodeID, true
+		}
+	}
+	return 0, false
 }
 
 // Create creates a new cluster
@@ -54,10 +118,38 @@ func (s *ClusterService) Create(req CreateClusterRequest) (*models.Cluster, erro
 		return nil, errors.Wrapf(ErrAlreadyExists, "cluster name already exists")
 	}
 
+	var network models.ClusterNetwork
+	if req.Network != nil {
+		network = req.Network.Normalize()
+		if err := network.Validate(); err != nil {
+			return nil, errors.Wrapf(ErrInvalidInput, "network: %v", err)
+		}
+	}
+	plan, err := s.planNodes(req.Nodes, network)
+	if err != nil {
+		return nil, err
+	}
+	masters := 0
+	for _, p := range plan {
+		if p.Role == models.NodeRoleMaster {
+			masters++
+		}
+	}
+	if req.Start && masters == 0 {
+		return nil, errors.Wrapf(ErrInvalidInput, "start needs a control plane (master) node to install on")
+	}
+	if len(plan) > 0 && masters == 0 {
+		return nil, errors.Wrapf(ErrInvalidInput, "assign at least one control plane (master) node, or leave the nodes out")
+	}
+
 	cluster := &models.Cluster{
-		Name:        req.Name,
-		Description: req.Description,
-		Status:      models.ClusterStatusPending,
+		Name:         req.Name,
+		Description:  req.Description,
+		Status:       models.ClusterStatusPending,
+		Network:      network,
+		PlannedNodes: plan,
+		Version:      req.Version,
+		HA:           req.HA || masters > 1,
 	}
 
 	err = s.store.DB().Create(cluster).Error

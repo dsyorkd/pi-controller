@@ -27,11 +27,23 @@ type Cluster struct {
 	// HA is true for a multi-server cluster (embedded etcd): more servers can
 	// join its control plane.
 	HA bool `json:"ha" gorm:"column:ha;default:false"`
+	// Network is the optional pod/service networking applied when the first
+	// server is installed. Empty fields mean the K3s defaults.
+	Network ClusterNetwork `json:"network" gorm:"serializer:json"`
+	// PlannedNodes are nodes chosen when the cluster was defined. They join, in
+	// their roles, once the first server is running, and are cleared then.
+	PlannedNodes []PlannedNode `json:"planned_nodes" gorm:"serializer:json;column:planned_nodes"`
 	// StatusMessage explains the current status, such as why a bootstrap failed.
 	StatusMessage string `json:"status_message"`
 
 	// Relationships
 	Nodes []Node `json:"nodes,omitempty" gorm:"foreignKey:ClusterID"`
+}
+
+// PlannedNode is a node assigned to a cluster before K3s is installed on it.
+type PlannedNode struct {
+	NodeID uint     `json:"node_id"`
+	Role   NodeRole `json:"role"`
 }
 
 // ClusterStatus defines the possible states of a cluster

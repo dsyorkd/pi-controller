@@ -380,3 +380,78 @@ func TestK3s_ExtraServerRefusedOnSingleServerCluster(t *testing.T) {
 
 	assert.True(t, IsInvalidInput(f.nodes.ProvisionAs(extra.ID, f.cluster.ID, "boss")))
 }
+
+func TestK3s_CreatedClusterStartsAndJoinsPlannedNodes(t *testing.T) {
+	f := newK3sFixture(t)
+	clusters := NewClusterService(f.db, logger.Default())
+	m1 := f.addNode(t, "server1", "192.168.1.10", "02:00:00:00:00:21")
+	m2 := f.addNode(t, "server2", "192.168.1.11", "02:00:00:00:00:22")
+	w1 := f.addNode(t, "worker1", "192.168.1.12", "02:00:00:00:00:23")
+
+	c, err := clusters.Create(CreateClusterRequest{
+		Name:    "lab",
+		Network: &models.ClusterNetwork{PodCIDR: "10.50.0.0/16", ServiceCIDR: "10.51.0.0/16", TLSSANs: []string{"k8s.lan"}},
+		Nodes: []ClusterNodeRequest{
+			{NodeID: m1.ID, Role: "master"}, {NodeID: m2.ID, Role: "master"}, {NodeID: w1.ID},
+		},
+	})
+	require.NoError(t, err)
+	assert.True(t, c.HA, "two control plane nodes imply a multi-server cluster")
+	assert.Len(t, c.PlannedNodes, 3)
+	var untouched models.Node
+	require.NoError(t, f.db.DB().First(&untouched, w1.ID).Error)
+	assert.Nil(t, untouched.ClusterID, "nothing is assigned until the cluster starts")
+
+	f.installed(true)
+	_, err = f.k3s.Bootstrap(c.ID, 0, "", false)
+	require.NoError(t, err)
+	f.k3s.Wait()
+
+	require.Len(t, f.agent.installs, 3)
+	first := f.agent.installs[0]
+	assert.True(t, first.ClusterInit)
+	assert.Equal(t, "10.50.0.0/16", first.ClusterCidr)
+	assert.Equal(t, "10.51.0.0/16", first.ServiceCidr)
+	assert.Equal(t, []string{"k8s.lan"}, first.TlsSan)
+	for _, r := range f.agent.installs[1:] {
+		assert.Equal(t, "https://192.168.1.10:6443", r.ServerUrl)
+		if r.Role == pb.K3SRole_K3S_ROLE_SERVER {
+			assert.Equal(t, "10.50.0.0/16", r.ClusterCidr, "extra servers use the same networking")
+		} else {
+			assert.Empty(t, r.ClusterCidr)
+		}
+	}
+	var reloaded models.Cluster
+	require.NoError(t, f.db.DB().First(&reloaded, c.ID).Error)
+	assert.Empty(t, reloaded.PlannedNodes)
+	assert.Equal(t, "10.50.0.0/16", reloaded.Network.PodCIDR)
+	var w models.Node
+	require.NoError(t, f.db.DB().First(&w, w1.ID).Error)
+	assert.Equal(t, models.NodeRoleWorker, w.Role)
+	assert.Equal(t, &c.ID, w.ClusterID)
+}
+
+func TestClusterService_CreateValidatesNetworkAndNodes(t *testing.T) {
+	f := newK3sFixture(t)
+	clusters := NewClusterService(f.db, logger.Default())
+	n := f.addNode(t, "n1", "10.42.1.5", "02:00:00:00:00:31")
+	other := f.addNode(t, "n2", "192.168.1.5", "02:00:00:00:00:32")
+
+	_, err := clusters.Create(CreateClusterRequest{Name: "a", Network: &models.ClusterNetwork{PodCIDR: "nope"}})
+	assert.True(t, IsInvalidInput(err))
+	_, err = clusters.Create(CreateClusterRequest{Name: "b", Nodes: []ClusterNodeRequest{{NodeID: n.ID, Role: "master"}}})
+	assert.True(t, IsInvalidInput(err), "a node inside the default pod network must be refused")
+	_, err = clusters.Create(CreateClusterRequest{Name: "c", Nodes: []ClusterNodeRequest{{NodeID: other.ID}}})
+	assert.True(t, IsInvalidInput(err), "nodes need a control plane node")
+	_, err = clusters.Create(CreateClusterRequest{Name: "d", Start: true})
+	assert.True(t, IsInvalidInput(err), "start needs a control plane node")
+	_, err = clusters.Create(CreateClusterRequest{Name: "e", Nodes: []ClusterNodeRequest{{NodeID: 999, Role: "master"}}})
+	assert.True(t, IsNotFound(err))
+	_, err = clusters.Create(CreateClusterRequest{Name: "f", Nodes: []ClusterNodeRequest{{NodeID: other.ID, Role: "master"}, {NodeID: other.ID}}})
+	assert.True(t, IsInvalidInput(err), "duplicate node")
+
+	// Everything optional: a bare name still works.
+	c, err := clusters.Create(CreateClusterRequest{Name: "bare"})
+	require.NoError(t, err)
+	assert.True(t, c.Network.IsZero())
+}

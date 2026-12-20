@@ -281,3 +281,43 @@ func TestParseK3sVersion(t *testing.T) {
 	assert.Equal(t, "v1.31.4+k3s1", parseK3sVersion("k3s version v1.31.4+k3s1 (abc123)\ngo version go1.22"))
 	assert.Equal(t, "", parseK3sVersion("something else"))
 }
+
+func TestK3sServerNetworkFlags(t *testing.T) {
+	var paths K3sPaths
+	runner := &fakeRunner{}
+	runner.hook = func(c runCall) ([]byte, error) {
+		if c.name == "sh" {
+			touch(t, paths.Binary, "")
+			touch(t, paths.ServerUnit, "")
+		}
+		return nil, nil
+	}
+	m, p := newTestK3s(t, runner)
+	paths = p
+	require.NoError(t, m.Install(&pb.InstallK3SRequest{
+		Role: pb.K3SRole_K3S_ROLE_SERVER, ClusterInit: true,
+		ClusterCidr: "10.50.0.0/16", ServiceCidr: "10.51.0.0/16", ClusterDns: "10.51.0.10",
+		FlannelBackend: "none", TlsSan: []string{"k8s.home.lan"},
+	}))
+	m.Wait()
+	args := strings.Join(runner.installCall(t).args, " ")
+	for _, want := range []string{"--cluster-cidr=10.50.0.0/16", "--service-cidr=10.51.0.0/16", "--cluster-dns=10.51.0.10",
+		"--flannel-backend=none", "--disable-network-policy", "--tls-san=k8s.home.lan"} {
+		assert.Contains(t, args, want)
+	}
+}
+
+func TestK3sNetworkValidation(t *testing.T) {
+	srv := pb.K3SRole_K3S_ROLE_SERVER
+	bad := map[string]*pb.InstallK3SRequest{
+		"cidr":          {Role: srv, ClusterCidr: "10.50.0.1/16"},
+		"ipv6":          {Role: srv, ServiceCidr: "fd00::/64"},
+		"dns":           {Role: srv, ClusterDns: "nope"},
+		"backend":       {Role: srv, FlannelBackend: "x --y"},
+		"san injection": {Role: srv, TlsSan: []string{"a --disable=coredns"}},
+		"agent role":    {Role: pb.K3SRole_K3S_ROLE_AGENT, ServerUrl: "https://10.0.0.5:6443", Token: "abc", ClusterCidr: "10.50.0.0/16"},
+	}
+	for name, req := range bad {
+		assert.Error(t, validateInstall(req), name)
+	}
+}

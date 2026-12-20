@@ -321,6 +321,13 @@ message InstallK3sRequest {
   // single server. More servers can then join with server_url and token.
   // Cannot be combined with server_url.
   bool cluster_init = 5;
+  // Server role only. Cluster networking; every server of a cluster must use the same values.
+  // Empty means the K3s default.
+  string cluster_cidr = 6;      // pod network, e.g. 10.42.0.0/16
+  string service_cidr = 7;      // service network, e.g. 10.43.0.0/16
+  string cluster_dns = 8;       // cluster DNS address inside service_cidr, e.g. 10.43.0.10
+  string flannel_backend = 9;   // vxlan, host-gw, wireguard-native or none (bring your own CNI)
+  repeated string tls_san = 10; // extra names or addresses for the API server certificate
 }
 
 message InstallK3sResponse {

@@ -85,6 +85,15 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string, ha bool) 
 	if err := s.db.DB().First(&cluster, clusterID).Error; err != nil {
 		return nil, notFoundOr(err, "cluster")
 	}
+	if nodeID == 0 {
+		// Start from the control plane node chosen when the cluster was defined.
+		id, ok := firstMaster(cluster.PlannedNodes)
+		if !ok {
+			return nil, fmt.Errorf("%w: choose the node to install the first server on", ErrInvalidInput)
+		}
+		nodeID = id
+	}
+	ha = ha || cluster.HA
 	var node models.Node
 	if err := s.db.DB().First(&node, nodeID).Error; err != nil {
 		return nil, notFoundOr(err, "node")
@@ -120,6 +129,7 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string, ha bool) 
 	}
 
 	req := &pb.InstallK3SRequest{Role: pb.K3SRole_K3S_ROLE_SERVER, Version: version, ClusterInit: ha}
+	applyNetwork(req, cluster.Network)
 	if err := s.agent.InstallK3s(s.ctx, &node, req); err != nil {
 		s.failBootstrap(clusterID, nodeID, err.Error())
 		return nil, fmt.Errorf("%w: %v", ErrAgentUnavailable, err)
@@ -155,12 +165,95 @@ func (s *K3sService) Join(node *models.Node, cluster *models.Cluster, role model
 		ServerUrl: cluster.MasterEndpoint,
 		Token:     cluster.NodeToken,
 	}
+	if k3sRole == pb.K3SRole_K3S_ROLE_SERVER {
+		applyNetwork(req, cluster.Network)
+	}
 	if err := s.agent.InstallK3s(s.ctx, node, req); err != nil {
 		return fmt.Errorf("%w: %v", ErrAgentUnavailable, err)
 	}
 	nodeID := node.ID
 	s.watch(func(ctx context.Context) { s.finishWorker(ctx, nodeID) })
 	return nil
+}
+
+// applyNetwork copies the cluster's networking onto a server install request.
+// Every server of a cluster must be installed with the same values.
+func applyNetwork(req *pb.InstallK3SRequest, n models.ClusterNetwork) {
+	req.ClusterCidr = n.PodCIDR
+	req.ServiceCidr = n.ServiceCIDR
+	req.ClusterDns = n.ClusterDNS
+	req.FlannelBackend = n.FlannelBackend
+	if n.CNI == models.CNINone {
+		req.FlannelBackend = "none"
+	}
+	req.TlsSan = n.TLSSANs
+}
+
+// joinPlanned starts the nodes chosen when the cluster was defined, now that
+// its first server is running. The plan is cleared first so a restart does not
+// start the same nodes twice. Extra servers join one at a time, each only after
+// the previous one is up, as K3s recommends for etcd; workers follow together.
+func (s *K3sService) joinPlanned(clusterID, bootstrapNodeID uint) {
+	cluster, err := s.cluster(clusterID)
+	if err != nil || len(cluster.PlannedNodes) == 0 {
+		return
+	}
+	plan := cluster.PlannedNodes
+	if err := s.updateCluster(clusterID, map[string]interface{}{"planned_nodes": "[]"}); err != nil {
+		s.logger.WithError(err).Error("Could not clear the planned nodes")
+		return
+	}
+	s.watch(func(ctx context.Context) {
+		var workers []models.PlannedNode
+		for _, p := range plan {
+			switch {
+			case p.NodeID == bootstrapNodeID:
+			case p.Role == models.NodeRoleMaster:
+				if s.joinOne(cluster, p) {
+					var node models.Node
+					if s.db.DB().First(&node, p.NodeID).Error == nil {
+						s.await(ctx, &node, false)
+					}
+				}
+			default:
+				workers = append(workers, p)
+			}
+		}
+		for _, p := range workers {
+			s.joinOne(cluster, p)
+		}
+	})
+}
+
+// joinOne starts one planned node and reports whether its install was accepted.
+func (s *K3sService) joinOne(cluster *models.Cluster, p models.PlannedNode) bool {
+	fields := map[string]interface{}{"cluster_id": cluster.ID, "node_id": p.NodeID}
+	var node models.Node
+	if err := s.db.DB().First(&node, p.NodeID).Error; err != nil {
+		s.logger.WithFields(fields).Warn("Planned node no longer exists")
+		return false
+	}
+	if node.ClusterID != nil && *node.ClusterID != cluster.ID {
+		s.logger.WithFields(fields).Warn("Planned node joined another cluster meanwhile")
+		return false
+	}
+	if err := s.updateNode(p.NodeID, map[string]interface{}{
+		"status": models.NodeStatusProvisioning, "role": p.Role, "cluster_id": cluster.ID,
+	}); err != nil {
+		s.logger.WithError(err).Error("Could not assign planned node")
+		return false
+	}
+	node.ClusterID = &cluster.ID
+	node.Cluster = nil
+	err := s.Join(&node, cluster, p.Role)
+	if err != nil {
+		s.logger.WithError(err).WithFields(fields).Warn("Planned node could not join")
+		if uerr := s.updateNode(p.NodeID, map[string]interface{}{"status": models.NodeStatusFailed}); uerr != nil {
+			s.logger.WithError(uerr).Error("Could not record node failure")
+		}
+	}
+	s.publishNode(p.NodeID)
+	return err == nil
 }
 
 // SetKube lets the service take nodes out of Kubernetes (drain, delete) when
@@ -435,6 +528,7 @@ func (s *K3sService) finishBootstrap(ctx context.Context, clusterID, nodeID uint
 	s.logger.WithFields(map[string]interface{}{"cluster_id": clusterID, "node_id": nodeID}).Info("Cluster bootstrapped")
 	s.publishCluster(clusterID)
 	s.publishNode(nodeID)
+	s.joinPlanned(clusterID, nodeID)
 }
 
 func (s *K3sService) failBootstrap(clusterID, nodeID uint, msg string) {
