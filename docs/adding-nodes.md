@@ -95,3 +95,15 @@ binary.
 
 Traffic from the control plane to the node agent (port 9091) is not yet
 encrypted, so keep nodes on a network you trust.
+
+## Serving the UI from a node
+
+Any Linux node can also serve the API and UI. On the machine, run as root:
+
+    sudo pi install-server
+
+This installs the `pi-controller` systemd service, which runs as root like the
+`pi-client` agent service does. The agent inside it drives GPIO and installs K3s
+and apps, which need root. If the machine already runs `pi-client`, that service
+is stopped and removed, because the agent now runs inside `pi-controller`; the
+machine keeps its node identity. An existing `/etc/pi/pi.yaml` is left alone.
