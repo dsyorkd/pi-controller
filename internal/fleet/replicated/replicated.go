@@ -1,0 +1,243 @@
+// Package replicated keeps the fleet's shared records identical on every
+// serving node using a Raft log (hashicorp/raft). A change is a small typed
+// command; once a majority has logged it, every node applies it to its own
+// store. Reads stay local.
+package replicated
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/hashicorp/raft"
+	boltdb "github.com/hashicorp/raft-boltdb/v2"
+)
+
+// Command types.
+const (
+	CmdSetSetting = "setting.set"
+)
+
+// Command is one change to a shared record.
+type Command struct {
+	Type  string `json:"type"`
+	Key   string `json:"key,omitempty"`
+	Value string `json:"value,omitempty"`
+}
+
+// Store is where a node keeps the shared records. Apply must be deterministic:
+// the same commands in the same order give the same records on every node.
+type Store interface {
+	Apply(cmd Command) error
+	// Snapshot returns all shared records, and Restore replaces them.
+	Snapshot() ([]byte, error)
+	Restore(data []byte) error
+}
+
+// ErrNotLeader is returned by Apply on a node that is not the leader. Leader is
+// the leader's Raft address, empty when there is none (no majority).
+type ErrNotLeader struct{ Leader string }
+
+func (e ErrNotLeader) Error() string {
+	if e.Leader == "" {
+		return "fleet has no majority: no leader is elected"
+	}
+	return "this node is not the leader; the leader is " + e.Leader
+}
+
+// Config describes one node's place in the group.
+type Config struct {
+	// ID is the node's unique name. Addr is where it listens for Raft traffic.
+	ID   string
+	Addr string
+	// DataDir holds the Raft log and snapshots.
+	DataDir string
+	Store   Store
+	// Bootstrap starts a new one-voter group. Only the first node of a fleet
+	// does this; every other node is added by the leader.
+	Bootstrap bool
+	// Fast shortens election timeouts, for tests.
+	Fast bool
+}
+
+// Node is a member of the replicated group.
+type Node struct {
+	r         *raft.Raft
+	transport *raft.NetworkTransport
+	logs      *boltdb.BoltStore
+}
+
+// Start opens the Raft state in cfg.DataDir and begins serving.
+func Start(cfg Config) (*Node, error) {
+	if cfg.ID == "" || cfg.Addr == "" || cfg.DataDir == "" || cfg.Store == nil {
+		return nil, errors.New("replicated: ID, Addr, DataDir and Store are required")
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, err
+	}
+	rc := raft.DefaultConfig()
+	rc.LocalID = raft.ServerID(cfg.ID)
+	rc.LogOutput = io.Discard
+	if cfg.Fast {
+		rc.HeartbeatTimeout = 100 * time.Millisecond
+		rc.ElectionTimeout = 100 * time.Millisecond
+		rc.LeaderLeaseTimeout = 50 * time.Millisecond
+		rc.CommitTimeout = 10 * time.Millisecond
+	}
+
+	advertise, err := net.ResolveTCPAddr("tcp", cfg.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("replicated: resolve %s: %w", cfg.Addr, err)
+	}
+	transport, err := raft.NewTCPTransport(cfg.Addr, advertise, 3, 5*time.Second, io.Discard)
+	if err != nil {
+		return nil, fmt.Errorf("replicated: transport: %w", err)
+	}
+	logs, err := boltdb.NewBoltStore(filepath.Join(cfg.DataDir, "raft.db"))
+	if err != nil {
+		_ = transport.Close()
+		return nil, fmt.Errorf("replicated: log store: %w", err)
+	}
+	snaps, err := raft.NewFileSnapshotStore(cfg.DataDir, 2, io.Discard)
+	if err != nil {
+		_ = logs.Close()
+		_ = transport.Close()
+		return nil, fmt.Errorf("replicated: snapshot store: %w", err)
+	}
+	r, err := raft.NewRaft(rc, &fsm{store: cfg.Store}, logs, logs, snaps, transport)
+	if err != nil {
+		_ = logs.Close()
+		_ = transport.Close()
+		return nil, fmt.Errorf("replicated: start raft: %w", err)
+	}
+	n := &Node{r: r, transport: transport, logs: logs}
+
+	if cfg.Bootstrap {
+		has, err := raft.HasExistingState(logs, logs, snaps)
+		if err != nil {
+			_ = n.Close()
+			return nil, err
+		}
+		if !has {
+			f := r.BootstrapCluster(raft.Configuration{Servers: []raft.Server{{ID: rc.LocalID, Address: transport.LocalAddr()}}})
+			if err := f.Error(); err != nil {
+				_ = n.Close()
+				return nil, fmt.Errorf("replicated: bootstrap: %w", err)
+			}
+		}
+	}
+	return n, nil
+}
+
+// Apply replicates a command and waits until it is applied on this node. It
+// returns ErrNotLeader on a follower.
+func (n *Node) Apply(cmd Command, timeout time.Duration) error {
+	if n.r.State() != raft.Leader {
+		return ErrNotLeader{Leader: string(n.r.Leader())}
+	}
+	data, err := json.Marshal(cmd)
+	if err != nil {
+		return err
+	}
+	f := n.r.Apply(data, timeout)
+	if err := f.Error(); err != nil {
+		if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
+			return ErrNotLeader{Leader: string(n.r.Leader())}
+		}
+		return err
+	}
+	if resp, ok := f.Response().(error); ok && resp != nil {
+		return resp
+	}
+	return nil
+}
+
+// AddVoter makes another node a voting member. Call it on the leader.
+func (n *Node) AddVoter(id, addr string) error {
+	if n.r.State() != raft.Leader {
+		return ErrNotLeader{Leader: string(n.r.Leader())}
+	}
+	return n.r.AddVoter(raft.ServerID(id), raft.ServerAddress(addr), 0, 10*time.Second).Error()
+}
+
+// AddNonvoter adds a node that follows the log but does not vote, for small
+// nodes that should not take part in elections.
+func (n *Node) AddNonvoter(id, addr string) error {
+	if n.r.State() != raft.Leader {
+		return ErrNotLeader{Leader: string(n.r.Leader())}
+	}
+	return n.r.AddNonvoter(raft.ServerID(id), raft.ServerAddress(addr), 0, 10*time.Second).Error()
+}
+
+// IsLeader reports whether this node is the current leader.
+func (n *Node) IsLeader() bool { return n.r.State() == raft.Leader }
+
+// Leader returns the leader's Raft address, or "" when there is none.
+func (n *Node) Leader() string { return string(n.r.Leader()) }
+
+// Close stops the node.
+func (n *Node) Close() error {
+	err := n.r.Shutdown().Error()
+	if cerr := n.transport.Close(); err == nil {
+		err = cerr
+	}
+	if cerr := n.logs.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// fsm applies committed commands to the Store.
+type fsm struct {
+	mu    sync.Mutex
+	store Store
+}
+
+func (f *fsm) Apply(l *raft.Log) interface{} {
+	var cmd Command
+	if err := json.Unmarshal(l.Data, &cmd); err != nil {
+		return fmt.Errorf("replicated: bad command: %w", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.store.Apply(cmd)
+}
+
+func (f *fsm) Snapshot() (raft.FSMSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, err := f.store.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return snapshot(data), nil
+}
+
+func (f *fsm) Restore(rc io.ReadCloser) error {
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.store.Restore(data)
+}
+
+type snapshot []byte
+
+func (s snapshot) Persist(sink raft.SnapshotSink) error {
+	if _, err := sink.Write(s); err != nil {
+		_ = sink.Cancel()
+		return err
+	}
+	return sink.Close()
+}
+
+func (snapshot) Release() {}
