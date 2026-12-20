@@ -207,6 +207,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if fl, ferr := startFleet(cfg, db, log); ferr != nil {
+		log.WithError(ferr).Warn("Could not start fleet gossip")
+	} else if fl != nil {
+		defer func() { _ = fl.Leave() }()
+		apiOpts = append(apiOpts, api.WithFleet(fl))
+	}
+
 	apiServer := api.New(&cfg.API, log, db, apiOpts...)
 	wg.Add(1)
 	go func() {

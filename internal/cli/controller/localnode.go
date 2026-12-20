@@ -7,8 +7,10 @@ import (
 
 	"github.com/dsyorkd/pi-controller/internal/agent"
 	"github.com/dsyorkd/pi-controller/internal/config"
+	"github.com/dsyorkd/pi-controller/internal/fleet"
 	client "github.com/dsyorkd/pi-controller/internal/grpc/client"
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 )
@@ -66,4 +68,19 @@ func startLocalNode(ctx context.Context, cfg *config.Config, db *storage.Databas
 			log.WithError(err).Error("Error stopping local agent")
 		}
 	}, nil
+}
+
+// startFleet joins this node to the fleet's gossip when it is enabled, trying
+// the nodes already known to the database as seeds.
+func startFleet(cfg *config.Config, db *storage.Database, log logger.Interface) (*fleet.Fleet, error) {
+	if !cfg.Fleet.Enabled {
+		return nil, nil
+	}
+	name, err := os.Hostname()
+	if err != nil {
+		return nil, fmt.Errorf("determine hostname: %w", err)
+	}
+	var ips []string
+	_ = db.DB().Model(&models.Node{}).Where("ip_address <> ''").Pluck("ip_address", &ips).Error
+	return fleet.StartFromConfig(cfg, name, fleet.Meta{Serves: true, APIPort: cfg.API.Port}, ips, log)
 }

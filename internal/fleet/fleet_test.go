@@ -1,0 +1,71 @@
+package fleet
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func start(t *testing.T, name string, port int, serves bool, key []byte) *Fleet {
+	t.Helper()
+	f, err := Start(Config{Name: name, BindAddr: "127.0.0.1", Port: port, SecretKey: key, Meta: Meta{Serves: serves, APIPort: 8080, Version: "test"}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.Leave() })
+	return f
+}
+
+func TestNodesFindEachOtherAndShareMetadata(t *testing.T) {
+	a := start(t, "pi-03", 17946, true, nil)
+	b := start(t, "pi-04", 17947, false, nil)
+
+	n, err := b.Join([]string{"127.0.0.1:17946"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+
+	require.Eventually(t, func() bool { return len(a.Members()) == 2 && len(b.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
+
+	got := a.Members()
+	assert.Equal(t, "pi-03", got[0].Name)
+	assert.True(t, got[0].Self)
+	assert.True(t, got[0].Serves)
+	assert.Equal(t, 8080, got[0].APIPort)
+	assert.Equal(t, "pi-04", got[1].Name)
+	assert.False(t, got[1].Self)
+	assert.False(t, got[1].Serves)
+}
+
+func TestALeavingNodeDisappears(t *testing.T) {
+	a := start(t, "pi-03", 17948, true, nil)
+	b, err := Start(Config{Name: "pi-04", BindAddr: "127.0.0.1", Port: 17949})
+	require.NoError(t, err)
+	_, err = b.Join([]string{"127.0.0.1:17948"})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(a.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
+
+	require.NoError(t, b.Leave())
+	require.Eventually(t, func() bool { return len(a.Members()) == 1 }, 5*time.Second, 50*time.Millisecond)
+}
+
+func TestNodesWithDifferentKeysDoNotJoin(t *testing.T) {
+	start(t, "pi-03", 17950, true, []byte("0123456789abcdef"))
+	b := start(t, "pi-04", 17951, false, []byte("fedcba9876543210"))
+	_, err := b.Join([]string{"127.0.0.1:17950"})
+	assert.Error(t, err, "a node with the wrong gossip key must not be accepted")
+	assert.Len(t, b.Members(), 1)
+}
+
+func TestInvalidConfig(t *testing.T) {
+	_, err := Start(Config{})
+	assert.Error(t, err)
+	_, err = Start(Config{Name: "x", BindAddr: "127.0.0.1", Port: 17952, SecretKey: []byte("short")})
+	assert.Error(t, err)
+}
+
+func TestJoinWithNoSeedsIsNotAnError(t *testing.T) {
+	f := start(t, "solo", 17953, true, nil)
+	n, err := f.Join([]string{"", "  "})
+	require.NoError(t, err)
+	assert.Zero(t, n)
+}
