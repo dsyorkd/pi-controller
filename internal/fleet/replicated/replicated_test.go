@@ -22,7 +22,7 @@ type member struct {
 	dir   string
 	db    *storage.Database
 	node  *Node
-	store SettingsStore
+	store MultiStore
 }
 
 func newMember(t *testing.T, id, addr string, bootstrap bool) *member {
@@ -33,7 +33,7 @@ func newMember(t *testing.T, id, addr string, bootstrap bool) *member {
 	db, err := storage.New(cfg, logger.Default())
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
-	store := SettingsStore{DB: db.DB()}
+	store := NewMultiStore(db.DB())
 	n, err := Start(Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true})
 	require.NoError(t, err)
 	m := &member{id: id, addr: addr, dir: dir, db: db, node: n, store: store}
@@ -43,7 +43,7 @@ func newMember(t *testing.T, id, addr string, bootstrap bool) *member {
 
 func (m *member) setting(key string) (string, bool) {
 	var s models.Setting
-	if err := m.store.DB.First(&s, "key = ?", key).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := m.db.DB().First(&s, "key = ?", key).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", false
 	} else if err != nil {
 		return "", false

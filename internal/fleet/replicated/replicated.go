@@ -22,6 +22,8 @@ import (
 // Command types.
 const (
 	CmdSetSetting = "setting.set"
+	CmdNodeUpsert = "node.upsert"
+	CmdNodeDelete = "node.delete"
 )
 
 // Command is one change to a shared record.
@@ -29,6 +31,9 @@ type Command struct {
 	Type  string `json:"type"`
 	Key   string `json:"key,omitempty"`
 	Value string `json:"value,omitempty"`
+	// Node is the payload of node.upsert. node.delete names the node by its
+	// MAC address in Key.
+	Node *NodeIdentity `json:"node,omitempty"`
 }
 
 // Store is where a node keeps the shared records. Apply must be deterministic:
