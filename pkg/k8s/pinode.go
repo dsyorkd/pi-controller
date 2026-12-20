@@ -104,7 +104,41 @@ func (c *Client) EnsurePiNodeCRD(ctx context.Context) error {
 	if _, err := c.ApplyManifest(ctx, []byte(PiNodeCRD), ""); err != nil {
 		return fmt.Errorf("install the PiNode definition: %w", err)
 	}
-	return nil
+	return c.waitCRDEstablished(ctx, "pinodes."+PiNodeGroup)
+}
+
+// waitCRDEstablished waits (up to 30 s) for the API server to start serving a
+// new definition; resources applied before that are refused.
+func (c *Client) waitCRDEstablished(ctx context.Context, name string) error {
+	d, err := c.dynamicAccess()
+	if err != nil {
+		return err
+	}
+	gvr := schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		crd, err := d.client.Resource(gvr).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil // cannot tell; the resource apply will say if it is not served
+		}
+		if err == nil {
+			conds, _, _ := unstructured.NestedSlice(crd.Object, "status", "conditions")
+			for _, cond := range conds {
+				m, _ := cond.(map[string]interface{})
+				if m["type"] == "Established" && m["status"] == "True" {
+					return nil
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the PiNode definition was not established in time")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
 }
 
 // SyncPiNode creates or updates the PiNode for a node.

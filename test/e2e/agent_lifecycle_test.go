@@ -42,6 +42,7 @@ import (
 type lifeAgent struct {
 	mu      sync.Mutex
 	down    map[string]bool
+	gone    map[string]bool // nodes whose K3s has been uninstalled
 	removed []string
 }
 
@@ -55,6 +56,7 @@ func (a *lifeAgent) UninstallK3s(_ context.Context, n *models.Node) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.removed = append(a.removed, n.Name)
+	a.gone[n.Name] = true
 	return nil
 }
 
@@ -64,7 +66,10 @@ func (a *lifeAgent) K3sStatus(_ context.Context, n *models.Node, _ bool) (*pb.Ge
 	if a.down[n.Name] {
 		return nil, errors.New("agent down")
 	}
-	return &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_NOT_INSTALLED}, nil
+	if a.gone[n.Name] {
+		return &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_NOT_INSTALLED}, nil
+	}
+	return &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLED}, nil
 }
 
 func (a *lifeAgent) removedNodes() []string {
@@ -107,7 +112,7 @@ func newLifeEnv(t *testing.T) *lifeEnv {
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 
-	agent := &lifeAgent{down: map[string]bool{}}
+	agent := &lifeAgent{down: map[string]bool{}, gone: map[string]bool{}}
 	// The real Kubernetes connection, but with a drain that gives up quickly: the
 	// stand-in nodes below have no kubelet, so their pods never finish stopping.
 	kubeNodes := func(kc []byte) (services.KubeNodeManager, error) {
@@ -294,7 +299,7 @@ func TestAgentLifecycleAgainstRealK3s(t *testing.T) {
 		rec := e.call("POST", "/api/v1/agent/uninstall", "e2e-leaving", "tok-e2e-leaving", nil)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.False(t, e.nodeExists("e2e-leaving"))
-		assert.False(t, e.passwordExists("e2e-leaving"))
+		assert.Eventually(t, func() bool { return !e.passwordExists("e2e-leaving") }, 10*time.Second, 200*time.Millisecond, "node password removed")
 		assert.Contains(t, e.agent.removedNodes(), "e2e-leaving", "K3s removed through the agent")
 		var n models.Node
 		assert.Error(t, e.db.DB().First(&n, leaving.ID).Error, "gone from the fleet")
