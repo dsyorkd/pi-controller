@@ -17,7 +17,9 @@ import (
 )
 
 // fakeNetworkAgent answers per node IP; a missing IP is an unreachable agent.
-type fakeNetworkAgent struct{ byIP map[string]*pb.GetNetworkInfoResponse }
+type fakeNetworkAgent struct {
+	byIP map[string]*pb.GetNetworkInfoResponse
+}
 
 func (a fakeNetworkAgent) NetworkInfo(_ context.Context, n *models.Node) (*pb.GetNetworkInfoResponse, error) {
 	if r, ok := a.byIP[n.IPAddress]; ok {
