@@ -39,6 +39,18 @@ type Node struct {
 	// node's agent. It is issued when the node joins and never serialised.
 	AgentToken string `json:"-" gorm:"column:agent_token"`
 
+	// Agent lifecycle. AgentSeenAt is when the control plane last got an answer
+	// from the node's agent (LastSeen also moves when Kubernetes sees the node
+	// Ready, so it cannot tell a dead agent from a live one). MaintenanceUntil
+	// is set while the node is in upgrade mode: its agent may be down until then.
+	AgentSeenAt      *time.Time `json:"agent_seen_at,omitempty"`
+	MaintenanceUntil *time.Time `json:"maintenance_until,omitempty"`
+	AgentState       string     `json:"agent_state,omitempty"`
+	// K3sCleanupPending marks a node taken out of its cluster while its agent
+	// could not be reached: K3s is still installed there and is removed the next
+	// time the agent answers.
+	K3sCleanupPending bool `json:"-" gorm:"column:k3s_cleanup_pending"`
+
 	// Relationships
 	Cluster     *Cluster     `json:"cluster,omitempty" gorm:"foreignKey:ClusterID"`
 	GPIODevices []GPIODevice `json:"gpio_devices,omitempty" gorm:"foreignKey:NodeID"`
@@ -73,6 +85,11 @@ func (n *Node) IsReady() bool {
 // IsHealthy returns true if the node is in a healthy state
 func (n *Node) IsHealthy() bool {
 	return n.Status == NodeStatusReady || n.Status == NodeStatusMaintenance
+}
+
+// InMaintenance reports whether the node is in upgrade mode at t.
+func (n *Node) InMaintenance(t time.Time) bool {
+	return n.MaintenanceUntil != nil && n.MaintenanceUntil.After(t)
 }
 
 // IsMaster returns true if the node is a master node

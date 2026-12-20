@@ -50,7 +50,9 @@ or "role:" in the config file).
   pi --role control-plane     serve the API and manage the fleet
   pi --role client            run the node agent on this machine
   pi join --controller URL    enroll this machine with a control plane
-  pi boot-config --boot DIR   prepare a Pi SD card to join on first boot`,
+  pi boot-config --boot DIR   prepare a Pi SD card to join on first boot
+  pi upgrade                  replace this node's binary without leaving its cluster
+  pi uninstall                remove this node from its cluster and uninstall pi`,
 		// Subcommands like migrate read their settings from the controller
 		// package, so hand it the root flags before any command runs.
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
@@ -89,6 +91,9 @@ or "role:" in the config file).
 		agentcmd.NewJoinCommand(),
 		agentcmd.NewDiscoverCommand(),
 		agentcmd.NewBootConfigCommand(),
+		agentcmd.NewMaintenanceCommand(),
+		agentcmd.NewUpgradeCommand(),
+		agentcmd.NewUninstallCommand(),
 		controller.NewMigrateCommand(),
 	)
 	return root

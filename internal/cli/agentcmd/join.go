@@ -172,6 +172,13 @@ func finishJoin(respBody []byte, tokenFile string) error {
 	if err := os.WriteFile(tokenFile, []byte(out.AgentToken+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write agent token: %w", err)
 	}
+	// Remember where the control plane is, so `pi upgrade` and `pi uninstall`
+	// can tell it what this node is doing.
+	if err := saveControllerLink(tokenFile, controllerLink{
+		URL: joinController, Pin: joinPin, CAFile: absPath(joinCAFile), Insecure: joinInsecure, Node: out.Node.Name,
+	}); err != nil {
+		return err
+	}
 	fmt.Printf("Joined as node %q (id %d). Agent token written to %s\n", out.Node.Name, out.Node.ID, tokenFile)
 	return nil
 }

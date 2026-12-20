@@ -1,0 +1,112 @@
+package services
+
+import (
+	"context"
+	"crypto/subtle"
+	"fmt"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/storage"
+)
+
+// Bounds for upgrade mode.
+const (
+	MinMaintenance     = time.Minute
+	MaxMaintenance     = 24 * time.Hour
+	DefaultMaintenance = 15 * time.Minute
+)
+
+// Decommissioner takes a node out of its cluster. *K3sService satisfies it.
+type Decommissioner interface {
+	Decommission(ctx context.Context, nodeID uint, o DecommissionOptions) error
+}
+
+// AgentLifecycle handles what a node's agent tells the control plane about its
+// own life: that it is being upgraded, or that it is being uninstalled.
+type AgentLifecycle struct {
+	events
+	db   *storage.Database
+	decm Decommissioner
+	now  func() time.Time
+}
+
+// NewAgentLifecycle creates the service. decm may be nil when K3s is not
+// managed; uninstalling then only forgets the node.
+func NewAgentLifecycle(db *storage.Database, decm Decommissioner) *AgentLifecycle {
+	return &AgentLifecycle{db: db, decm: decm, now: time.Now}
+}
+
+// Authenticate finds the node called name whose agent token is token. Every
+// failure looks the same, so the answer does not reveal which node names exist.
+func (s *AgentLifecycle) Authenticate(name, token string) (*models.Node, error) {
+	var node models.Node
+	if name == "" || token == "" || s.db.DB().Where("name = ?", name).First(&node).Error != nil {
+		return nil, ErrUnauthorized
+	}
+	if node.AgentToken == "" || subtle.ConstantTimeCompare([]byte(node.AgentToken), []byte(token)) != 1 {
+		return nil, ErrUnauthorized
+	}
+	return &node, nil
+}
+
+// StartMaintenance puts the node in upgrade mode for d: its agent may be down
+// until then without the control plane removing the node. A zero d means the
+// default.
+func (s *AgentLifecycle) StartMaintenance(nodeID uint, d time.Duration) (time.Time, error) {
+	if d == 0 {
+		d = DefaultMaintenance
+	}
+	if d < MinMaintenance || d > MaxMaintenance {
+		return time.Time{}, fmt.Errorf("%w: upgrade mode lasts between %s and %s", ErrInvalidInput, MinMaintenance, MaxMaintenance)
+	}
+	until := s.now().Add(d)
+	if err := s.db.DB().Model(&models.Node{}).Where("id = ?", nodeID).
+		Updates(map[string]interface{}{"maintenance_until": until, "agent_state": AgentStateUpgrading}).Error; err != nil {
+		return time.Time{}, err
+	}
+	s.publishNode(nodeID)
+	return until, nil
+}
+
+// EndMaintenance leaves upgrade mode. The grace period for a silent agent
+// starts again from now, so an agent that is still restarting is not punished.
+func (s *AgentLifecycle) EndMaintenance(nodeID uint) error {
+	if err := s.db.DB().Model(&models.Node{}).Where("id = ?", nodeID).
+		Updates(map[string]interface{}{"maintenance_until": nil, "agent_seen_at": s.now(), "agent_state": AgentStateHealthy}).Error; err != nil {
+		return err
+	}
+	s.publishNode(nodeID)
+	return nil
+}
+
+// Uninstall removes the node for good, on the agent's say-so: it leaves its
+// cluster, K3s is removed from it and its record (and GPIO devices) is deleted.
+// A server of an active cluster is refused with ErrConflict.
+func (s *AgentLifecycle) Uninstall(ctx context.Context, nodeID uint) error {
+	if s.decm != nil {
+		if err := s.decm.Decommission(ctx, nodeID, DecommissionOptions{AgentReachable: true, WaitForK3s: true}); err != nil {
+			return err
+		}
+	}
+	err := s.db.DB().Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("node_id = ?", nodeID).Delete(&models.GPIODevice{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&models.Node{}, nodeID).Error
+	})
+	if err != nil {
+		return err
+	}
+	s.publish(TopicNodes, EventNodeDeleted, deletedPayload{ID: nodeID})
+	return nil
+}
+
+func (s *AgentLifecycle) publishNode(id uint) {
+	var n models.Node
+	if err := s.db.DB().First(&n, id).Error; err == nil {
+		s.publish(TopicNodes, EventNodeUpdated, &n)
+	}
+}

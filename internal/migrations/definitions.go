@@ -99,6 +99,26 @@ func getAllMigrations() []MigrationDefinition {
 			},
 			Down: func(db *gorm.DB) error { return db.Exec("DROP TABLE IF EXISTS join_requests").Error },
 		},
+		{
+			ID:          "20261220000001",
+			Description: "Add node agent heartbeat, upgrade mode and K3s cleanup columns",
+			Up: func(db *gorm.DB) error {
+				return db.Exec(`
+				ALTER TABLE nodes ADD COLUMN agent_seen_at DATETIME;
+				ALTER TABLE nodes ADD COLUMN maintenance_until DATETIME;
+				ALTER TABLE nodes ADD COLUMN agent_state TEXT;
+				ALTER TABLE nodes ADD COLUMN k3s_cleanup_pending BOOLEAN NOT NULL DEFAULT 0;
+				`).Error
+			},
+			Down: func(db *gorm.DB) error {
+				return db.Exec(`
+				ALTER TABLE nodes DROP COLUMN k3s_cleanup_pending;
+				ALTER TABLE nodes DROP COLUMN agent_state;
+				ALTER TABLE nodes DROP COLUMN maintenance_until;
+				ALTER TABLE nodes DROP COLUMN agent_seen_at;
+				`).Error
+			},
+		},
 	}
 }
 

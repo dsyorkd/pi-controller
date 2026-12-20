@@ -18,6 +18,8 @@ type ClusterService struct {
 	events
 	store *storage.Database
 	log   logger.Interface
+
+	teardown ClusterTeardown
 }
 
 // NewClusterService creates a new ClusterService
@@ -101,23 +103,51 @@ func (s *ClusterService) Update(id uint, req UpdateClusterRequest) (*models.Clus
 	return &cluster, nil
 }
 
-// Delete deletes a cluster
-func (s *ClusterService) Delete(id uint) error {
-	// Check if cluster has nodes
-	// nodes, err := s.nodeStore.GetNodesByClusterID(id)
-	// if err != nil {
-	// 	return err
-	// }
-	// if len(nodes) > 0 {
-	// 	return fmt.Errorf("cannot delete cluster with existing nodes")
-	// }
+// ClusterTeardown stops K3s on the nodes of a deleted cluster. *K3sService
+// satisfies it.
+type ClusterTeardown interface {
+	Teardown(nodes []models.Node)
+}
 
-	res := s.store.DB().Delete(&models.Cluster{}, id)
-	if res.Error != nil {
-		return res.Error
+// SetTeardown makes Delete stop K3s on the cluster's nodes. Without it a
+// deleted cluster's nodes keep running K3s.
+func (s *ClusterService) SetTeardown(t ClusterTeardown) { s.teardown = t }
+
+// Delete deletes a cluster. Its nodes are unlinked so they can join another
+// cluster, and K3s is stopped on them (servers included).
+func (s *ClusterService) Delete(id uint) error {
+	var nodes []models.Node
+	if err := s.store.DB().Where("cluster_id = ?", id).Find(&nodes).Error; err != nil {
+		return err
 	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
+
+	err := s.store.DB().Transaction(func(tx *gorm.DB) error {
+		res := tx.Delete(&models.Cluster{}, id)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return tx.Model(&models.Node{}).Where("cluster_id = ?", id).Updates(map[string]interface{}{
+			"status":       models.NodeStatusDiscovered,
+			"cluster_id":   nil,
+			"node_name":    "",
+			"kube_version": "",
+		}).Error
+	})
+	if err != nil {
+		return err
+	}
+
+	if s.teardown != nil && len(nodes) > 0 {
+		s.teardown.Teardown(nodes)
+	}
+	for _, n := range nodes {
+		var fresh models.Node
+		if err := s.store.DB().First(&fresh, n.ID).Error; err == nil {
+			s.publish(TopicNodes, EventNodeUpdated, &fresh)
+		}
 	}
 	s.publish(TopicClusters, EventClusterDeleted, deletedPayload{ID: id})
 	return nil

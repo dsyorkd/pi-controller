@@ -1,0 +1,113 @@
+package k8s
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// drainTimeout bounds how long DrainNode waits for pods to leave; drainPoll is
+// how often it looks.
+const drainTimeout = 2 * time.Minute
+
+var drainPoll = 2 * time.Second
+
+// SetDrainTimeout changes how long DrainNode waits for pods to leave.
+func (c *Client) SetDrainTimeout(d time.Duration) { c.drainTimeout = d }
+
+// evictable reports whether draining should evict the pod. DaemonSet pods would
+// come straight back and mirror (static) pods cannot be evicted; finished pods
+// need no eviction.
+func evictable(p *corev1.Pod) bool {
+	if p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+		return false
+	}
+	if _, mirror := p.Annotations[corev1.MirrorPodAnnotationKey]; mirror {
+		return false
+	}
+	for _, o := range p.OwnerReferences {
+		if o.Kind == "DaemonSet" {
+			return false
+		}
+	}
+	return true
+}
+
+// evictPods evicts the node's pods and reports how many it asked to leave.
+func (c *Client) evictPods(ctx context.Context, nodeName string) (int, error) {
+	pods, err := c.clientset.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
+		FieldSelector: "spec.nodeName=" + nodeName,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("list pods on %s: %w", nodeName, err)
+	}
+	n := 0
+	var errs []error
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if p.Spec.NodeName != nodeName || !evictable(p) {
+			continue
+		}
+		n++
+		err := c.clientset.CoreV1().Pods(p.Namespace).EvictV1(ctx, &policyv1.Eviction{
+			ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace},
+		})
+		if err != nil && !apierrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("evict %s/%s: %w", p.Namespace, p.Name, err))
+		}
+	}
+	return n, errors.Join(errs...)
+}
+
+// DrainNode cordons the node, evicts its pods and waits (up to the drain
+// timeout) for them to go. It returns an error when pods are still there at the
+// end; callers decide whether that is fatal.
+func (c *Client) DrainNode(ctx context.Context, nodeName string) error {
+	if err := c.CordonNode(ctx, nodeName); err != nil {
+		return fmt.Errorf("failed to cordon node: %w", err)
+	}
+	timeout := c.drainTimeout
+	if timeout <= 0 {
+		timeout = drainTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		n, err := c.evictPods(ctx, nodeName)
+		if n == 0 {
+			c.logger.WithField("node_name", nodeName).Info("Node drained successfully")
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return fmt.Errorf("%d pods still on %s: %w", n, nodeName, err)
+			}
+			return fmt.Errorf("%d pods still on %s after %s", n, nodeName, timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(drainPoll):
+		}
+	}
+}
+
+// DeleteNode removes the node from the cluster, and with it the K3s node
+// password record that would otherwise make K3s refuse the same name when the
+// machine joins again. A node that is already gone is not an error.
+func (c *Client) DeleteNode(ctx context.Context, nodeName string) error {
+	err := c.clientset.CoreV1().Nodes().Delete(ctx, nodeName, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete node %s: %w", nodeName, err)
+	}
+	err = c.clientset.CoreV1().Secrets("kube-system").Delete(ctx, nodeName+".node-password.k3s", metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete node password of %s: %w", nodeName, err)
+	}
+	return nil
+}

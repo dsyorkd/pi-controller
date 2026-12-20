@@ -18,6 +18,7 @@ import (
 const (
 	defaultK3sPollInterval = 5 * time.Second
 	defaultK3sTimeout      = 20 * time.Minute
+	defaultUninstallWait   = 3 * time.Minute
 	k3sAPIPort             = "6443"
 )
 
@@ -38,8 +39,10 @@ type K3sService struct {
 	logger logger.Interface
 	agent  K3sAgent
 
-	pollInterval time.Duration
-	timeout      time.Duration
+	pollInterval  time.Duration
+	timeout       time.Duration
+	uninstallWait time.Duration
+	kube          KubeNodeFactory
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -50,13 +53,14 @@ type K3sService struct {
 func NewK3sService(db *storage.Database, log logger.Interface, agent K3sAgent) *K3sService {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &K3sService{
-		db:           db,
-		logger:       log.WithField("service", "k3s"),
-		agent:        agent,
-		pollInterval: defaultK3sPollInterval,
-		timeout:      defaultK3sTimeout,
-		ctx:          ctx,
-		cancel:       cancel,
+		db:            db,
+		logger:        log.WithField("service", "k3s"),
+		agent:         agent,
+		pollInterval:  defaultK3sPollInterval,
+		timeout:       defaultK3sTimeout,
+		uninstallWait: defaultUninstallWait,
+		ctx:           ctx,
+		cancel:        cancel,
 	}
 }
 
@@ -159,16 +163,164 @@ func (s *K3sService) Join(node *models.Node, cluster *models.Cluster, role model
 	return nil
 }
 
-// Remove uninstalls K3s from the node in the background. It is best effort:
-// the node is already out of the cluster in the database, so a failure is only
-// logged (the node may be offline).
-func (s *K3sService) Remove(node models.Node) {
+// SetKube lets the service take nodes out of Kubernetes (drain, delete) when
+// they leave a cluster. Without it only K3s is uninstalled on the node.
+func (s *K3sService) SetKube(f KubeNodeFactory) { s.kube = f }
+
+// Remove takes the node out of the cluster it was in and uninstalls K3s from it,
+// in the background. The node is already unlinked in the database, so this is
+// best effort: a failure is only logged (the node may be offline).
+func (s *K3sService) Remove(node models.Node, clusterID uint) {
 	s.watch(func(ctx context.Context) {
+		if err := s.leaveKubernetes(ctx, &node, clusterID); err != nil {
+			s.logger.WithFields(map[string]interface{}{"node_id": node.ID, "error": err}).
+				Warn("Could not remove node from Kubernetes")
+		}
 		if err := s.agent.UninstallK3s(ctx, &node); err != nil {
 			s.logger.WithFields(map[string]interface{}{"node_id": node.ID, "error": err}).
 				Warn("Could not uninstall K3s from node")
 		}
 	})
+}
+
+// Teardown uninstalls K3s from every node of a cluster that was just deleted,
+// in the background. The nodes are already unlinked in the database, and the
+// cluster's Kubernetes API goes away with K3s, so nothing is removed from it.
+func (s *K3sService) Teardown(nodes []models.Node) {
+	for i := range nodes {
+		node := nodes[i]
+		s.watch(func(ctx context.Context) {
+			if err := s.agent.UninstallK3s(ctx, &node); err != nil {
+				s.logger.WithFields(map[string]interface{}{"node_id": node.ID, "error": err}).
+					Warn("Could not uninstall K3s from node of deleted cluster")
+			}
+		})
+	}
+}
+
+// DecommissionOptions says how Decommission may treat the node.
+type DecommissionOptions struct {
+	// AgentReachable means the node's agent answers: K3s is uninstalled
+	// through it. Otherwise K3s is left and flagged for cleanup when the agent
+	// comes back.
+	AgentReachable bool
+	// WaitForK3s holds the call until K3s is gone from the node.
+	WaitForK3s bool
+}
+
+// Decommission takes a node out of its cluster: it is drained and deleted from
+// Kubernetes, K3s is uninstalled from it (when its agent answers) and it is
+// unlinked in the database so it can join a cluster again. A node that is not
+// in a cluster is only cleaned up. Servers of an active cluster are refused:
+// removing a control plane member needs care this does not take.
+func (s *K3sService) Decommission(ctx context.Context, nodeID uint, o DecommissionOptions) error {
+	var node models.Node
+	if err := s.db.DB().First(&node, nodeID).Error; err != nil {
+		return notFoundOr(err, "node")
+	}
+	clusterID := uint(0)
+	if node.ClusterID != nil {
+		clusterID = *node.ClusterID
+	}
+	if clusterID != 0 {
+		var c models.Cluster
+		if err := s.db.DB().First(&c, clusterID).Error; err == nil && node.IsMaster() && c.IsActive() {
+			return fmt.Errorf("%w: node %q is a server of active cluster %q; removing control plane servers is not supported yet", ErrConflict, node.Name, c.Name)
+		}
+		if err := s.leaveKubernetes(ctx, &node, clusterID); err != nil {
+			return err
+		}
+	}
+	if o.AgentReachable {
+		if err := s.uninstallK3sNow(ctx, &node, o.WaitForK3s); err != nil {
+			return err
+		}
+	}
+	cols := map[string]interface{}{
+		"status":              models.NodeStatusDiscovered,
+		"cluster_id":          nil,
+		"node_name":           "",
+		"kube_version":        "",
+		"maintenance_until":   nil,
+		"k3s_cleanup_pending": clusterID != 0 && !o.AgentReachable,
+	}
+	if err := s.updateNode(nodeID, cols); err != nil {
+		return err
+	}
+	s.logger.WithFields(map[string]interface{}{"node_id": nodeID, "node_name": node.Name, "cluster_id": clusterID}).
+		Info("Node taken out of its cluster")
+	s.publishNode(nodeID)
+	return nil
+}
+
+// leaveKubernetes drains the node and deletes it, and its PiNode, from the
+// cluster's Kubernetes API. A drain that does not finish is logged and the node
+// is deleted anyway: its pods are rescheduled once the node object is gone.
+func (s *K3sService) leaveKubernetes(ctx context.Context, node *models.Node, clusterID uint) error {
+	if s.kube == nil || clusterID == 0 {
+		return nil
+	}
+	cluster, err := s.cluster(clusterID)
+	if err != nil || cluster.KubeConfig == "" {
+		return nil // the cluster is gone or never had an API: nothing to remove from
+	}
+	name := node.NodeName
+	if name == "" {
+		name = node.Name
+	}
+	return withKube(s.db, s.kube, cluster, func(m KubeNodeManager) error {
+		if err := m.DrainNode(ctx, name); err != nil {
+			s.logger.WithFields(map[string]interface{}{"node": name, "error": err}).Warn("Drain did not finish; deleting the node anyway")
+		}
+		if err := m.DeleteNode(ctx, name); err != nil {
+			return err
+		}
+		return m.DeletePiNode(ctx, name)
+	})
+}
+
+// uninstallK3sNow asks the agent to remove K3s and, with wait, polls until it
+// is gone. K3s not being installed is fine.
+func (s *K3sService) uninstallK3sNow(ctx context.Context, node *models.Node, wait bool) error {
+	st, err := s.agent.K3sStatus(ctx, node, false)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrAgentUnavailable, err)
+	}
+	if k3sGone(st) {
+		return nil
+	}
+	if st.GetPhase() != pb.K3SPhase_K3S_PHASE_UNINSTALLING {
+		if err := s.agent.UninstallK3s(ctx, node); err != nil {
+			return fmt.Errorf("%w: %v", ErrAgentUnavailable, err)
+		}
+	}
+	if !wait {
+		return nil
+	}
+	deadline := time.Now().Add(s.uninstallWait)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(s.pollInterval):
+		}
+		st, err := s.agent.K3sStatus(ctx, node, false)
+		if err == nil && k3sGone(st) {
+			return nil
+		}
+		if err == nil && st.GetPhase() == pb.K3SPhase_K3S_PHASE_FAILED {
+			return fmt.Errorf("%w: K3s uninstall failed: %s", ErrAgentUnavailable, st.GetMessage())
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w: K3s was still being removed after %s", ErrAgentUnavailable, s.uninstallWait)
+		}
+	}
+}
+
+// k3sGone reports whether a status shows no K3s on the node.
+func k3sGone(st *pb.GetK3SStatusResponse) bool {
+	p := st.GetPhase()
+	return p == pb.K3SPhase_K3S_PHASE_NOT_INSTALLED || p == pb.K3SPhase_K3S_PHASE_UNSPECIFIED
 }
 
 // Resume restarts watchers for installs that were in flight when the

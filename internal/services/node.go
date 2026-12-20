@@ -23,7 +23,7 @@ type NodeService struct {
 // has none, Provision and Deprovision only update the database.
 type NodeK3s interface {
 	Join(node *models.Node, cluster *models.Cluster, role models.NodeRole) error
-	Remove(node models.Node)
+	Remove(node models.Node, clusterID uint)
 }
 
 // SetK3s makes Provision and Deprovision act on the node's agent too.
@@ -534,7 +534,7 @@ func (s *NodeService) Deprovision(id uint) error {
 	}).Info("Node deprovisioned successfully")
 
 	if s.k3s != nil && inCluster {
-		s.k3s.Remove(*node)
+		s.k3s.Remove(*node, *oldClusterID)
 	}
 
 	s.publishCurrent(id)
