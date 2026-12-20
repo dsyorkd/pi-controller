@@ -322,13 +322,15 @@ func CollectNodeInfo(nodeID, nodeName string) (*NodeInfo, error) {
 
 	// Get system information
 	nodeInfo := &NodeInfo{
-		ID:           nodeID,
-		Name:         nodeName,
-		IPAddress:    ipAddress,
-		MACAddress:   macAddress,
-		Architecture: runtime.GOARCH,
-		OSVersion:    runtime.GOOS,
-		CPUCores:     int32(runtime.NumCPU()),
+		ID:            nodeID,
+		Name:          nodeName,
+		IPAddress:     ipAddress,
+		MACAddress:    macAddress,
+		Architecture:  runtime.GOARCH,
+		OSVersion:     osVersion(),
+		KernelVersion: kernelRelease(),
+		Memory:        memTotalBytes(),
+		CPUCores:      int32(runtime.NumCPU()),
 	}
 
 	// Try to detect Raspberry Pi model
@@ -375,4 +377,12 @@ func (c *Client) GetSystemInfo(ctx context.Context) (*pb.SystemInfoResponse, err
 	}
 
 	return resp, nil
+}
+
+// osVersion is the distribution name, or the OS family where there is none.
+func osVersion() string {
+	if n := osPrettyName(); n != "" {
+		return n
+	}
+	return runtime.GOOS
 }

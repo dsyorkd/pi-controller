@@ -148,15 +148,17 @@ func (h *JoinHandler) bootFiles(r *http.Request, token, name string, insecure bo
 
 // JoinRequest is the body for POST /join.
 type JoinRequest struct {
-	JoinToken    string `json:"join_token" binding:"required"`
-	Name         string `json:"name" binding:"required"`
-	IPAddress    string `json:"ip_address"`
-	MACAddress   string `json:"mac_address" binding:"required"`
-	Architecture string `json:"architecture"`
-	Model        string `json:"model"`
-	SerialNumber string `json:"serial_number"`
-	CPUCores     int    `json:"cpu_cores"`
-	Memory       int64  `json:"memory"`
+	JoinToken     string `json:"join_token" binding:"required"`
+	Name          string `json:"name" binding:"required"`
+	IPAddress     string `json:"ip_address"`
+	MACAddress    string `json:"mac_address" binding:"required"`
+	Architecture  string `json:"architecture"`
+	Model         string `json:"model"`
+	SerialNumber  string `json:"serial_number"`
+	CPUCores      int    `json:"cpu_cores"`
+	Memory        int64  `json:"memory"`
+	OSVersion     string `json:"os_version"`
+	KernelVersion string `json:"kernel_version"`
 }
 
 // Join enrolls a node. It is public: the join token is the credential.
@@ -173,7 +175,7 @@ func (h *JoinHandler) Join(c *gin.Context) {
 	res, err := h.service.Join(services.JoinRequest{
 		Token: req.JoinToken, Name: req.Name, IPAddress: req.IPAddress, MACAddress: req.MACAddress,
 		Architecture: req.Architecture, Model: req.Model, SerialNumber: req.SerialNumber,
-		CPUCores: req.CPUCores, Memory: req.Memory,
+		CPUCores: req.CPUCores, Memory: req.Memory, OSVersion: req.OSVersion, KernelVersion: req.KernelVersion,
 	})
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Node", "Failed to join node")

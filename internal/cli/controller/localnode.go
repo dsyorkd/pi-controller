@@ -33,14 +33,16 @@ func startLocalNode(ctx context.Context, cfg *config.Config, db *storage.Databas
 		return nil, fmt.Errorf("collect node info: %w", err)
 	}
 	res, err := services.NewJoinService(db, log).RegisterLocal(services.JoinRequest{
-		Name:         name,
-		IPAddress:    info.IPAddress,
-		MACAddress:   info.MACAddress,
-		Architecture: info.Architecture,
-		Model:        info.Model,
-		SerialNumber: info.SerialNumber,
-		CPUCores:     int(info.CPUCores),
-		Memory:       info.Memory,
+		Name:          name,
+		IPAddress:     info.IPAddress,
+		MACAddress:    info.MACAddress,
+		Architecture:  info.Architecture,
+		Model:         info.Model,
+		SerialNumber:  info.SerialNumber,
+		CPUCores:      int(info.CPUCores),
+		Memory:        info.Memory,
+		OSVersion:     info.OSVersion,
+		KernelVersion: info.KernelVersion,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("register local node: %w", err)

@@ -107,14 +107,16 @@ func runJoin(cmd *cobra.Command, args []string) error {
 	}
 
 	fields := map[string]interface{}{
-		"name":          name,
-		"ip_address":    info.IPAddress,
-		"mac_address":   info.MACAddress,
-		"architecture":  info.Architecture,
-		"model":         info.Model,
-		"serial_number": info.SerialNumber,
-		"cpu_cores":     info.CPUCores,
-		"memory":        info.Memory,
+		"name":           name,
+		"ip_address":     info.IPAddress,
+		"mac_address":    info.MACAddress,
+		"architecture":   info.Architecture,
+		"model":          info.Model,
+		"serial_number":  info.SerialNumber,
+		"cpu_cores":      info.CPUCores,
+		"memory":         info.Memory,
+		"os_version":     info.OSVersion,
+		"kernel_version": info.KernelVersion,
 	}
 	httpClient, err := joinHTTPClient(joinCAFile, joinPin)
 	if err != nil {
