@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func init() { serverSettle = 0 }
+
 func fakeServerSystem(t *testing.T, root string, ran *[]string) *system {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "pi")
@@ -70,4 +72,31 @@ func TestInstallServerKeepsAnExistingConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(got), "# mine")
 	assert.NotContains(t, strings.Join(ran, ";"), "disable --now", "no client unit, nothing to stop")
+}
+
+func TestInstallServerCreatesTheDataDirEvenWithAnExistingConfig(t *testing.T) {
+	root := t.TempDir()
+	conf := filepath.Join(root, "etc/pi/pi.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(conf), 0o755))
+	require.NoError(t, os.WriteFile(conf, []byte("role: control-plane\n"), 0o600))
+
+	var ran []string
+	require.NoError(t, runInstallServer(fakeServerSystem(t, root, &ran)))
+	assert.DirExists(t, filepath.Join(root, "var/lib/pi"), "the unit's WorkingDirectory must exist")
+}
+
+func TestInstallServerFailsWhenTheServiceDoesNotStayUp(t *testing.T) {
+	root := t.TempDir()
+	var ran []string
+	s := fakeServerSystem(t, root, &ran)
+	s.run = func(name string, args ...string) error {
+		ran = append(ran, name+" "+strings.Join(args, " "))
+		if len(args) > 0 && args[0] == "is-active" {
+			return os.ErrProcessDone // crash-looping
+		}
+		return nil
+	}
+	err := runInstallServer(s)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "did not stay up")
 }

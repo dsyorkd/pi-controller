@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -56,6 +57,11 @@ func runInstallServer(s *system) error {
 		s.say("Installed %s", dest)
 	}
 
+	// The unit's working directory, so it is needed whether or not a config
+	// already exists; without it the service crash-loops.
+	if err := os.MkdirAll(s.path(serverDataDir), 0o700); err != nil {
+		return err
+	}
 	if err := writeServerConfig(s); err != nil {
 		return err
 	}
@@ -72,7 +78,25 @@ func runInstallServer(s *system) error {
 			return err
 		}
 	}
+	if err := staysActive(s); err != nil {
+		return err
+	}
 	s.say("Done. %s is running; this machine serves the UI and is a node.", serverServiceName)
+	return nil
+}
+
+// serverSettle is how long the service must stay up, checked twice, before the
+// install reports success. A crash-looping unit restarts every few seconds, so a
+// single early check can catch it between crashes.
+var serverSettle = 4 * time.Second
+
+func staysActive(s *system) error {
+	for i := 0; i < 2; i++ {
+		time.Sleep(serverSettle)
+		if err := s.run("systemctl", "is-active", "--quiet", serverServiceName); err != nil {
+			return fmt.Errorf("%s did not stay up; see: journalctl -u %s", serverServiceName, serverServiceName)
+		}
+	}
 	return nil
 }
 
@@ -85,9 +109,6 @@ func writeServerConfig(s *system) error {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(conf), 0o755); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(s.path(serverDataDir), 0o700); err != nil {
 		return err
 	}
 	body := fmt.Sprintf(`# Written by pi install-server.
