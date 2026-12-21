@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/storage"
@@ -76,6 +75,7 @@ type FleetMetrics struct {
 // UI can draw them itself instead of embedding another tool. Going through the
 // controller also avoids the browser's mixed-content and frame-embedding limits.
 type MetricsService struct {
+	replication
 	db     *storage.Database
 	client *http.Client
 
@@ -142,11 +142,9 @@ func (s *MetricsService) SetSources(in MetricsSources) (MetricsSources, error) {
 		return MetricsSources{}, err
 	}
 	if clean == "" {
-		err = s.db.DB().Delete(&models.Setting{}, "key = ?", settingNetdataURL).Error
+		err = deleteSettings(s.db.DB(), s.repl, settingNetdataURL)
 	} else {
-		err = s.db.DB().Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"}),
-		}).Create(&models.Setting{Key: settingNetdataURL, Value: clean}).Error
+		err = putSetting(s.db.DB(), s.repl, settingNetdataURL, clean)
 	}
 	if err != nil {
 		return MetricsSources{}, err
