@@ -68,7 +68,7 @@ test('pinnedDecision only accepts the exact pinned fingerprint for that host', (
   assert.equal(pinnedDecision(conns, 'unknown', FP), false);
 });
 
-const { toCandidate } = require('../src/discovery');
+const { toCandidate, pickAddress } = require('../src/discovery');
 
 test('toCandidate builds a URL from an mDNS record and rejects junk', () => {
   assert.deepEqual(
@@ -79,4 +79,14 @@ test('toCandidate builds a URL from an mDNS record and rejects junk', () => {
   assert.equal(toCandidate({ name: 'x', port: 99999, addresses: ['10.0.0.1'] }), null);
   assert.equal(toCandidate({ name: 'x', port: 80, addresses: ['not-an-ip'] }), null);
   assert.equal(toCandidate({ name: 'x', port: 80, addresses: ['10.0.0.1'], txt: { scheme: 'javascript' } }).url, 'http://10.0.0.1:80'.replace('http', 'https'));
+});
+
+test('discovery prefers an address on a network this computer is on, not container bridges', () => {
+  const lan = [{ address: '192.168.4.50', netmask: '255.255.255.0' }];
+  assert.equal(pickAddress(['172.17.0.1', '10.42.4.1', '192.168.4.12'], lan), '192.168.4.12');
+  // nothing shared: fall back to the first usable address, never a link-local one
+  assert.equal(pickAddress(['fe80::1', '10.42.4.1', '192.168.4.12'], [{ address: '10.100.2.74', netmask: '255.255.255.0' }]), '10.42.4.1');
+  assert.equal(pickAddress(['fe80::1'], lan), undefined);
+  const c = toCandidate({ name: 'pi-controller', host: 'pi-03.local', port: 8080, addresses: ['172.17.0.1', '192.168.4.12'], txt: { scheme: 'https' } }, lan);
+  assert.deepEqual(c, { name: 'pi-03', url: 'https://192.168.4.12:8080', version: '' });
 });
