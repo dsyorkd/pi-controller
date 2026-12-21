@@ -296,3 +296,15 @@ pi migrate up                      # database migrations (control plane)
 The role comes from `--role`, then `PI_ROLE`, then `role:` in the config file.
 There is no default, so a machine never becomes a control plane by accident.
 `pi-controller` and `pi-agent` still exist and run the same code.
+
+## DNS-SD (finding nodes through DNS)
+
+| Method   | Path                                  | Role   | Description |
+|----------|---------------------------------------|--------|-------------|
+| `GET`    | `/api/v1/discovery/dns-sd`            | viewer | Fleet domain, whether serving is on, what this node is serving, the forwarders to give a router, and the UniFi forwarding state. |
+| `PUT`    | `/api/v1/discovery/dns-sd`            | admin  | Set `{"domain": "fleet.home.arpa", "serve": true}`. `.local` is refused. |
+| `POST`   | `/api/v1/discovery/dns-sd/router/unifi` | admin | Make UniFi forward the domain to the serving nodes. 409 while UniFi changes are off. |
+| `DELETE` | `/api/v1/discovery/dns-sd/router/unifi` | admin | Remove those forwarding policies. |
+
+`PUT /api/v1/network/integrations/unifi` also accepts `"allow_changes": true`, the switch that lets Pi Controller write to UniFi (off by default).
+See [dns-sd.md](dns-sd.md).

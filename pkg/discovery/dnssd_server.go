@@ -24,10 +24,9 @@ type Server struct {
 	ttl    uint32
 	serial uint32
 
-	mu   sync.Mutex
-	addr string
-	udp  *dns.Server
-	tcp  *dns.Server
+	mu      sync.Mutex
+	addrs   []string
+	servers []*dns.Server
 }
 
 // NewServer answers for domain with the instances list returns at query time.
@@ -38,9 +37,35 @@ func NewServer(domain string, list func() []Instance, ttl uint32) *Server {
 	return &Server{domain: strings.ToLower(dns.Fqdn(domain)), list: list, ttl: ttl, serial: uint32(time.Now().Unix())}
 }
 
-// Start listens on addr (host:port, UDP and TCP) and returns once it is
-// accepting queries. Port 53 needs root or CAP_NET_BIND_SERVICE.
-func (s *Server) Start(addr string) error {
+// Start listens on every address (host:port, UDP and TCP each) and returns once
+// all are accepting queries. Port 53 needs root or CAP_NET_BIND_SERVICE. Binding
+// to the node's own addresses, not the wildcard, avoids clashing with a local
+// resolver such as systemd-resolved on 127.0.0.53.
+func (s *Server) Start(addrs ...string) error {
+	if len(addrs) == 0 {
+		return fmt.Errorf("no address to listen on")
+	}
+	mux := dns.NewServeMux()
+	mux.HandleFunc(".", s.handle)
+	ready := make(chan struct{}, 2*len(addrs))
+	for _, addr := range addrs {
+		if err := s.listen(addr, mux, ready); err != nil {
+			_ = s.Close()
+			return err
+		}
+	}
+	for i := 0; i < 2*len(addrs); i++ {
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			_ = s.Close()
+			return fmt.Errorf("DNS server did not start")
+		}
+	}
+	return nil
+}
+
+func (s *Server) listen(addr string, mux *dns.ServeMux, ready chan<- struct{}) error {
 	pc, err := net.ListenPacket("udp", addr)
 	if err != nil {
 		return fmt.Errorf("listen for DNS on %s: %w", addr, err)
@@ -50,44 +75,45 @@ func (s *Server) Start(addr string) error {
 		_ = pc.Close()
 		return fmt.Errorf("listen for DNS on %s: %w", addr, err)
 	}
-	mux := dns.NewServeMux()
-	mux.HandleFunc(".", s.handle)
-	ready := make(chan struct{}, 2)
+	notify := func() { ready <- struct{}{} }
+	udp := &dns.Server{PacketConn: pc, Handler: mux, NotifyStartedFunc: notify}
+	tcp := &dns.Server{Listener: ln, Handler: mux, NotifyStartedFunc: notify}
 	s.mu.Lock()
-	s.addr = pc.LocalAddr().String()
-	s.udp = &dns.Server{PacketConn: pc, Handler: mux, NotifyStartedFunc: func() { ready <- struct{}{} }}
-	s.tcp = &dns.Server{Listener: ln, Handler: mux, NotifyStartedFunc: func() { ready <- struct{}{} }}
-	udp, tcp := s.udp, s.tcp
+	s.addrs = append(s.addrs, pc.LocalAddr().String())
+	s.servers = append(s.servers, udp, tcp)
 	s.mu.Unlock()
 	go func() { _ = udp.ActivateAndServe() }()
 	go func() { _ = tcp.ActivateAndServe() }()
-	for i := 0; i < 2; i++ {
-		select {
-		case <-ready:
-		case <-time.After(5 * time.Second):
-			return fmt.Errorf("DNS server on %s did not start", addr)
-		}
-	}
 	return nil
 }
 
-// Addr is the address the server listens on, once started.
+// Addr is the first address the server listens on, once started.
 func (s *Server) Addr() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.addr
+	if len(s.addrs) == 0 {
+		return ""
+	}
+	return s.addrs[0]
+}
+
+// Addrs lists every address the server listens on.
+func (s *Server) Addrs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.addrs...)
 }
 
 // Close stops the server.
 func (s *Server) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	servers := s.servers
+	s.servers, s.addrs = nil, nil
+	s.mu.Unlock()
 	var err error
-	for _, srv := range []*dns.Server{s.udp, s.tcp} {
-		if srv != nil {
-			if e := srv.ShutdownContext(context.Background()); e != nil {
-				err = e
-			}
+	for _, srv := range servers {
+		if e := srv.ShutdownContext(context.Background()); e != nil {
+			err = e
 		}
 	}
 	return err

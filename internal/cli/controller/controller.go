@@ -207,6 +207,8 @@ func runServer(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	dnssdSvc := services.NewDNSSDService(db)
+	apiOpts = append(apiOpts, api.WithDNSSD(dnssdSvc))
 	fl, ferr := startFleet(cfg, db, log)
 	if ferr != nil {
 		log.WithError(ferr).Warn("Could not start fleet gossip")
@@ -263,7 +265,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 
 	// Unicast DNS-SD: nodes findable through ordinary DNS (no mDNS reflector).
-	if stopDNS, derr := startDNSSD(cfg, fl, version, log); derr != nil {
+	if stopDNS, derr := startDNSSD(cfg, fl, dnssdSvc, version, log); derr != nil {
 		log.WithError(derr).Warn("Could not start DNS-SD; nodes are still discoverable through mDNS")
 	} else {
 		defer stopDNS()

@@ -39,13 +39,33 @@ the next query reflects it. There is nothing to publish and nothing to clean up.
 The node **only answers for its own domain** and refuses everything else, so it
 can never act as your resolver by accident.
 
+### Set it up from the UI (no config file)
+
+The fleet domain and "serve" switch are shared settings, so you can set them
+once and every serving node follows within about ten seconds, no restart:
+
+```
+PUT  /api/v1/discovery/dns-sd     {"domain": "fleet.home.arpa", "serve": true}   (admin)
+GET  /api/v1/discovery/dns-sd     settings, what this node is serving, the forwarders to give a router, UniFi state
+```
+
+Nodes listen on their own LAN addresses (port 53), not the wildcard, so a local
+resolver on 127.0.0.53 does not get in the way. The config file keys above still
+work and are combined with these settings.
+
 ### Router setup: conditional forwarding only
 
 Tell each network's DNS to forward **just that domain** to two or more serving
 nodes. Do not make a node the primary or only resolver, and do not change the
 DHCP-handed-out DNS servers.
 
-- **UniFi**: add a forward/conditional-forwarding rule for `fleet.home.arpa`
+- **UniFi, automatic**: connect UniFi in Pi Controller, turn on "Allow Pi
+  Controller to change UniFi", then `POST /api/v1/discovery/dns-sd/router/unifi`
+  (the setup wizard does this for you). It adds one "forward domain" DNS policy
+  per forwarder node (at most three) through UniFi's official Network API, adds
+  only what is missing, and `DELETE` on the same path removes them. The API key
+  must be allowed to make changes. Not yet tried on a real console.
+- **UniFi, by hand**: add a forward/conditional-forwarding rule for `fleet.home.arpa`
   pointing at your serving nodes (the setting is under the network's DNS
   options; its name varies between UniFi versions).
 - **dnsmasq (GL.iNet, OpenWrt, Pi-hole)**: one line per node:

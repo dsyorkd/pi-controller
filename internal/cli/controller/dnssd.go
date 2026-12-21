@@ -11,17 +11,21 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleet"
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/pkg/discovery"
 )
+
+// dnssdPollEvery is how often the node re-reads the shared DNS-SD settings.
+const dnssdPollEvery = 10 * time.Second
 
 // startDNSSD runs the DNS-SD pieces that are switched on and returns a stop
 // function. Failures are returned so the caller can warn: DNS-SD is optional
 // and must never keep the node from starting.
-func startDNSSD(cfg *config.Config, fl *fleet.Fleet, version string, log logger.Interface) (func(), error) {
+//
+// Serving follows the fleet-wide settings (changed from the UI, no restart) as
+// well as the config file; publishing to an existing DNS server is config only.
+func startDNSSD(cfg *config.Config, fl *fleet.Fleet, svc *services.DNSSDService, version string, log logger.Interface) (func(), error) {
 	d := cfg.Discovery.DNSSD
-	if d.Domain == "" || (!d.Serve.Enabled && d.Publish.Server == "") {
-		return noop, nil
-	}
 	scheme := "http"
 	if cfg.API.IsTLSEnabled() {
 		scheme = "https"
@@ -30,7 +34,6 @@ func startDNSSD(cfg *config.Config, fl *fleet.Fleet, version string, log logger.
 	if err != nil {
 		return nil, err
 	}
-	ttl := uint32(d.TTL)
 	var stops []func()
 	stop := func() {
 		for i := len(stops) - 1; i >= 0; i-- {
@@ -38,20 +41,12 @@ func startDNSSD(cfg *config.Config, fl *fleet.Fleet, version string, log logger.
 		}
 	}
 
-	if d.Serve.Enabled {
-		listen := d.Serve.Listen
-		if listen == "" {
-			listen = ":53"
-		}
-		srv := discovery.NewServer(d.Domain, func() []discovery.Instance { return fleetInstances(self, fl) }, ttl)
-		if err := srv.Start(listen); err != nil {
-			return nil, err
-		}
-		stops = append(stops, func() { _ = srv.Close() })
-		log.WithField("domain", d.Domain).WithField("listen", listen).Info("Answering DNS-SD for the fleet domain")
-	}
+	rec := &dnssdReconciler{cfg: cfg, fl: fl, svc: svc, self: self, log: log, quit: make(chan struct{}), done: make(chan struct{})}
+	rec.reconcile()
+	go rec.run()
+	stops = append(stops, rec.stop)
 
-	if d.Publish.Server != "" {
+	if d.Domain != "" && d.Publish.Server != "" {
 		p, err := publisherFrom(d)
 		if err != nil {
 			stop()
@@ -79,9 +74,95 @@ func startDNSSD(cfg *config.Config, fl *fleet.Fleet, version string, log logger.
 	return stop, nil
 }
 
-// noop is the stop function for when there is nothing to stop.
-func noop() {
-	// nothing was started, so there is nothing to stop
+// dnssdReconciler keeps this node's DNS answers in line with the settings.
+type dnssdReconciler struct {
+	cfg  *config.Config
+	fl   *fleet.Fleet
+	svc  *services.DNSSDService
+	self discovery.Instance
+	log  logger.Interface
+	quit chan struct{}
+	done chan struct{}
+
+	srv     *discovery.Server
+	current string // what srv was started for, to spot changes
+}
+
+func (r *dnssdReconciler) run() {
+	defer close(r.done)
+	t := time.NewTicker(dnssdPollEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-r.quit:
+			return
+		case <-t.C:
+			r.reconcile()
+		}
+	}
+}
+
+func (r *dnssdReconciler) stop() {
+	close(r.quit)
+	<-r.done
+	r.halt()
+}
+
+func (r *dnssdReconciler) halt() {
+	if r.srv != nil {
+		_ = r.srv.Close()
+		r.srv, r.current = nil, ""
+	}
+}
+
+// want is the domain and listen addresses this node should answer on, or an
+// empty domain when it should not serve.
+func (r *dnssdReconciler) want() (string, []string) {
+	cd := r.cfg.Discovery.DNSSD
+	domain, serve := cd.Domain, cd.Serve.Enabled
+	if st, err := r.svc.Get(); err == nil && st.Domain != "" {
+		domain, serve = st.Domain, serve || st.Serve
+	}
+	if domain == "" || !serve {
+		return "", nil
+	}
+	if cd.Serve.Listen != "" {
+		return domain, []string{cd.Serve.Listen}
+	}
+	var addrs []string
+	if ips, err := discovery.LocalIPs(); err == nil {
+		for _, ip := range ips {
+			addrs = append(addrs, net.JoinHostPort(ip.String(), "53"))
+		}
+	}
+	return domain, addrs
+}
+
+func (r *dnssdReconciler) reconcile() {
+	domain, addrs := r.want()
+	key := domain + "|" + strings.Join(addrs, ",")
+	if domain == "" {
+		key = ""
+	}
+	if key == r.current {
+		return
+	}
+	r.halt()
+	if key == "" {
+		r.svc.SetRuntime(services.DNSSDRuntime{})
+		r.current = ""
+		return
+	}
+	srv := discovery.NewServer(domain, func() []discovery.Instance { return fleetInstances(r.self, r.fl) }, uint32(r.cfg.Discovery.DNSSD.TTL))
+	if err := srv.Start(addrs...); err != nil {
+		r.log.WithError(err).Warn("Could not answer DNS-SD for the fleet domain")
+		r.svc.SetRuntime(services.DNSSDRuntime{Error: err.Error()})
+		r.current = key // do not retry every poll; a settings change retries
+		return
+	}
+	r.srv, r.current = srv, key
+	r.svc.SetRuntime(services.DNSSDRuntime{Running: true, Listening: srv.Addrs()})
+	r.log.WithField("domain", domain).WithField("listen", strings.Join(srv.Addrs(), ",")).Info("Answering DNS-SD for the fleet domain")
 }
 
 func publisherFrom(d config.DNSSDConfig) (*discovery.Publisher, error) {

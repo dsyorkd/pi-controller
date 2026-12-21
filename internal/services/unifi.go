@@ -25,6 +25,7 @@ const (
 	settingUnifiURL      = "unifi.url"
 	settingUnifiKey      = "unifi.api_key"
 	settingUnifiInsecure = "unifi.insecure_tls"
+	settingUnifiChanges  = "unifi.allow_changes"
 
 	unifiCacheTTL  = 30 * time.Second
 	unifiPageSize  = 200
@@ -45,6 +46,9 @@ type UnifiStatus struct {
 	HasKey      bool   `json:"has_key"`
 	InsecureTLS bool   `json:"insecure_tls"`
 	Configured  bool   `json:"configured"`
+	// AllowChanges is the switch for writes. Off by default: with it off Pi
+	// Controller only reads from the console.
+	AllowChanges bool `json:"allow_changes"`
 }
 
 // UnifiSettings is a request to change the saved connection. A nil APIKey keeps
@@ -53,6 +57,9 @@ type UnifiSettings struct {
 	URL         string  `json:"url"`
 	APIKey      *string `json:"api_key"`
 	InsecureTLS bool    `json:"insecure_tls"`
+	// AllowChanges lets Pi Controller write to the console (for example DNS
+	// forwarding for the fleet domain). Nil keeps the saved choice.
+	AllowChanges *bool `json:"allow_changes"`
 }
 
 // UnifiDevice is a router, switch or access point UniFi manages.
@@ -136,7 +143,11 @@ func (s *UnifiService) Status() (UnifiStatus, error) {
 	if err != nil {
 		return UnifiStatus{}, err
 	}
-	return UnifiStatus{URL: u, HasKey: k != "", InsecureTLS: ins == "true", Configured: u != "" && k != ""}, nil
+	chg, _, err := s.get(settingUnifiChanges)
+	if err != nil {
+		return UnifiStatus{}, err
+	}
+	return UnifiStatus{URL: u, HasKey: k != "", InsecureTLS: ins == "true", Configured: u != "" && k != "", AllowChanges: chg == "true"}, nil
 }
 
 // cleanUnifiURL accepts "192.168.1.1" or "https://192.168.1.1" and returns the
@@ -187,13 +198,18 @@ func (s *UnifiService) Save(in UnifiSettings) (UnifiStatus, error) {
 	if err := s.put(settingUnifiInsecure, strconv.FormatBool(in.InsecureTLS)); err != nil {
 		return UnifiStatus{}, err
 	}
+	if in.AllowChanges != nil {
+		if err := s.put(settingUnifiChanges, strconv.FormatBool(*in.AllowChanges)); err != nil {
+			return UnifiStatus{}, err
+		}
+	}
 	s.invalidate()
 	return s.Status()
 }
 
 // Forget removes the saved connection and key.
 func (s *UnifiService) Forget() error {
-	err := deleteSettings(s.db.DB(), s.repl, settingUnifiURL, settingUnifiKey, settingUnifiInsecure)
+	err := deleteSettings(s.db.DB(), s.repl, settingUnifiURL, settingUnifiKey, settingUnifiInsecure, settingUnifiChanges)
 	s.invalidate()
 	return err
 }
@@ -332,7 +348,8 @@ type unifiNetworkWire struct {
 	Enabled    bool   `json:"enabled"`
 }
 
-func (c *unifiClient) inventory(ctx context.Context) (*UnifiInventory, error) {
+// site picks the site to work on: the one named Default, else the first.
+func (c *unifiClient) site(ctx context.Context) (unifiSiteWire, error) {
 	var sites []unifiSiteWire
 	if err := c.list(ctx, "/v1/sites", func(r json.RawMessage) error {
 		var s unifiSiteWire
@@ -342,16 +359,24 @@ func (c *unifiClient) inventory(ctx context.Context) (*UnifiInventory, error) {
 		sites = append(sites, s)
 		return nil
 	}); err != nil {
-		return nil, err
+		return unifiSiteWire{}, err
 	}
 	if len(sites) == 0 {
-		return nil, fmt.Errorf("%w: the console has no sites", ErrUnifiUnreachable)
+		return unifiSiteWire{}, fmt.Errorf("%w: the console has no sites", ErrUnifiUnreachable)
 	}
 	site := sites[0]
 	for _, s := range sites {
 		if strings.EqualFold(s.Name, "default") {
 			site = s
 		}
+	}
+	return site, nil
+}
+
+func (c *unifiClient) inventory(ctx context.Context) (*UnifiInventory, error) {
+	site, err := c.site(ctx)
+	if err != nil {
+		return nil, err
 	}
 	inv := &UnifiInventory{Site: site.Name, Devices: []UnifiDevice{}, Networks: []UnifiNetwork{}}
 	if err := c.list(ctx, "/v1/sites/"+url.PathEscape(site.ID)+"/devices", func(r json.RawMessage) error {
