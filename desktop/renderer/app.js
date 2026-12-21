@@ -98,8 +98,8 @@ async function loadDiscoverySettings() {
     ? `Also browses DNS for nodes. Leave blank to use this network's domain (${s.searchDomain}).`
     : 'Also browses DNS for nodes, so you can find ones on other networks. Enter the domain your fleet uses, for example lab.home.';
 }
-loadDiscoverySettings();
-dnsDomain.addEventListener('change', () => run(() => window.piDesktop.setDnsDomain(dnsDomain.value)));
+void loadDiscoverySettings();
+dnsDomain.addEventListener('change', () => void run(() => window.piDesktop.setDnsDomain(dnsDomain.value)));
 
 findBtn.addEventListener('click', async () => {
   findBtn.disabled = true;

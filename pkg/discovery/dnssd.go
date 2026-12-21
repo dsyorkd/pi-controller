@@ -325,31 +325,36 @@ func applyTXT(c *Controller, fields []string) {
 	}
 }
 
-// address finds an IPv4 (preferred) or global IPv6 address for host, from the
-// additional section when the server sent it, otherwise by asking.
-func (q *dnsQuerier) address(ctx context.Context, host string, extra []dns.RR) net.IP {
-	pick := func(rrs []dns.RR) net.IP {
-		var v6 net.IP
-		for _, rr := range rrs {
-			switch a := rr.(type) {
-			case *dns.A:
-				if !a.A.IsUnspecified() && strings.EqualFold(a.Hdr.Name, host) {
-					return a.A
-				}
-			case *dns.AAAA:
-				if !a.AAAA.IsLinkLocalUnicast() && !a.AAAA.IsUnspecified() && strings.EqualFold(a.Hdr.Name, host) {
-					v6 = a.AAAA
-				}
+// pickAddress chooses an IPv4 (preferred) or global IPv6 address for host from rrs.
+func pickAddress(rrs []dns.RR, host string) net.IP {
+	var v6 net.IP
+	for _, rr := range rrs {
+		if !strings.EqualFold(rr.Header().Name, host) {
+			continue
+		}
+		switch a := rr.(type) {
+		case *dns.A:
+			if !a.A.IsUnspecified() {
+				return a.A
+			}
+		case *dns.AAAA:
+			if !a.AAAA.IsLinkLocalUnicast() && !a.AAAA.IsUnspecified() {
+				v6 = a.AAAA
 			}
 		}
-		return v6
 	}
-	if ip := pick(extra); ip != nil {
+	return v6
+}
+
+// address finds an address for host, from the additional section when the
+// server sent it, otherwise by asking.
+func (q *dnsQuerier) address(ctx context.Context, host string, extra []dns.RR) net.IP {
+	if ip := pickAddress(extra, host); ip != nil {
 		return ip
 	}
 	for _, t := range []uint16{dns.TypeA, dns.TypeAAAA} {
 		if ans, _, err := q.ask(ctx, host, t); err == nil {
-			if ip := pick(ans); ip != nil {
+			if ip := pickAddress(ans, host); ip != nil {
 				return ip
 			}
 		}

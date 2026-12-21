@@ -80,7 +80,9 @@ func startDNSSD(cfg *config.Config, fl *fleet.Fleet, version string, log logger.
 }
 
 // noop is the stop function for when there is nothing to stop.
-func noop() {}
+func noop() {
+	// nothing was started, so there is nothing to stop
+}
 
 func publisherFrom(d config.DNSSDConfig) (*discovery.Publisher, error) {
 	server := d.Publish.Server

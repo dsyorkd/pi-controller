@@ -163,14 +163,16 @@ func (s *Server) nameExists(name string) bool {
 	return false
 }
 
-// fill adds the answer and, for SRV, the target's addresses as additional records.
+// fill adds the answer and, for SRV and PTR, the records the client needs next
+// as additional records.
 func (s *Server) fill(m *dns.Msg, name string, qtype uint16) {
 	if name == s.domain && (qtype == dns.TypeSOA || qtype == dns.TypeANY) {
 		m.Answer = append(m.Answer, s.soa())
 		return
 	}
+	all := s.records()
 	seen := map[string]bool{}
-	for _, rr := range s.records() {
+	for _, rr := range all {
 		h := rr.Header()
 		if !strings.EqualFold(h.Name, name) || (qtype != dns.TypeANY && h.Rrtype != qtype) {
 			continue
@@ -184,17 +186,31 @@ func (s *Server) fill(m *dns.Msg, name string, qtype uint16) {
 		return
 	}
 	for _, a := range m.Answer {
-		target := ""
-		switch v := a.(type) {
-		case *dns.SRV:
-			target = v.Target
-		case *dns.PTR:
-			target = v.Ptr
-		}
-		for _, rr := range s.records() {
-			if t := rr.Header().Rrtype; strings.EqualFold(rr.Header().Name, target) && (t == dns.TypeA || t == dns.TypeAAAA || t == dns.TypeSRV || t == dns.TypeTXT) {
-				m.Extra = append(m.Extra, rr)
+		m.Extra = append(m.Extra, followUp(all, answerTarget(a))...)
+	}
+}
+
+// answerTarget is the name an SRV or PTR answer points at.
+func answerTarget(rr dns.RR) string {
+	switch v := rr.(type) {
+	case *dns.SRV:
+		return v.Target
+	case *dns.PTR:
+		return v.Ptr
+	}
+	return ""
+}
+
+// followUp is every address, SRV and TXT record held for target.
+func followUp(all []dns.RR, target string) []dns.RR {
+	var out []dns.RR
+	for _, rr := range all {
+		switch rr.Header().Rrtype {
+		case dns.TypeA, dns.TypeAAAA, dns.TypeSRV, dns.TypeTXT:
+			if strings.EqualFold(rr.Header().Name, target) {
+				out = append(out, rr)
 			}
 		}
 	}
+	return out
 }

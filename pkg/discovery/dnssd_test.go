@@ -50,34 +50,38 @@ func (z *fakeZone) serve(w dns.ResponseWriter, r *dns.Msg) {
 	defer z.mu.Unlock()
 	m := new(dns.Msg)
 	m.SetReply(r)
-	switch r.Opcode {
-	case dns.OpcodeUpdate:
-		if t := r.IsTsig(); t == nil || w.TsigStatus() != nil {
-			m.Rcode = dns.RcodeNotAuth
-		} else {
-			for _, rr := range r.Ns {
-				z.apply(rr)
-			}
-			m.SetTsig("pi-key.", dns.HmacSHA256, 300, int64(r.IsTsig().TimeSigned))
-		}
-	default:
-		q := r.Question[0]
-		for _, rr := range z.rrs {
-			if strings.EqualFold(rr.Header().Name, q.Name) && rr.Header().Rrtype == q.Qtype {
-				m.Answer = append(m.Answer, rr)
-			}
-		}
-		if q.Qtype == dns.TypeSRV { // like a real server, add the target's address
-			for _, a := range m.Answer {
-				for _, rr := range z.rrs {
-					if rr.Header().Rrtype == dns.TypeA && strings.EqualFold(rr.Header().Name, a.(*dns.SRV).Target) {
-						m.Extra = append(m.Extra, rr)
-					}
-				}
-			}
-		}
+	if r.Opcode == dns.OpcodeUpdate {
+		z.serveUpdate(w, r, m)
+	} else {
+		z.serveQuery(r, m)
 	}
 	_ = w.WriteMsg(m)
+}
+
+func (z *fakeZone) serveUpdate(w dns.ResponseWriter, r, m *dns.Msg) {
+	if r.IsTsig() == nil || w.TsigStatus() != nil {
+		m.Rcode = dns.RcodeNotAuth
+		return
+	}
+	for _, rr := range r.Ns {
+		z.apply(rr)
+	}
+	m.SetTsig("pi-key.", dns.HmacSHA256, 300, int64(r.IsTsig().TimeSigned))
+}
+
+func (z *fakeZone) serveQuery(r, m *dns.Msg) {
+	q := r.Question[0]
+	for _, rr := range z.rrs {
+		if strings.EqualFold(rr.Header().Name, q.Name) && rr.Header().Rrtype == q.Qtype {
+			m.Answer = append(m.Answer, rr)
+		}
+	}
+	if q.Qtype != dns.TypeSRV { // like a real server, add the target's address
+		return
+	}
+	for _, a := range m.Answer {
+		m.Extra = append(m.Extra, followUp(z.rrs, a.(*dns.SRV).Target)...)
+	}
 }
 
 func (z *fakeZone) apply(rr dns.RR) {
