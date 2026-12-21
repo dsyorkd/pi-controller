@@ -3,6 +3,8 @@ const path = require('node:path');
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
 const { ConnectionStore } = require('./connections');
 const { discoverNodes } = require('./discovery');
+const { discoverViaDns, systemSearchDomain } = require('./dnssd');
+const { Settings } = require('./settings');
 const { probeCertificate, pinnedDecision } = require('./tls');
 
 // Sent on every request to the connected node so the API can tell the desktop
@@ -12,6 +14,7 @@ const CLIENT_TYPE = 'desktop';
 const PARTITION = 'persist:pi-controller-nodes';
 
 let store;
+let settings;
 let win;
 let active = null; // the connection currently shown, or null for the connection list
 
@@ -142,8 +145,14 @@ function registerIpc() {
   ipcMain.handle('connections:forget-certificate', (_e, id) => store.unpin(id));
   ipcMain.handle('nodes:discover', async () => {
     const saved = new Set(store.list().map((c) => c.url));
-    return (await discoverNodes()).filter((n) => !saved.has(n.url));
+    // mDNS finds nodes on this network; DNS-SD finds them across routed networks.
+    const domain = settings.get().dnsDomain || systemSearchDomain();
+    const [local, routed] = await Promise.all([discoverNodes(), domain ? discoverViaDns(domain) : []]);
+    const all = new Map([...local, ...routed].map((n) => [n.url, n]));
+    return [...all.values()].filter((n) => !saved.has(n.url));
   });
+  ipcMain.handle('settings:get', () => ({ ...settings.get(), searchDomain: systemSearchDomain() }));
+  ipcMain.handle('settings:set-dns-domain', (_e, domain) => settings.setDnsDomain(domain));
   ipcMain.handle('connections:connect', async (_e, id) => {
     try {
       await connect(id);
@@ -173,6 +182,7 @@ function buildMenu() {
 
 app.whenReady().then(() => {
   store = new ConnectionStore(path.join(app.getPath('userData'), 'connections.json'));
+  settings = new Settings(path.join(app.getPath('userData'), 'discovery.json'));
   configureSession();
   registerIpc();
   buildMenu();

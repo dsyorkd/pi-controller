@@ -166,3 +166,63 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm test
+
+  dnssd:
+    name: DNS-SD against a real DNS server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.x
+
+      - name: Start BIND with a zone that takes signed dynamic updates
+        run: |
+          secret=$(openssl rand -base64 32)
+          echo "PI_TEST_BIND_KEY_SECRET=$secret" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/bind/cache" && chmod 777 "$RUNNER_TEMP/bind/cache"
+          cat > "$RUNNER_TEMP/bind/named.conf" <<CONF
+          options { directory "/var/cache/bind"; listen-on { any; }; recursion no; allow-query { any; }; };
+          key "pi-key" { algorithm hmac-sha256; secret "$secret"; };
+          zone "lab.home" { type primary; file "/var/cache/bind/lab.home.db"; allow-update { key "pi-key"; }; };
+          CONF
+          cat > "$RUNNER_TEMP/bind/cache/lab.home.db" <<'ZONE'
+          $TTL 60
+          @ IN SOA ns.lab.home. hostmaster.lab.home. 1 3600 600 86400 60
+          @ IN NS ns.lab.home.
+          ns IN A 127.0.0.1
+          ZONE
+          sed -i 's/^          //' "$RUNNER_TEMP/bind/named.conf" "$RUNNER_TEMP/bind/cache/lab.home.db"
+          chmod 666 "$RUNNER_TEMP/bind/cache/lab.home.db"
+          docker run -d --name bind -p 5353:53/tcp -p 5353:53/udp \
+            -v "$RUNNER_TEMP/bind/named.conf:/etc/bind/named.conf:ro" \
+            -v "$RUNNER_TEMP/bind/cache:/var/cache/bind" \
+            internetsystemsconsortium/bind9:9.18
+          sleep 5
+          docker logs bind --tail 20
+
+      - name: Publish and browse with the Go code
+        env:
+          PI_TEST_BIND_SERVER: 127.0.0.1:5353
+          PI_TEST_BIND_DOMAIN: lab.home
+        run: go test -count=1 -v -run TestAgainstRealBIND ./pkg/discovery/
+
+      - name: Browse with the desktop app code
+        working-directory: desktop
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+          PI_TEST_DNS_SERVER: 127.0.0.1:5353
+          PI_TEST_DNS_DOMAIN: lab.home
+        run: |
+          npm ci --ignore-scripts
+          node --test test/dnssd.test.js
+
+      - name: Show BIND log on failure
+        if: failure()
+        run: docker logs bind --tail 50 || true

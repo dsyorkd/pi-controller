@@ -207,8 +207,10 @@ func runServer(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if fl, ferr := startFleet(cfg, db, log); ferr != nil {
+	fl, ferr := startFleet(cfg, db, log)
+	if ferr != nil {
 		log.WithError(ferr).Warn("Could not start fleet gossip")
+		fl = nil
 	} else if fl != nil {
 		defer func() { _ = fl.Leave() }()
 		apiOpts = append(apiOpts, api.WithFleet(fl))
@@ -258,6 +260,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 			defer adv.Close()
 			log.WithField("service", discovery.ServiceType).Info("Announcing this control plane on the local network")
 		}
+	}
+
+	// Unicast DNS-SD: nodes findable through ordinary DNS (no mDNS reflector).
+	if stopDNS, derr := startDNSSD(cfg, fl, version, log); derr != nil {
+		log.WithError(derr).Warn("Could not start DNS-SD; nodes are still discoverable through mDNS")
+	} else {
+		defer stopDNS()
 	}
 
 	// Wait for shutdown signal or server error
