@@ -1,0 +1,178 @@
+'use strict';
+const path = require('node:path');
+const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
+const { ConnectionStore } = require('./connections');
+const { probeCertificate, pinnedDecision } = require('./tls');
+
+// Sent on every request to the connected node so the API can tell the desktop
+// app from a browser. The app is a client only: it never registers as a node.
+const CLIENT_TYPE_HEADER = 'X-Client-Type';
+const CLIENT_TYPE = 'desktop';
+const PARTITION = 'persist:pi-controller-nodes';
+
+let store;
+let win;
+let active = null; // the connection currently shown, or null for the connection list
+
+function nodeSession() {
+  return session.fromPartition(PARTITION);
+}
+
+function configureSession() {
+  const ses = nodeSession();
+  ses.webRequest.onBeforeSendHeaders((details, cb) => {
+    const headers = { ...details.requestHeaders };
+    if (active && details.url.startsWith(active.url)) headers[CLIENT_TYPE_HEADER] = CLIENT_TYPE;
+    cb({ requestHeaders: headers });
+  });
+  // -3 means "use Chromium's verdict"; 0 accepts. Only a pinned fingerprint overrides it.
+  ses.setCertificateVerifyProc((req, cb) => {
+    if (req.verificationResult === 'OK') return cb(0);
+    const fp = req.certificate?.fingerprint?.replace('sha256/', '');
+    const hex = fp ? Buffer.from(fp, 'base64').toString('hex').toUpperCase().match(/.{2}/g)?.join(':') : '';
+    cb(pinnedDecision(store.list(), req.hostname, hex) ? 0 : -3);
+  });
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 480,
+    backgroundColor: '#0b0d12',
+    title: 'Pi Controller',
+    webPreferences: localWebPrefs(),
+  });
+  win.on('closed', () => { if (BrowserWindow.getAllWindows().length === 0) app.quit(); });
+  showConnections();
+}
+
+function showConnections() {
+  active = null;
+  win.setTitle('Pi Controller');
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {});
+}
+
+function localWebPrefs() {
+  return { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false };
+}
+
+async function connect(id) {
+  const conn = store.get(id);
+  if (!conn) throw new Error('Unknown connection.');
+  const url = new URL(conn.url);
+  if (url.protocol === 'https:') await ensureTrusted(conn, url);
+  active = conn;
+  store.touch(id);
+  // Swap to a window without the preload so the remote UI gets no bridge.
+  const old = win;
+  win = new BrowserWindow({
+    ...old.getBounds(),
+    backgroundColor: '#0b0d12',
+    title: `Pi Controller: ${conn.name}`,
+    webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  win.webContents.setWindowOpenHandler(({ url: u }) => {
+    if (/^https?:/.test(u)) shell.openExternal(u);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e, to) => {
+    if (!to.startsWith(conn.url)) {
+      e.preventDefault();
+      if (/^https?:/.test(to)) shell.openExternal(to);
+    }
+  });
+  win.webContents.on('did-fail-load', (_e, code, desc, failedUrl, isMain) => {
+    if (isMain && code !== -3) showError(conn, desc);
+  });
+  win.on('closed', () => { if (BrowserWindow.getAllWindows().length === 0) app.quit(); });
+  old.destroy();
+  await win.loadURL(conn.url);
+}
+
+function showError(conn, desc) {
+  dialog.showMessageBox(win, {
+    type: 'error',
+    message: `Could not reach ${conn.name}`,
+    detail: `${conn.url}\n${desc}`,
+    buttons: ['Back to connections'],
+  }).then(() => backToConnections());
+}
+
+// Trust on first use: if the system rejects the certificate, show the
+// fingerprint and let the user pin it. A changed pinned certificate is refused.
+async function ensureTrusted(conn, url) {
+  const port = Number(url.port) || 443;
+  const { fingerprint256, trusted } = await probeCertificate(url.hostname, port);
+  if (trusted) return;
+  if (conn.pinnedFingerprint === fingerprint256) return;
+  const changed = Boolean(conn.pinnedFingerprint);
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning',
+    message: changed ? 'This node\'s certificate has changed' : 'Trust this node\'s certificate?',
+    detail: `${conn.url} uses a certificate your computer does not recognise (nodes use self-signed certificates by default).\n\nSHA-256 fingerprint:\n${fingerprint256}\n\n` +
+      (changed ? 'It does not match the one you trusted before. Only continue if you reinstalled or reset this node.' : 'Compare it with the fingerprint on the node, then trust it to connect.'),
+    buttons: ['Cancel', 'Trust and connect'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (response !== 1) throw new Error('Certificate not trusted.');
+  store.pin(conn.id, fingerprint256);
+}
+
+function backToConnections() {
+  const old = win;
+  win = new BrowserWindow({
+    ...old.getBounds(),
+    backgroundColor: '#0b0d12',
+    title: 'Pi Controller',
+    webPreferences: localWebPrefs(),
+  });
+  win.on('closed', () => { if (BrowserWindow.getAllWindows().length === 0) app.quit(); });
+  old.destroy();
+  showConnections();
+}
+
+function registerIpc() {
+  ipcMain.handle('connections:list', () => store.list());
+  ipcMain.handle('connections:add', (_e, name, address) => store.add(name, address));
+  ipcMain.handle('connections:rename', (_e, id, name) => store.rename(id, name));
+  ipcMain.handle('connections:remove', (_e, id) => store.remove(id));
+  ipcMain.handle('connections:forget-certificate', (_e, id) => store.unpin(id));
+  ipcMain.handle('connections:connect', async (_e, id) => {
+    try {
+      await connect(id);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+}
+
+function buildMenu() {
+  const template = [
+    { role: 'appMenu' },
+    {
+      label: 'Connection',
+      submenu: [
+        { label: 'Connections…', accelerator: 'CmdOrCtrl+Shift+C', click: () => backToConnections() },
+        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => win?.webContents.reload() },
+      ],
+    },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+app.whenReady().then(() => {
+  store = new ConnectionStore(path.join(app.getPath('userData'), 'connections.json'));
+  configureSession();
+  registerIpc();
+  buildMenu();
+  createWindow();
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+
+app.on('window-all-closed', () => app.quit());

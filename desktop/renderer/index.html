@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<title>Pi Controller</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>Pi Controller</h1>
+  <p class="sub">Connect to any node that serves the UI. This app keeps only the addresses; your fleet stays on your nodes.</p>
+  <ul id="list" class="list"></ul>
+  <p id="empty" class="empty" hidden>No connections yet. Add the address of one of your nodes, for example <code>pi-03.local:8080</code>.</p>
+  <form id="add" class="add" autocomplete="off">
+    <input id="name" placeholder="Name (optional)">
+    <input id="address" placeholder="Address, e.g. 192.168.4.12:8080" required>
+    <button type="submit">Add</button>
+  </form>
+  <p id="error" class="error" role="alert" hidden></p>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
