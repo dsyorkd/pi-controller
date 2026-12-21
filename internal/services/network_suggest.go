@@ -50,7 +50,7 @@ type Suggestion struct {
 }
 
 // serviceMinMemory is the RAM an app needs, in MiB, before we call a node a fit.
-var serviceMinMemory = map[string]int64{"pihole": 256, "mariadb": 512, "wordpress": 512}
+var serviceMinMemory = map[string]int64{"pihole": 256, "mariadb": 512, "wordpress": 512, "loadbalancer": 64}
 
 // SuggestInput is everything Suggest looks at; it is pure so it can be tested.
 type SuggestInput struct {
