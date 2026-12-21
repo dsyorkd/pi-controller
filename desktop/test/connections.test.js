@@ -67,3 +67,16 @@ test('pinnedDecision only accepts the exact pinned fingerprint for that host', (
   assert.equal(pinnedDecision(conns, 'other', FP), false);
   assert.equal(pinnedDecision(conns, 'unknown', FP), false);
 });
+
+const { toCandidate } = require('../src/discovery');
+
+test('toCandidate builds a URL from an mDNS record and rejects junk', () => {
+  assert.deepEqual(
+    toCandidate({ name: 'pi-03', port: 8080, addresses: ['fe80::1', '192.168.4.12'], txt: { scheme: 'https', version: '1.2.3' } }),
+    { name: 'pi-03', url: 'https://192.168.4.12:8080', version: '1.2.3' },
+  );
+  assert.equal(toCandidate({ name: 'x', port: 8080, addresses: ['fe80::1'] }), null);
+  assert.equal(toCandidate({ name: 'x', port: 99999, addresses: ['10.0.0.1'] }), null);
+  assert.equal(toCandidate({ name: 'x', port: 80, addresses: ['not-an-ip'] }), null);
+  assert.equal(toCandidate({ name: 'x', port: 80, addresses: ['10.0.0.1'], txt: { scheme: 'javascript' } }).url, 'http://10.0.0.1:80'.replace('http', 'https'));
+});

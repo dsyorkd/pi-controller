@@ -4,6 +4,7 @@ A thin desktop client for Pi Controller, in the spirit of Lens or Headlamp. It k
 
 - **Saved connections** live in `connections.json` in the app's data folder (mode 0600). Your login session is kept by the web UI per node, in the app's own browser storage.
 - **Self-signed certificates:** nodes use self-signed certificates by default. On first connect the app shows the certificate's SHA-256 fingerprint and, if you trust it, pins it to that connection. A pinned certificate that later changes is refused until you confirm again. "Forget cert" removes the pin.
+- **Find nodes:** "Find nodes on this network" browses mDNS for `_pi-controller._tcp` (what nodes advertise) and lists them to add.
 - **Client type:** every request to the connected node carries `X-Client-Type: desktop` so the API can tell the app from a browser (reserved for desktop-only features such as writing a kubeconfig or discovering fleets on the network).
 - Links to other sites open in your default browser.
 
@@ -17,4 +18,4 @@ npm test       # connection store and certificate pin tests
 npm run dist   # package for the current OS (macOS: dmg and zip)
 ```
 
-Packaging a signed macOS build needs an Apple developer certificate and is not set up yet.
+The `Desktop app build` workflow (run it by hand, or push a `desktop-v*` tag) builds an unsigned macOS app for Apple silicon and Intel and uploads it as an artifact. The first launch of an unsigned app needs right-click, Open. Signing and notarising need an Apple developer certificate and are not set up yet.

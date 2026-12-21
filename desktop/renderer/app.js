@@ -64,6 +64,41 @@ async function render() {
   empty.hidden = items.length > 0;
 }
 
+const found = document.getElementById('found');
+const none = document.getElementById('none');
+const findBtn = document.getElementById('find');
+
+function foundRow(n) {
+  const li = document.createElement('li');
+  li.className = 'item';
+  const info = document.createElement('div');
+  info.className = 'info';
+  const name = document.createElement('div');
+  name.className = 'name';
+  name.textContent = n.name;
+  const url = document.createElement('div');
+  url.className = 'url';
+  url.textContent = n.version ? `${n.url} · ${n.version}` : n.url;
+  info.append(name, url);
+  li.append(info, button('Add', async () => {
+    if (await run(() => window.piDesktop.add(n.name, n.url))) {
+      li.remove();
+      await render();
+    }
+  }));
+  return li;
+}
+
+findBtn.addEventListener('click', async () => {
+  findBtn.disabled = true;
+  findBtn.textContent = 'Looking…';
+  const nodes = (await run(() => window.piDesktop.discover())) ?? [];
+  found.replaceChildren(...nodes.map(foundRow));
+  none.hidden = nodes.length > 0;
+  findBtn.disabled = false;
+  findBtn.textContent = 'Find nodes on this network';
+});
+
 document.getElementById('add').addEventListener('submit', async (e) => {
   e.preventDefault();
   const name = document.getElementById('name');

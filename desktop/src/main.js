@@ -2,6 +2,7 @@
 const path = require('node:path');
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
 const { ConnectionStore } = require('./connections');
+const { discoverNodes } = require('./discovery');
 const { probeCertificate, pinnedDecision } = require('./tls');
 
 // Sent on every request to the connected node so the API can tell the desktop
@@ -139,6 +140,10 @@ function registerIpc() {
   ipcMain.handle('connections:rename', (_e, id, name) => store.rename(id, name));
   ipcMain.handle('connections:remove', (_e, id) => store.remove(id));
   ipcMain.handle('connections:forget-certificate', (_e, id) => store.unpin(id));
+  ipcMain.handle('nodes:discover', async () => {
+    const saved = new Set(store.list().map((c) => c.url));
+    return (await discoverNodes()).filter((n) => !saved.has(n.url));
+  });
   ipcMain.handle('connections:connect', async (_e, id) => {
     try {
       await connect(id);

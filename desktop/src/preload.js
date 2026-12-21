@@ -7,5 +7,6 @@ contextBridge.exposeInMainWorld('piDesktop', {
   rename: (id, name) => ipcRenderer.invoke('connections:rename', id, name),
   remove: (id) => ipcRenderer.invoke('connections:remove', id),
   forgetCertificate: (id) => ipcRenderer.invoke('connections:forget-certificate', id),
+  discover: () => ipcRenderer.invoke('nodes:discover'),
   connect: (id) => ipcRenderer.invoke('connections:connect', id),
 });
