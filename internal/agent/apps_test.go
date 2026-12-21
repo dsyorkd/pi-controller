@@ -279,6 +279,7 @@ func TestDeployLoadBalancerSpreadsOverTheBackends(t *testing.T) {
 	assert.Contains(t, joined, "server 192.168.4.20:8082 max_fails=2")
 	assert.Contains(t, joined, "server web-2.lan:8082 max_fails=2")
 	assert.Contains(t, joined, "proxy_pass http://app;")
+	assert.Contains(t, joined, "proxy_connect_timeout 2s") // a dead server is skipped quickly
 	// $http_host keeps the port: with $host, WordPress redirected visitors to port 80.
 	assert.Contains(t, joined, "proxy_set_header Host $http_host;")
 	assert.NotContains(t, joined, "Host $host;")

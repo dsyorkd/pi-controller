@@ -143,7 +143,7 @@ func loadBalancerConfig(backends string) string {
 	for _, s := range strings.Split(backends, ",") {
 		fmt.Fprintf(&b, "  server %s max_fails=2 fail_timeout=5s;\n", s)
 	}
-	b.WriteString("}\nserver {\n  listen 80;\n  location / {\n    proxy_pass http://app;\n    proxy_next_upstream error timeout http_502 http_503;\n")
+	b.WriteString("}\nserver {\n  listen 80;\n  location / {\n    proxy_pass http://app;\n    proxy_next_upstream error timeout http_502 http_503;\n    proxy_connect_timeout 2s;\n")
 	b.WriteString("    proxy_set_header Host $http_host;\n    proxy_set_header X-Real-IP $remote_addr;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n  }\n}\n")
 	return b.String()
 }
