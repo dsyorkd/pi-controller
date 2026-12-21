@@ -177,6 +177,18 @@ func (a *Advertiser) Close() error {
 }
 
 // localIPs lists the machine's usable IPv4 addresses: up, multicast-capable, not loopback.
+// containerInterface reports whether an interface belongs to a container or pod network (Docker, K3s and
+// flannel, CNI plugins, libvirt, Podman). Their addresses mean nothing to other machines, so they are
+// neither advertised as where to reach this node nor listened on.
+func containerInterface(name string) bool {
+	for _, p := range []string{"docker", "br-", "veth", "cni", "flannel", "cali", "cilium", "lxc", "virbr", "podman", "kube-", "weave"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func localIPs() ([]net.IP, error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -184,7 +196,7 @@ func localIPs() ([]net.IP, error) {
 	}
 	var ips []net.IP
 	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 || ifc.Flags&net.FlagMulticast == 0 {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 || ifc.Flags&net.FlagMulticast == 0 || containerInterface(ifc.Name) {
 			continue
 		}
 		addrs, err := ifc.Addrs()
