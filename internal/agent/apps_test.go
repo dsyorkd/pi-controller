@@ -279,6 +279,9 @@ func TestDeployLoadBalancerSpreadsOverTheBackends(t *testing.T) {
 	assert.Contains(t, joined, "server 192.168.4.20:8082 max_fails=2")
 	assert.Contains(t, joined, "server web-2.lan:8082 max_fails=2")
 	assert.Contains(t, joined, "proxy_pass http://app;")
+	// $http_host keeps the port: with $host, WordPress redirected visitors to port 80.
+	assert.Contains(t, joined, "proxy_set_header Host $http_host;")
+	assert.NotContains(t, joined, "Host $host;")
 	// The image comes before the command that writes the config and starts nginx.
 	image := indexOf(run.args, "nginx:alpine")
 	require.GreaterOrEqual(t, image, 0)
