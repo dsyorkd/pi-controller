@@ -49,11 +49,11 @@ function row(c) {
     const badge = document.createElement('span');
     badge.className = 'badge';
     badge.textContent = 'certificate trusted';
-    li.append(badge, button('Forget cert', async () => { await run(() => window.piDesktop.forgetCertificate(c.id)); render(); }, 'ghost'));
+    li.append(badge, button('Forget cert', async () => { await run(() => window.piDesktop.forgetCertificate(c.id)); await render(); }, 'ghost'));
   }
   li.append(
     button('Connect', () => connect(c.id)),
-    button('Remove', async () => { await run(() => window.piDesktop.remove(c.id)); render(); }, 'ghost'),
+    button('Remove', async () => { await run(() => window.piDesktop.remove(c.id)); await render(); }, 'ghost'),
   );
   return li;
 }
@@ -72,8 +72,8 @@ document.getElementById('add').addEventListener('submit', async (e) => {
   if (added) {
     name.value = '';
     address.value = '';
-    render();
+    await render();
   }
 });
 
-render();
+render().catch((err) => showError(err.message));

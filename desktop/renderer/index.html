@@ -13,8 +13,8 @@
   <ul id="list" class="list"></ul>
   <p id="empty" class="empty" hidden>No connections yet. Add the address of one of your nodes, for example <code>pi-03.local:8080</code>.</p>
   <form id="add" class="add" autocomplete="off">
-    <input id="name" placeholder="Name (optional)">
-    <input id="address" placeholder="Address, e.g. 192.168.4.12:8080" required>
+    <label class="field"><span class="visually-hidden">Name (optional)</span><input id="name" placeholder="Name (optional)"></label>
+    <label class="field"><span class="visually-hidden">Node address</span><input id="address" placeholder="Address, e.g. 192.168.4.12:8080" required></label>
     <button type="submit">Add</button>
   </form>
   <p id="error" class="error" role="alert" hidden></p>
