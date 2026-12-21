@@ -35,6 +35,7 @@ type Server struct {
 	networkAgent    services.NetworkAgent
 	networkService  *services.NetworkService
 	unifiService    *services.UnifiService
+	dnssdService    *services.DNSSDService
 	netObjService   *services.NetworkObjectService
 	monitor         *services.ClusterMonitor
 	kubeNodeFactory services.KubeNodeFactory
@@ -116,6 +117,13 @@ func (s *Server) CheckAgents(ctx context.Context) {
 // WithFleet makes the fleet's gossip membership available at /fleet/members.
 func WithFleet(m handlers.FleetMembers) Option {
 	return func(s *Server) { s.fleetMembers = m }
+}
+
+// WithDNSSD makes the fleet-domain DNS-SD settings and router setup available
+// at /discovery/dns-sd. The controller shares the service so it can report what
+// this node is serving.
+func WithDNSSD(d *services.DNSSDService) Option {
+	return func(s *Server) { s.dnssdService = d }
 }
 
 // WithAgentGrace sets how long a node's agent may stay silent before the node
@@ -391,6 +399,11 @@ func (s *Server) setupRoutes() {
 		}
 
 		// Fleet membership (gossip) - require viewer role
+		dnssd := handlers.NewDNSSDHandler(s.dnssdService, s.unifiService, s.fleetMembers, s.logger)
+		v1.GET("/discovery/dns-sd", s.requireRole("viewer"), dnssd.Status)
+		v1.PUT("/discovery/dns-sd", s.requireRole("admin"), dnssd.Save)
+		v1.POST("/discovery/dns-sd/router/unifi", s.requireRole("admin"), dnssd.ApplyUnifi)
+		v1.DELETE("/discovery/dns-sd/router/unifi", s.requireRole("admin"), dnssd.RemoveUnifi)
 		v1.GET("/fleet/members", s.requireRole("viewer"), handlers.NewFleetHandler(s.fleetMembers).Members)
 
 		// System information - require viewer role

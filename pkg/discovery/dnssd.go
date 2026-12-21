@@ -362,6 +362,9 @@ func (q *dnsQuerier) address(ctx context.Context, host string, extra []dns.RR) n
 	return nil
 }
 
+// LocalIPs lists this machine's usable IPv4 addresses.
+func LocalIPs() ([]net.IP, error) { return localIPs() }
+
 // LocalInstance describes this machine for publishing: its short host name and
 // its usable IPv4 addresses, unless ips says otherwise.
 func LocalInstance(name string, port int, scheme, version string, ips []net.IP) (Instance, error) {
