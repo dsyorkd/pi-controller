@@ -64,6 +64,8 @@ type appSpec struct {
 	// run builds the docker run arguments from the validated settings and the
 	// app's data directory. Secrets are added separately.
 	run func(v map[string]string, dataDir string) []string
+	// validate, when set, checks the settings together once each has passed its own check.
+	validate func(v map[string]string) error
 	// cmd, when set, is appended after the image: the command the container runs.
 	cmd func(v map[string]string) []string
 	// endpoints lists the ports the app listens on, given its main port.
@@ -99,6 +101,11 @@ func (a *appSpec) prepare(given map[string]string, dataDir string) (args, env, c
 		v[st.name] = val
 	}
 
+	if a.validate != nil {
+		if err := a.validate(v); err != nil {
+			return nil, nil, nil, 0, err
+		}
+	}
 	args = a.run(v, dataDir)
 	if a.cmd != nil {
 		cmd = a.cmd(v)
@@ -148,6 +155,38 @@ func loadBalancerConfig(backends string) string {
 	return b.String()
 }
 
+func optional(check func(string) error) func(string) error {
+	return func(v string) error {
+		if v == "" {
+			return nil
+		}
+		return check(v)
+	}
+}
+
+func checkReplication(v string) error {
+	if v != "" && v != "primary" && v != "replica" {
+		return fmt.Errorf("must be primary, replica or empty")
+	}
+	return nil
+}
+
+// replicationScript is the shell the container runs instead of the image's default start: it writes an init
+// script for the first start, then hands over to the image's own entrypoint. Every value was validated, so none can
+// add commands. A primary keeps a binary log and a user the replica copies with; a replica replays the primary's
+// log from its very first entry, which is how it gets the database and the app user without a dump.
+func replicationScript(v map[string]string) string {
+	var sql, flags string
+	if v["replication"] == "primary" {
+		sql = "CREATE USER 'repl'@'%' IDENTIFIED BY '${REPL_PASSWORD}';\nGRANT REPLICATION SLAVE ON *.* TO 'repl'@'%';"
+		flags = "--server-id=1 --log-bin=mysql-bin --binlog-format=ROW"
+	} else {
+		sql = fmt.Sprintf("CHANGE MASTER TO MASTER_HOST='%s', MASTER_PORT=%s, MASTER_USER='repl', MASTER_PASSWORD='${REPL_PASSWORD}', MASTER_LOG_FILE='mysql-bin.000001', MASTER_LOG_POS=4;", v["primary_host"], v["primary_port"])
+		flags = "--server-id=2 --relay-log=relay-bin --read-only=1"
+	}
+	return "cat > /docker-entrypoint-initdb.d/10-replication.sh <<'EOF'\ndocker_process_sql <<EOSQL\n" + sql + "\nEOSQL\nEOF\nexec docker-entrypoint.sh mariadbd " + flags + "\n"
+}
+
 var webPortSetting = func(def string) setting {
 	return setting{name: "web_port", def: def, check: func(v string) error {
 		if err := checkPort(v); err != nil {
@@ -191,15 +230,38 @@ var appCatalog = map[string]*appSpec{
 			{name: "database", def: "app", check: identCheck},
 			{name: "user", def: "app", check: identCheck},
 			{name: "db_port", def: "3306", check: checkPort},
+			// Replication: a "primary" keeps a log other databases copy from; a "replica" copies a primary.
+			{name: "replication", def: "", check: checkReplication},
+			{name: "primary_host", def: "", check: optional(hostCheck)},
+			{name: "primary_port", def: "3306", check: checkPort},
+			{name: "repl_password", def: "", secretEnv: "REPL_PASSWORD", check: optional(passwordCheck)},
+		},
+		validate: func(v map[string]string) error {
+			if v["replication"] != "" && v["repl_password"] == "" {
+				return fmt.Errorf("repl_password is required when replication is set")
+			}
+			if v["replication"] == "replica" && v["primary_host"] == "" {
+				return fmt.Errorf("primary_host is required for a replica")
+			}
+			return nil
 		},
 		run: func(v map[string]string, dir string) []string {
-			return []string{
-				"-p", v["db_port"] + ":3306/tcp",
-				"-e", "MARIADB_RANDOM_ROOT_PASSWORD=1", // nobody needs root; the app user owns the database
-				"-e", "MARIADB_DATABASE=" + v["database"],
-				"-e", "MARIADB_USER=" + v["user"],
-				"-v", filepath.Join(dir, "data") + ":/var/lib/mysql",
+			args := []string{"-p", v["db_port"] + ":3306/tcp", "-e", "MARIADB_RANDOM_ROOT_PASSWORD=1"} // nobody needs root
+			if v["replication"] != "replica" {
+				// A replica gets the database and its users by copying the primary, so it creates none itself.
+				args = append(args, "-e", "MARIADB_DATABASE="+v["database"], "-e", "MARIADB_USER="+v["user"])
 			}
+			args = append(args, "-v", filepath.Join(dir, "data")+":/var/lib/mysql")
+			if v["replication"] != "" {
+				args = append(args, "--entrypoint", "sh") // writes the replication setup, then starts MariaDB as usual
+			}
+			return args
+		},
+		cmd: func(v map[string]string) []string {
+			if v["replication"] == "" {
+				return nil
+			}
+			return []string{"-c", replicationScript(v)}
 		},
 		endpoints: func(port int) []*pb.AppEndpoint {
 			return []*pb.AppEndpoint{{Name: "database", Port: int32(port), Protocol: "tcp"}}
