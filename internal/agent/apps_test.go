@@ -354,6 +354,45 @@ func TestMariaDBReplicationNeedsItsSettings(t *testing.T) {
 	}
 }
 
+func TestDeployMonitoringApps(t *testing.T) {
+	exporter := deployedRun(t, &pb.DeployAppRequest{App: "nodeexporter"})
+	joined := strings.Join(exporter.args, " ")
+	assert.Contains(t, joined, "--network host")
+	assert.Contains(t, joined, "--web.listen-address=:19100")
+
+	prom := deployedRun(t, &pb.DeployAppRequest{App: "prometheus", Settings: map[string]string{"targets": "192.168.4.20:19100,pi-04.lan:19100"}})
+	joined = strings.Join(prom.args, " ")
+	assert.Contains(t, joined, `- "192.168.4.20:19100"`)
+	assert.Contains(t, joined, `- "pi-04.lan:19100"`)
+	assert.Contains(t, joined, "9090:9090/tcp")
+
+	graf := deployedRun(t, &pb.DeployAppRequest{App: "grafana", Settings: map[string]string{
+		"prometheus_url": "http://192.168.4.20:9090", "password": "grafpass12", "dashboard": `{"uid":"pi-nodes"}`}})
+	joined = strings.Join(graf.args, " ")
+	assert.Contains(t, joined, "url: http://192.168.4.20:9090")
+	assert.Contains(t, joined, `GF_DASHBOARD={"uid":"pi-nodes"}`)
+	assert.NotContains(t, joined, "grafpass12")
+	assert.Contains(t, graf.env, "GF_SECURITY_ADMIN_PASSWORD=grafpass12")
+}
+
+func TestMonitoringAppsRejectBadSettings(t *testing.T) {
+	m := newTestApps(t, &fakeRunner{})
+	for name, req := range map[string]*pb.DeployAppRequest{
+		"prometheus no targets":  {App: "prometheus"},
+		"prometheus injection":   {App: "prometheus", Settings: map[string]string{"targets": "10.0.0.1:80\"]\nevil: 1"}},
+		"prometheus no port":     {App: "prometheus", Settings: map[string]string{"targets": "10.0.0.1"}},
+		"grafana no url":         {App: "grafana", Settings: map[string]string{"password": "grafpass12"}},
+		"grafana url with path":  {App: "grafana", Settings: map[string]string{"prometheus_url": "http://x:9090/\nevil", "password": "grafpass12"}},
+		"grafana dashboard junk": {App: "grafana", Settings: map[string]string{"prometheus_url": "http://x:9090", "password": "grafpass12", "dashboard": "{not json"}},
+		"grafana no password":    {App: "grafana", Settings: map[string]string{"prometheus_url": "http://x:9090"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var invalid invalidAppError
+			require.ErrorAs(t, m.Deploy(req), &invalid)
+		})
+	}
+}
+
 func TestCatalogAppsRejectBadSettings(t *testing.T) {
 	m := newTestApps(t, &fakeRunner{})
 	good := "longenough"
