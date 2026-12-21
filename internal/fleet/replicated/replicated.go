@@ -29,8 +29,8 @@ const (
 const (
 	CmdSetSetting    = "setting.set"
 	CmdDeleteSetting = "setting.delete"
-	CmdNodeUpsert = "node.upsert"
-	CmdNodeDelete = "node.delete"
+	CmdNodeUpsert    = "node.upsert"
+	CmdNodeDelete    = "node.delete"
 
 	CmdNodeAssign    = "node.assign"
 	CmdClusterUpsert = "cluster.upsert"
