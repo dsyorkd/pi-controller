@@ -89,6 +89,17 @@ function foundRow(n) {
   return li;
 }
 
+const dnsDomain = document.getElementById('dns-domain');
+const dnsHint = document.getElementById('dns-hint');
+(async () => {
+  const s = (await run(() => window.piDesktop.settings())) ?? {};
+  dnsDomain.value = s.dnsDomain ?? '';
+  dnsHint.textContent = s.searchDomain
+    ? `Also browses DNS for nodes. Leave blank to use this network's domain (${s.searchDomain}).`
+    : 'Also browses DNS for nodes, so you can find ones on other networks. Enter the domain your fleet uses, for example lab.home.';
+})();
+dnsDomain.addEventListener('change', () => run(() => window.piDesktop.setDnsDomain(dnsDomain.value)));
+
 findBtn.addEventListener('click', async () => {
   findBtn.disabled = true;
   findBtn.textContent = 'Looking…';

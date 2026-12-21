@@ -23,3 +23,5 @@ button:hover { filter: brightness(1.1); }
 .error { color: #ff7a7a; }
 .find { margin: 24px 0; }
 .find .list { margin: 12px 0; }
+.find .dns { margin: 12px 0 4px; }
+.find .dns input { flex: 1; background: #131722; border: 1px solid #222838; color: inherit; border-radius: 8px; padding: 8px 12px; font: inherit; }

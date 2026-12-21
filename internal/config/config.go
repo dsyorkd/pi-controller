@@ -162,6 +162,38 @@ type DiscoveryConfig struct {
 	StaticNodes []string `yaml:"static_nodes"`
 	ServiceName string   `yaml:"service_name"`
 	ServiceType string   `yaml:"service_type"`
+
+	// DNSSD makes nodes discoverable through ordinary DNS (RFC 6763), so they
+	// can be found across routed networks without an mDNS reflector.
+	DNSSD DNSSDConfig `yaml:"dns_sd"`
+}
+
+// DNSSDConfig controls unicast DNS-SD. Two ways to use it, alone or together:
+// Serve makes this node answer DNS for Domain from fleet state (point the
+// router's conditional forwarding for Domain at it); Publish writes this node's
+// records into a DNS server you already run, with RFC 2136 dynamic updates.
+type DNSSDConfig struct {
+	Domain   string `yaml:"domain"`   // e.g. "pi.lab"; nodes browse this domain
+	Instance string `yaml:"instance"` // instance name, default: host name
+	TTL      int    `yaml:"ttl"`      // seconds, default 300
+
+	Serve   DNSSDServeConfig   `yaml:"serve"`
+	Publish DNSSDPublishConfig `yaml:"publish"`
+}
+
+// DNSSDServeConfig runs a small authoritative DNS server for the domain.
+type DNSSDServeConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Listen  string `yaml:"listen"` // default ":53" (needs root or CAP_NET_BIND_SERVICE)
+}
+
+// DNSSDPublishConfig sends dynamic updates to an existing DNS server.
+type DNSSDPublishConfig struct {
+	Server         string `yaml:"server"` // host:port, port defaults to 53
+	TSIGKey        string `yaml:"tsig_key"`
+	TSIGSecretFile string `yaml:"tsig_secret_file"` // file holding the base64 secret
+	TSIGAlgorithm  string `yaml:"tsig_algorithm"`   // default hmac-sha256
+	Interval       string `yaml:"interval"`         // refresh period, default 5m
 }
 
 // GRPCClientConfig contains gRPC client settings for Pi Agent
