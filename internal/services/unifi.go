@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/storage"
@@ -86,6 +85,7 @@ type UnifiInventory struct {
 
 // UnifiService stores the UniFi connection and reads the console's inventory.
 type UnifiService struct {
+	replication
 	db  *storage.Database
 	box *SecretBox
 
@@ -119,9 +119,7 @@ func (s *UnifiService) get(key string) (string, bool, error) {
 }
 
 func (s *UnifiService) put(key, value string) error {
-	return s.db.DB().Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"}),
-	}).Create(&models.Setting{Key: key, Value: value}).Error
+	return putSetting(s.db.DB(), s.repl, key, value)
 }
 
 // Status reports what is saved without revealing the key.
@@ -195,7 +193,7 @@ func (s *UnifiService) Save(in UnifiSettings) (UnifiStatus, error) {
 
 // Forget removes the saved connection and key.
 func (s *UnifiService) Forget() error {
-	err := s.db.DB().Where("key IN ?", []string{settingUnifiURL, settingUnifiKey, settingUnifiInsecure}).Delete(&models.Setting{}).Error
+	err := deleteSettings(s.db.DB(), s.repl, settingUnifiURL, settingUnifiKey, settingUnifiInsecure)
 	s.invalidate()
 	return err
 }

@@ -27,9 +27,10 @@ const (
 
 // Command types.
 const (
-	CmdSetSetting = "setting.set"
-	CmdNodeUpsert = "node.upsert"
-	CmdNodeDelete = "node.delete"
+	CmdSetSetting    = "setting.set"
+	CmdDeleteSetting = "setting.delete"
+	CmdNodeUpsert    = "node.upsert"
+	CmdNodeDelete    = "node.delete"
 
 	CmdNodeAssign    = "node.assign"
 	CmdClusterUpsert = "cluster.upsert"
