@@ -20,7 +20,7 @@ import (
 func startDNSSD(cfg *config.Config, fl *fleet.Fleet, version string, log logger.Interface) (func(), error) {
 	d := cfg.Discovery.DNSSD
 	if d.Domain == "" || (!d.Serve.Enabled && d.Publish.Server == "") {
-		return func() {}, nil
+		return noop, nil
 	}
 	scheme := "http"
 	if cfg.API.IsTLSEnabled() {
@@ -61,14 +61,13 @@ func startDNSSD(cfg *config.Config, fl *fleet.Fleet, version string, log logger.
 		if v, err := time.ParseDuration(d.Publish.Interval); err == nil && v > 0 {
 			interval = v
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
+		quit, done := make(chan struct{}), make(chan struct{})
 		go func() {
 			defer close(done)
-			publishLoop(ctx, p, self, interval, log)
+			publishLoop(quit, p, self, interval, log)
 		}()
 		stops = append(stops, func() {
-			cancel()
+			close(quit)
 			<-done
 			wctx, wcancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer wcancel()
@@ -79,6 +78,9 @@ func startDNSSD(cfg *config.Config, fl *fleet.Fleet, version string, log logger.
 	}
 	return stop, nil
 }
+
+// noop is the stop function for when there is nothing to stop.
+func noop() {}
 
 func publisherFrom(d config.DNSSDConfig) (*discovery.Publisher, error) {
 	server := d.Publish.Server
@@ -101,15 +103,16 @@ func publisherFrom(d config.DNSSDConfig) (*discovery.Publisher, error) {
 
 // publishLoop writes this node's records now and again every interval, so a
 // restarted DNS server or a changed address is put right.
-func publishLoop(ctx context.Context, p *discovery.Publisher, self discovery.Instance, every time.Duration, log logger.Interface) {
+func publishLoop(quit <-chan struct{}, p *discovery.Publisher, self discovery.Instance, every time.Duration, log logger.Interface) {
 	for {
-		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if err := p.Publish(pctx, self); err != nil && ctx.Err() == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := p.Publish(ctx, self)
+		cancel()
+		if err != nil {
 			log.WithError(err).Warn("Could not publish this node to DNS")
 		}
-		cancel()
 		select {
-		case <-ctx.Done():
+		case <-quit:
 			return
 		case <-time.After(every):
 		}

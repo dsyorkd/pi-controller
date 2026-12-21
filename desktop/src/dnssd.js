@@ -11,15 +11,13 @@ const SERVICE = '_pi-controller._tcp';
 
 /** The first DNS search domain in resolv.conf text, ignoring ".local" (that is mDNS). */
 function searchDomainFrom(text) {
-  let domain = '';
   for (const line of String(text).split('\n')) {
-    const m = /^\s*(search|domain)\s+(.+?)\s*$/.exec(line);
-    if (!m) continue;
-    const first = m[2].split(/\s+/).map((d) => d.replace(/\.$/, '')).find((d) => d && d.toLowerCase() !== 'local');
-    if (first) domain = first;
-    if (domain && m[1] === 'search') break;
+    const [key, ...names] = line.trim().split(/\s+/);
+    if (key !== 'search' && key !== 'domain') continue;
+    const first = names.map((d) => d.replace(/\.$/, '')).find((d) => d && d.toLowerCase() !== 'local');
+    if (first) return first;
   }
-  return domain;
+  return '';
 }
 
 /** The machine's DNS search domain (from DHCP), or '' when it has none. */
@@ -42,11 +40,9 @@ function toCandidate({ instance, domain, srv, txt, ip }) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   if (!ip || !net.isIP(ip) || ip.toLowerCase().startsWith('fe80')) return null;
   const fields = {};
-  for (const chunk of txt ?? []) {
-    for (const f of [].concat(chunk)) {
-      const i = String(f).indexOf('=');
-      if (i > 0) fields[f.slice(0, i)] = f.slice(i + 1);
-    }
+  for (const field of (txt ?? []).flat().map(String)) {
+    const i = field.indexOf('=');
+    if (i > 0) fields[field.slice(0, i)] = field.slice(i + 1);
   }
   if (fields.scheme !== 'http' && fields.scheme !== 'https') return null;
   const suffix = `.${SERVICE}.${domain.replace(/\.$/, '')}`;
