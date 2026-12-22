@@ -109,10 +109,14 @@ type Config struct {
 	Bootstrap bool
 	// Fast shortens election timeouts, for tests.
 	Fast bool
+	// TLS, when set, encrypts and authenticates all Raft traffic.
+	TLS *TLS
 }
 
 // Node is a member of the replicated group.
 type Node struct {
+	// forward is set by ServeForward, and lets this node pass writes to the leader.
+	forward *forwarder
 	// created is true when Start formed a brand new group.
 	created   bool
 	r         *raft.Raft
@@ -142,7 +146,7 @@ func Start(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("replicated: resolve %s: %w", cfg.Addr, err)
 	}
-	transport, err := raft.NewTCPTransport(cfg.Addr, advertise, 3, 5*time.Second, io.Discard)
+	transport, err := newTransport(cfg, advertise)
 	if err != nil {
 		return nil, fmt.Errorf("replicated: transport: %w", err)
 	}
@@ -305,4 +309,16 @@ func (s snapshot) Persist(sink raft.SnapshotSink) error {
 
 func (snapshot) Release() {
 	// The snapshot is an in-memory byte slice, so there is nothing to free.
+}
+
+// newTransport opens the Raft transport, over TLS when the config asks for it.
+func newTransport(cfg Config, advertise *net.TCPAddr) (*raft.NetworkTransport, error) {
+	if cfg.TLS == nil {
+		return raft.NewTCPTransport(cfg.Addr, advertise, 3, 5*time.Second, io.Discard)
+	}
+	layer, err := newTLSLayer(cfg.Addr, advertise, cfg.TLS)
+	if err != nil {
+		return nil, err
+	}
+	return raft.NewNetworkTransport(layer, 3, 5*time.Second, io.Discard), nil
 }

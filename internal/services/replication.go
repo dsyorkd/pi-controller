@@ -61,5 +61,5 @@ func (r RaftReplicator) Replicate(cmd replicated.Command) error {
 	if cmd.Now.IsZero() {
 		cmd.Now = time.Now().UTC()
 	}
-	return r.Node.Apply(cmd, ReplicateTimeout)
+	return r.Node.ApplyOrForward(cmd, ReplicateTimeout)
 }
