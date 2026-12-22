@@ -30,6 +30,7 @@ var nodeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,63}$`)
 // JoinService issues join tokens and enrolls nodes with them.
 type JoinService struct {
 	events
+	replication
 	db  *storage.Database
 	log logger.Interface
 }
@@ -92,6 +93,10 @@ func (s *JoinService) CreateToken(description string, ttl time.Duration) (string
 		Description: description,
 		ExpiresAt:   time.Now().Add(ttl),
 	}
+	if s.repl != nil {
+		jt, err = s.createTokenReplicated(jt)
+		return plain, jt, err
+	}
 	if err := s.db.DB().Create(jt).Error; err != nil {
 		return "", nil, errors.Wrap(err, "failed to create join token")
 	}
@@ -119,6 +124,13 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 
 	var result *JoinResult
 	isNew := false
+	if s.repl != nil {
+		result, isNew, err = s.joinReplicated(req, agentToken)
+		if err != nil {
+			return nil, err
+		}
+		return s.finishJoin(result, isNew), nil
+	}
 	err = s.db.DB().Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
 		// Atomically consume the token: only one concurrent caller can win.
@@ -146,13 +158,18 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.finishJoin(result, isNew), nil
+}
+
+// finishJoin logs and announces a node that has joined.
+func (s *JoinService) finishJoin(result *JoinResult, isNew bool) *JoinResult {
 	s.log.WithFields(map[string]interface{}{"node_id": result.Node.ID, "node": result.Node.Name}).Info("Node joined")
 	if isNew {
 		s.publish(TopicNodes, EventNodeCreated, result.Node)
 	} else {
 		s.publish(TopicNodes, EventNodeUpdated, result.Node)
 	}
-	return result, nil
+	return result
 }
 
 // upsertNode registers the node, or re-registers it when its MAC address is

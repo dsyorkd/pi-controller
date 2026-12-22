@@ -74,3 +74,52 @@ func TestSettingsAndAdminGoThroughReplication(t *testing.T) {
 	assert.Equal(t, middleware.RoleAdmin, u.Role)
 	assert.NotEmpty(t, u.PasswordHash)
 }
+
+func TestJoinFlowsGoThroughReplication(t *testing.T) {
+	db, repl := raftFixture(t, "127.0.0.1:18411")
+	join := NewJoinService(db, logger.Default())
+	join.SetReplicator(repl)
+
+	// A token works once, however many nodes try it.
+	plain, jt, err := join.CreateToken("lab", time.Hour)
+	require.NoError(t, err)
+	assert.NotZero(t, jt.ID)
+	res, err := join.Join(JoinRequest{Token: plain, Name: "pi-07", IPAddress: "10.0.0.7", MACAddress: "aa:00:00:00:00:07"})
+	require.NoError(t, err)
+	assert.Equal(t, "pi-07", res.Node.Name)
+	assert.NotEmpty(t, res.AgentToken)
+	var stored models.Node
+	require.NoError(t, db.DB().Where("mac_address = ?", "aa:00:00:00:00:07").First(&stored).Error)
+	assert.Equal(t, res.AgentToken, stored.AgentToken)
+	_, err = join.Join(JoinRequest{Token: plain, Name: "pi-08", IPAddress: "10.0.0.8", MACAddress: "aa:00:00:00:00:08"})
+	assert.ErrorIs(t, err, ErrUnauthorized, "a spent token is refused")
+
+	// A request is approved once, and the token is handed over once.
+	poll, jr, err := join.CreateRequest(JoinRequest{Name: "pi-09", IPAddress: "10.0.0.9", MACAddress: "aa:00:00:00:00:09"}, "10.0.0.9")
+	require.NoError(t, err)
+	p, err := join.Poll(poll)
+	require.NoError(t, err)
+	assert.Equal(t, models.JoinRequestPending, p.Status)
+
+	node, err := join.Approve(jr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "pi-09", node.Name)
+	_, err = join.Approve(jr.ID)
+	assert.ErrorIs(t, err, ErrConflict, "a second approval is refused")
+
+	p, err = join.Poll(poll)
+	require.NoError(t, err)
+	require.NotNil(t, p.Result)
+	assert.NotEmpty(t, p.Result.AgentToken)
+	p, err = join.Poll(poll)
+	require.NoError(t, err)
+	assert.True(t, p.Collected)
+	assert.Nil(t, p.Result)
+
+	poll2, jr2, err := join.CreateRequest(JoinRequest{Name: "pi-10", IPAddress: "10.0.0.10", MACAddress: "aa:00:00:00:00:10"}, "10.0.0.10")
+	require.NoError(t, err)
+	require.NoError(t, join.Deny(jr2.ID))
+	p, err = join.Poll(poll2)
+	require.NoError(t, err)
+	assert.Equal(t, models.JoinRequestDenied, p.Status)
+}
