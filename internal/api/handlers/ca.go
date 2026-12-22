@@ -18,12 +18,13 @@ import (
 // the queue of signing requests an admin approves or denies.
 type CAHandler struct {
 	svc    *services.CAService
+	ui     *services.UICertService
 	logger logger.Interface
 }
 
 // NewCAHandler creates the handler.
-func NewCAHandler(svc *services.CAService, log logger.Interface) *CAHandler {
-	return &CAHandler{svc: svc, logger: log.WithField("handler", "ca")}
+func NewCAHandler(svc *services.CAService, ui *services.UICertService, log logger.Interface) *CAHandler {
+	return &CAHandler{svc: svc, ui: ui, logger: log.WithField("handler", "ca")}
 }
 
 func (h *CAHandler) ready(c *gin.Context) bool {
@@ -175,4 +176,38 @@ func (h *CAHandler) Deny(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, r)
+}
+
+// UICertStatus reports where this node's web UI certificate stands (admin).
+func (h *CAHandler) UICertStatus(c *gin.Context) {
+	if !h.ready(c) || !h.uiReady(c) {
+		return
+	}
+	st, err := h.ui.Sync()
+	if err != nil {
+		h.logger.WithError(err).Warn("Could not update the UI certificate")
+	}
+	c.JSON(http.StatusOK, st)
+}
+
+// UICertRequest asks the CA for a certificate for this node's web UI (admin).
+// Approving the request in the queue installs it; the UI then serves it.
+func (h *CAHandler) UICertRequest(c *gin.Context) {
+	if !h.ready(c) || !h.uiReady(c) {
+		return
+	}
+	r, err := h.ui.Request()
+	if err != nil {
+		respondServiceError(c, h.logger, err, "Certificate request", "Failed to request a UI certificate")
+		return
+	}
+	c.JSON(http.StatusCreated, r)
+}
+
+func (h *CAHandler) uiReady(c *gin.Context) bool {
+	if h.ui == nil {
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "This node cannot serve a certificate from the CA"})
+		return false
+	}
+	return true
 }

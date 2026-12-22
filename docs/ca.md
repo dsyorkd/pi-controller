@@ -14,5 +14,17 @@ certificates you control, with no Let's Encrypt or DNS provider involved.
   request once approved.
 - Requests are shared settings, so they follow the fleet when replication is on.
 
-Not done yet: serving the UI with a CA certificate, installing the CA into node
-trust stores, and certificates for services on K3s clusters.
+## Serving this node's UI with a CA certificate
+
+`POST /api/v1/ca/ui-cert` (admin) makes a new key for this node's UI and files a
+request for its host name, `localhost`, its fleet-domain name (if DNS-SD is on) and its
+addresses. Approve it in the queue and the UI starts serving it within a few seconds,
+with no restart. Until then, and if the certificate expires, the configured
+`tls_cert_file` keeps being served. `GET /api/v1/ca/ui-cert` shows `none`, `pending`,
+`denied` or `installed`.
+
+This changes the certificate the desktop app has pinned for this node, so re-pin it
+(or trust the CA) after you approve.
+
+Not done yet: installing the CA into node trust stores, and certificates for services
+on K3s clusters.

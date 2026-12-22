@@ -22,7 +22,7 @@ func TestCAHandlerFlow(t *testing.T) {
 	db, err := storage.New(cfg, logger.Default())
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
-	h := NewCAHandler(services.NewCAService(db, t.TempDir()), logger.Default())
+	h := NewCAHandler(services.NewCAService(db, t.TempDir()), nil, logger.Default())
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.GET("/ca", h.Info)

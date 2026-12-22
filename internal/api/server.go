@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"net/http"
 	"time"
 
@@ -37,6 +38,7 @@ type Server struct {
 	unifiService    *services.UnifiService
 	dnssdService    *services.DNSSDService
 	caService       *services.CAService
+	uiCert          *services.UICertService
 	netObjService   *services.NetworkObjectService
 	monitor         *services.ClusterMonitor
 	kubeNodeFactory services.KubeNodeFactory
@@ -123,6 +125,11 @@ func WithFleet(m handlers.FleetMembers) Option {
 // WithCA makes the fleet certificate authority available.
 func WithCA(c *services.CAService) Option {
 	return func(s *Server) { s.caService = c }
+}
+
+// WithUICert lets this node's UI serve a certificate from the fleet CA once one is approved.
+func WithUICert(u *services.UICertService) Option {
+	return func(s *Server) { s.uiCert = u }
 }
 
 // WithDNSSD makes the fleet-domain DNS-SD settings and router setup available
@@ -274,7 +281,7 @@ func (s *Server) setupRoutes() {
 	}
 
 	// The CA certificate is public so a person can check its fingerprint and trust it
-	caHandler := handlers.NewCAHandler(s.caService, s.logger)
+	caHandler := handlers.NewCAHandler(s.caService, s.uiCert, s.logger)
 	v1.GET("/ca", caHandler.Info)
 	v1.GET("/ca/certificate", caHandler.Certificate)
 
@@ -386,6 +393,8 @@ func (s *Server) setupRoutes() {
 
 		// Certificate authority: creating it and deciding requests is admin only
 		v1.POST("/ca", s.requireRole("admin"), caHandler.Init)
+		v1.GET("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertStatus)
+		v1.POST("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertRequest)
 		v1.GET("/ca/requests", s.requireRole("admin"), caHandler.List)
 		v1.POST("/ca/requests", s.requireRole("admin"), caHandler.Submit)
 		v1.GET("/ca/requests/:id", s.requireRole("admin"), caHandler.Get)
@@ -470,6 +479,19 @@ func (s *Server) Start() error {
 	s.logger.WithField("address", s.config.GetAddress()).Info("Starting API server")
 
 	if s.config.IsTLSEnabled() {
+		if s.uiCert != nil {
+			fallback, err := tls.LoadX509KeyPair(s.config.TLSCertFile, s.config.TLSKeyFile)
+			if err != nil {
+				return err
+			}
+			s.server.TLSConfig = &tls.Config{
+				MinVersion: tls.VersionTLS12,
+				GetCertificate: s.uiCert.GetCertificate(func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+					return &fallback, nil
+				}),
+			}
+			return s.server.ListenAndServeTLS("", "")
+		}
 		return s.server.ListenAndServeTLS(s.config.TLSCertFile, s.config.TLSKeyFile)
 	}
 
