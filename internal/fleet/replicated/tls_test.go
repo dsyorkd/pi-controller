@@ -1,7 +1,12 @@
 package replicated
 
 import (
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -80,6 +85,50 @@ func TestANodeWithACertificateFromAnotherCAIsShutOut(t *testing.T) {
 	time.Sleep(time.Second)
 	_, ok := rogue.setting("secret")
 	assert.False(t, ok, "a node the fleet CA did not sign receives nothing")
+}
+
+// intermediateTLS gives a node a certificate issued by a cluster-style
+// intermediate CA that the fleet root signed, presented with its chain.
+func intermediateTLS(t *testing.T, fleetCA *ca.CA) *TLS {
+	t.Helper()
+	icertPEM, ikeyPEM, err := fleetCA.IssueIntermediate("cluster")
+	require.NoError(t, err)
+	cb, _ := pem.Decode(icertPEM)
+	icert, err := x509.ParseCertificate(cb.Bytes)
+	require.NoError(t, err)
+	kb, _ := pem.Decode(ikeyPEM)
+	ikey, err := x509.ParseECPrivateKey(kb.Bytes)
+	require.NoError(t, err)
+
+	leafKey, err := ca.NewKey()
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(42),
+		Subject:      pkix.Name{CommonName: "mint"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, icert, &leafKey.PublicKey, ikey)
+	require.NoError(t, err)
+	pair := tls.Certificate{Certificate: [][]byte{der, icert.Raw}, PrivateKey: leafKey}
+	return &TLS{CAPEM: fleetCA.CACertPEM(), Cert: func() (*tls.Certificate, error) { return &pair, nil }}
+}
+
+func TestACertificateFromAClusterIntermediateIsNotANodeIdentity(t *testing.T) {
+	fleetCA, err := ca.New(t.TempDir(), "test fleet")
+	require.NoError(t, err)
+	a := newTLSMember(t, "pi-03", addr(18740), true, nodeTLS(t, fleetCA, fleetCA.CACertPEM()))
+	waitLeader(t, a)
+	rogue := newTLSMember(t, "mint", addr(18741), false, intermediateTLS(t, fleetCA))
+
+	_ = a.node.AddNonvoter(rogue.id, rogue.addr)
+	assert.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "secret", Value: "x"}, 5*time.Second))
+	time.Sleep(time.Second)
+	_, ok := rogue.setting("secret")
+	assert.False(t, ok, "a certificate minted by a cluster's CA is not accepted as a node")
 }
 
 func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {

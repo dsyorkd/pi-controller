@@ -29,12 +29,27 @@ func (t *TLS) pool() (*x509.CertPool, error) {
 	return pool, nil
 }
 
+// requireRootIssued accepts only a peer whose certificate was issued directly
+// by the fleet root. A certificate from an intermediate (such as a cluster's
+// signing CA, whose key sits on that cluster's servers) also chains to the root,
+// but it is not a node identity, so a compromised cluster must not be able to
+// mint one.
+func requireRootIssued(cs tls.ConnectionState) error {
+	for _, chain := range cs.VerifiedChains {
+		if len(chain) == 2 {
+			return nil
+		}
+	}
+	return errors.New("replicated: the peer's certificate was not issued directly by the fleet CA")
+}
+
 // serverConfig is used for peers that connect to this node.
 func (t *TLS) serverConfig(pool *x509.CertPool) *tls.Config {
 	return &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		ClientCAs:  pool,
-		ClientAuth: tls.RequireAndVerifyClientCert,
+		MinVersion:       tls.VersionTLS13,
+		ClientCAs:        pool,
+		ClientAuth:       tls.RequireAndVerifyClientCert,
+		VerifyConnection: requireRootIssued,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return t.Cert()
 		},
@@ -45,9 +60,10 @@ func (t *TLS) serverConfig(pool *x509.CertPool) *tls.Config {
 // address, which its certificate must name.
 func (t *TLS) clientConfig(pool *x509.CertPool, host string) *tls.Config {
 	return &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		RootCAs:    pool,
-		ServerName: host,
+		MinVersion:       tls.VersionTLS13,
+		RootCAs:          pool,
+		ServerName:       host,
+		VerifyConnection: requireRootIssued,
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			return t.Cert()
 		},
