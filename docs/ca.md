@@ -26,5 +26,17 @@ with no restart. Until then, and if the certificate expires, the configured
 This changes the certificate the desktop app has pinned for this node, so re-pin it
 (or trust the CA) after you approve.
 
-Not done yet: installing the CA into node trust stores, and certificates for services
-on K3s clusters.
+## Trusting the CA on a node
+
+```
+sudo pi ca trust --controller https://pi-03:8080 --fingerprint AB:CD:...
+sudo pi ca untrust
+```
+
+`trust` downloads the CA certificate and installs it only if it matches the fingerprint
+from the Certificates page (the controller's own certificate may be self-signed, so the
+fingerprint is what you trust). It supports Debian-style (`update-ca-certificates`) and
+Red Hat-style (`update-ca-trust`) systems. It does nothing to other devices: install the
+downloaded certificate on your laptop or phone yourself.
+
+Not done yet: certificates for services on K3s clusters.
