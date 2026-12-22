@@ -2,6 +2,7 @@
 const path = require('node:path');
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
 const { ConnectionStore } = require('./connections');
+const { installKubeconfig } = require('./kubeconfig');
 const { discoverNodes } = require('./discovery');
 const { discoverViaDns, systemSearchDomain } = require('./dnssd');
 const { Settings } = require('./settings');
@@ -68,13 +69,13 @@ async function connect(id) {
   if (url.protocol === 'https:') await ensureTrusted(conn, url);
   active = conn;
   store.touch(id);
-  // Swap to a window without the preload so the remote UI gets no bridge.
+  // The remote UI gets only the narrow bridge in preload-remote.js.
   const old = win;
   win = new BrowserWindow({
     ...old.getBounds(),
     backgroundColor: '#0b0d12',
     title: `Pi Controller: ${conn.name}`,
-    webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false },
+    webPreferences: { partition: PARTITION, preload: path.join(__dirname, 'preload-remote.js'), sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   win.webContents.setWindowOpenHandler(({ url: u }) => {
     if (/^https?:/.test(u)) shell.openExternal(u);
@@ -137,7 +138,30 @@ function backToConnections() {
   showConnections();
 }
 
+// Only the main frame of the connected node may use the remote bridge.
+function fromActiveNode(event) {
+  const frame = event.senderFrame;
+  return Boolean(active && frame && !frame.parent && frame.url.startsWith(`${active.url}/`));
+}
+
+async function installKubeconfigFromUi(event, clusterName, kubeconfig) {
+  if (!fromActiveNode(event)) throw new Error('Not allowed.');
+  const name = String(clusterName ?? '').slice(0, 100);
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'question',
+    message: `Add "${name}" to your kubeconfig?`,
+    detail: 'This adds a context for this cluster to ~/.kube/config. Your existing contexts are kept, and a backup of the original is saved next to it the first time.',
+    buttons: ['Cancel', 'Add'],
+    defaultId: 1,
+    cancelId: 0,
+  });
+  if (response !== 1) return { ok: false, cancelled: true };
+  const { file, context } = installKubeconfig(String(kubeconfig ?? ''), name);
+  return { ok: true, file, context };
+}
+
 function registerIpc() {
+  ipcMain.handle('kubeconfig:install', installKubeconfigFromUi);
   ipcMain.handle('connections:list', () => store.list());
   ipcMain.handle('connections:add', (_e, name, address) => store.add(name, address));
   ipcMain.handle('connections:rename', (_e, id, name) => store.rename(id, name));

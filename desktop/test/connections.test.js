@@ -90,3 +90,62 @@ test('discovery prefers an address on a network this computer is on, not contain
   const c = toCandidate({ name: 'pi-controller', host: 'pi-03.local', port: 8080, addresses: ['172.17.0.1', '192.168.4.12'], txt: { scheme: 'https' } }, lan);
   assert.deepEqual(c, { name: 'pi-03', url: 'https://192.168.4.12:8080', version: '' });
 });
+
+const { mergeKubeconfig, installKubeconfig } = require('../src/kubeconfig');
+const YAML = require('yaml');
+
+const K3S = `apiVersion: v1
+kind: Config
+clusters:
+- name: default
+  cluster: {server: "https://10.0.0.5:6443", certificate-authority-data: AAAA}
+users:
+- name: default
+  user: {client-certificate-data: BBBB, client-key-data: CCCC}
+contexts:
+- name: default
+  context: {cluster: default, user: default}
+current-context: default
+`;
+
+test('mergeKubeconfig adds a renamed context and keeps existing ones', () => {
+  const existing = YAML.stringify({
+    apiVersion: 'v1', kind: 'Config', 'current-context': 'mine',
+    clusters: [{ name: 'mine', cluster: { server: 'https://x' } }],
+    users: [{ name: 'mine', user: {} }],
+    contexts: [{ name: 'mine', context: { cluster: 'mine', user: 'mine' } }],
+  });
+  const { text, context } = mergeKubeconfig(existing, K3S, 'Lab HA');
+  const doc = YAML.parse(text);
+  assert.equal(context, 'pi-lab-ha');
+  assert.deepEqual(doc.contexts.map((c) => c.name).sort(), ['mine', 'pi-lab-ha']);
+  assert.equal(doc['current-context'], 'mine');
+  assert.equal(doc.clusters.find((c) => c.name === 'pi-lab-ha').cluster.server, 'https://10.0.0.5:6443');
+});
+
+test('mergeKubeconfig replaces the same cluster and sets current-context when empty', () => {
+  const first = mergeKubeconfig('', K3S, 'lab');
+  assert.equal(YAML.parse(first.text)['current-context'], 'pi-lab');
+  const again = mergeKubeconfig(first.text, K3S.replace('10.0.0.5', '10.0.0.9'), 'lab');
+  const doc = YAML.parse(again.text);
+  assert.equal(doc.clusters.length, 1);
+  assert.match(doc.clusters[0].cluster.server, /10\.0\.0\.9/);
+});
+
+test('mergeKubeconfig rejects junk', () => {
+  assert.throws(() => mergeKubeconfig('', 'not: [valid', 'x'));
+  assert.throws(() => mergeKubeconfig('', 'apiVersion: v1', 'x'));
+  assert.throws(() => mergeKubeconfig('- a', K3S, 'x'));
+});
+
+test('installKubeconfig writes 0600, backs up the original once', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-kube-'));
+  const file = path.join(dir, '.kube', 'config');
+  installKubeconfig(K3S, 'one', file);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const original = fs.readFileSync(file, 'utf8');
+  installKubeconfig(K3S, 'two', file);
+  installKubeconfig(K3S, 'three', file);
+  assert.equal(fs.readFileSync(`${file}.pi-controller-backup`, 'utf8'), original);
+  assert.equal(YAML.parse(fs.readFileSync(file, 'utf8')).contexts.length, 3);
+});
