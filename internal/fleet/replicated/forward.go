@@ -1,0 +1,165 @@
+package replicated
+
+import (
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"strconv"
+	"time"
+)
+
+// ForwardPortOffset is how far the forwarding port sits above the Raft port.
+const ForwardPortOffset = 1
+
+// maxForwardBytes bounds a forwarded command or its answer.
+const maxForwardBytes = 16 << 20
+
+// A follower cannot write, so it sends the command to the leader over a second
+// mutually authenticated TLS port. Only nodes holding a certificate from the
+// fleet CA can connect, so the port needs no further login.
+
+type forwardRequest struct {
+	Command Command `json:"command"`
+}
+
+type forwardReply struct {
+	// Code names a known error so the caller can tell them apart; Message is the
+	// text of any other error.
+	Code    string `json:"code,omitempty"`
+	Leader  string `json:"leader,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+const (
+	codeTokenUnavailable = "token_unavailable"
+	codeRequestNotPend   = "request_not_pending"
+	codeNotLeader        = "not_leader"
+	codeOther            = "error"
+)
+
+func encodeError(err error) forwardReply {
+	var nl ErrNotLeader
+	switch {
+	case err == nil:
+		return forwardReply{}
+	case errors.Is(err, ErrTokenUnavailable):
+		return forwardReply{Code: codeTokenUnavailable}
+	case errors.Is(err, ErrRequestNotPending):
+		return forwardReply{Code: codeRequestNotPend}
+	case errors.As(err, &nl):
+		return forwardReply{Code: codeNotLeader, Leader: nl.Leader}
+	default:
+		return forwardReply{Code: codeOther, Message: err.Error()}
+	}
+}
+
+func (r forwardReply) err() error {
+	switch r.Code {
+	case "":
+		return nil
+	case codeTokenUnavailable:
+		return ErrTokenUnavailable
+	case codeRequestNotPend:
+		return ErrRequestNotPending
+	case codeNotLeader:
+		return ErrNotLeader{Leader: r.Leader}
+	default:
+		return errors.New(r.Message)
+	}
+}
+
+// ForwardAddr is where the node whose Raft address is raftAddr accepts
+// forwarded writes.
+func ForwardAddr(raftAddr string) (string, error) {
+	host, port, err := net.SplitHostPort(raftAddr)
+	if err != nil {
+		return "", err
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil {
+		return "", err
+	}
+	return net.JoinHostPort(host, strconv.Itoa(p+ForwardPortOffset)), nil
+}
+
+// ServeForward accepts writes that followers forward to this node. addr is the
+// listen address. It returns a function that stops serving.
+func (n *Node) ServeForward(addr string, t *TLS) (func(), error) {
+	pool, err := t.pool()
+	if err != nil {
+		return nil, err
+	}
+	ln, err := tls.Listen("tcp", addr, t.serverConfig(pool))
+	if err != nil {
+		return nil, err
+	}
+	n.forward = &forwarder{tls: t}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go n.handleForward(c)
+		}
+	}()
+	return func() { _ = ln.Close() }, nil
+}
+
+func (n *Node) handleForward(c net.Conn) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(60 * time.Second))
+	var req forwardRequest
+	if err := json.NewDecoder(io.LimitReader(c, maxForwardBytes)).Decode(&req); err != nil {
+		_ = json.NewEncoder(c).Encode(forwardReply{Code: codeOther, Message: "bad request"})
+		return
+	}
+	// Apply, never forward again: this node is meant to be the leader.
+	_ = json.NewEncoder(c).Encode(encodeError(n.Apply(req.Command, 30*time.Second)))
+}
+
+type forwarder struct{ tls *TLS }
+
+// ApplyOrForward writes through this node when it leads, and otherwise sends
+// the command to the leader. Without forwarding set up, a follower returns
+// ErrNotLeader.
+func (n *Node) ApplyOrForward(cmd Command, timeout time.Duration) error {
+	err := n.Apply(cmd, timeout)
+	var nl ErrNotLeader
+	if err == nil || !errors.As(err, &nl) || nl.Leader == "" || n.forward == nil {
+		return err
+	}
+	return n.forwardTo(nl.Leader, cmd, timeout)
+}
+
+func (n *Node) forwardTo(leaderRaftAddr string, cmd Command, timeout time.Duration) error {
+	fwd, err := ForwardAddr(leaderRaftAddr)
+	if err != nil {
+		return err
+	}
+	host, _, err := net.SplitHostPort(fwd)
+	if err != nil {
+		return err
+	}
+	pool, err := n.forward.tls.pool()
+	if err != nil {
+		return err
+	}
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	c, err := tls.DialWithDialer(d, "tcp", fwd, n.forward.tls.clientConfig(pool, host))
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(timeout + 30*time.Second))
+	if err := json.NewEncoder(c).Encode(forwardRequest{Command: cmd}); err != nil {
+		return err
+	}
+	var reply forwardReply
+	if err := json.NewDecoder(io.LimitReader(c, maxForwardBytes)).Decode(&reply); err != nil {
+		return err
+	}
+	return reply.err()
+}
