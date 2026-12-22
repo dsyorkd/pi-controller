@@ -14,6 +14,7 @@ import (
 // NodeService handles node business logic
 type NodeService struct {
 	events
+	replication
 	db     *storage.Database
 	logger logger.Interface
 	k3s    NodeK3s
@@ -235,7 +236,7 @@ func (s *NodeService) Create(req CreateNodeRequest) (*models.Node, error) {
 		LastSeen:     time.Now(),
 	}
 
-	if err := s.db.DB().Create(&node).Error; err != nil {
+	if err := s.createNode(&node); err != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"name":  req.Name,
 			"error": err,
@@ -332,7 +333,7 @@ func (s *NodeService) Update(id uint, req UpdateNodeRequest) (*models.Node, erro
 		node.NodeName = *req.NodeName
 	}
 
-	if err := s.db.DB().Save(node).Error; err != nil {
+	if err := s.saveNode(node); err != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"id":    id,
 			"error": err,
@@ -361,7 +362,7 @@ func (s *NodeService) Delete(id uint) error {
 		return ErrHasAssociatedResources
 	}
 
-	if err := s.db.DB().Delete(&models.Node{}, id).Error; err != nil {
+	if err := s.removeNode(node); err != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"id":    id,
 			"error": err,
@@ -549,4 +550,28 @@ func (s *NodeService) publishCurrent(id uint) {
 	if node, err := s.GetByID(id, false); err == nil {
 		s.publish(TopicNodes, EventNodeUpdated, node)
 	}
+}
+
+// createNode stores a new node, sharing it with the fleet when there is one.
+func (s *NodeService) createNode(node *models.Node) error {
+	if s.repl != nil {
+		return s.createReplicated(node)
+	}
+	return s.db.DB().Create(node).Error
+}
+
+// saveNode stores an edited node, sharing it with the fleet when there is one.
+func (s *NodeService) saveNode(node *models.Node) error {
+	if s.repl != nil {
+		return s.updateReplicated(node)
+	}
+	return s.db.DB().Save(node).Error
+}
+
+// removeNode deletes a node, from the whole fleet when there is one.
+func (s *NodeService) removeNode(node *models.Node) error {
+	if s.repl != nil {
+		return s.deleteReplicated(node)
+	}
+	return s.db.DB().Delete(&models.Node{}, node.ID).Error
 }

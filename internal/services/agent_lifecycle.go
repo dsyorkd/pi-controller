@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"time"
 
 	"gorm.io/gorm"
@@ -28,6 +29,7 @@ type Decommissioner interface {
 // own life: that it is being upgraded, or that it is being uninstalled.
 type AgentLifecycle struct {
 	events
+	replication
 	db   *storage.Database
 	decm Decommissioner
 	now  func() time.Time
@@ -91,13 +93,7 @@ func (s *AgentLifecycle) Uninstall(ctx context.Context, nodeID uint) error {
 			return err
 		}
 	}
-	err := s.db.DB().Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("node_id = ?", nodeID).Delete(&models.GPIODevice{}).Error; err != nil {
-			return err
-		}
-		return tx.Delete(&models.Node{}, nodeID).Error
-	})
-	if err != nil {
+	if err := s.removeNodeRecords(nodeID); err != nil {
 		return err
 	}
 	s.publish(TopicNodes, EventNodeDeleted, deletedPayload{ID: nodeID})
@@ -109,4 +105,26 @@ func (s *AgentLifecycle) publishNode(id uint) {
 	if err := s.db.DB().First(&n, id).Error; err == nil {
 		s.publish(TopicNodes, EventNodeUpdated, &n)
 	}
+}
+
+// removeNodeRecords deletes the node's GPIO devices and the node itself. In a
+// fleet the node is removed everywhere. The replicated delete runs outside a
+// local transaction, because applying it needs the database too.
+func (s *AgentLifecycle) removeNodeRecords(nodeID uint) error {
+	if s.repl == nil {
+		return s.db.DB().Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("node_id = ?", nodeID).Delete(&models.GPIODevice{}).Error; err != nil {
+				return err
+			}
+			return tx.Delete(&models.Node{}, nodeID).Error
+		})
+	}
+	var n models.Node
+	if err := s.db.DB().Select("id", "mac_address").First(&n, nodeID).Error; err != nil {
+		return err
+	}
+	if err := s.db.DB().Where("node_id = ?", nodeID).Delete(&models.GPIODevice{}).Error; err != nil {
+		return err
+	}
+	return s.repl.Replicate(replicated.Command{Type: replicated.CmdNodeDelete, Key: n.MACAddress})
 }
