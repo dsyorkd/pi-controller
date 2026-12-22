@@ -24,6 +24,11 @@ func (s SettingsStore) Apply(cmd Command) error {
 			Columns:   []clause.Column{{Name: "key"}},
 			DoUpdates: clause.AssignmentColumns([]string{"value"}),
 		}).Create(&models.Setting{Key: cmd.Key, Value: cmd.Value}).Error
+	case CmdDeleteSetting:
+		if cmd.Key == "" {
+			return fmt.Errorf("setting.delete needs a key")
+		}
+		return s.DB.Where("key = ?", cmd.Key).Delete(&models.Setting{}).Error
 	default:
 		return fmt.Errorf("unknown command %q", cmd.Type)
 	}

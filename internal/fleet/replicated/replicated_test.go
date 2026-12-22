@@ -96,6 +96,9 @@ func TestAWriteOnTheLeaderReachesEveryNode(t *testing.T) {
 
 func TestAFollowerRefusesWritesAndNamesTheLeader(t *testing.T) {
 	a, b, _ := threeNodes(t, 18110)
+	// b learns who leads from the first heartbeat, which can arrive after
+	// the join returns; wait for it so the error can name the leader.
+	require.Eventually(t, func() bool { return b.node.Leader() == a.addr }, 5*time.Second, 20*time.Millisecond)
 	err := b.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, time.Second)
 	var nl ErrNotLeader
 	require.ErrorAs(t, err, &nl)

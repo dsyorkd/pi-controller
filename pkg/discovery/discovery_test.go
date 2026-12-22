@@ -116,3 +116,16 @@ func TestAdvertiseThenFind(t *testing.T) {
 	assert.Equal(t, "http", ours.Scheme)
 	assert.Equal(t, "test", ours.Version)
 }
+
+func TestContainerInterface(t *testing.T) {
+	for _, n := range []string{"docker0", "br-1a2b3c", "veth12ab", "cni0", "flannel.1", "cali123", "virbr0", "podman0"} {
+		if !containerInterface(n) {
+			t.Errorf("%s should count as a container interface", n)
+		}
+	}
+	for _, n := range []string{"eth0", "end0", "wlan0", "enp3s0", "tailscale0", "bond0"} {
+		if containerInterface(n) {
+			t.Errorf("%s should not count as a container interface", n)
+		}
+	}
+}

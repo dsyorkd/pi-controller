@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<title>Pi Controller</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>Pi Controller</h1>
+  <p class="sub">Connect to any node that serves the UI. This app keeps only the addresses; your fleet stays on your nodes.</p>
+  <ul id="list" class="list"></ul>
+  <p id="empty" class="empty" hidden>No connections yet. Add the address of one of your nodes, for example <code>pi-03.local:8080</code>.</p>
+  <section class="find">
+    <button id="find" type="button" class="ghost">Find nodes on this network</button>
+    <label class="field dns"><span class="visually-hidden">DNS domain to browse</span><input id="dns-domain" placeholder="DNS domain (optional)" spellcheck="false"></label>
+    <p id="dns-hint" class="empty"></p>
+    <ul id="found" class="list"></ul>
+    <p id="none" class="empty" hidden>No new nodes found. Nodes announce themselves with mDNS, and in DNS when a DNS domain is set; you can also add one by address below.</p>
+  </section>
+  <form id="add" class="add" autocomplete="off">
+    <label class="field"><span class="visually-hidden">Name (optional)</span><input id="name" placeholder="Name (optional)"></label>
+    <label class="field"><span class="visually-hidden">Node address</span><input id="address" placeholder="Address, e.g. 192.168.4.12:8080" required></label>
+    <button type="submit">Add</button>
+  </form>
+  <p id="error" class="error" role="alert" hidden></p>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

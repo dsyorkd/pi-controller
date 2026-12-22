@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,7 @@ func mustHash(password string) []byte {
 
 // AuthService handles user accounts and token issuing.
 type AuthService struct {
+	replication
 	db     *storage.Database
 	tokens *middleware.AuthManager
 	log    logger.Interface
@@ -158,7 +160,14 @@ func (s *AuthService) EnsureAdmin(initialPassword string) (generated string, err
 	}
 
 	admin := models.User{Username: DefaultAdminUsername, PasswordHash: string(hash), Role: middleware.RoleAdmin}
-	if err := s.db.DB().Create(&admin).Error; err != nil {
+	if s.repl != nil {
+		err = s.repl.Replicate(replicated.Command{Type: replicated.CmdUserUpsert, User: &replicated.UserRecord{
+			Username: admin.Username, PasswordHash: admin.PasswordHash, Role: admin.Role,
+		}})
+	} else {
+		err = s.db.DB().Create(&admin).Error
+	}
+	if err != nil {
 		return "", err
 	}
 
