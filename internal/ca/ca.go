@@ -1,0 +1,311 @@
+// Package ca is Pi Controller's local certificate authority. It creates a
+// root CA, signs certificate requests for nodes and UI names, and can export
+// the root key encrypted so a fleet can replicate it.
+package ca
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+const (
+	certFile = "ca.crt"
+	keyFile  = "ca.key"
+
+	// RootTTL is how long a new root certificate is valid.
+	RootTTL = 10 * 365 * 24 * time.Hour
+	// MaxLeafTTL caps what Sign will issue.
+	MaxLeafTTL = 825 * 24 * time.Hour
+	// DefaultLeafTTL is used when SignOptions.TTL is zero.
+	DefaultLeafTTL = 90 * 24 * time.Hour
+)
+
+// Usage says what a signed certificate may be used for.
+type Usage string
+
+// Certificate usages.
+const (
+	UsageServer Usage = "server"
+	UsageClient Usage = "client"
+	UsageBoth   Usage = "both"
+)
+
+// SignOptions describes the certificate to issue for a request.
+type SignOptions struct {
+	Names []string // DNS names
+	IPs   []net.IP
+	TTL   time.Duration
+	Usage Usage // defaults to both
+}
+
+// CA is a loaded certificate authority.
+type CA struct {
+	mu   sync.Mutex
+	cert *x509.Certificate
+	pem  []byte
+	key  *ecdsa.PrivateKey
+}
+
+// New creates a fresh root CA in dir (key written 0600) and returns it.
+// It refuses to overwrite an existing CA.
+func New(dir, commonName string) (*CA, error) {
+	if _, err := os.Stat(filepath.Join(dir, keyFile)); err == nil {
+		return nil, errors.New("ca: a CA already exists in " + dir)
+	}
+	c, err := generate(commonName)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.save(dir); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func generate(commonName string) (*CA, error) {
+	if commonName == "" {
+		commonName = "Pi Controller Fleet CA"
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("ca: generate key: %w", err)
+	}
+	serial, err := newSerial()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: commonName, Organization: []string{"Pi Controller"}},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(RootTTL),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		MaxPathLen:            0,
+		MaxPathLenZero:        true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, fmt.Errorf("ca: create root: %w", err)
+	}
+	return fromDER(der, key)
+}
+
+func fromDER(der []byte, key *ecdsa.PrivateKey) (*CA, error) {
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, fmt.Errorf("ca: parse root: %w", err)
+	}
+	return &CA{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}, nil
+}
+
+// Load reads the CA from dir.
+func Load(dir string) (*CA, error) {
+	certPEM, err := os.ReadFile(filepath.Join(dir, certFile)) //nolint:gosec // fixed file name under the configured dir
+	if err != nil {
+		return nil, fmt.Errorf("ca: read cert: %w", err)
+	}
+	keyPEM, err := os.ReadFile(filepath.Join(dir, keyFile)) //nolint:gosec // fixed file name under the configured dir
+	if err != nil {
+		return nil, fmt.Errorf("ca: read key: %w", err)
+	}
+	return parse(certPEM, keyPEM)
+}
+
+func parse(certPEM, keyPEM []byte) (*CA, error) {
+	cb, _ := pem.Decode(certPEM)
+	if cb == nil {
+		return nil, errors.New("ca: bad certificate PEM")
+	}
+	kb, _ := pem.Decode(keyPEM)
+	if kb == nil {
+		return nil, errors.New("ca: bad key PEM")
+	}
+	key, err := x509.ParseECPrivateKey(kb.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("ca: parse key: %w", err)
+	}
+	return fromDER(cb.Bytes, key)
+}
+
+// Exists reports whether dir holds a CA.
+func Exists(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, keyFile))
+	return err == nil
+}
+
+func (c *CA) save(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("ca: create dir: %w", err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(c.key)
+	if err != nil {
+		return fmt.Errorf("ca: marshal key: %w", err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	if err := os.WriteFile(filepath.Join(dir, keyFile), keyPEM, 0o600); err != nil {
+		return fmt.Errorf("ca: write key: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, certFile), c.pem, 0o644); err != nil { //nolint:gosec // the CA certificate is public
+		return fmt.Errorf("ca: write cert: %w", err)
+	}
+	return nil
+}
+
+// Save writes the CA to dir (used after Import).
+func (c *CA) Save(dir string) error { return c.save(dir) }
+
+// CACertPEM returns the root certificate in PEM form.
+func (c *CA) CACertPEM() []byte { return append([]byte(nil), c.pem...) }
+
+// Fingerprint returns the SHA-256 of the root certificate as hex pairs, for
+// showing to a person who is asked to trust it.
+func (c *CA) Fingerprint() string {
+	sum := sha256.Sum256(c.cert.Raw)
+	out := make([]byte, 0, len(sum)*3)
+	for i, b := range sum {
+		if i > 0 {
+			out = append(out, ':')
+		}
+		out = append(out, fmt.Sprintf("%02X", b)...)
+	}
+	return string(out)
+}
+
+// Sign issues a certificate for the public key in csrPEM. The names and IPs
+// come from opts, never from the request, so whoever approves decides them.
+func (c *CA) Sign(csrPEM []byte, opts SignOptions) ([]byte, error) {
+	block, _ := pem.Decode(csrPEM)
+	if block == nil {
+		return nil, errors.New("ca: bad CSR PEM")
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("ca: parse CSR: %w", err)
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, fmt.Errorf("ca: CSR signature: %w", err)
+	}
+	if len(opts.Names) == 0 && len(opts.IPs) == 0 {
+		return nil, errors.New("ca: at least one name or IP is required")
+	}
+	ttl := opts.TTL
+	if ttl == 0 {
+		ttl = DefaultLeafTTL
+	}
+	if ttl < 0 || ttl > MaxLeafTTL {
+		return nil, fmt.Errorf("ca: ttl must be between 0 and %s", MaxLeafTTL)
+	}
+	usages, err := extUsages(opts.Usage)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := newSerial()
+	if err != nil {
+		return nil, err
+	}
+	cn := ""
+	if len(opts.Names) > 0 {
+		cn = opts.Names[0]
+	}
+	now := time.Now()
+	notAfter := now.Add(ttl)
+	if notAfter.After(c.cert.NotAfter) {
+		notAfter = c.cert.NotAfter
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: cn, Organization: []string{"Pi Controller"}},
+		NotBefore:    now.Add(-5 * time.Minute),
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  usages,
+		DNSNames:     opts.Names,
+		IPAddresses:  opts.IPs,
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, csr.PublicKey, c.key)
+	if err != nil {
+		return nil, fmt.Errorf("ca: sign: %w", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
+}
+
+func extUsages(u Usage) ([]x509.ExtKeyUsage, error) {
+	switch u {
+	case UsageServer:
+		return []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, nil
+	case UsageClient:
+		return []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil
+	case UsageBoth, "":
+		return []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, nil
+	}
+	return nil, fmt.Errorf("ca: unknown usage %q", u)
+}
+
+// NewKey makes a private key for a node that will ask for a certificate.
+func NewKey() (*ecdsa.PrivateKey, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }
+
+// KeyPEM encodes a private key.
+func KeyPEM(k *ecdsa.PrivateKey) ([]byte, error) {
+	der, err := x509.MarshalECPrivateKey(k)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), nil
+}
+
+// NewCSR builds a certificate request for key. The CA decides the names, so
+// the request carries only the key and a label.
+func NewCSR(key *ecdsa.PrivateKey, label string) ([]byte, error) {
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: label}}, key)
+	if err != nil {
+		return nil, fmt.Errorf("ca: create CSR: %w", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), nil
+}
+
+// NeedsRenewal reports whether the certificate in certPEM expires within the window.
+func NeedsRenewal(certPEM []byte, window time.Duration) (bool, error) {
+	b, _ := pem.Decode(certPEM)
+	if b == nil {
+		return false, errors.New("ca: bad certificate PEM")
+	}
+	cert, err := x509.ParseCertificate(b.Bytes)
+	if err != nil {
+		return false, err
+	}
+	return time.Now().Add(window).After(cert.NotAfter), nil
+}
+
+func newSerial() (*big.Int, error) {
+	n, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 126))
+	if err != nil {
+		return nil, fmt.Errorf("ca: serial: %w", err)
+	}
+	return n, nil
+}
+
+func newID() (string, error) {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", b), nil
+}
