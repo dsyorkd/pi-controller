@@ -92,6 +92,9 @@ type Approvals struct {
 // Submit records a request. The names and IPs are what the requester asks for;
 // the approver may only approve them as they are.
 func (a *Approvals) Submit(csrPEM []byte, label string, names, ips []string, usage Usage) (*Request, error) {
+	if _, err := ParseCSR(csrPEM); err != nil {
+		return nil, err
+	}
 	if _, err := parseIPs(ips); err != nil {
 		return nil, err
 	}

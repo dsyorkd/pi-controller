@@ -1,0 +1,70 @@
+package services
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dsyorkd/pi-controller/internal/ca"
+)
+
+func TestCAServiceApprovalFlow(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	svc := NewCAService(db, t.TempDir())
+
+	assert.False(t, svc.Ready())
+	_, err := svc.Requests()
+	require.NoError(t, err)
+	_, err = svc.Submit([]byte("x"), "a", []string{"a.lan"}, nil, ca.UsageServer)
+	assert.True(t, IsNotFound(err), "no CA yet")
+
+	root, err := svc.Init("")
+	require.NoError(t, err)
+	assert.True(t, svc.Ready())
+
+	key, err := ca.NewKey()
+	require.NoError(t, err)
+	csr, err := ca.NewCSR(key, "pi-03")
+	require.NoError(t, err)
+
+	r, err := svc.Submit(csr, "pi-03 UI", []string{"pi-03.fleet.lan"}, []string{"192.168.4.12"}, ca.UsageServer)
+	require.NoError(t, err)
+	assert.Equal(t, ca.StatePending, r.State)
+
+	_, err = svc.Submit(csr, "bad", nil, nil, ca.UsageServer)
+	assert.True(t, IsInvalidInput(err))
+
+	got, err := svc.Request(r.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "pi-03 UI", got.Label)
+	assert.NotEmpty(t, got.CSR, "CSR survives storage")
+
+	done, err := svc.Approve(r.ID, "1", 24*time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, ca.StateApproved, done.State)
+	assert.Contains(t, done.Cert, "BEGIN CERTIFICATE")
+
+	_, err = svc.Approve(r.ID, "1", 0)
+	assert.True(t, IsInvalidInput(err), "already decided")
+
+	r2, err := svc.Submit(csr, "other", []string{"o.lan"}, nil, ca.UsageBoth)
+	require.NoError(t, err)
+	d, err := svc.Deny(r2.ID, "1", "not mine")
+	require.NoError(t, err)
+	assert.Equal(t, ca.StateDenied, d.State)
+
+	list, err := svc.Requests()
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+	assert.Equal(t, r2.ID, list[0].ID, "newest first")
+
+	_, err = svc.Request("nope")
+	assert.True(t, IsNotFound(err))
+
+	// A second service over the same directory loads the same CA.
+	again, err := NewCAService(db, svc.dir[:len(svc.dir)-3]).Get()
+	require.NoError(t, err)
+	assert.Equal(t, root.Fingerprint(), again.Fingerprint())
+}

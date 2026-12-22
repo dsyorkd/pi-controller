@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"net/http"
 	"time"
 
@@ -36,6 +37,8 @@ type Server struct {
 	networkService  *services.NetworkService
 	unifiService    *services.UnifiService
 	dnssdService    *services.DNSSDService
+	caService       *services.CAService
+	uiCert          *services.UICertService
 	netObjService   *services.NetworkObjectService
 	monitor         *services.ClusterMonitor
 	kubeNodeFactory services.KubeNodeFactory
@@ -117,6 +120,16 @@ func (s *Server) CheckAgents(ctx context.Context) {
 // WithFleet makes the fleet's gossip membership available at /fleet/members.
 func WithFleet(m handlers.FleetMembers) Option {
 	return func(s *Server) { s.fleetMembers = m }
+}
+
+// WithCA makes the fleet certificate authority available.
+func WithCA(c *services.CAService) Option {
+	return func(s *Server) { s.caService = c }
+}
+
+// WithUICert lets this node's UI serve a certificate from the fleet CA once one is approved.
+func WithUICert(u *services.UICertService) Option {
+	return func(s *Server) { s.uiCert = u }
 }
 
 // WithDNSSD makes the fleet-domain DNS-SD settings and router setup available
@@ -267,6 +280,11 @@ func (s *Server) setupRoutes() {
 		authGroup.POST("/refresh", authHandler.Refresh)
 	}
 
+	// The CA certificate is public so a person can check its fingerprint and trust it
+	caHandler := handlers.NewCAHandler(s.caService, s.uiCert, s.logger)
+	v1.GET("/ca", caHandler.Info)
+	v1.GET("/ca/certificate", caHandler.Certificate)
+
 	// Joining is public: the single-use join token is the credential
 	joinService := services.NewJoinService(s.database, s.logger)
 	joinService.SetPublisher(s.hub)
@@ -373,6 +391,16 @@ func (s *Server) setupRoutes() {
 		v1.PUT("/observe/sources", s.requireRole("admin"), metricsHandler.SetSources)
 		v1.GET("/observe/metrics", s.requireRole("viewer"), metricsHandler.Fleet)
 
+		// Certificate authority: creating it and deciding requests is admin only
+		v1.POST("/ca", s.requireRole("admin"), caHandler.Init)
+		v1.GET("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertStatus)
+		v1.POST("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertRequest)
+		v1.GET("/ca/requests", s.requireRole("admin"), caHandler.List)
+		v1.POST("/ca/requests", s.requireRole("admin"), caHandler.Submit)
+		v1.GET("/ca/requests/:id", s.requireRole("admin"), caHandler.Get)
+		v1.POST("/ca/requests/:id/approve", s.requireRole("admin"), caHandler.Approve)
+		v1.POST("/ca/requests/:id/deny", s.requireRole("admin"), caHandler.Deny)
+
 		// Join tokens - admin only
 		v1.POST("/join-tokens", s.requireRole("admin"), joinHandler.CreateToken)
 		v1.GET("/join-requests", s.requireRole("admin"), joinHandler.ListRequests)
@@ -451,6 +479,19 @@ func (s *Server) Start() error {
 	s.logger.WithField("address", s.config.GetAddress()).Info("Starting API server")
 
 	if s.config.IsTLSEnabled() {
+		if s.uiCert != nil {
+			fallback, err := tls.LoadX509KeyPair(s.config.TLSCertFile, s.config.TLSKeyFile)
+			if err != nil {
+				return err
+			}
+			s.server.TLSConfig = &tls.Config{
+				MinVersion: tls.VersionTLS12,
+				GetCertificate: s.uiCert.GetCertificate(func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+					return &fallback, nil
+				}),
+			}
+			return s.server.ListenAndServeTLS("", "")
+		}
 		return s.server.ListenAndServeTLS(s.config.TLSCertFile, s.config.TLSKeyFile)
 	}
 

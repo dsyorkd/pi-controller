@@ -190,16 +190,9 @@ func (c *CA) Fingerprint() string {
 // Sign issues a certificate for the public key in csrPEM. The names and IPs
 // come from opts, never from the request, so whoever approves decides them.
 func (c *CA) Sign(csrPEM []byte, opts SignOptions) ([]byte, error) {
-	block, _ := pem.Decode(csrPEM)
-	if block == nil {
-		return nil, errors.New("ca: bad CSR PEM")
-	}
-	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	csr, err := ParseCSR(csrPEM)
 	if err != nil {
-		return nil, fmt.Errorf("ca: parse CSR: %w", err)
-	}
-	if err := csr.CheckSignature(); err != nil {
-		return nil, fmt.Errorf("ca: CSR signature: %w", err)
+		return nil, err
 	}
 	if len(opts.Names) == 0 && len(opts.IPs) == 0 {
 		return nil, errors.New("ca: at least one name or IP is required")
@@ -308,4 +301,20 @@ func newID() (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%x", b), nil
+}
+
+// ParseCSR decodes a PEM certificate request and checks it is signed by its own key.
+func ParseCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
+	block, _ := pem.Decode(csrPEM)
+	if block == nil {
+		return nil, errors.New("ca: bad CSR PEM")
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("ca: parse CSR: %w", err)
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, fmt.Errorf("ca: CSR signature: %w", err)
+	}
+	return csr, nil
 }
