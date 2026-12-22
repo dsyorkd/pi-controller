@@ -153,12 +153,7 @@ func (s *ClusterService) Create(req CreateClusterRequest) (*models.Cluster, erro
 		HA:           req.HA || masters > 1,
 	}
 
-	if s.repl != nil {
-		err = s.createReplicated(cluster)
-	} else {
-		err = s.store.DB().Create(cluster).Error
-	}
-	if err != nil {
+	if err = s.storeNew(cluster); err != nil {
 		return nil, err
 	}
 
@@ -352,4 +347,12 @@ func mapNotFound(err error) error {
 		return ErrNotFound
 	}
 	return err
+}
+
+// storeNew saves a new cluster, through the fleet when there is one.
+func (s *ClusterService) storeNew(c *models.Cluster) error {
+	if s.repl != nil {
+		return s.createReplicated(c)
+	}
+	return s.store.DB().Create(c).Error
 }
