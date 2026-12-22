@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/pkg/k8s"
 )
 
@@ -41,6 +42,9 @@ type ClusterCAStatus struct {
 type ClusterCAService struct {
 	ca      *CAService
 	cluster ClusterWorker
+	// FleetDomain gives the fleet's DNS-SD domain, used to pick a default
+	// domain for a cluster's certificates. It may be nil.
+	FleetDomain func() string
 }
 
 // NewClusterCAService creates the service.
@@ -51,7 +55,12 @@ func NewClusterCAService(ca *CAService, cluster ClusterWorker) *ClusterCAService
 // Enable issues the cluster an intermediate CA, stores it as a secret, and
 // installs cert-manager. The issuer is created by Status once cert-manager's
 // CRDs exist.
-func (s *ClusterCAService) Enable(ctx context.Context, clusterID uint, clusterName string) (ClusterCAStatus, error) {
+//
+// The intermediate is confined: TLS server certificates only, only for names
+// under domains, and no IP addresses, so a stolen cluster key or a user of the
+// cluster's issuer cannot impersonate a node or any other host. With no
+// domains given, it gets "<cluster name>.<fleet domain>".
+func (s *ClusterCAService) Enable(ctx context.Context, clusterID uint, clusterName string, domains []string) (ClusterCAStatus, error) {
 	root, err := s.ca.Get()
 	if err != nil {
 		return ClusterCAStatus{}, err
@@ -60,7 +69,11 @@ func (s *ClusterCAService) Enable(ctx context.Context, clusterID uint, clusterNa
 	if name == "" {
 		name = fmt.Sprintf("cluster-%d", clusterID)
 	}
-	certPEM, keyPEM, err := root.IssueIntermediate("Pi Controller " + name + " CA")
+	domains, err = s.permittedDomains(name, domains)
+	if err != nil {
+		return ClusterCAStatus{}, err
+	}
+	certPEM, keyPEM, err := root.IssueIntermediate("Pi Controller "+name+" CA", ca.IntermediateOptions{Domains: domains})
 	if err != nil {
 		return ClusterCAStatus{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
@@ -76,6 +89,37 @@ func (s *ClusterCAService) Enable(ctx context.Context, clusterID uint, clusterNa
 		return ClusterCAStatus{}, err
 	}
 	return s.Status(ctx, clusterID)
+}
+
+func (s *ClusterCAService) permittedDomains(clusterName string, given []string) ([]string, error) {
+	var out []string
+	for _, d := range given {
+		d = strings.ToLower(strings.Trim(strings.TrimSpace(d), "."))
+		if d == "" || len(d) > 120 || strings.ContainsAny(d, " /*_") || !strings.Contains(d, ".") {
+			return nil, fmt.Errorf("%w: %q is not a usable domain (use something like apps.lab.home.arpa)", ErrInvalidInput, d)
+		}
+		out = append(out, d)
+	}
+	if len(out) > 0 {
+		return out, nil
+	}
+	if s.FleetDomain != nil {
+		if fd := s.FleetDomain(); fd != "" {
+			label := strings.Trim(strings.Map(func(r rune) rune {
+				if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
+					return r
+				}
+				if r >= 'A' && r <= 'Z' {
+					return r + 32
+				}
+				return '-'
+			}, clusterName), "-")
+			if label != "" {
+				return []string{label + "." + fd}, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("%w: choose the domain this cluster's certificates are for, for example apps.lab.home.arpa", ErrInvalidInput)
 }
 
 // Status reports progress and, once cert-manager is running, creates the

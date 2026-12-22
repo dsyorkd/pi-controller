@@ -41,7 +41,7 @@ func TestClusterCAEnableKeepsRootKeyOut(t *testing.T) {
 	w := &fakeWorker{}
 	svc := NewClusterCAService(caSvc, w)
 
-	st, err := svc.Enable(context.Background(), 1, "lab")
+	st, err := svc.Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
 	require.NoError(t, err)
 	assert.Equal(t, "none", st.CertManager, "chart not reported yet")
 	require.Len(t, w.installed, 1)
@@ -91,6 +91,26 @@ func TestClusterCAStatusCreatesIssuerWhenReady(t *testing.T) {
 func TestClusterCAEnableNeedsCA(t *testing.T) {
 	_, db := newUnifiFixture(t)
 	svc := NewClusterCAService(NewCAService(db, t.TempDir()), &fakeWorker{})
-	_, err := svc.Enable(context.Background(), 1, "lab")
+	_, err := svc.Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
 	assert.True(t, IsNotFound(err))
+}
+
+func TestClusterCADomains(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	caSvc := NewCAService(db, t.TempDir())
+	_, err := caSvc.Init("")
+	require.NoError(t, err)
+	svc := NewClusterCAService(caSvc, &fakeWorker{})
+
+	_, err = svc.Enable(context.Background(), 1, "Lab HA", nil)
+	assert.True(t, IsInvalidInput(err), "a domain is required when there is no fleet domain")
+	_, err = svc.Enable(context.Background(), 1, "lab", []string{"*.lab.lan"})
+	assert.True(t, IsInvalidInput(err))
+	_, err = svc.Enable(context.Background(), 1, "lab", []string{"localhost"})
+	assert.True(t, IsInvalidInput(err), "single-label domains are refused")
+
+	svc.FleetDomain = func() string { return "fleet.home.arpa" }
+	d, err := svc.permittedDomains("Lab HA", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lab-ha.fleet.home.arpa"}, d, "default is a subdomain of the fleet domain, never the domain itself")
 }

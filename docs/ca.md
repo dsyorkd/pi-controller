@@ -41,12 +41,19 @@ downloaded certificate on your laptop or phone yourself.
 
 ## Certificates for services on a K3s cluster
 
-`POST /api/v1/clusters/{id}/ca` (admin) gives a cluster certificates from the fleet CA:
+`POST /api/v1/clusters/{id}/ca` (admin; optional body `{"domains": ["apps.lab.home.arpa"]}`) gives a cluster certificates from the fleet CA:
 
 1. The controller issues the cluster its **own intermediate CA**, signed by the root, and
    stores it in the cluster as the secret `cert-manager/pi-controller-ca`. **The root key
    never goes into a cluster**; if a cluster is lost, drop its intermediate and the rest of
    the fleet is unaffected.
+   The intermediate is **confined**: critical name constraints allow only DNS names under
+   the cluster's domains (default `<cluster name>.<fleet domain>`, never the fleet domain
+   itself, so it cannot name a node), no IP addresses, no URI names, and it may only sign
+   TLS server certificates, never client or node identities. A stolen cluster key, or
+   anyone who can create `Certificate` resources against the issuer, can therefore only
+   get certificates for those domains. Fleet node-to-node trust accepts only certificates
+   the root signed directly, so a cluster CA cannot mint a node identity either.
 2. It installs cert-manager through K3s's helm-controller.
 3. Once cert-manager runs, `GET /api/v1/clusters/{id}/ca` (which you can poll) creates a
    `ClusterIssuer` named `pi-controller`. Use it from an Ingress with
