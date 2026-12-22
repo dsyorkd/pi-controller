@@ -80,6 +80,9 @@ const badGatewayError = "Bad Gateway"
 func respondServiceError(c *gin.Context, log logger.Interface, err error, resource, message string) {
 	log.WithError(err).Error(message)
 
+	if notLeaderResponse(c, err) {
+		return
+	}
 	switch {
 	case services.IsNotFound(err):
 		c.JSON(http.StatusNotFound, gin.H{"error": "Not Found", "message": resource + " not found"})

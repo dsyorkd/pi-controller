@@ -234,6 +234,14 @@ func (s *JoinService) RegisterLocal(req JoinRequest) (*JoinResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.repl != nil {
+		node, _, err := s.replicateIdentity(req, agentToken)
+		if err != nil {
+			return nil, err
+		}
+		s.log.WithFields(map[string]interface{}{"node_id": node.ID, "node": node.Name}).Info("Local node registered")
+		return &JoinResult{Node: node, AgentToken: agentToken}, nil
+	}
 	var result *JoinResult
 	err = s.db.DB().Transaction(func(tx *gorm.DB) error {
 		node, _, err := upsertNode(tx, req, agentToken)

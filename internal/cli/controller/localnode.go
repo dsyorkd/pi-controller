@@ -18,7 +18,7 @@ import (
 // startLocalNode makes the machine serving the API a node like any other: it
 // registers itself in the database and runs the node agent in this process, so
 // it shows up with its health and GPIO. The returned function stops the agent.
-func startLocalNode(ctx context.Context, cfg *config.Config, db *storage.Database, log logger.Interface) (func(), error) {
+func startLocalNode(ctx context.Context, cfg *config.Config, db *storage.Database, log logger.Interface, repl services.Replicator) (func(), error) {
 	if os.Geteuid() != 0 {
 		// GPIO, K3s and app installs all need root, so a non-root agent
 		// looks healthy but fails the first real job.
@@ -32,7 +32,11 @@ func startLocalNode(ctx context.Context, cfg *config.Config, db *storage.Databas
 	if err != nil {
 		return nil, fmt.Errorf("collect node info: %w", err)
 	}
-	res, err := services.NewJoinService(db, log).RegisterLocal(services.JoinRequest{
+	join := services.NewJoinService(db, log)
+	if repl != nil {
+		join.SetReplicator(repl)
+	}
+	res, err := join.RegisterLocal(services.JoinRequest{
 		Name:          name,
 		IPAddress:     info.IPAddress,
 		MACAddress:    info.MACAddress,

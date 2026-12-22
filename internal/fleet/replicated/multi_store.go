@@ -54,6 +54,9 @@ func (m MultiStore) forCommand(t string) (Store, bool) {
 
 // Apply sends a command to the store that owns its type.
 func (m MultiStore) Apply(cmd Command) error {
+	if cmd.Type == CmdImport {
+		return m.Restore([]byte(cmd.Value))
+	}
 	st, ok := m.forCommand(cmd.Type)
 	if !ok {
 		return fmt.Errorf("unknown command %q", cmd.Type)

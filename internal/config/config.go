@@ -149,6 +149,24 @@ type FleetConfig struct {
 	// SecretFile holds the shared gossip key (any text; the 32-byte key is
 	// derived from it). Without it gossip is unauthenticated.
 	SecretFile string `yaml:"secret_file"`
+	// Replication shares settings, nodes, clusters, logins and join tokens
+	// between the fleet's serving nodes through a Raft group.
+	Replication ReplicationConfig `yaml:"replication"`
+}
+
+// ReplicationConfig controls the shared state of the fleet. It is off by
+// default; a single node runs exactly as before.
+type ReplicationConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// Port is where this node listens for Raft traffic (default 7947).
+	Port int `yaml:"port"`
+	// Bootstrap makes this node the first of a new fleet. Every other node
+	// leaves it false and is added by the leader.
+	Bootstrap bool `yaml:"bootstrap"`
+	// DataDir holds the Raft log (default <data_dir>/raft).
+	DataDir string `yaml:"data_dir"`
+	// NodeID names this node in the group (default: the hostname).
+	NodeID string `yaml:"node_id"`
 }
 
 // DiscoveryConfig contains node discovery settings
