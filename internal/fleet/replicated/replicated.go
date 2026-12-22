@@ -47,6 +47,8 @@ const (
 
 	CmdUserUpsert = "user.upsert"
 	CmdUserDelete = "user.delete"
+
+	CmdCanvasSet = "canvas.set"
 )
 
 // Command is one change to a shared record.
@@ -62,6 +64,8 @@ type Command struct {
 	Token      *TokenRecord   `json:"token,omitempty"`
 	Request    *RequestRecord `json:"request,omitempty"`
 	User       *UserRecord    `json:"user,omitempty"`
+	// Canvas is the payload of canvas.set: every object on the network canvas.
+	Canvas []ObjectRecord `json:"canvas,omitempty"`
 	// Now is the time the proposer decided on. Expiry checks use it, never the
 	// local clock, so every node reaches the same answer from the same log.
 	Now time.Time `json:"now,omitempty"`

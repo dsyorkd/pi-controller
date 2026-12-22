@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -206,4 +207,41 @@ func TestClusterWritesGoThroughReplication(t *testing.T) {
 	var n int64
 	require.NoError(t, db.DB().Model(&models.Cluster{}).Where("name = ?", "lab").Count(&n).Error)
 	assert.Zero(t, n)
+}
+
+func TestNetworkCanvasGoesThroughReplication(t *testing.T) {
+	db, repl := raftFixture(t, "127.0.0.1:18414")
+	require.NoError(t, repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: &replicated.NodeIdentity{
+		Name: "pi-31", IPAddress: "10.0.0.31", MACAddress: "aa:00:00:00:00:31", AgentToken: "tok",
+	}}))
+	var n models.Node
+	require.NoError(t, db.DB().Where("mac_address = ?", "aa:00:00:00:00:31").First(&n).Error)
+
+	objs := NewNetworkObjectService(db, nil)
+	objs.SetReplicator(repl)
+
+	vlan, err := objs.Create(&models.NetworkObject{Kind: models.NetObjVLAN, Name: "iot"})
+	require.NoError(t, err)
+	svc, err := objs.Create(&models.NetworkObject{Kind: models.NetObjService, Name: "dns", ParentID: &vlan.ID,
+		Links: models.JSONList{"node:" + fmt.Sprint(n.ID)}})
+	require.NoError(t, err)
+	assert.NotEqual(t, vlan.ID, svc.ID)
+	assert.Equal(t, models.JSONList{"node:" + fmt.Sprint(n.ID)}, svc.Links, "node links come back as local IDs")
+
+	got, err := objs.Commit()
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, got)
+
+	svc.X = 40
+	moved, err := objs.Update(svc.ID, svc)
+	require.NoError(t, err)
+	assert.False(t, moved.Proposed, "only moving the object leaves it saved")
+	assert.Equal(t, 40.0, moved.X)
+
+	require.NoError(t, objs.Delete(vlan.ID))
+	list, err := objs.List()
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Nil(t, list[0].ParentID, "an object leaves a deleted group")
+	assert.ErrorIs(t, objs.Delete(vlan.ID), ErrNotFound)
 }

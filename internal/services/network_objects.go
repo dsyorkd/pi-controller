@@ -16,6 +16,7 @@ const maxObjectConfigBytes = 8 << 10
 
 // NetworkObjectService stores what users draw on the network canvas.
 type NetworkObjectService struct {
+	replication
 	db      *storage.Database
 	network *NetworkService
 }
@@ -89,6 +90,9 @@ func (s *NetworkObjectService) Create(o *models.NetworkObject) (*models.NetworkO
 	if err := s.checkParent(o); err != nil {
 		return nil, err
 	}
+	if s.repl != nil {
+		return s.createShared(o)
+	}
 	if err := s.db.DB().Create(o).Error; err != nil {
 		return nil, fmt.Errorf("create network object: %w", err)
 	}
@@ -118,6 +122,9 @@ func (s *NetworkObjectService) Update(id uint, in *models.NetworkObject) (*model
 	if !onlyMoved {
 		cur.Proposed = true // dragging an object isn't a change worth reviewing
 	}
+	if s.repl != nil {
+		return s.updateShared(&cur)
+	}
 	if err := s.db.DB().Save(&cur).Error; err != nil {
 		return nil, fmt.Errorf("update network object: %w", err)
 	}
@@ -126,6 +133,9 @@ func (s *NetworkObjectService) Update(id uint, in *models.NetworkObject) (*model
 
 // Delete removes an object and ungroups anything inside it.
 func (s *NetworkObjectService) Delete(id uint) error {
+	if s.repl != nil {
+		return s.deleteShared(id)
+	}
 	return s.db.DB().Transaction(func(tx *gorm.DB) error {
 		res := tx.Delete(&models.NetworkObject{}, id)
 		if res.Error != nil {
@@ -141,12 +151,18 @@ func (s *NetworkObjectService) Delete(id uint) error {
 // Commit saves every proposal. In this slice that only records them: nothing is
 // changed on any node.
 func (s *NetworkObjectService) Commit() (int64, error) {
+	if s.repl != nil {
+		return s.commitShared()
+	}
 	res := s.db.DB().Model(&models.NetworkObject{}).Where("proposed = ?", true).Update("proposed", false)
 	return res.RowsAffected, res.Error
 }
 
 // Discard drops every proposal.
 func (s *NetworkObjectService) Discard() (int64, error) {
+	if s.repl != nil {
+		return s.discardShared()
+	}
 	res := s.db.DB().Where("proposed = ?", true).Delete(&models.NetworkObject{})
 	return res.RowsAffected, res.Error
 }

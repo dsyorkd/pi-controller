@@ -1,6 +1,7 @@
 package replicated
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -265,3 +266,36 @@ func TestAnUnknownCommandIsRefused(t *testing.T) {
 	waitLeader(t, a)
 	assert.Error(t, apply(t, a, Command{Type: "nonsense.thing"}))
 }
+
+func TestTheCanvasReachesEveryNodeWithLocalNodeLinks(t *testing.T) {
+	a, b, c := threeNodes(t, 18330)
+	skewIDs(t, b)
+	mustApply(t, a, Command{Type: CmdNodeUpsert, Node: pi("pi-04", mac4, "10.0.0.4")})
+
+	mustApply(t, a, Command{Type: CmdCanvasSet, Canvas: []ObjectRecord{
+		{ID: 1, Kind: models.NetObjVLAN, Name: "iot", Proposed: true},
+		{ID: 2, Kind: models.NetObjService, Name: "dns", ParentID: ptrUint(1), Links: []string{"node:mac:" + mac4, "obj:1", "node:mac:unknown"}},
+	}})
+
+	for _, m := range []*member{a, b, c} {
+		m := m
+		require.Eventually(t, func() bool {
+			var objs []models.NetworkObject
+			if err := m.db.DB().Order("id").Find(&objs).Error; err != nil || len(objs) != 2 {
+				return false
+			}
+			n, ok := m.nodeByMAC(mac4)
+			return ok && len(objs[1].Links) == 2 && objs[1].Links[0] == "node:"+strconv.Itoa(int(n.ID)) && objs[1].Links[1] == "obj:1"
+		}, 5*time.Second, 50*time.Millisecond, m.id)
+	}
+
+	// A later canvas replaces the earlier one.
+	mustApply(t, a, Command{Type: CmdCanvasSet, Canvas: nil})
+	require.Eventually(t, func() bool {
+		var n int64
+		c.db.DB().Model(&models.NetworkObject{}).Count(&n)
+		return n == 0
+	}, 5*time.Second, 50*time.Millisecond)
+}
+
+func ptrUint(v uint) *uint { return &v }
