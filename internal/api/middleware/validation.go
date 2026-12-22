@@ -172,6 +172,10 @@ var opaqueBodyFields = map[string]struct{}{
 	// cluster, never to SQL or HTML, and full of quotes and keywords.
 	"manifest": {},
 	"values":   {},
+	// A Grafana dashboard is a JSON document with quotes, brackets and query
+	// text. The agent hands it to the container as an environment variable and
+	// checks that it parses, so it never reaches SQL or HTML.
+	"dashboard": {},
 }
 
 // maxValidatedBodyBytes bounds how much of a request body is inspected.
