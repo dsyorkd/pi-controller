@@ -16,6 +16,7 @@ var validResourceName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 // ClusterService is the service for managing clusters
 type ClusterService struct {
 	events
+	replication
 	store *storage.Database
 	log   logger.Interface
 
@@ -152,7 +153,11 @@ func (s *ClusterService) Create(req CreateClusterRequest) (*models.Cluster, erro
 		HA:           req.HA || masters > 1,
 	}
 
-	err = s.store.DB().Create(cluster).Error
+	if s.repl != nil {
+		err = s.createReplicated(cluster)
+	} else {
+		err = s.store.DB().Create(cluster).Error
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +181,7 @@ func (s *ClusterService) Update(id uint, req UpdateClusterRequest) (*models.Clus
 		return nil, mapNotFound(err)
 	}
 
+	oldName := cluster.Name
 	if req.Name != nil {
 		cluster.Name = *req.Name
 	}
@@ -186,7 +192,11 @@ func (s *ClusterService) Update(id uint, req UpdateClusterRequest) (*models.Clus
 		cluster.Status = *req.Status
 	}
 
-	err = s.store.DB().Save(&cluster).Error
+	if s.repl != nil {
+		err = s.updateReplicated(&cluster, oldName)
+	} else {
+		err = s.store.DB().Save(&cluster).Error
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +223,21 @@ func (s *ClusterService) Delete(id uint) error {
 		return err
 	}
 
-	err := s.store.DB().Transaction(func(tx *gorm.DB) error {
+	var err error
+	if s.repl != nil {
+		err = s.deleteClusterShared(id, nodes)
+	} else {
+		err = s.deleteClusterLocal(id)
+	}
+	if err != nil {
+		return err
+	}
+	return s.finishDelete(id, nodes)
+}
+
+// deleteClusterLocal removes the cluster and unlinks its nodes in one transaction.
+func (s *ClusterService) deleteClusterLocal(id uint) error {
+	return s.store.DB().Transaction(func(tx *gorm.DB) error {
 		res := tx.Delete(&models.Cluster{}, id)
 		if res.Error != nil {
 			return res.Error
@@ -228,10 +252,10 @@ func (s *ClusterService) Delete(id uint) error {
 			"kube_version": "",
 		}).Error
 	})
-	if err != nil {
-		return err
-	}
+}
 
+// finishDelete stops K3s on the cluster's nodes and announces the change.
+func (s *ClusterService) finishDelete(id uint, nodes []models.Node) error {
 	if s.teardown != nil && len(nodes) > 0 {
 		s.teardown.Teardown(nodes)
 	}

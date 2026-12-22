@@ -161,3 +161,49 @@ func TestNodeWritesGoThroughReplication(t *testing.T) {
 	require.NoError(t, db.DB().Model(&models.Node{}).Where("mac_address = ?", "aa:00:00:00:00:12").Count(&count).Error)
 	assert.Zero(t, count)
 }
+
+func TestClusterWritesGoThroughReplication(t *testing.T) {
+	db, repl := raftFixture(t, "127.0.0.1:18413")
+	clusters := NewClusterService(db, logger.Default())
+	clusters.SetReplicator(repl)
+
+	// The node has joined, so it holds an agent token.
+	require.NoError(t, repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: &replicated.NodeIdentity{
+		Name: "pi-21", IPAddress: "10.0.0.21", MACAddress: "aa:00:00:00:00:21", AgentToken: "tok",
+	}}))
+	var a models.Node
+	require.NoError(t, db.DB().Where("mac_address = ?", "aa:00:00:00:00:21").First(&a).Error)
+
+	c, err := clusters.Create(CreateClusterRequest{Name: "lab", Description: "first", Nodes: []ClusterNodeRequest{{NodeID: a.ID, Role: string(models.NodeRoleMaster)}}})
+	require.NoError(t, err)
+	assert.NotZero(t, c.ID)
+	require.Len(t, c.PlannedNodes, 1)
+	assert.Equal(t, a.ID, c.PlannedNodes[0].NodeID)
+
+	desc := "second"
+	c, err = clusters.Update(c.ID, UpdateClusterRequest{Description: &desc})
+	require.NoError(t, err)
+	assert.Equal(t, "second", c.Description)
+	newName := "other"
+	_, err = clusters.Update(c.ID, UpdateClusterRequest{Name: &newName})
+	assert.ErrorIs(t, err, ErrInvalidInput, "a shared cluster is not renamed")
+
+	// A column update from the K3s service is shared, and membership follows.
+	k3s := NewK3sService(db, logger.Default(), nil)
+	k3s.SetReplicator(repl)
+	require.NoError(t, k3s.updateCluster(c.ID, map[string]interface{}{"master_endpoint": "https://10.0.0.21:6443"}))
+	require.NoError(t, k3s.updateNode(a.ID, map[string]interface{}{"cluster_id": c.ID, "role": models.NodeRoleMaster, "node_name": "pi-21", "status": models.NodeStatusReady}))
+	var got models.Node
+	require.NoError(t, db.DB().First(&got, a.ID).Error)
+	require.NotNil(t, got.ClusterID)
+	assert.Equal(t, models.NodeStatusReady, got.Status)
+
+	require.NoError(t, clusters.Delete(c.ID))
+	require.NoError(t, db.DB().First(&got, a.ID).Error)
+	assert.Nil(t, got.ClusterID)
+	assert.Empty(t, got.NodeName)
+	assert.Equal(t, models.NodeStatusDiscovered, got.Status)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.Cluster{}).Where("name = ?", "lab").Count(&n).Error)
+	assert.Zero(t, n)
+}

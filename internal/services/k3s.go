@@ -35,6 +35,7 @@ type K3sAgent interface {
 // the K3s installer and then watching them until they finish.
 type K3sService struct {
 	events
+	replication
 	db     *storage.Database
 	logger logger.Interface
 	agent  K3sAgent
@@ -584,12 +585,27 @@ func (s *K3sService) cluster(id uint) (*models.Cluster, error) {
 
 // updateCluster and updateNode write only the named columns, so a watcher can
 // never overwrite changes a user made through the API in the meantime.
+//
+// In a fleet, the cluster definition and a node's membership are then shared
+// with the other serving nodes. Status and the like stay on this node.
 func (s *K3sService) updateCluster(id uint, cols map[string]interface{}) error {
-	return s.db.DB().Model(&models.Cluster{}).Where("id = ?", id).Updates(cols).Error
+	if err := s.db.DB().Model(&models.Cluster{}).Where("id = ?", id).Updates(cols).Error; err != nil {
+		return err
+	}
+	if s.repl == nil {
+		return nil
+	}
+	return shareClusterByID(s.db.DB(), s.repl, id)
 }
 
 func (s *K3sService) updateNode(id uint, cols map[string]interface{}) error {
-	return s.db.DB().Model(&models.Node{}).Where("id = ?", id).Updates(cols).Error
+	if err := s.db.DB().Model(&models.Node{}).Where("id = ?", id).Updates(cols).Error; err != nil {
+		return err
+	}
+	if s.repl == nil || !touchesMembership(cols) {
+		return nil
+	}
+	return shareMembership(s.db.DB(), s.repl, id)
 }
 
 func (s *K3sService) publishCluster(id uint) {
