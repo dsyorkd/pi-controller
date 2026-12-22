@@ -1,0 +1,178 @@
+package handlers
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/dsyorkd/pi-controller/internal/api/middleware"
+	"github.com/dsyorkd/pi-controller/internal/ca"
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/services"
+)
+
+// CAHandler serves the fleet certificate authority: its public certificate and
+// the queue of signing requests an admin approves or denies.
+type CAHandler struct {
+	svc    *services.CAService
+	logger logger.Interface
+}
+
+// NewCAHandler creates the handler.
+func NewCAHandler(svc *services.CAService, log logger.Interface) *CAHandler {
+	return &CAHandler{svc: svc, logger: log.WithField("handler", "ca")}
+}
+
+func (h *CAHandler) ready(c *gin.Context) bool {
+	if h.svc == nil {
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "The certificate authority is unavailable"})
+		return false
+	}
+	return true
+}
+
+// Info reports whether the CA exists and, if so, its fingerprint (public).
+func (h *CAHandler) Info(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	root, err := h.svc.Get()
+	if err != nil {
+		if services.IsNotFound(err) {
+			c.JSON(http.StatusOK, gin.H{"exists": false})
+			return
+		}
+		respondServiceError(c, h.logger, err, "CA", "Failed to load the CA")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"exists": true, "fingerprint": root.Fingerprint()})
+}
+
+// Certificate downloads the CA certificate (public: it holds no secret, and a
+// person checks its fingerprint before trusting it).
+func (h *CAHandler) Certificate(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	root, err := h.svc.Get()
+	if err != nil {
+		respondServiceError(c, h.logger, err, "CA", "Failed to load the CA")
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="pi-controller-ca.crt"`)
+	c.Data(http.StatusOK, "application/x-pem-file", root.CACertPEM())
+}
+
+// Init creates the CA when there is none (admin).
+func (h *CAHandler) Init(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	root, err := h.svc.Init(strings.TrimSpace(body.Name))
+	if err != nil {
+		respondServiceError(c, h.logger, err, "CA", "Failed to create the CA")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"exists": true, "fingerprint": root.Fingerprint()})
+}
+
+// SubmitBody is the body for POST /ca/requests.
+type SubmitBody struct {
+	CSR   string   `json:"csr" binding:"required"`
+	Label string   `json:"label"`
+	Names []string `json:"names"`
+	IPs   []string `json:"ips"`
+	Usage string   `json:"usage"`
+}
+
+// Submit queues a signing request (admin).
+func (h *CAHandler) Submit(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	var body SubmitBody
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
+		return
+	}
+	r, err := h.svc.Submit([]byte(body.CSR), body.Label, body.Names, body.IPs, ca.Usage(body.Usage))
+	if err != nil {
+		respondServiceError(c, h.logger, err, "Certificate request", "Failed to create the request")
+		return
+	}
+	c.JSON(http.StatusCreated, r)
+}
+
+// List returns all requests, newest first (admin).
+func (h *CAHandler) List(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	rs, err := h.svc.Requests()
+	if err != nil {
+		respondServiceError(c, h.logger, err, "Certificate request", "Failed to list requests")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"requests": rs})
+}
+
+// Get returns one request, with the certificate once approved (admin).
+func (h *CAHandler) Get(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	r, err := h.svc.Request(c.Param("id"))
+	if err != nil {
+		respondServiceError(c, h.logger, err, "Certificate request", "Failed to read the request")
+		return
+	}
+	c.JSON(http.StatusOK, r)
+}
+
+func decider(c *gin.Context) string {
+	if v, ok := c.Get(middleware.UserIDKey); ok {
+		return fmt.Sprint(v)
+	}
+	return "unknown"
+}
+
+// Approve signs a pending request (admin). The optional ttl_days sets its lifetime.
+func (h *CAHandler) Approve(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	var body struct {
+		TTLDays int `json:"ttl_days"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	r, err := h.svc.Approve(c.Param("id"), decider(c), time.Duration(body.TTLDays)*24*time.Hour)
+	if err != nil {
+		respondServiceError(c, h.logger, err, "Certificate request", "Failed to approve the request")
+		return
+	}
+	c.JSON(http.StatusOK, r)
+}
+
+// Deny rejects a pending request (admin).
+func (h *CAHandler) Deny(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	r, err := h.svc.Deny(c.Param("id"), decider(c), body.Reason)
+	if err != nil {
+		respondServiceError(c, h.logger, err, "Certificate request", "Failed to deny the request")
+		return
+	}
+	c.JSON(http.StatusOK, r)
+}

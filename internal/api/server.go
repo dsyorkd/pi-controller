@@ -36,6 +36,7 @@ type Server struct {
 	networkService  *services.NetworkService
 	unifiService    *services.UnifiService
 	dnssdService    *services.DNSSDService
+	caService       *services.CAService
 	netObjService   *services.NetworkObjectService
 	monitor         *services.ClusterMonitor
 	kubeNodeFactory services.KubeNodeFactory
@@ -117,6 +118,11 @@ func (s *Server) CheckAgents(ctx context.Context) {
 // WithFleet makes the fleet's gossip membership available at /fleet/members.
 func WithFleet(m handlers.FleetMembers) Option {
 	return func(s *Server) { s.fleetMembers = m }
+}
+
+// WithCA makes the fleet certificate authority available.
+func WithCA(c *services.CAService) Option {
+	return func(s *Server) { s.caService = c }
 }
 
 // WithDNSSD makes the fleet-domain DNS-SD settings and router setup available
@@ -267,6 +273,11 @@ func (s *Server) setupRoutes() {
 		authGroup.POST("/refresh", authHandler.Refresh)
 	}
 
+	// The CA certificate is public so a person can check its fingerprint and trust it
+	caHandler := handlers.NewCAHandler(s.caService, s.logger)
+	v1.GET("/ca", caHandler.Info)
+	v1.GET("/ca/certificate", caHandler.Certificate)
+
 	// Joining is public: the single-use join token is the credential
 	joinService := services.NewJoinService(s.database, s.logger)
 	joinService.SetPublisher(s.hub)
@@ -372,6 +383,14 @@ func (s *Server) setupRoutes() {
 		v1.GET("/observe/sources", s.requireRole("viewer"), metricsHandler.Sources)
 		v1.PUT("/observe/sources", s.requireRole("admin"), metricsHandler.SetSources)
 		v1.GET("/observe/metrics", s.requireRole("viewer"), metricsHandler.Fleet)
+
+		// Certificate authority: creating it and deciding requests is admin only
+		v1.POST("/ca", s.requireRole("admin"), caHandler.Init)
+		v1.GET("/ca/requests", s.requireRole("admin"), caHandler.List)
+		v1.POST("/ca/requests", s.requireRole("admin"), caHandler.Submit)
+		v1.GET("/ca/requests/:id", s.requireRole("admin"), caHandler.Get)
+		v1.POST("/ca/requests/:id/approve", s.requireRole("admin"), caHandler.Approve)
+		v1.POST("/ca/requests/:id/deny", s.requireRole("admin"), caHandler.Deny)
 
 		// Join tokens - admin only
 		v1.POST("/join-tokens", s.requireRole("admin"), joinHandler.CreateToken)

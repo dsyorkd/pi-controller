@@ -208,7 +208,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 
 	dnssdSvc := services.NewDNSSDService(db)
-	apiOpts = append(apiOpts, api.WithDNSSD(dnssdSvc))
+	apiOpts = append(apiOpts, api.WithDNSSD(dnssdSvc), api.WithCA(services.NewCAService(db, cfg.App.DataDir)))
 	fl, ferr := startFleet(cfg, db, log)
 	if ferr != nil {
 		log.WithError(ferr).Warn("Could not start fleet gossip")
