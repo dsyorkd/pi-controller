@@ -59,6 +59,26 @@ signing key is yours to set the same on every node and is not shared.)
   with an **empty database**; a node that already has nodes, clusters or users
   refuses to start rather than have them silently replaced. Move the old database
   aside first.
+- **Enrol a node first.** Raft and forwarded writes run over mutual TLS, and a
+  node is only accepted if its certificate was issued directly by the fleet's CA
+  and carries a node identity. (A certificate from a cluster's own CA, or a
+  service certificate you approved, does not count.) The first node makes the CA
+  and its own certificate in `<data_dir>/raft-tls`. For any other node, an admin
+  asks a serving node to sign one, and saves the answer on the new node before it
+  starts:
+
+  ```sh
+  curl -k -X POST https://leader:8080/api/v1/fleet/invite \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"id": "pi-04", "address": "192.168.4.13"}' > invite.json
+  # on pi-04, in <data_dir>/raft-tls (key mode 0600):
+  jq -r .ca invite.json > ca.pem; jq -r .cert invite.json > node.pem; jq -r .key invite.json > node.key
+  ```
+
+  The answer holds the node's private key, so move it over a channel you trust and
+  delete it afterwards. Check that the CA fingerprint in the answer matches the one
+  on the Certificates page. Certificates last a year; enrol the node again before
+  then.
 - **Admit a node** from the leader (admin login). Add `"voter": false` for a small
   node that should follow without taking part in elections:
 
@@ -70,8 +90,7 @@ signing key is yours to set the same on every node and is not shared.)
 
 ### Known limits (this release)
 
-- Writes must go to the leader. Another node answers 503 and names the leader.
-  Forwarding follower writes needs the fleet's certificate authority and comes with it.
-- Raft traffic is not yet encrypted or authenticated. Only enable replication on a
-  network you trust until the fleet CA lands.
+- A node's certificate is not renewed automatically: enrol it again before the
+  year is up.
+- The Raft port and the port above it (forwarded writes) must both be open between nodes.
 - Renaming a cluster is refused while state is shared.

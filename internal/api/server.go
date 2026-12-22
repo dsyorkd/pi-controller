@@ -476,6 +476,9 @@ func (s *Server) setupRoutes() {
 		v1.GET("/fleet/members", s.requireRole("viewer"), fleetHandler.Members)
 		if s.raftNode != nil {
 			v1.POST("/fleet/voters", s.requireRole("admin"), handlers.NewVoterHandler(s.raftNode, s.logger).Admit)
+			if s.caService != nil {
+				v1.POST("/fleet/invite", s.requireRole("admin"), handlers.NewInviteHandler(s.caService, s.logger).Invite)
+			}
 		}
 
 		// System information - require viewer role

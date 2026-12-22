@@ -95,7 +95,7 @@ func (n *Node) ServeForward(addr string, t *TLS) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	n.forward = &forwarder{tls: t}
+	n.forward = &forwarder{tls: t, stop: func() { _ = ln.Close() }}
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -105,7 +105,7 @@ func (n *Node) ServeForward(addr string, t *TLS) (func(), error) {
 			go n.handleForward(c)
 		}
 	}()
-	return func() { _ = ln.Close() }, nil
+	return n.forward.stop, nil
 }
 
 func (n *Node) handleForward(c net.Conn) {
@@ -120,7 +120,10 @@ func (n *Node) handleForward(c net.Conn) {
 	_ = json.NewEncoder(c).Encode(encodeError(n.Apply(req.Command, 30*time.Second)))
 }
 
-type forwarder struct{ tls *TLS }
+type forwarder struct {
+	tls  *TLS
+	stop func()
+}
 
 // ApplyOrForward writes through this node when it leads, and otherwise sends
 // the command to the leader. Without forwarding set up, a follower returns

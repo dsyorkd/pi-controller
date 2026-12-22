@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -29,7 +30,7 @@ func nodeTLS(t *testing.T, authority *ca.CA, trust []byte) *TLS {
 	require.NoError(t, err)
 	csr, err := ca.NewCSR(key, "node")
 	require.NoError(t, err)
-	certPEM, err := authority.Sign(csr, ca.SignOptions{IPs: []net.IP{net.ParseIP("127.0.0.1")}, Usage: ca.UsageBoth})
+	certPEM, err := authority.Sign(csr, ca.SignOptions{IPs: []net.IP{net.ParseIP("127.0.0.1")}, URIs: []*url.URL{ca.NodeURI("node")}, Usage: ca.UsageBoth})
 	require.NoError(t, err)
 	keyPEM, err := ca.KeyPEM(key)
 	require.NoError(t, err)
@@ -91,7 +92,7 @@ func TestANodeWithACertificateFromAnotherCAIsShutOut(t *testing.T) {
 // intermediate CA that the fleet root signed, presented with its chain.
 func intermediateTLS(t *testing.T, fleetCA *ca.CA) *TLS {
 	t.Helper()
-	icertPEM, ikeyPEM, err := fleetCA.IssueIntermediate("cluster")
+	icertPEM, ikeyPEM, err := fleetCA.IssueIntermediate("cluster", ca.IntermediateOptions{Domains: []string{"cluster.example"}})
 	require.NoError(t, err)
 	cb, _ := pem.Decode(icertPEM)
 	icert, err := x509.ParseCertificate(cb.Bytes)
@@ -104,6 +105,7 @@ func intermediateTLS(t *testing.T, fleetCA *ca.CA) *TLS {
 	require.NoError(t, err)
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(42),
+		URIs:         []*url.URL{ca.NodeURI("mint")},
 		Subject:      pkix.Name{CommonName: "mint"},
 		NotBefore:    time.Now().Add(-time.Minute),
 		NotAfter:     time.Now().Add(time.Hour),
@@ -162,4 +164,21 @@ func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
 	// Errors the caller tells apart survive the trip.
 	err = follower.node.ApplyOrForward(Command{Type: CmdTokenUse, Key: "nope", Now: time.Now().UTC()}, 5*time.Second)
 	assert.ErrorIs(t, err, ErrTokenUnavailable)
+}
+
+func TestOnlyANodeIdentityIssuedByTheRootIsAccepted(t *testing.T) {
+	withURI := &x509.Certificate{URIs: []*url.URL{ca.NodeURI("pi-03")}}
+	plain := &x509.Certificate{}
+	root, mid := &x509.Certificate{}, &x509.Certificate{}
+
+	ok := tls.ConnectionState{PeerCertificates: []*x509.Certificate{withURI}, VerifiedChains: [][]*x509.Certificate{{withURI, root}}}
+	assert.NoError(t, requireRootIssued(ok))
+
+	viaIntermediate := tls.ConnectionState{PeerCertificates: []*x509.Certificate{withURI}, VerifiedChains: [][]*x509.Certificate{{withURI, mid, root}}}
+	assert.Error(t, requireRootIssued(viaIntermediate), "an intermediate's certificate is not a node")
+
+	notANode := tls.ConnectionState{PeerCertificates: []*x509.Certificate{plain}, VerifiedChains: [][]*x509.Certificate{{plain, root}}}
+	assert.Error(t, requireRootIssued(notANode), "a root-signed service certificate is not a node")
+
+	assert.Error(t, requireRootIssued(tls.ConnectionState{}))
 }

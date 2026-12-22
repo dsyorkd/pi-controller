@@ -66,10 +66,24 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 			return nil, err
 		}
 	}
-	store := replicated.NewMultiStore(db.DB())
-	node, err := replicated.Start(replicated.Config{ID: id, Addr: addr, DataDir: dir, Store: store, Bootstrap: rc.Bootstrap})
+	tc, err := fleetTLS(cfg, id, addr)
 	if err != nil {
 		return nil, err
+	}
+	store := replicated.NewMultiStore(db.DB())
+	node, err := replicated.Start(replicated.Config{ID: id, Addr: addr, DataDir: dir, Store: store, Bootstrap: rc.Bootstrap, TLS: tc})
+	if err != nil {
+		return nil, err
+	}
+	// Every node accepts forwarded writes, because leadership moves.
+	fwdAddr, err := replicated.ForwardAddr(addr)
+	if err != nil {
+		_ = node.Close()
+		return nil, err
+	}
+	if _, err := node.ServeForward(fwdAddr, tc); err != nil {
+		_ = node.Close()
+		return nil, fmt.Errorf("listen for forwarded writes: %w", err)
 	}
 	if node.Created() {
 		if err := seedFleet(node, store); err != nil {

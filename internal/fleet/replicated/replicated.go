@@ -250,6 +250,9 @@ func (n *Node) Leader() string { return string(n.r.Leader()) }
 
 // Close stops the node.
 func (n *Node) Close() error {
+	if n.forward != nil {
+		n.forward.stop()
+	}
 	err := n.r.Shutdown().Error()
 	if cerr := n.transport.Close(); err == nil {
 		err = cerr
