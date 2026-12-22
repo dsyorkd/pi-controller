@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -122,4 +123,41 @@ func TestJoinFlowsGoThroughReplication(t *testing.T) {
 	p, err = join.Poll(poll2)
 	require.NoError(t, err)
 	assert.Equal(t, models.JoinRequestDenied, p.Status)
+}
+
+func TestNodeWritesGoThroughReplication(t *testing.T) {
+	db, repl := raftFixture(t, "127.0.0.1:18412")
+	nodes := NewNodeService(db, logger.Default())
+	nodes.SetReplicator(repl)
+
+	n, err := nodes.Create(CreateNodeRequest{Name: "pi-11", IPAddress: "10.0.0.11", MACAddress: "aa:00:00:00:00:11", Role: models.NodeRoleWorker})
+	require.NoError(t, err)
+	assert.Equal(t, models.NodeStatusDiscovered, n.Status)
+
+	// A cluster this node can belong to; membership travels by cluster name.
+	require.NoError(t, repl.Replicate(replicated.Command{Type: replicated.CmdClusterUpsert, Cluster: &replicated.ClusterRecord{Name: "lab"}}))
+	var cl models.Cluster
+	require.NoError(t, db.DB().Where("name = ?", "lab").First(&cl).Error)
+
+	name, status, role := "pi-11b", models.NodeStatusReady, models.NodeRoleMaster
+	updated, err := nodes.Update(n.ID, UpdateNodeRequest{Name: &name, Status: &status, Role: &role, ClusterID: &cl.ID})
+	require.NoError(t, err)
+	assert.Equal(t, "pi-11b", updated.Name)
+	assert.Equal(t, models.NodeStatusReady, updated.Status, "local state is kept")
+	require.NotNil(t, updated.ClusterID)
+	assert.Equal(t, cl.ID, *updated.ClusterID)
+	assert.Equal(t, models.NodeRoleMaster, updated.Role)
+
+	require.NoError(t, nodes.Delete(n.ID))
+	var count int64
+	require.NoError(t, db.DB().Model(&models.Node{}).Where("mac_address = ?", "aa:00:00:00:00:11").Count(&count).Error)
+	assert.Zero(t, count)
+
+	life := NewAgentLifecycle(db, nil)
+	life.SetReplicator(repl)
+	m, err := nodes.Create(CreateNodeRequest{Name: "pi-12", IPAddress: "10.0.0.12", MACAddress: "aa:00:00:00:00:12", Role: models.NodeRoleWorker})
+	require.NoError(t, err)
+	require.NoError(t, life.Uninstall(context.Background(), m.ID))
+	require.NoError(t, db.DB().Model(&models.Node{}).Where("mac_address = ?", "aa:00:00:00:00:12").Count(&count).Error)
+	assert.Zero(t, count)
 }
