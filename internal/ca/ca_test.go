@@ -161,3 +161,37 @@ func TestTLSHandshake(t *testing.T) {
 	}
 	conn.Close()
 }
+
+func TestIntermediateSignsChainThatVerifies(t *testing.T) {
+	root, _ := New(t.TempDir(), "")
+	interPEM, interKey, err := root.IssueIntermediate("lab cluster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := pem.Decode(interPEM)
+	inter, err := x509.ParseCertificate(ib.Bytes)
+	if err != nil || !inter.IsCA || inter.MaxPathLen != 0 {
+		t.Fatalf("intermediate: %v %+v", err, inter)
+	}
+	// A leaf signed by the intermediate verifies against the root through it.
+	kb, _ := pem.Decode(interKey)
+	key, err := x509.ParseECPrivateKey(kb.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := &CA{cert: inter, key: key, pem: interPEM}
+	leaf := issue(t, sub, SignOptions{Names: []string{"app.cluster.lan"}, Usage: UsageServer})
+	lb, _ := pem.Decode(leaf)
+	lc, _ := x509.ParseCertificate(lb.Bytes)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(root.CACertPEM())
+	inters := x509.NewCertPool()
+	inters.AddCert(inter)
+	if _, err := lc.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inters, DNSName: "app.cluster.lan"}); err != nil {
+		t.Fatal(err)
+	}
+	// The intermediate cannot mint further CAs.
+	if _, _, err := sub.IssueIntermediate("x"); err == nil {
+		t.Fatal("an intermediate must not issue intermediates")
+	}
+}
