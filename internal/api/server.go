@@ -347,6 +347,15 @@ func (s *Server) setupRoutes() {
 		var clusterCA *services.ClusterCAService
 		if s.caService != nil && s.explorer != nil {
 			clusterCA = services.NewClusterCAService(s.caService, s.explorer)
+			if s.dnssdService != nil {
+				clusterCA.FleetDomain = func() string {
+					d, err := s.dnssdService.Get()
+					if err != nil {
+						return ""
+					}
+					return d.Domain
+				}
+			}
 		}
 		clusterCAHandler := handlers.NewClusterCAHandler(clusterCA, s.clusterService, s.logger)
 		clusters := v1.Group("/clusters")

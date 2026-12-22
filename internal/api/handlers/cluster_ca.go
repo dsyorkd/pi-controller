@@ -51,7 +51,8 @@ func (h *ClusterCAHandler) Status(c *gin.Context) {
 }
 
 // Enable issues the cluster its own intermediate CA and installs cert-manager
-// (admin). The root key never leaves the controller.
+// (admin). The root key never leaves the controller. The body may name the
+// domains the cluster's certificates are for: {"domains": ["apps.lab.home.arpa"]}.
 func (h *ClusterCAHandler) Enable(c *gin.Context) {
 	id, ok := h.id(c)
 	if !ok {
@@ -62,7 +63,11 @@ func (h *ClusterCAHandler) Enable(c *gin.Context) {
 		respondServiceError(c, h.logger, err, "Cluster", "Failed to read the cluster")
 		return
 	}
-	st, err := h.svc.Enable(c.Request.Context(), id, cl.Name)
+	var body struct {
+		Domains []string `json:"domains"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	st, err := h.svc.Enable(c.Request.Context(), id, cl.Name, body.Domains)
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Cluster", "Failed to set up cluster certificates")
 		return

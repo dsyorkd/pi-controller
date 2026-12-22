@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"net"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -162,36 +163,122 @@ func TestTLSHandshake(t *testing.T) {
 	conn.Close()
 }
 
-func TestIntermediateSignsChainThatVerifies(t *testing.T) {
-	root, _ := New(t.TempDir(), "")
-	interPEM, interKey, err := root.IssueIntermediate("lab cluster")
+func intermediate(t *testing.T, root *CA, opts IntermediateOptions) (*CA, *x509.Certificate) {
+	t.Helper()
+	interPEM, interKey, err := root.IssueIntermediate("lab cluster", opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ib, _ := pem.Decode(interPEM)
 	inter, err := x509.ParseCertificate(ib.Bytes)
-	if err != nil || !inter.IsCA || inter.MaxPathLen != 0 {
-		t.Fatalf("intermediate: %v %+v", err, inter)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// A leaf signed by the intermediate verifies against the root through it.
 	kb, _ := pem.Decode(interKey)
 	key, err := x509.ParseECPrivateKey(kb.Bytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sub := &CA{cert: inter, key: key, pem: interPEM}
-	leaf := issue(t, sub, SignOptions{Names: []string{"app.cluster.lan"}, Usage: UsageServer})
-	lb, _ := pem.Decode(leaf)
-	lc, _ := x509.ParseCertificate(lb.Bytes)
+	return &CA{cert: inter, key: key, pem: interPEM}, inter
+}
+
+func chainErr(t *testing.T, root *CA, inter *x509.Certificate, leafPEM []byte, host string, usage x509.ExtKeyUsage) error {
+	t.Helper()
+	lb, _ := pem.Decode(leafPEM)
+	lc, err := x509.ParseCertificate(lb.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(root.CACertPEM())
 	inters := x509.NewCertPool()
 	inters.AddCert(inter)
-	if _, err := lc.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inters, DNSName: "app.cluster.lan"}); err != nil {
+	_, err = lc.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inters, DNSName: host, KeyUsages: []x509.ExtKeyUsage{usage}})
+	return err
+}
+
+func TestIntermediateIsConfined(t *testing.T) {
+	root, _ := New(t.TempDir(), "")
+	sub, inter := intermediate(t, root, IntermediateOptions{Domains: []string{"lab.fleet.home.arpa"}})
+	if !inter.IsCA || inter.MaxPathLen != 0 || !inter.PermittedDNSDomainsCritical {
+		t.Fatalf("intermediate not confined: %+v", inter)
+	}
+
+	// A server name under the permitted domain verifies through the intermediate.
+	ok := issue(t, sub, SignOptions{Names: []string{"app.lab.fleet.home.arpa"}, Usage: UsageServer})
+	if err := chainErr(t, root, inter, ok, "app.lab.fleet.home.arpa", x509.ExtKeyUsageServerAuth); err != nil {
 		t.Fatal(err)
 	}
-	// The intermediate cannot mint further CAs.
-	if _, _, err := sub.IssueIntermediate("x"); err == nil {
+	// A node's own UI name, or any host outside the domain, does not.
+	for _, host := range []string{"pi-03.fleet.home.arpa", "example.com", "lab.fleet.home.arpa.evil.com"} {
+		bad := issue(t, sub, SignOptions{Names: []string{host}, Usage: UsageServer})
+		if chainErr(t, root, inter, bad, host, x509.ExtKeyUsageServerAuth) == nil {
+			t.Fatalf("%s must not verify", host)
+		}
+	}
+	// No IP address certificates.
+	ipCert := issue(t, sub, SignOptions{Names: []string{"app.lab.fleet.home.arpa"}, IPs: []net.IP{net.ParseIP("192.168.4.12")}, Usage: UsageServer})
+	if chainErr(t, root, inter, ipCert, "app.lab.fleet.home.arpa", x509.ExtKeyUsageServerAuth) == nil {
+		t.Fatal("an IP certificate must not verify")
+	}
+	// Client authentication (a node identity) is refused even for a permitted name.
+	client := issue(t, sub, SignOptions{Names: []string{"app.lab.fleet.home.arpa"}, Usage: UsageClient})
+	if chainErr(t, root, inter, client, "", x509.ExtKeyUsageClientAuth) == nil {
+		t.Fatal("a cluster CA must not mint client certificates")
+	}
+	// Without the intermediate in the pool, nothing it signed verifies: a verifier
+	// that only trusts leaves signed directly by the root rejects them all.
+	lb, _ := pem.Decode(ok)
+	lc, _ := x509.ParseCertificate(lb.Bytes)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(root.CACertPEM())
+	if _, err := lc.Verify(x509.VerifyOptions{Roots: roots, DNSName: "app.lab.fleet.home.arpa"}); err == nil {
+		t.Fatal("a root-only verifier must reject leaves from an intermediate")
+	}
+	// It cannot mint further CAs, and a domain is required.
+	if _, _, err := sub.IssueIntermediate("x", IntermediateOptions{Domains: []string{"a.b"}}); err == nil {
 		t.Fatal("an intermediate must not issue intermediates")
+	}
+	if _, _, err := root.IssueIntermediate("x", IntermediateOptions{}); err == nil {
+		t.Fatal("a domain is required")
+	}
+}
+
+func TestIntermediateMayBeGivenIPRanges(t *testing.T) {
+	root, _ := New(t.TempDir(), "")
+	_, nw, _ := net.ParseCIDR("10.1.0.0/16")
+	sub, inter := intermediate(t, root, IntermediateOptions{Domains: []string{"lab.lan"}, IPRanges: []*net.IPNet{nw}})
+	in := issue(t, sub, SignOptions{Names: []string{"a.lab.lan"}, IPs: []net.IP{net.ParseIP("10.1.2.3")}, Usage: UsageServer})
+	if err := chainErr(t, root, inter, in, "a.lab.lan", x509.ExtKeyUsageServerAuth); err != nil {
+		t.Fatal(err)
+	}
+	out := issue(t, sub, SignOptions{Names: []string{"a.lab.lan"}, IPs: []net.IP{net.ParseIP("192.168.4.12")}, Usage: UsageServer})
+	if chainErr(t, root, inter, out, "a.lab.lan", x509.ExtKeyUsageServerAuth) == nil {
+		t.Fatal("an address outside the range must not verify")
+	}
+}
+
+func TestNodeIdentityCannotComeFromAnIntermediate(t *testing.T) {
+	root, _ := New(t.TempDir(), "")
+	k, _ := NewKey()
+	csr, _ := NewCSR(k, "n")
+	nodePEM, err := root.Sign(csr, SignOptions{Names: []string{"pi-04"}, URIs: []*url.URL{NodeURI("abc123")}, Usage: UsageBoth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nb, _ := pem.Decode(nodePEM)
+	nodeCert, _ := x509.ParseCertificate(nb.Bytes)
+	if id, ok := NodeID(nodeCert); !ok || id != "abc123" {
+		t.Fatalf("node id = %q, %v", id, ok)
+	}
+
+	// A cluster intermediate that tries to mint the same identity fails verification.
+	sub, inter := intermediate(t, root, IntermediateOptions{Domains: []string{"lab.fleet.home.arpa"}})
+	forged, err := sub.Sign(csr, SignOptions{Names: []string{"app.lab.fleet.home.arpa"}, URIs: []*url.URL{NodeURI("abc123")}, Usage: UsageServer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chainErr(t, root, inter, forged, "app.lab.fleet.home.arpa", x509.ExtKeyUsageServerAuth) == nil {
+		t.Fatal("a cluster CA must not be able to mint a node identity")
 	}
 }

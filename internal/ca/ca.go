@@ -15,8 +15,10 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -48,6 +50,7 @@ const (
 type SignOptions struct {
 	Names []string // DNS names
 	IPs   []net.IP
+	URIs  []*url.URL // for example a node identity from NodeURI
 	TTL   time.Duration
 	Usage Usage // defaults to both
 }
@@ -194,8 +197,8 @@ func (c *CA) Sign(csrPEM []byte, opts SignOptions) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(opts.Names) == 0 && len(opts.IPs) == 0 {
-		return nil, errors.New("ca: at least one name or IP is required")
+	if len(opts.Names) == 0 && len(opts.IPs) == 0 && len(opts.URIs) == 0 {
+		return nil, errors.New("ca: at least one name, IP or URI is required")
 	}
 	ttl := opts.TTL
 	if ttl == 0 {
@@ -230,6 +233,7 @@ func (c *CA) Sign(csrPEM []byte, opts SignOptions) ([]byte, error) {
 		ExtKeyUsage:  usages,
 		DNSNames:     opts.Names,
 		IPAddresses:  opts.IPs,
+		URIs:         opts.URIs,
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -325,12 +329,30 @@ const IntermediateTTL = 5 * 365 * 24 * time.Hour
 // ErrNoIntermediates is returned for a root made before intermediates existed.
 var ErrNoIntermediates = errors.New("ca: this CA was created without room for intermediates; create a new CA to use cluster certificates")
 
-// IssueIntermediate makes a fresh intermediate CA signed by this root, for a
-// cluster to sign its own service certificates with. The root key stays here.
-// It returns the intermediate certificate and its private key, both PEM.
-func (c *CA) IssueIntermediate(commonName string) (certPEM, keyPEM []byte, err error) {
+// IntermediateOptions limits what an intermediate may ever sign. A cluster can
+// be compromised, so its CA is confined: it can only sign TLS server
+// certificates, only for names under Domains, and for no IP addresses (unless
+// IPRanges allows some). The limits are critical, so a client that does not
+// understand them refuses the certificate rather than ignoring them.
+type IntermediateOptions struct {
+	Domains  []string     // DNS domains the intermediate may sign names under (required)
+	IPRanges []*net.IPNet // IP ranges it may sign for; none means no IP certificates
+}
+
+// IssueIntermediate makes a fresh, constrained intermediate CA signed by this
+// root, for a cluster to sign its own service certificates with. The root key
+// stays here. It returns the intermediate certificate and its private key, PEM.
+func (c *CA) IssueIntermediate(commonName string, opts IntermediateOptions) (certPEM, keyPEM []byte, err error) {
 	if c.cert.MaxPathLen != 1 {
 		return nil, nil, ErrNoIntermediates
+	}
+	if len(opts.Domains) == 0 {
+		return nil, nil, errors.New("ca: an intermediate needs at least one permitted domain")
+	}
+	for _, d := range opts.Domains {
+		if strings.TrimSpace(d) == "" || strings.ContainsAny(d, " /*") || d == "." {
+			return nil, nil, fmt.Errorf("ca: %q is not a usable domain", d)
+		}
 	}
 	key, err := NewKey()
 	if err != nil {
@@ -355,6 +377,21 @@ func (c *CA) IssueIntermediate(commonName string) (certPEM, keyPEM []byte, err e
 		MaxPathLen:            0,
 		MaxPathLenZero:        true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+		// Only TLS servers: a cluster CA must not be able to mint client or node identities.
+		ExtKeyUsage:                 []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		PermittedDNSDomainsCritical: true,
+		PermittedDNSDomains:         opts.Domains,
+		// URI names (such as a node identity) must have a host under a permitted
+		// domain, which "node" in a node identity never is.
+		PermittedURIDomains: opts.Domains,
+	}
+	if len(opts.IPRanges) > 0 {
+		tmpl.PermittedIPRanges = opts.IPRanges
+	} else {
+		// No IP certificates at all: exclude every address.
+		_, v4, _ := net.ParseCIDR("0.0.0.0/0")
+		_, v6, _ := net.ParseCIDR("::/0")
+		tmpl.ExcludedIPRanges = []*net.IPNet{v4, v6}
 	}
 	c.mu.Lock()
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, &key.PublicKey, c.key)
@@ -367,4 +404,27 @@ func (c *CA) IssueIntermediate(commonName string) (certPEM, keyPEM []byte, err e
 		return nil, nil, err
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), keyPEM, nil
+}
+
+// NodeURIScheme and NodeURIHost mark a certificate as a fleet node's identity:
+// pi-controller://node/<id>. Only the root signs these; an intermediate cannot,
+// because its URI constraints exclude the host "node".
+const (
+	NodeURIScheme = "pi-controller"
+	NodeURIHost   = "node"
+)
+
+// NodeURI returns the identity URI for the node with the given id.
+func NodeURI(id string) *url.URL {
+	return &url.URL{Scheme: NodeURIScheme, Host: NodeURIHost, Path: "/" + id}
+}
+
+// NodeID returns the node id in a certificate's identity URI, if it has one.
+func NodeID(cert *x509.Certificate) (string, bool) {
+	for _, u := range cert.URIs {
+		if u.Scheme == NodeURIScheme && u.Host == NodeURIHost && len(u.Path) > 1 {
+			return strings.TrimPrefix(u.Path, "/"), true
+		}
+	}
+	return "", false
 }
