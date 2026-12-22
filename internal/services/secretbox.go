@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 )
 
 const sealedPrefix = "enc:v1:"
@@ -17,7 +19,14 @@ const sealedPrefix = "enc:v1:"
 // SecretBox encrypts small secrets, such as a router API key, before they are
 // stored in the database. The key lives in a separate 0600 file next to the
 // database, so a copied database file alone does not reveal the secrets.
-type SecretBox struct{ aead cipher.AEAD }
+type SecretBox struct {
+	mu   sync.RWMutex
+	aead cipher.AEAD
+	// path and loaded let a box that shares its key with the fleet pick up a
+	// key file that another part of the process replaced.
+	path   string
+	loaded time.Time
+}
 
 // NewSecretBox loads the key from keyPath, creating it when missing. An empty
 // path gives a key that lasts only as long as the process (used in tests and
@@ -50,36 +59,91 @@ func NewSecretBox(keyPath string) (*SecretBox, error) {
 			return nil, fmt.Errorf("read secret key: %w", err)
 		}
 	}
-	block, err := aes.NewCipher(key)
+	aead, err := newAEAD(key)
 	if err != nil {
 		return nil, err
 	}
-	aead, err := cipher.NewGCM(block)
+	box := &SecretBox{aead: aead, path: keyPath}
+	if keyPath != "" {
+		if info, serr := os.Stat(keyPath); serr == nil {
+			box.loaded = info.ModTime()
+		}
+	}
+	return box, nil
+}
+
+// NewSecretBoxFromKey builds a box around a 32-byte key held in memory.
+func NewSecretBoxFromKey(key []byte) (*SecretBox, error) {
+	if len(key) != 32 {
+		return nil, errors.New("secret key must be 32 bytes")
+	}
+	aead, err := newAEAD(key)
 	if err != nil {
 		return nil, err
 	}
 	return &SecretBox{aead: aead}, nil
 }
 
+func newAEAD(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+// current returns the cipher, first reloading the key file when it changed.
+func (s *SecretBox) current() cipher.AEAD {
+	if s.path != "" {
+		if info, err := os.Stat(s.path); err == nil {
+			s.mu.RLock()
+			stale := !info.ModTime().Equal(s.loaded)
+			s.mu.RUnlock()
+			if stale {
+				s.reload(info.ModTime())
+			}
+		}
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.aead
+}
+
+func (s *SecretBox) reload(mod time.Time) {
+	key, err := os.ReadFile(s.path)
+	if err != nil || len(key) != 32 {
+		return
+	}
+	aead, err := newAEAD(key)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	s.aead, s.loaded = aead, mod
+	s.mu.Unlock()
+}
+
 // Seal encrypts a secret into a printable string.
 func (s *SecretBox) Seal(plain string) (string, error) {
-	nonce := make([]byte, s.aead.NonceSize())
+	aead := s.current()
+	nonce := make([]byte, aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return "", fmt.Errorf("make nonce: %w", err)
 	}
-	return sealedPrefix + base64.StdEncoding.EncodeToString(s.aead.Seal(nonce, nonce, []byte(plain), nil)), nil
+	return sealedPrefix + base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, []byte(plain), nil)), nil
 }
 
 // Open reverses Seal. It fails if the value was tampered with or sealed with another key.
 func (s *SecretBox) Open(sealed string) (string, error) {
+	aead := s.current()
 	if !strings.HasPrefix(sealed, sealedPrefix) {
 		return "", errors.New("value is not sealed")
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(sealed, sealedPrefix))
-	if err != nil || len(raw) < s.aead.NonceSize() {
+	if err != nil || len(raw) < aead.NonceSize() {
 		return "", errors.New("sealed value is malformed")
 	}
-	plain, err := s.aead.Open(nil, raw[:s.aead.NonceSize()], raw[s.aead.NonceSize():], nil)
+	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], nil)
 	if err != nil {
 		return "", errors.New("sealed value can't be opened with this key")
 	}

@@ -167,6 +167,14 @@ func runServer(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if repl != nil {
+		syncCtx, stopSync := context.WithCancel(context.Background())
+		defer stopSync()
+		if err := startSecretSync(syncCtx, cfg, db, repl, raftNode, authManager, log); err != nil {
+			return errors.Wrapf(err, "failed to share secrets with the fleet")
+		}
+	}
+
 	// Setup graceful shutdown
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)

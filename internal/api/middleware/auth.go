@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dsyorkd/pi-controller/internal/logger"
@@ -92,7 +93,24 @@ func DefaultAuthConfig() *AuthConfig {
 type AuthManager struct {
 	config *AuthConfig
 	logger logger.Interface
+
+	mu     sync.RWMutex
 	secret []byte
+}
+
+// signingSecret returns the current signing secret.
+func (am *AuthManager) signingSecret() []byte {
+	am.mu.RLock()
+	defer am.mu.RUnlock()
+	return am.secret
+}
+
+// SetSecret replaces the signing secret, for example when the fleet shares one
+// key. Tokens signed with the old secret stop working.
+func (am *AuthManager) SetSecret(secret []byte) {
+	am.mu.Lock()
+	am.secret = append([]byte(nil), secret...)
+	am.mu.Unlock()
 }
 
 // NewAuthManager creates a new authentication manager
@@ -183,7 +201,7 @@ func (am *AuthManager) GenerateToken(userID, role, tokenType string) (string, er
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	tokenString, err := token.SignedString(am.secret)
+	tokenString, err := token.SignedString(am.signingSecret())
 	if err != nil {
 		return "", fmt.Errorf("failed to sign token: %w", err)
 	}
@@ -208,7 +226,7 @@ func (am *AuthManager) ValidateToken(tokenString string) (*JWTClaims, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
-		return am.secret, nil
+		return am.signingSecret(), nil
 	})
 
 	if err != nil {

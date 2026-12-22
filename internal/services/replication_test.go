@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -244,4 +245,29 @@ func TestNetworkCanvasGoesThroughReplication(t *testing.T) {
 	require.Len(t, list, 1)
 	assert.Nil(t, list[0].ParentID, "an object leaves a deleted group")
 	assert.ErrorIs(t, objs.Delete(vlan.ID), ErrNotFound)
+}
+
+func TestASecretBoxPicksUpAReplacedKeyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.key")
+	box, err := NewSecretBox(path)
+	require.NoError(t, err)
+	sealedOld, err := box.Seal("hello")
+	require.NoError(t, err)
+
+	newKey := make([]byte, 32)
+	for i := range newKey {
+		newKey[i] = byte(i + 1)
+	}
+	require.NoError(t, os.WriteFile(path, newKey, 0o600))
+	require.NoError(t, os.Chtimes(path, time.Now().Add(time.Minute), time.Now().Add(time.Minute)))
+
+	_, err = box.Open(sealedOld)
+	assert.Error(t, err, "the old key no longer opens it")
+	other, err := NewSecretBox(path)
+	require.NoError(t, err)
+	sealedNew, err := other.Seal("hello")
+	require.NoError(t, err)
+	got, err := box.Open(sealedNew)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", got)
 }
