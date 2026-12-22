@@ -32,6 +32,7 @@ func NewMultiStore(db *gorm.DB) MultiStore {
 		{"clusters", "cluster.", ClusterStore{DB: db}},
 		{"join", "token.", JoinStore{DB: db}},
 		{"users", "user.", UserStore{DB: db}},
+		{"canvas", "canvas.", CanvasStore{DB: db}},
 	}}
 }
 
