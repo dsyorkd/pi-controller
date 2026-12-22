@@ -2,13 +2,55 @@
 // Adds a cluster's kubeconfig to the user's ~/.kube/config so kubectl, k9s and
 // Lens can use it. Entries are renamed after the cluster (K3s calls everything
 // "default") and merged by name, so existing contexts are never overwritten
-// unless they came from the same cluster.
+// unless they came from the same cluster. It never changes current-context.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const YAML = require('yaml');
 
 const MAX_BYTES = 1024 * 1024;
+
+// A kubeconfig comes from a node, which may be compromised, and kubectl acts on
+// it: an `exec` or `auth-provider` credential runs a local command, and file
+// paths read local files. So only plain data fields are copied, and anything
+// that could reach beyond data is refused.
+const CLUSTER_FIELDS = ['server', 'certificate-authority-data', 'tls-server-name'];
+const USER_FIELDS = ['token', 'client-certificate-data', 'client-key-data'];
+const REFUSED_USER_FIELDS = ['exec', 'auth-provider', 'tokenFile', 'client-certificate', 'client-key', 'username', 'password', 'as', 'as-groups', 'as-user-extra', 'impersonate'];
+const REFUSED_CLUSTER_FIELDS = ['certificate-authority', 'insecure-skip-tls-verify', 'proxy-url'];
+
+function pick(obj, fields) {
+  const out = {};
+  for (const f of fields) if (obj[f] !== undefined) out[f] = obj[f];
+  return out;
+}
+
+function cleanCluster(c) {
+  if (!c || typeof c !== 'object') throw new Error('The kubeconfig has no cluster or user.');
+  for (const f of REFUSED_CLUSTER_FIELDS) {
+    if (c[f] !== undefined) throw new Error(`The kubeconfig uses "${f}", which is not added for safety.`);
+  }
+  let url;
+  try {
+    url = new URL(String(c.server));
+  } catch {
+    throw new Error('The kubeconfig has no valid server address.');
+  }
+  if (url.protocol !== 'https:') throw new Error('The cluster address must be https.');
+  return pick(c, CLUSTER_FIELDS);
+}
+
+function cleanUser(u) {
+  if (!u || typeof u !== 'object') throw new Error('The kubeconfig has no cluster or user.');
+  for (const f of REFUSED_USER_FIELDS) {
+    if (u[f] !== undefined) throw new Error(`The kubeconfig uses "${f}", which is not added for safety.`);
+  }
+  const out = pick(u, USER_FIELDS);
+  if (!out.token && !(out['client-certificate-data'] && out['client-key-data'])) {
+    throw new Error('The kubeconfig has no token or client certificate.');
+  }
+  return out;
+}
 
 function slug(name) {
   return String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'cluster';
@@ -42,7 +84,9 @@ function mergeKubeconfig(existingText, incomingText, clusterName) {
   const incoming = parse(incomingText, 'kubeconfig');
   const cluster = incoming.clusters?.[0];
   const user = incoming.users?.[0];
-  if (!cluster?.cluster?.server || !user) throw new Error('The kubeconfig has no cluster or user.');
+  if (!cluster || !user) throw new Error('The kubeconfig has no cluster or user.');
+  const cleanedCluster = cleanCluster(cluster.cluster);
+  const cleanedUser = cleanUser(user.user);
 
   const id = `pi-${slug(clusterName)}`;
   const base = existingText?.trim() ? parse(existingText, 'existing ~/.kube/config') : {};
@@ -50,11 +94,10 @@ function mergeKubeconfig(existingText, incomingText, clusterName) {
     apiVersion: 'v1',
     kind: 'Config',
     ...base,
-    clusters: upsert(base.clusters, { name: id, cluster: cluster.cluster }),
-    users: upsert(base.users, { name: id, user: user.user }),
+    clusters: upsert(base.clusters, { name: id, cluster: cleanedCluster }),
+    users: upsert(base.users, { name: id, user: cleanedUser }),
     contexts: upsert(base.contexts, { name: id, context: { cluster: id, user: id } }),
   };
-  if (!merged['current-context']) merged['current-context'] = id;
   return { text: YAML.stringify(merged), context: id };
 }
 

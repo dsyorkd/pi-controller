@@ -123,9 +123,9 @@ test('mergeKubeconfig adds a renamed context and keeps existing ones', () => {
   assert.equal(doc.clusters.find((c) => c.name === 'pi-lab-ha').cluster.server, 'https://10.0.0.5:6443');
 });
 
-test('mergeKubeconfig replaces the same cluster and sets current-context when empty', () => {
+test('mergeKubeconfig replaces the same cluster and never sets current-context', () => {
   const first = mergeKubeconfig('', K3S, 'lab');
-  assert.equal(YAML.parse(first.text)['current-context'], 'pi-lab');
+  assert.equal(YAML.parse(first.text)['current-context'], undefined);
   const again = mergeKubeconfig(first.text, K3S.replace('10.0.0.5', '10.0.0.9'), 'lab');
   const doc = YAML.parse(again.text);
   assert.equal(doc.clusters.length, 1);
@@ -148,4 +148,33 @@ test('installKubeconfig writes 0600, backs up the original once', () => {
   installKubeconfig(K3S, 'three', file);
   assert.equal(fs.readFileSync(`${file}.pi-controller-backup`, 'utf8'), original);
   assert.equal(YAML.parse(fs.readFileSync(file, 'utf8')).contexts.length, 3);
+});
+
+const withUser = (userYaml) => K3S.replace('user: {client-certificate-data: BBBB, client-key-data: CCCC}', `user: ${userYaml}`);
+
+test('mergeKubeconfig refuses credentials that run commands or read files', () => {
+  const bad = [
+    '{exec: {command: sh, args: [-c, "touch /tmp/pwned"], apiVersion: client.authentication.k8s.io/v1}}',
+    '{auth-provider: {name: gcp}}',
+    '{tokenFile: /etc/passwd}',
+    '{client-certificate: /a, client-key: /b}',
+    '{token: t, exec: {command: x}}',
+    '{username: a, password: b}',
+  ];
+  for (const u of bad) assert.throws(() => mergeKubeconfig('', withUser(u), 'x'), /not added for safety|no token/, u);
+});
+
+test('mergeKubeconfig refuses risky cluster settings and non-https servers', () => {
+  assert.throws(() => mergeKubeconfig('', K3S.replace('certificate-authority-data: AAAA', 'insecure-skip-tls-verify: true'), 'x'), /not added for safety/);
+  assert.throws(() => mergeKubeconfig('', K3S.replace('certificate-authority-data: AAAA', 'certificate-authority: /etc/ca'), 'x'), /not added for safety/);
+  assert.throws(() => mergeKubeconfig('', K3S.replace('certificate-authority-data: AAAA', 'proxy-url: "http://evil"'), 'x'), /not added for safety/);
+  assert.throws(() => mergeKubeconfig('', K3S.replace('https://10.0.0.5:6443', 'http://10.0.0.5:6443'), 'x'), /must be https/);
+});
+
+test('mergeKubeconfig copies only known data fields', () => {
+  const extra = K3S.replace('certificate-authority-data: AAAA}', 'certificate-authority-data: AAAA, extensions: [{name: x}]}')
+    .replace('client-key-data: CCCC}', 'client-key-data: CCCC, something: else}');
+  const doc = YAML.parse(mergeKubeconfig('', extra, 'x').text);
+  assert.deepEqual(Object.keys(doc.clusters[0].cluster).sort(), ['certificate-authority-data', 'server']);
+  assert.deepEqual(Object.keys(doc.users[0].user).sort(), ['client-certificate-data', 'client-key-data']);
 });
