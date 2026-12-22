@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	certManagerNS      = "cert-manager"
-	certManagerRelease = "cert-manager"
+	certManagerName    = "cert-manager"
+	certManagerNS      = certManagerName
+	certManagerRelease = certManagerName
 	clusterIssuerName  = "pi-controller"
 	clusterCASecret    = "pi-controller-ca"
 )
@@ -67,7 +68,7 @@ func (s *ClusterCAService) Enable(ctx context.Context, clusterID uint, clusterNa
 		return ClusterCAStatus{}, err
 	}
 	err = s.cluster.InstallChart(ctx, clusterID, k8s.HelmChartSpec{
-		Name: certManagerRelease, Chart: "cert-manager", Repo: "https://charts.jetstack.io",
+		Name: certManagerRelease, Chart: certManagerName, Repo: "https://charts.jetstack.io",
 		Version: CertManagerVersion, Namespace: certManagerNS, CreateNamespace: true,
 		Values: "crds:\n  enabled: true\n",
 	})

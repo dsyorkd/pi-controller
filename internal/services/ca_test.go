@@ -68,3 +68,30 @@ func TestCAServiceApprovalFlow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, root.Fingerprint(), again.Fingerprint())
 }
+
+func TestCASharedRootAdoptedByAnotherNode(t *testing.T) {
+	_, db := newUnifiFixture(t) // one database stands in for two replicated ones
+	secret := []byte("fleet-secret-0123456789")
+	a := NewCAService(db, t.TempDir())
+	a.SetSealingSecret(secret)
+	rootA, err := a.Init("")
+	require.NoError(t, err)
+
+	b := NewCAService(db, t.TempDir())
+	assert.False(t, b.Ready(), "without the fleet secret the shared root is not usable")
+	b.SetSealingSecret(secret)
+	assert.True(t, b.Ready())
+	rootB, err := b.Init("")
+	require.NoError(t, err)
+	assert.Equal(t, rootA.Fingerprint(), rootB.Fingerprint(), "the second node adopts the root, it does not make its own")
+
+	// The shared setting holds only the sealed blob, not a readable key.
+	var row struct{ Value string }
+	require.NoError(t, db.DB().Raw("select value from settings where key = 'ca.root'").Scan(&row).Error)
+	assert.NotContains(t, row.Value, "PRIVATE KEY")
+
+	c := NewCAService(db, t.TempDir())
+	c.SetSealingSecret([]byte("a-different-secret-0123"))
+	_, err = c.Init("")
+	assert.Error(t, err, "a node with another secret cannot open the CA")
+}

@@ -22,6 +22,7 @@ import (
 )
 
 const (
+	orgName  = "Pi Controller"
 	certFile = "ca.crt"
 	keyFile  = "ca.key"
 
@@ -90,7 +91,7 @@ func generate(commonName string) (*CA, error) {
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: commonName, Organization: []string{"Pi Controller"}},
+		Subject:               pkix.Name{CommonName: commonName, Organization: []string{orgName}},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              now.Add(RootTTL),
 		IsCA:                  true,
@@ -222,7 +223,7 @@ func (c *CA) Sign(csrPEM []byte, opts SignOptions) ([]byte, error) {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: cn, Organization: []string{"Pi Controller"}},
+		Subject:      pkix.Name{CommonName: cn, Organization: []string{orgName}},
 		NotBefore:    now.Add(-5 * time.Minute),
 		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -346,7 +347,7 @@ func (c *CA) IssueIntermediate(commonName string) (certPEM, keyPEM []byte, err e
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: commonName, Organization: []string{"Pi Controller"}},
+		Subject:               pkix.Name{CommonName: commonName, Organization: []string{orgName}},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              notAfter,
 		IsCA:                  true,
