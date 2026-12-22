@@ -14,6 +14,8 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
 
+const caRequestName = "Certificate request"
+
 // CAHandler serves the fleet certificate authority: its public certificate and
 // the queue of signing requests an admin approves or denies.
 type CAHandler struct {
@@ -105,7 +107,7 @@ func (h *CAHandler) Submit(c *gin.Context) {
 	}
 	r, err := h.svc.Submit([]byte(body.CSR), body.Label, body.Names, body.IPs, ca.Usage(body.Usage))
 	if err != nil {
-		respondServiceError(c, h.logger, err, "Certificate request", "Failed to create the request")
+		respondServiceError(c, h.logger, err, caRequestName, "Failed to create the request")
 		return
 	}
 	c.JSON(http.StatusCreated, r)
@@ -118,7 +120,7 @@ func (h *CAHandler) List(c *gin.Context) {
 	}
 	rs, err := h.svc.Requests()
 	if err != nil {
-		respondServiceError(c, h.logger, err, "Certificate request", "Failed to list requests")
+		respondServiceError(c, h.logger, err, caRequestName, "Failed to list requests")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"requests": rs})
@@ -131,7 +133,7 @@ func (h *CAHandler) Get(c *gin.Context) {
 	}
 	r, err := h.svc.Request(c.Param("id"))
 	if err != nil {
-		respondServiceError(c, h.logger, err, "Certificate request", "Failed to read the request")
+		respondServiceError(c, h.logger, err, caRequestName, "Failed to read the request")
 		return
 	}
 	c.JSON(http.StatusOK, r)
@@ -155,7 +157,7 @@ func (h *CAHandler) Approve(c *gin.Context) {
 	_ = c.ShouldBindJSON(&body)
 	r, err := h.svc.Approve(c.Param("id"), decider(c), time.Duration(body.TTLDays)*24*time.Hour)
 	if err != nil {
-		respondServiceError(c, h.logger, err, "Certificate request", "Failed to approve the request")
+		respondServiceError(c, h.logger, err, caRequestName, "Failed to approve the request")
 		return
 	}
 	c.JSON(http.StatusOK, r)
@@ -172,7 +174,7 @@ func (h *CAHandler) Deny(c *gin.Context) {
 	_ = c.ShouldBindJSON(&body)
 	r, err := h.svc.Deny(c.Param("id"), decider(c), body.Reason)
 	if err != nil {
-		respondServiceError(c, h.logger, err, "Certificate request", "Failed to deny the request")
+		respondServiceError(c, h.logger, err, caRequestName, "Failed to deny the request")
 		return
 	}
 	c.JSON(http.StatusOK, r)
@@ -198,7 +200,7 @@ func (h *CAHandler) UICertRequest(c *gin.Context) {
 	}
 	r, err := h.ui.Request()
 	if err != nil {
-		respondServiceError(c, h.logger, err, "Certificate request", "Failed to request a UI certificate")
+		respondServiceError(c, h.logger, err, caRequestName, "Failed to request a UI certificate")
 		return
 	}
 	c.JSON(http.StatusCreated, r)

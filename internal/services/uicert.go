@@ -15,6 +15,11 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/ca"
 )
 
+const (
+	uiPendingKey = "ui.pending.key"
+	uiPendingID  = "ui.pending.id"
+)
+
 const uiCertSyncEvery = 5 * time.Second
 
 // UICertService gives this node's own web UI a certificate from the fleet CA.
@@ -114,10 +119,10 @@ func (s *UICertService) Request() (*ca.Request, error) {
 	}
 	// The new key waits beside the request until its certificate is approved,
 	// so the key being served never changes before the certificate does.
-	if err := os.WriteFile(s.path("ui.pending.key"), keyPEM, 0o600); err != nil {
+	if err := os.WriteFile(s.path(uiPendingKey), keyPEM, 0o600); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(s.path("ui.pending.id"), []byte(r.ID), 0o600); err != nil {
+	if err := os.WriteFile(s.path(uiPendingID), []byte(r.ID), 0o600); err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -125,7 +130,7 @@ func (s *UICertService) Request() (*ca.Request, error) {
 
 // Sync installs the certificate once its request is approved.
 func (s *UICertService) Sync() (UICertStatus, error) {
-	id, err := os.ReadFile(s.path("ui.pending.id"))
+	id, err := os.ReadFile(s.path(uiPendingID))
 	if err != nil {
 		return s.installedStatus(), nil
 	}
@@ -141,8 +146,8 @@ func (s *UICertService) Sync() (UICertStatus, error) {
 		}
 		return s.installedStatus(), nil
 	case ca.StateDenied:
-		_ = os.Remove(s.path("ui.pending.id"))
-		_ = os.Remove(s.path("ui.pending.key"))
+		_ = os.Remove(s.path(uiPendingID))
+		_ = os.Remove(s.path(uiPendingKey))
 		st.State = "denied"
 	default:
 		st.State = "pending"
@@ -151,7 +156,7 @@ func (s *UICertService) Sync() (UICertStatus, error) {
 }
 
 func (s *UICertService) install(certPEM string) error {
-	keyPEM, err := os.ReadFile(s.path("ui.pending.key"))
+	keyPEM, err := os.ReadFile(s.path(uiPendingKey))
 	if err != nil {
 		return err
 	}
@@ -165,8 +170,8 @@ func (s *UICertService) install(certPEM string) error {
 	if err := os.WriteFile(s.path("ui.crt"), []byte(certPEM), 0o644); err != nil { //nolint:gosec // a certificate is public
 		return err
 	}
-	_ = os.Remove(s.path("ui.pending.id"))
-	_ = os.Remove(s.path("ui.pending.key"))
+	_ = os.Remove(s.path(uiPendingID))
+	_ = os.Remove(s.path(uiPendingKey))
 	return nil
 }
 
