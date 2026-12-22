@@ -95,7 +95,7 @@ func (s *ClusterCAService) permittedDomains(clusterName string, given []string) 
 	var out []string
 	for _, d := range given {
 		d = strings.ToLower(strings.Trim(strings.TrimSpace(d), "."))
-		if d == "" || len(d) > 120 || strings.ContainsAny(d, " /*_") || !strings.Contains(d, ".") {
+		if !usableDomain(d) {
 			return nil, fmt.Errorf("%w: %q is not a usable domain (use something like apps.lab.home.arpa)", ErrInvalidInput, d)
 		}
 		out = append(out, d)
@@ -103,23 +103,37 @@ func (s *ClusterCAService) permittedDomains(clusterName string, given []string) 
 	if len(out) > 0 {
 		return out, nil
 	}
-	if s.FleetDomain != nil {
-		if fd := s.FleetDomain(); fd != "" {
-			label := strings.Trim(strings.Map(func(r rune) rune {
-				if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
-					return r
-				}
-				if r >= 'A' && r <= 'Z' {
-					return r + 32
-				}
-				return '-'
-			}, clusterName), "-")
-			if label != "" {
-				return []string{label + "." + fd}, nil
-			}
-		}
+	if d := s.defaultDomain(clusterName); d != "" {
+		return []string{d}, nil
 	}
 	return nil, fmt.Errorf("%w: choose the domain this cluster's certificates are for, for example apps.lab.home.arpa", ErrInvalidInput)
+}
+
+func usableDomain(d string) bool {
+	return d != "" && len(d) <= 120 && !strings.ContainsAny(d, " /*_") && strings.Contains(d, ".")
+}
+
+// defaultDomain is "<cluster name>.<fleet domain>", or "" without a fleet
+// domain. It is never the fleet domain itself, which would let the cluster name a node.
+func (s *ClusterCAService) defaultDomain(clusterName string) string {
+	if s.FleetDomain == nil || s.FleetDomain() == "" {
+		return ""
+	}
+	label := strings.Trim(strings.Map(dnsLabelRune, clusterName), "-")
+	if label == "" {
+		return ""
+	}
+	return label + "." + s.FleetDomain()
+}
+
+func dnsLabelRune(r rune) rune {
+	switch {
+	case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+		return r
+	case r >= 'A' && r <= 'Z':
+		return r + 'a' - 'A'
+	}
+	return '-'
 }
 
 // Status reports progress and, once cert-manager is running, creates the
