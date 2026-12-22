@@ -52,6 +52,8 @@ type Server struct {
 	rateLimiter     *middleware.RateLimiter
 	hub             *websocket.Hub
 	fleetMembers    handlers.FleetMembers
+	replicator      services.Replicator
+	raftNode        handlers.VoterAdmitter
 	router          *gin.Engine
 	server          *http.Server
 }
@@ -132,6 +134,19 @@ func WithUICert(u *services.UICertService) Option {
 	return func(s *Server) { s.uiCert = u }
 }
 
+// WithReplication makes the server write shared records through the fleet's
+// Raft group, and lets admins admit new voters on the leader.
+func WithReplication(r services.Replicator, voters handlers.VoterAdmitter) Option {
+	return func(s *Server) { s.replicator, s.raftNode = r, voters }
+}
+
+// shared points a service at the fleet's replicator, when there is one.
+func (s *Server) shared(svc interface{ SetReplicator(services.Replicator) }) {
+	if s.replicator != nil {
+		svc.SetReplicator(s.replicator)
+	}
+}
+
 // WithDNSSD makes the fleet-domain DNS-SD settings and router setup available
 // at /discovery/dns-sd. The controller shares the service so it can report what
 // this node is serving.
@@ -186,6 +201,8 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.shared(clusterService)
+	s.shared(nodeService)
 
 	if s.agentGPIO != nil {
 		s.gpioService.SetAgent(s.agentGPIO)
@@ -210,13 +227,16 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		log.WithError(err).Error("UniFi integration unavailable")
 	} else {
 		s.unifiService = u
+		s.shared(u)
 		if s.networkService != nil {
 			s.networkService.SetUnifi(u)
 		}
 	}
 	s.netObjService = services.NewNetworkObjectService(db, s.networkService)
+	s.shared(s.netObjService)
 	if s.k3sAgent != nil {
 		s.k3sService = services.NewK3sService(db, log, s.k3sAgent)
+		s.shared(s.k3sService)
 		s.k3sService.SetPublisher(hub)
 		s.nodeService.SetK3s(s.k3sService)
 		s.k3sService.Resume()
@@ -234,6 +254,7 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.clusterService.SetTeardown(s.k3sService)
 
 		s.agentLifecycle = services.NewAgentLifecycle(db, s.k3sService)
+		s.shared(s.agentLifecycle)
 		s.agentLifecycle.SetPublisher(hub)
 		s.agentWatcher = services.NewAgentWatcher(db, log, s.k3sAgent, s.k3sService, s.kubeNodeFactory, s.agentGrace)
 		s.agentWatcher.SetPublisher(hub)
@@ -288,6 +309,7 @@ func (s *Server) setupRoutes() {
 	// Joining is public: the single-use join token is the credential
 	joinService := services.NewJoinService(s.database, s.logger)
 	joinService.SetPublisher(s.hub)
+	s.shared(joinService)
 	installOpts := handlers.InstallOptions{PublicURL: s.config.PublicURL}
 	if s.config.IsTLSEnabled() {
 		installOpts.TLSCertFile = s.config.TLSCertFile
@@ -386,7 +408,9 @@ func (s *Server) setupRoutes() {
 		}
 
 		// Live fleet metrics for Observe, read from the configured Netdata server
-		metricsHandler := handlers.NewMetricsHandler(services.NewMetricsService(s.database), s.logger)
+		metricsService := services.NewMetricsService(s.database)
+		s.shared(metricsService)
+		metricsHandler := handlers.NewMetricsHandler(metricsService, s.logger)
 		v1.GET("/observe/sources", s.requireRole("viewer"), metricsHandler.Sources)
 		v1.PUT("/observe/sources", s.requireRole("admin"), metricsHandler.SetSources)
 		v1.GET("/observe/metrics", s.requireRole("viewer"), metricsHandler.Fleet)
@@ -432,7 +456,11 @@ func (s *Server) setupRoutes() {
 		v1.PUT("/discovery/dns-sd", s.requireRole("admin"), dnssd.Save)
 		v1.POST("/discovery/dns-sd/router/unifi", s.requireRole("admin"), dnssd.ApplyUnifi)
 		v1.DELETE("/discovery/dns-sd/router/unifi", s.requireRole("admin"), dnssd.RemoveUnifi)
-		v1.GET("/fleet/members", s.requireRole("viewer"), handlers.NewFleetHandler(s.fleetMembers).Members)
+		fleetHandler := handlers.NewFleetHandler(s.fleetMembers)
+		v1.GET("/fleet/members", s.requireRole("viewer"), fleetHandler.Members)
+		if s.raftNode != nil {
+			v1.POST("/fleet/voters", s.requireRole("admin"), handlers.NewVoterHandler(s.raftNode, s.logger).Admit)
+		}
 
 		// System information - require viewer role
 		system := v1.Group("/system")

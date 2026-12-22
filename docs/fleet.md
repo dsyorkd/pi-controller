@@ -24,3 +24,47 @@ the server logs a warning.
 
 Only nodes that serve the UI gossip for now; agent-only nodes join in a later
 step.
+
+## Shared state (replication)
+
+Gossip only tells nodes who is up. Replication is what makes every serving node
+hold the same nodes, clusters, join tokens, logins, settings and network canvas.
+It is **off by default**; a single node runs exactly as before.
+
+Records are written through a Raft group: a change goes to the leader, is
+applied in the same order on every node, and each node keeps its own SQLite
+database. What only a machine can know (a node's status, last seen, maintenance
+state) stays local.
+
+```yaml
+fleet:
+  advertise_addr: 192.168.4.12   # how other nodes reach this one
+  replication:
+    enabled: true
+    bootstrap: true              # only on the first node
+    port: 7947                   # Raft traffic
+```
+
+- **First node** (`bootstrap: true`): starts a new fleet and shares everything it
+  already holds, so nothing is lost.
+- **Other nodes**: set `enabled: true` and leave `bootstrap` off. They must start
+  with an **empty database**; a node that already has nodes, clusters or users
+  refuses to start rather than have them silently replaced. Move the old database
+  aside first.
+- **Admit a node** from the leader (admin login). Add `"voter": false` for a small
+  node that should follow without taking part in elections:
+
+  ```sh
+  curl -k -X POST https://leader:8080/api/v1/fleet/voters \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"id": "pi-04", "addr": "192.168.4.13:7947"}'
+  ```
+
+### Known limits (this release)
+
+- Writes must go to the leader. Another node answers 503 and names the leader.
+  Forwarding follower writes needs the fleet's certificate authority and comes with it.
+- Raft traffic is not yet encrypted or authenticated. Only enable replication on a
+  network you trust until the fleet CA lands.
+- Logins work on every node only once the JWT signing key is shared too (next change).
+- Renaming a cluster is refused while state is shared.

@@ -146,11 +146,22 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	log.Info("Database initialized successfully")
 
+	// Shared fleet state, when it is on: records then go through the Raft group.
+	raftNode, err := startReplication(cfg, db, log)
+	if err != nil {
+		return errors.Wrapf(err, "failed to start fleet replication")
+	}
+	var repl services.Replicator
+	if raftNode != nil {
+		defer func() { _ = raftNode.Close() }()
+		repl = services.RaftReplicator{Node: raftNode}
+	}
+
 	// Authentication: one signing key shared by the REST and gRPC servers,
 	// persisted so tokens survive restarts.
 	var authManager *middleware.AuthManager
 	if cfg.API.AuthEnabled {
-		authManager, err = setupAuth(cfg, db, log)
+		authManager, err = setupAuth(cfg, db, log, repl)
 		if err != nil {
 			return errors.Wrapf(err, "failed to set up authentication")
 		}
@@ -197,8 +208,12 @@ func runServer(cmd *cobra.Command, args []string) error {
 		apiOpts = append(apiOpts, api.WithAgentGPIO(agents), api.WithK3sAgent(agents), api.WithAppAgent(agents), api.WithNetworkAgent(agents))
 	}
 
+	if repl != nil {
+		apiOpts = append(apiOpts, api.WithReplication(repl, raftNode))
+	}
+
 	if cfg.LocalNodeEnabled() {
-		stop, lerr := startLocalNode(context.Background(), cfg, db, log)
+		stop, lerr := startLocalNode(context.Background(), cfg, db, log, repl)
 		if lerr != nil {
 			// Not fatal: the API still works, this machine just is not a node.
 			log.WithError(lerr).Warn("Could not run this machine as a node")
@@ -470,7 +485,7 @@ func setupDatabaseForMigration(config *storage.Config, logger *logger.Logger) (*
 
 // setupAuth creates the shared auth manager with a persisted JWT secret and
 // makes sure an initial admin account exists.
-func setupAuth(cfg *config.Config, db *storage.Database, log *logger.Logger) (*middleware.AuthManager, error) {
+func setupAuth(cfg *config.Config, db *storage.Database, log *logger.Logger, repl services.Replicator) (*middleware.AuthManager, error) {
 	authCfg := middleware.DefaultAuthConfig()
 	if secret := os.Getenv("PI_CONTROLLER_JWT_SECRET"); secret != "" {
 		authCfg.JWTSecret = []byte(secret)
@@ -487,7 +502,15 @@ func setupAuth(cfg *config.Config, db *storage.Database, log *logger.Logger) (*m
 		return nil, err
 	}
 
-	generated, err := services.NewAuthService(db, am, log).EnsureAdmin(os.Getenv("PI_CONTROLLER_ADMIN_PASSWORD"))
+	authSvc := services.NewAuthService(db, am, log)
+	if repl != nil && !cfg.Fleet.Replication.Bootstrap {
+		// A joining node receives the fleet's accounts; it makes none of its own.
+		return am, nil
+	}
+	if repl != nil {
+		authSvc.SetReplicator(repl)
+	}
+	generated, err := authSvc.EnsureAdmin(os.Getenv("PI_CONTROLLER_ADMIN_PASSWORD"))
 	if err != nil {
 		return nil, err
 	}

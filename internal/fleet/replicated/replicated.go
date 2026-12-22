@@ -49,6 +49,11 @@ const (
 	CmdUserDelete = "user.delete"
 
 	CmdCanvasSet = "canvas.set"
+
+	// CmdImport carries a whole snapshot of the shared records, in Value. The
+	// first node of a fleet sends it so the data it already holds reaches every
+	// node that joins.
+	CmdImport = "import.restore"
 )
 
 // Command is one change to a shared record.
@@ -108,6 +113,8 @@ type Config struct {
 
 // Node is a member of the replicated group.
 type Node struct {
+	// created is true when Start formed a brand new group.
+	created   bool
 	r         *raft.Raft
 	transport *raft.NetworkTransport
 	logs      *boltdb.BoltStore
@@ -170,6 +177,7 @@ func Start(cfg Config) (*Node, error) {
 				_ = n.Close()
 				return nil, fmt.Errorf("replicated: bootstrap: %w", err)
 			}
+			n.created = true
 		}
 	}
 	return n, nil
@@ -213,6 +221,21 @@ func (n *Node) AddNonvoter(id, addr string) error {
 		return ErrNotLeader{Leader: string(n.r.Leader())}
 	}
 	return n.r.AddNonvoter(raft.ServerID(id), raft.ServerAddress(addr), 0, 10*time.Second).Error()
+}
+
+// Created reports whether Start formed a new group, as opposed to resuming one.
+func (n *Node) Created() bool { return n.created }
+
+// WaitLeader blocks until this node is the leader, or the timeout passes.
+func (n *Node) WaitLeader(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for !n.IsLeader() {
+		if time.Now().After(deadline) {
+			return errors.New("replicated: no leader was elected in time")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return nil
 }
 
 // IsLeader reports whether this node is the current leader.
