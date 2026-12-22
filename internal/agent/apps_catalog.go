@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -187,6 +188,71 @@ func replicationScript(v map[string]string) string {
 	return "cat > /docker-entrypoint-initdb.d/10-replication.sh <<'EOF'\ndocker_process_sql <<EOSQL\n" + sql + "\nEOSQL\nEOF\nexec docker-entrypoint.sh mariadbd " + flags + "\n"
 }
 
+var targetPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?:[0-9]{1,5}$`)
+
+// maxTargets caps how many nodes Prometheus is told to collect from.
+const maxTargets = 64
+
+// checkTargets accepts a comma-separated list of host:port metric sources.
+func checkTargets(v string) error {
+	parts := strings.Split(v, ",")
+	if len(parts) > maxTargets {
+		return fmt.Errorf("must list at most %d targets", maxTargets)
+	}
+	for _, t := range parts {
+		if !targetPattern.MatchString(t) {
+			return fmt.Errorf("must be host:port targets separated by commas")
+		}
+		if err := checkPort(t[strings.LastIndex(t, ":")+1:]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var urlPattern = regexp.MustCompile(`^https?://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$`)
+
+func checkBaseURL(v string) error {
+	if !urlPattern.MatchString(v) {
+		return fmt.Errorf("must be an address such as http://192.168.4.20:9090")
+	}
+	return nil
+}
+
+// checkDashboard accepts a Grafana dashboard as JSON, or nothing.
+func checkDashboard(v string) error {
+	if v == "" {
+		return nil
+	}
+	if len(v) > 64*1024 {
+		return fmt.Errorf("must be 64 KB or smaller")
+	}
+	if !json.Valid([]byte(v)) {
+		return fmt.Errorf("must be valid JSON")
+	}
+	return nil
+}
+
+// prometheusConfig collects from the listed nodes every 30 seconds.
+func prometheusConfig(targets string) string {
+	var b strings.Builder
+	b.WriteString("global:\n  scrape_interval: 30s\nscrape_configs:\n  - job_name: nodes\n    static_configs:\n      - targets:\n")
+	for _, t := range strings.Split(targets, ",") {
+		fmt.Fprintf(&b, "          - \"%s\"\n", t)
+	}
+	return b.String()
+}
+
+// grafanaScript writes Grafana's provisioning files from the environment, then starts Grafana as usual.
+// The datasource points at Prometheus; the dashboard, when given, is loaded from a folder.
+func grafanaScript(v map[string]string) string {
+	return "mkdir -p /etc/grafana/provisioning/datasources /etc/grafana/provisioning/dashboards /var/lib/grafana-dashboards\n" +
+		"printf '%s' \"$GF_DATASOURCE\" > /etc/grafana/provisioning/datasources/prometheus.yaml\n" +
+		"printf 'apiVersion: 1\\nproviders:\\n  - name: nodes\\n    type: file\\n    options:\\n      path: /var/lib/grafana-dashboards\\n' > /etc/grafana/provisioning/dashboards/nodes.yaml\n" +
+		"[ -n \"$GF_DASHBOARD\" ] && printf '%s' \"$GF_DASHBOARD\" > /var/lib/grafana-dashboards/nodes.json\n" +
+		"exec /run.sh\n"
+}
+
 var webPortSetting = func(def string) setting {
 	return setting{name: "web_port", def: def, check: func(v string) error {
 		if err := checkPort(v); err != nil {
@@ -265,6 +331,62 @@ var appCatalog = map[string]*appSpec{
 		},
 		endpoints: func(port int) []*pb.AppEndpoint {
 			return []*pb.AppEndpoint{{Name: "database", Port: int32(port), Protocol: "tcp"}}
+		},
+	},
+	"nodeexporter": {
+		name: "nodeexporter", container: "nodeexporter", image: "prom/node-exporter:v1.8.2", port: "web_port",
+		settings: []setting{webPortSetting("19100")}, // 9100 is often taken, so this stays clear of it
+		run: func(v map[string]string, dir string) []string {
+			// On the host's network and process list, so it reports the node and not the container.
+			return []string{"--network", "host", "--pid", "host", "-v", "/:/host:ro,rslave"}
+		},
+		cmd: func(v map[string]string) []string {
+			return []string{"--path.rootfs=/host", "--web.listen-address=:" + v["web_port"]}
+		},
+		endpoints: func(web int) []*pb.AppEndpoint {
+			return []*pb.AppEndpoint{{Name: "metrics", Port: int32(web), Protocol: "tcp"}}
+		},
+	},
+	"prometheus": {
+		name: "prometheus", container: "prometheus", image: "prom/prometheus:v2.55.1", port: "web_port",
+		settings: []setting{{name: "targets", required: true, check: checkTargets}, webPortSetting("9090")},
+		run: func(v map[string]string, dir string) []string {
+			return []string{
+				"-p", v["web_port"] + ":9090/tcp", "--user", "0",
+				"-e", "PROM_CONF=" + prometheusConfig(v["targets"]),
+				"-v", filepath.Join(dir, "data") + ":/prometheus",
+				"--entrypoint", "sh",
+			}
+		},
+		cmd: func(map[string]string) []string {
+			return []string{"-c", `printf '%s' "$PROM_CONF" > /tmp/prometheus.yml && exec /bin/prometheus --config.file=/tmp/prometheus.yml --storage.tsdb.path=/prometheus --storage.tsdb.retention.time=7d`}
+		},
+		endpoints: func(web int) []*pb.AppEndpoint {
+			return []*pb.AppEndpoint{{Name: "web", Port: int32(web), Protocol: "tcp"}}
+		},
+	},
+	"grafana": {
+		name: "grafana", container: "grafana", image: "grafana/grafana:11.3.0", port: "web_port",
+		settings: []setting{
+			{name: "prometheus_url", required: true, check: checkBaseURL},
+			{name: "password", required: true, secretEnv: "GF_SECURITY_ADMIN_PASSWORD", check: passwordCheck},
+			{name: "dashboard", def: "", check: checkDashboard},
+			webPortSetting("3000"),
+		},
+		run: func(v map[string]string, dir string) []string {
+			ds := fmt.Sprintf("apiVersion: 1\ndatasources:\n  - name: Prometheus\n    type: prometheus\n    access: proxy\n    url: %s\n    isDefault: true\n", v["prometheus_url"])
+			return []string{
+				"-p", v["web_port"] + ":3000/tcp", "--user", "0",
+				"-e", "GF_USERS_ALLOW_SIGN_UP=false",
+				"-e", "GF_DATASOURCE=" + ds,
+				"-e", "GF_DASHBOARD=" + v["dashboard"],
+				"-v", filepath.Join(dir, "data") + ":/var/lib/grafana",
+				"--entrypoint", "sh",
+			}
+		},
+		cmd: func(v map[string]string) []string { return []string{"-c", grafanaScript(v)} },
+		endpoints: func(web int) []*pb.AppEndpoint {
+			return []*pb.AppEndpoint{{Name: "web", Port: int32(web), Protocol: "tcp"}}
 		},
 	},
 	"loadbalancer": {
