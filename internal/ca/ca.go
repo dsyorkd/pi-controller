@@ -22,6 +22,7 @@ import (
 )
 
 const (
+	orgName  = "Pi Controller"
 	certFile = "ca.crt"
 	keyFile  = "ca.key"
 
@@ -90,13 +91,12 @@ func generate(commonName string) (*CA, error) {
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: commonName, Organization: []string{"Pi Controller"}},
+		Subject:               pkix.Name{CommonName: commonName, Organization: []string{orgName}},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              now.Add(RootTTL),
 		IsCA:                  true,
 		BasicConstraintsValid: true,
-		MaxPathLen:            0,
-		MaxPathLenZero:        true,
+		MaxPathLen:            1, // room for one level of intermediates, one per cluster
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
@@ -223,7 +223,7 @@ func (c *CA) Sign(csrPEM []byte, opts SignOptions) ([]byte, error) {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: cn, Organization: []string{"Pi Controller"}},
+		Subject:      pkix.Name{CommonName: cn, Organization: []string{orgName}},
 		NotBefore:    now.Add(-5 * time.Minute),
 		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -317,4 +317,54 @@ func ParseCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
 		return nil, fmt.Errorf("ca: CSR signature: %w", err)
 	}
 	return csr, nil
+}
+
+// IntermediateTTL is how long a cluster's intermediate CA is valid.
+const IntermediateTTL = 5 * 365 * 24 * time.Hour
+
+// ErrNoIntermediates is returned for a root made before intermediates existed.
+var ErrNoIntermediates = errors.New("ca: this CA was created without room for intermediates; create a new CA to use cluster certificates")
+
+// IssueIntermediate makes a fresh intermediate CA signed by this root, for a
+// cluster to sign its own service certificates with. The root key stays here.
+// It returns the intermediate certificate and its private key, both PEM.
+func (c *CA) IssueIntermediate(commonName string) (certPEM, keyPEM []byte, err error) {
+	if c.cert.MaxPathLen != 1 {
+		return nil, nil, ErrNoIntermediates
+	}
+	key, err := NewKey()
+	if err != nil {
+		return nil, nil, err
+	}
+	serial, err := newSerial()
+	if err != nil {
+		return nil, nil, err
+	}
+	now := time.Now()
+	notAfter := now.Add(IntermediateTTL)
+	if notAfter.After(c.cert.NotAfter) {
+		notAfter = c.cert.NotAfter
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: commonName, Organization: []string{orgName}},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              notAfter,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		MaxPathLen:            0,
+		MaxPathLenZero:        true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+	}
+	c.mu.Lock()
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, &key.PublicKey, c.key)
+	c.mu.Unlock()
+	if err != nil {
+		return nil, nil, fmt.Errorf("ca: sign intermediate: %w", err)
+	}
+	keyPEM, err = KeyPEM(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), keyPEM, nil
 }

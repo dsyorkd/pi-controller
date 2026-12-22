@@ -344,6 +344,11 @@ func (s *Server) setupRoutes() {
 		clusterHandler.SetK3s(s.k3sService)
 		clusterHandler.SetMonitor(s.monitor)
 		explorerHandler := handlers.NewClusterExplorerHandler(s.explorer, s.logger)
+		var clusterCA *services.ClusterCAService
+		if s.caService != nil && s.explorer != nil {
+			clusterCA = services.NewClusterCAService(s.caService, s.explorer)
+		}
+		clusterCAHandler := handlers.NewClusterCAHandler(clusterCA, s.clusterService, s.logger)
 		clusters := v1.Group("/clusters")
 		{
 			// Read operations - require viewer role
@@ -355,6 +360,8 @@ func (s *Server) setupRoutes() {
 
 			// Inside the cluster: browse, logs, apply, Helm
 			explorerHandler.Routes(clusters, s.requireRole)
+			clusters.GET("/:id/ca", s.requireRole("admin"), clusterCAHandler.Status)
+			clusters.POST("/:id/ca", s.requireRole("admin"), clusterCAHandler.Enable)
 
 			// Write operations - require operator role
 			clusters.POST("", s.requireRole("operator"), clusterHandler.Create)

@@ -26,5 +26,35 @@ with no restart. Until then, and if the certificate expires, the configured
 This changes the certificate the desktop app has pinned for this node, so re-pin it
 (or trust the CA) after you approve.
 
-Not done yet: installing the CA into node trust stores, and certificates for services
-on K3s clusters.
+## Trusting the CA on a node
+
+```
+sudo pi ca trust --controller https://pi-03:8080 --fingerprint AB:CD:...
+sudo pi ca untrust
+```
+
+`trust` downloads the CA certificate and installs it only if it matches the fingerprint
+from the Certificates page (the controller's own certificate may be self-signed, so the
+fingerprint is what you trust). It supports Debian-style (`update-ca-certificates`) and
+Red Hat-style (`update-ca-trust`) systems. It does nothing to other devices: install the
+downloaded certificate on your laptop or phone yourself.
+
+## Certificates for services on a K3s cluster
+
+`POST /api/v1/clusters/{id}/ca` (admin) gives a cluster certificates from the fleet CA:
+
+1. The controller issues the cluster its **own intermediate CA**, signed by the root, and
+   stores it in the cluster as the secret `cert-manager/pi-controller-ca`. **The root key
+   never goes into a cluster**; if a cluster is lost, drop its intermediate and the rest of
+   the fleet is unaffected.
+2. It installs cert-manager through K3s's helm-controller.
+3. Once cert-manager runs, `GET /api/v1/clusters/{id}/ca` (which you can poll) creates a
+   `ClusterIssuer` named `pi-controller`. Use it from an Ingress with
+   `cert-manager.io/cluster-issuer: pi-controller`, or from a `Certificate`.
+
+`GET` answers `cert_manager` (`none`, `installing`, `deployed`, `failed`) and `issuer`
+(`none`, `waiting`, `ready`). Leaf certificates renew on their own; the intermediate lasts
+five years. A CA created before this feature has no room for intermediates and answers an
+error: create a new one (nothing is signed with it yet).
+
+K3s's own internal certificates are not touched.
