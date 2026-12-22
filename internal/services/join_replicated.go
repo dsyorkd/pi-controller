@@ -1,0 +1,178 @@
+package services
+
+import (
+	"strings"
+	"time"
+
+	"github.com/pkg/errors"
+	"gorm.io/gorm"
+
+	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
+	"github.com/dsyorkd/pi-controller/internal/models"
+)
+
+// The join flows below run when the fleet shares its state. Each one sends the
+// change through the replicator and then reads the result back from this node's
+// own database, which has applied it by the time the call returns.
+
+func (s *JoinService) createTokenReplicated(jt *models.JoinToken) (*models.JoinToken, error) {
+	err := s.repl.Replicate(replicated.Command{Type: replicated.CmdTokenCreate, Token: &replicated.TokenRecord{
+		Hash: jt.TokenHash, Description: jt.Description, ExpiresAt: jt.ExpiresAt,
+	}})
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to create join token")
+	}
+	var out models.JoinToken
+	if err := s.db.DB().Where("token_hash = ?", jt.TokenHash).First(&out).Error; err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// joinReplicated spends the token first. The log orders racing uses, so only
+// one wins on every node.
+func (s *JoinService) joinReplicated(req JoinRequest, agentToken string) (*JoinResult, bool, error) {
+	err := s.repl.Replicate(replicated.Command{Type: replicated.CmdTokenUse, Key: hashToken(req.Token), Now: time.Now().UTC()})
+	if errors.Is(err, replicated.ErrTokenUnavailable) {
+		return nil, false, ErrUnauthorized
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	node, isNew, err := s.replicateIdentity(req, agentToken)
+	if err != nil {
+		return nil, false, err
+	}
+	return &JoinResult{Node: node, AgentToken: agentToken}, isNew, nil
+}
+
+// replicateIdentity shares a node's identity and returns the stored node.
+func (s *JoinService) replicateIdentity(req JoinRequest, agentToken string) (*models.Node, bool, error) {
+	var before int64
+	if err := s.db.DB().Model(&models.Node{}).Where("mac_address = ?", req.MACAddress).Count(&before).Error; err != nil {
+		return nil, false, err
+	}
+	err := s.repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: &replicated.NodeIdentity{
+		Name: req.Name, IPAddress: req.IPAddress, MACAddress: req.MACAddress, Architecture: req.Architecture,
+		Model: req.Model, SerialNumber: req.SerialNumber, CPUCores: req.CPUCores, Memory: req.Memory,
+		AgentToken: agentToken,
+	}})
+	if err != nil {
+		return nil, false, err
+	}
+	var node models.Node
+	if err := s.db.DB().Where("mac_address = ?", req.MACAddress).First(&node).Error; err != nil {
+		return nil, false, err
+	}
+	return &node, before == 0, nil
+}
+
+func (s *JoinService) createRequestReplicated(jr *models.JoinRequest, remoteAddr string) (*models.JoinRequest, error) {
+	if err := checkRequestCaps(s.db.DB(), remoteAddr); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if err := s.repl.Replicate(replicated.Command{Type: replicated.CmdRequestPurge, Now: now}); err != nil {
+		return nil, err
+	}
+	err := s.repl.Replicate(replicated.Command{Type: replicated.CmdRequestCreate, Request: &replicated.RequestRecord{
+		PollHash: jr.PollHash, Code: jr.Code, Status: jr.Status, Name: jr.Name, IPAddress: jr.IPAddress,
+		MACAddress: jr.MACAddress, Architecture: jr.Architecture, Model: jr.Model, SerialNumber: jr.SerialNumber,
+		CPUCores: jr.CPUCores, Memory: jr.Memory, RemoteAddr: jr.RemoteAddr, ExpiresAt: jr.ExpiresAt,
+	}})
+	if err != nil {
+		return nil, err
+	}
+	var out models.JoinRequest
+	if err := s.db.DB().Where("poll_hash = ?", jr.PollHash).First(&out).Error; err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *JoinService) approveReplicated(id uint) (*models.Node, error) {
+	agentToken, err := randomToken("")
+	if err != nil {
+		return nil, err
+	}
+	jr, err := s.pendingRequest(s.db.DB(), id)
+	if err != nil {
+		return nil, err
+	}
+	node, isNew, err := s.replicateIdentity(JoinRequest{
+		Name: jr.Name, IPAddress: jr.IPAddress, MACAddress: jr.MACAddress, Architecture: jr.Architecture,
+		Model: jr.Model, SerialNumber: jr.SerialNumber, CPUCores: jr.CPUCores, Memory: jr.Memory,
+	}, agentToken)
+	if err != nil {
+		return nil, uniqueToExists(err)
+	}
+	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdRequestApprove, Request: &replicated.RequestRecord{
+		PollHash: jr.PollHash, AgentToken: agentToken, NodeMAC: jr.MACAddress,
+	}})
+	if errors.Is(err, replicated.ErrRequestNotPending) {
+		return nil, errors.Wrap(ErrConflict, "that join request is no longer waiting")
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.log.WithFields(map[string]interface{}{"request_id": id, "node_id": node.ID, "node": node.Name}).Info("Join request approved")
+	if isNew {
+		s.publish(TopicNodes, EventNodeCreated, node)
+	} else {
+		s.publish(TopicNodes, EventNodeUpdated, node)
+	}
+	return node, nil
+}
+
+func (s *JoinService) denyReplicated(id uint) error {
+	jr, err := s.pendingRequest(s.db.DB(), id)
+	if err != nil {
+		return err
+	}
+	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdRequestDeny, Key: jr.PollHash})
+	if errors.Is(err, replicated.ErrRequestNotPending) {
+		return errors.Wrap(ErrConflict, "that join request is no longer waiting")
+	}
+	if err == nil {
+		s.log.WithField("request_id", id).Info("Join request denied")
+	}
+	return err
+}
+
+// pollReplicated answers from this node's copy of the request. The agent token
+// is handed over once: the delivery is replicated so no node keeps a copy.
+func (s *JoinService) pollReplicated(pollToken string) (*JoinPoll, error) {
+	var jr models.JoinRequest
+	if err := s.db.DB().Where("poll_hash = ?", hashToken(pollToken)).First(&jr).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrUnauthorized
+		}
+		return nil, err
+	}
+	switch {
+	case jr.Status == models.JoinRequestDenied:
+		return &JoinPoll{Status: models.JoinRequestDenied}, nil
+	case jr.Status == models.JoinRequestPending && !jr.ExpiresAt.After(time.Now()):
+		return &JoinPoll{Status: "expired"}, nil
+	case jr.Status == models.JoinRequestPending:
+		return &JoinPoll{Status: models.JoinRequestPending}, nil
+	case jr.Delivered || jr.NodeID == nil:
+		return &JoinPoll{Status: models.JoinRequestApproved, Collected: true}, nil
+	}
+	var node models.Node
+	if err := s.db.DB().First(&node, *jr.NodeID).Error; err != nil {
+		return nil, err
+	}
+	if err := s.repl.Replicate(replicated.Command{Type: replicated.CmdRequestDeliver, Key: jr.PollHash}); err != nil {
+		return nil, err
+	}
+	return &JoinPoll{Status: models.JoinRequestApproved, Result: &JoinResult{Node: &node, AgentToken: jr.AgentToken}}, nil
+}
+
+// uniqueToExists turns a duplicate-name failure into ErrAlreadyExists.
+func uniqueToExists(err error) error {
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unique") {
+		return errors.Wrap(ErrAlreadyExists, "a node with that name already exists")
+	}
+	return err
+}

@@ -69,31 +69,23 @@ func (s *JoinService) CreateRequest(req JoinRequest, remoteAddr string) (string,
 		CPUCores: req.CPUCores, Memory: req.Memory,
 		RemoteAddr: remoteAddr, ExpiresAt: time.Now().Add(JoinRequestTTL),
 	}
-	err = s.db.DB().Transaction(func(tx *gorm.DB) error {
-		now := time.Now()
-		if err := tx.Where("expires_at < ?", now.Add(-joinRequestKeep)).Delete(&models.JoinRequest{}).Error; err != nil {
-			return err
-		}
-		open := tx.Model(&models.JoinRequest{}).Where("status = ? AND expires_at > ?", models.JoinRequestPending, now)
-		var total, fromAddr int64
-		if err := open.Session(&gorm.Session{}).Count(&total).Error; err != nil {
-			return err
-		}
-		if total >= MaxPendingJoinRequests {
-			return errors.Wrap(ErrConflict, "too many join requests are waiting; ask an admin to clear them")
-		}
-		if err := open.Session(&gorm.Session{}).Where("remote_addr = ?", remoteAddr).Count(&fromAddr).Error; err != nil {
-			return err
-		}
-		if fromAddr >= MaxPendingPerAddr {
-			return errors.Wrap(ErrConflict, "this address already has join requests waiting")
-		}
-		// One open request per machine: a retry replaces the earlier one.
-		if err := tx.Where("mac_address = ? AND status = ?", req.MACAddress, models.JoinRequestPending).Delete(&models.JoinRequest{}).Error; err != nil {
-			return err
-		}
-		return tx.Create(jr).Error
-	})
+	if s.repl != nil {
+		jr, err = s.createRequestReplicated(jr, remoteAddr)
+	} else {
+		err = s.db.DB().Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("expires_at < ?", time.Now().Add(-joinRequestKeep)).Delete(&models.JoinRequest{}).Error; err != nil {
+				return err
+			}
+			if err := checkRequestCaps(tx, remoteAddr); err != nil {
+				return err
+			}
+			// One open request per machine: a retry replaces the earlier one.
+			if err := tx.Where("mac_address = ? AND status = ?", req.MACAddress, models.JoinRequestPending).Delete(&models.JoinRequest{}).Error; err != nil {
+				return err
+			}
+			return tx.Create(jr).Error
+		})
+	}
 	if err != nil {
 		return "", nil, err
 	}
@@ -129,6 +121,9 @@ func (s *JoinService) pendingRequest(tx *gorm.DB, id uint) (*models.JoinRequest,
 // Approve enrolls the node behind a request. The node collects its agent token
 // by polling; the token is never returned to the admin.
 func (s *JoinService) Approve(id uint) (*models.Node, error) {
+	if s.repl != nil {
+		return s.approveReplicated(id)
+	}
 	agentToken, err := randomToken("")
 	if err != nil {
 		return nil, err
@@ -171,6 +166,9 @@ func (s *JoinService) Approve(id uint) (*models.Node, error) {
 
 // Deny rejects a request.
 func (s *JoinService) Deny(id uint) error {
+	if s.repl != nil {
+		return s.denyReplicated(id)
+	}
 	err := s.db.DB().Transaction(func(tx *gorm.DB) error {
 		if _, err := s.pendingRequest(tx, id); err != nil {
 			return err
@@ -186,6 +184,9 @@ func (s *JoinService) Deny(id uint) error {
 // Poll tells a node where its request stands. An approved request hands over
 // the agent token once; later polls report it as collected.
 func (s *JoinService) Poll(pollToken string) (*JoinPoll, error) {
+	if s.repl != nil {
+		return s.pollReplicated(pollToken)
+	}
 	var out *JoinPoll
 	err := s.db.DB().Transaction(func(tx *gorm.DB) error {
 		var jr models.JoinRequest
@@ -224,4 +225,24 @@ func (s *JoinService) Poll(pollToken string) (*JoinPoll, error) {
 		return nil
 	})
 	return out, err
+}
+
+// checkRequestCaps refuses a new request when too many are already waiting,
+// in total or from one address.
+func checkRequestCaps(tx *gorm.DB, remoteAddr string) error {
+	open := tx.Model(&models.JoinRequest{}).Where("status = ? AND expires_at > ?", models.JoinRequestPending, time.Now())
+	var total, fromAddr int64
+	if err := open.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+		return err
+	}
+	if total >= MaxPendingJoinRequests {
+		return errors.Wrap(ErrConflict, "too many join requests are waiting; ask an admin to clear them")
+	}
+	if err := open.Session(&gorm.Session{}).Where("remote_addr = ?", remoteAddr).Count(&fromAddr).Error; err != nil {
+		return err
+	}
+	if fromAddr >= MaxPendingPerAddr {
+		return errors.Wrap(ErrConflict, "this address already has join requests waiting")
+	}
+	return nil
 }
