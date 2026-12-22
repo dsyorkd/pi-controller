@@ -180,7 +180,7 @@ The catalog has `pihole` (Pi-hole DNS ad blocker), `mariadb` (a database) and
 
 Deploy takes an optional body `{"settings": {...}}`. For `mariadb`: `password`
 (for the app user; generated when left out), `database` and `user` (both default
-`app`) and `db_port` (default 3306). Root gets a random password nobody needs.
+`app`) and `db_port` (default 3306). Root gets a random password nobody needs. To copy a database to a second node, deploy one with `replication` `primary` and another with `replication` `replica`, `primary_host` (and `primary_port`, default 3306); both need the same `repl_password`. The replica replays the primary's log from its first entry, so it ends up with the same database and users, and refuses writes (`--read-only`). Deploy the primary first. Switching to the replica after a failure is manual.
 For `wordpress`: `db_host` and `db_password` (required), `db_port`, `db_name`,
 `db_user` (defaults 3306, `app`, `app`) and `web_port` (default `8082`). For `loadbalancer`: `backends` (required, up to 8 `host:port` servers separated by commas, such as `192.168.4.20:8082,192.168.4.21:8082`) and `web_port` (default `8085`); requests go round-robin and a server that stops answering is skipped. For `pihole`: `password`
 (8 to 128 printable characters; generated when left out), `timezone` (default

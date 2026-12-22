@@ -279,6 +279,7 @@ func TestDeployLoadBalancerSpreadsOverTheBackends(t *testing.T) {
 	assert.Contains(t, joined, "server 192.168.4.20:8082 max_fails=2")
 	assert.Contains(t, joined, "server web-2.lan:8082 max_fails=2")
 	assert.Contains(t, joined, "proxy_pass http://app;")
+	assert.Contains(t, joined, "proxy_connect_timeout 2s") // a dead server is skipped quickly
 	// $http_host keeps the port: with $host, WordPress redirected visitors to port 80.
 	assert.Contains(t, joined, "proxy_set_header Host $http_host;")
 	assert.NotContains(t, joined, "Host $host;")
@@ -314,6 +315,41 @@ func TestLoadBalancerRejectsBadBackends(t *testing.T) {
 			err := m.Deploy(&pb.DeployAppRequest{App: "loadbalancer", Settings: map[string]string{"backends": backends}})
 			var invalid invalidAppError
 			require.ErrorAs(t, err, &invalid)
+		})
+	}
+}
+
+func TestDeployMariaDBPrimaryAndReplica(t *testing.T) {
+	primary := deployedRun(t, &pb.DeployAppRequest{App: "mariadb", Settings: map[string]string{
+		"password": "s3cr3tpass", "replication": "primary", "repl_password": "replpass12"}})
+	joined := strings.Join(primary.args, " ")
+	assert.Contains(t, joined, "--entrypoint sh")
+	assert.Contains(t, joined, "MARIADB_DATABASE=app")
+	assert.Contains(t, joined, "--server-id=1 --log-bin=mysql-bin")
+	assert.Contains(t, joined, "CREATE USER 'repl'@'%' IDENTIFIED BY '${REPL_PASSWORD}'")
+	assert.NotContains(t, joined, "replpass12", "the replication password travels in the environment")
+	assert.Contains(t, primary.env, "REPL_PASSWORD=replpass12")
+
+	replica := deployedRun(t, &pb.DeployAppRequest{App: "mariadb", Settings: map[string]string{
+		"password": "s3cr3tpass", "replication": "replica", "repl_password": "replpass12", "primary_host": "192.168.4.20", "primary_port": "3307"}})
+	joined = strings.Join(replica.args, " ")
+	assert.Contains(t, joined, "--server-id=2")
+	assert.Contains(t, joined, "--read-only=1")
+	assert.Contains(t, joined, "MASTER_HOST='192.168.4.20', MASTER_PORT=3307")
+	assert.NotContains(t, joined, "MARIADB_DATABASE", "a replica copies the database from the primary")
+}
+
+func TestMariaDBReplicationNeedsItsSettings(t *testing.T) {
+	m := newTestApps(t, &fakeRunner{})
+	for name, s := range map[string]map[string]string{
+		"no repl password":   {"password": "s3cr3tpass", "replication": "primary"},
+		"replica no primary": {"password": "s3cr3tpass", "replication": "replica", "repl_password": "replpass12"},
+		"bad mode":           {"password": "s3cr3tpass", "replication": "both"},
+		"injection in host":  {"password": "s3cr3tpass", "replication": "replica", "repl_password": "replpass12", "primary_host": "x'; DROP"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var invalid invalidAppError
+			require.ErrorAs(t, m.Deploy(&pb.DeployAppRequest{App: "mariadb", Settings: s}), &invalid)
 		})
 	}
 }
