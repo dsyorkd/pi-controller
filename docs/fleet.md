@@ -43,7 +43,15 @@ fleet:
     enabled: true
     bootstrap: true              # only on the first node
     port: 7947                   # Raft traffic
+  secret_file: /etc/pi/fleet.secret   # required: protects the secrets below
 ```
+
+Every node uses the same `secret_file`. The first node shares its login signing
+key and its stored-secrets key (used for saved router API keys) with the fleet,
+sealed under a key derived from that file, and every other node adopts them. So a
+login, or a saved UniFi key, works on any serving node. Sessions on a joining node
+end once it adopts the fleet's key. (If `PI_CONTROLLER_JWT_SECRET` is set, the
+signing key is yours to set the same on every node and is not shared.)
 
 - **First node** (`bootstrap: true`): starts a new fleet and shares everything it
   already holds, so nothing is lost.
@@ -66,5 +74,4 @@ fleet:
   Forwarding follower writes needs the fleet's certificate authority and comes with it.
 - Raft traffic is not yet encrypted or authenticated. Only enable replication on a
   network you trust until the fleet CA lands.
-- Logins work on every node only once the JWT signing key is shared too (next change).
 - Renaming a cluster is refused while state is shared.

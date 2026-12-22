@@ -43,6 +43,9 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 	if !rc.Enabled {
 		return nil, nil
 	}
+	if cfg.Fleet.SecretFile == "" {
+		return nil, fmt.Errorf("fleet.secret_file is required for replication: it protects the secrets the fleet shares")
+	}
 	addr, err := raftAddress(cfg)
 	if err != nil {
 		return nil, err
