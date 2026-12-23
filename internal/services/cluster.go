@@ -178,6 +178,9 @@ func (s *ClusterService) Update(id uint, req UpdateClusterRequest) (*models.Clus
 
 	oldName := cluster.Name
 	if req.Name != nil {
+		if !validResourceName.MatchString(*req.Name) || len(*req.Name) > 63 {
+			return nil, errors.Wrapf(ErrInvalidInput, "name must be 1-63 characters of letters, digits, dots, hyphens or underscores")
+		}
 		cluster.Name = *req.Name
 	}
 	if req.Description != nil {
