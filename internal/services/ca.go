@@ -32,6 +32,17 @@ type CAService struct {
 	ca       *ca.CA
 	secretMu sync.RWMutex
 	secret   []byte
+	// joiner is set on a node that must never make a root of its own: with a
+	// shared fleet it takes the fleet's, and until that arrives it has none.
+	joiner bool
+}
+
+// SetJoiner marks this node as one that joins an existing fleet's CA rather than
+// starting one. Only the first node of a fleet creates the root.
+func (s *CAService) SetJoiner(joiner bool) {
+	s.mu.Lock()
+	s.joiner = joiner
+	s.mu.Unlock()
 }
 
 // SetSealingSecret makes the CA shared across the fleet: the root is sealed with
@@ -95,6 +106,24 @@ func (s *CAService) adoptShared() (*ca.CA, error) {
 	return c, nil
 }
 
+// checkSameRoot fails when this node holds a root that is not the fleet's, which
+// would leave two roots signing for one fleet.
+func (s *CAService) checkSameRoot(local *ca.CA) error {
+	blob, ok := s.sharedRoot()
+	if !ok {
+		return nil
+	}
+	shared, err := ca.Import(blob, s.sealingSecret())
+	if err != nil {
+		return fmt.Errorf("the fleet's CA could not be opened (is this node's fleet secret the same?): %w", err)
+	}
+	if shared.Fingerprint() != local.Fingerprint() {
+		return fmt.Errorf("this node has a CA of its own (%s) that is not the fleet's (%s): move %s aside so the node can adopt the fleet's",
+			local.Fingerprint(), shared.Fingerprint(), s.dir)
+	}
+	return nil
+}
+
 // publish stores the sealed root as a shared setting when sharing is on and none is there yet.
 func (s *CAService) publish(c *ca.CA) error {
 	secret := s.sealingSecret()
@@ -132,10 +161,19 @@ func (s *CAService) loadOrCreate(commonName string) (*ca.CA, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := s.checkSameRoot(c); err != nil {
+			return nil, err
+		}
+		if s.joiner {
+			return c, nil // never publish a root from a node that joined
+		}
 		return c, s.publish(c)
 	}
 	if c, err := s.adoptShared(); c != nil || err != nil {
 		return c, err
+	}
+	if s.joiner {
+		return nil, ErrNotFound // the fleet's root has not reached this node yet
 	}
 	c, err := ca.New(s.dir, commonName)
 	if err != nil {

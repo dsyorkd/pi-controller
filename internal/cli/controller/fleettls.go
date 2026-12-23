@@ -1,0 +1,170 @@
+package controller
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/dsyorkd/pi-controller/internal/ca"
+	"github.com/dsyorkd/pi-controller/internal/config"
+	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
+	"github.com/dsyorkd/pi-controller/internal/services"
+)
+
+// A node's identity is two files: ca.pem, and node.pem holding the node's
+// certificate followed by its private key. One file for the pair means a renewal
+// is a single rename, so a reader never sees a certificate with the wrong key.
+const (
+	tlsCAFile   = "ca.pem"
+	tlsNodeFile = "node.pem"
+)
+
+func tlsDir(cfg *config.Config) string {
+	if d := cfg.Fleet.Replication.TLSDir; d != "" {
+		return d
+	}
+	return filepath.Join(cfg.App.DataDir, "raft-tls")
+}
+
+// fleetTLS returns the identity this node uses for Raft and forwarding. The
+// first node creates the fleet CA and signs its own certificate. Every other
+// node must already have been given one (POST /api/v1/fleet/invite): it cannot
+// reach the others without it, and there is no way to trust a CA it fetched
+// over the very connection it is trying to secure.
+func fleetTLS(cfg *config.Config, id, advertise string) (*replicated.TLS, error) {
+	dir := tlsDir(cfg)
+	l := &identityLoader{path: filepath.Join(dir, tlsNodeFile)}
+	caPEM, err := readIdentity(dir, l)
+	if err != nil {
+		// Only the first node may make its own identity; and when its files are
+		// missing or half-written it simply makes them again.
+		if !cfg.Fleet.Replication.Bootstrap {
+			return nil, fmt.Errorf("this node has no usable fleet identity in %s (%v). Ask an admin of the fleet to enrol it "+
+				"(POST /api/v1/fleet/invite with {\"id\": %q, \"address\": %q}) and save the answer's ca as %s, and its cert followed by its key as %s",
+				dir, err, id, advertise, tlsCAFile, tlsNodeFile)
+		}
+		if err := makeFirstIdentity(cfg, dir, id, advertise); err != nil {
+			return nil, err
+		}
+		if caPEM, err = readIdentity(dir, l); err != nil {
+			return nil, fmt.Errorf("load the new fleet identity: %w", err)
+		}
+	}
+	return &replicated.TLS{CAPEM: caPEM, Cert: l.get}, nil
+}
+
+// readIdentity checks that the CA and the node's key pair are all there and fit
+// together, and returns the CA certificate.
+func readIdentity(dir string, l *identityLoader) ([]byte, error) {
+	caPEM, err := os.ReadFile(filepath.Join(dir, tlsCAFile)) //nolint:gosec // fixed names under the configured dir
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", tlsCAFile, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, fmt.Errorf("%s is not a certificate", tlsCAFile)
+	}
+	if _, err := l.get(); err != nil {
+		return nil, fmt.Errorf("load %s: %w", tlsNodeFile, err)
+	}
+	return caPEM, nil
+}
+
+// makeFirstIdentity creates the fleet's root CA beside the data and signs the
+// first node's certificate with it.
+func makeFirstIdentity(cfg *config.Config, dir, id, advertise string) error {
+	caDir := filepath.Join(cfg.App.DataDir, "ca") // where CAService looks for it
+	var root *ca.CA
+	var err error
+	if ca.Exists(caDir) {
+		root, err = ca.Load(caDir)
+	} else {
+		root, err = ca.New(caDir, "Pi Controller fleet CA")
+	}
+	if err != nil {
+		return fmt.Errorf("set up the fleet CA: %w", err)
+	}
+	b, err := services.IssueNodeBundle(root, id, advertise, services.NodeCertTTL)
+	if err != nil {
+		return err
+	}
+	return writeIdentity(dir, b)
+}
+
+func writeIdentity(dir string, b *services.NodeBundle) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(filepath.Join(dir, tlsCAFile), b.CAPEM); err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(dir, tlsNodeFile), nodePEM(b.CertPEM, b.KeyPEM))
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// nodePEM puts a certificate and its key in one file.
+func nodePEM(certPEM, keyPEM []byte) []byte {
+	out := append([]byte(nil), certPEM...)
+	if len(out) > 0 && out[len(out)-1] != '\n' {
+		out = append(out, '\n')
+	}
+	return append(out, keyPEM...)
+}
+
+// identityLoader reads the node's key pair, and again when the file changes, so
+// a renewed certificate is used without a restart. If the file is ever
+// unreadable it keeps serving the last pair that worked.
+type identityLoader struct {
+	path string
+
+	mu      sync.Mutex
+	pair    *tls.Certificate
+	modTime time.Time
+}
+
+func (l *identityLoader) get() (*tls.Certificate, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st, err := os.Stat(l.path)
+	if err == nil && l.pair != nil && st.ModTime().Equal(l.modTime) {
+		return l.pair, nil
+	}
+	var pair tls.Certificate
+	if err == nil {
+		pair, err = tls.LoadX509KeyPair(l.path, l.path)
+	}
+	if err != nil {
+		if l.pair != nil {
+			return l.pair, nil
+		}
+		return nil, err
+	}
+	l.pair, l.modTime = &pair, st.ModTime()
+	return l.pair, nil
+}
+
+// shareCA makes the fleet CA a shared record: the first node publishes its
+// root, sealed with the fleet secret, so any serving node can sign
+// certificates and approve requests.
+func shareCA(cfg *config.Config, svc *services.CAService, repl services.Replicator) error {
+	secret, err := os.ReadFile(cfg.Fleet.SecretFile)
+	if err != nil || len(secret) == 0 {
+		return fmt.Errorf("fleet.secret_file %q could not be read", cfg.Fleet.SecretFile)
+	}
+	svc.SetReplicator(repl)
+	svc.SetJoiner(!cfg.Fleet.Replication.Bootstrap)
+	svc.SetSealingSecret(secret)
+	if cfg.Fleet.Replication.Bootstrap {
+		_, err = svc.Init("")
+		return err
+	}
+	return nil
+}
