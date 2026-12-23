@@ -167,6 +167,10 @@ type ReplicationConfig struct {
 	DataDir string `yaml:"data_dir"`
 	// NodeID names this node in the group (default: the hostname).
 	NodeID string `yaml:"node_id"`
+	// TLSDir holds this node's fleet identity: ca.pem, node.pem and node.key
+	// (default <data_dir>/raft-tls). The first node makes them; others are
+	// given them by an admin (POST /api/v1/fleet/invite).
+	TLSDir string `yaml:"tls_dir"`
 }
 
 // DiscoveryConfig contains node discovery settings

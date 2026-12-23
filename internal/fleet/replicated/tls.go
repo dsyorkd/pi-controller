@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/raft"
+
+	"github.com/dsyorkd/pi-controller/internal/ca"
 )
 
 // TLS makes the Raft transport mutually authenticated and encrypted. Every
@@ -29,12 +31,18 @@ func (t *TLS) pool() (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// requireRootIssued accepts only a peer whose certificate was issued directly
-// by the fleet root. A certificate from an intermediate (such as a cluster's
-// signing CA, whose key sits on that cluster's servers) also chains to the root,
-// but it is not a node identity, so a compromised cluster must not be able to
-// mint one.
+// requireRootIssued accepts only a peer that is a fleet node: its certificate
+// was issued directly by the fleet root and carries a node identity. A
+// certificate from an intermediate (such as a cluster's signing CA, whose key
+// sits on that cluster's servers) also chains to the root, and an approved
+// service certificate is signed by the root too, but neither is a node.
 func requireRootIssued(cs tls.ConnectionState) error {
+	if len(cs.PeerCertificates) == 0 {
+		return errors.New("replicated: the peer sent no certificate")
+	}
+	if _, ok := ca.NodeID(cs.PeerCertificates[0]); !ok {
+		return errors.New("replicated: the peer's certificate is not a fleet node identity")
+	}
 	for _, chain := range cs.VerifiedChains {
 		if len(chain) == 2 {
 			return nil
@@ -83,7 +91,7 @@ func newTLSLayer(bind string, advertise net.Addr, t *TLS) (*tlsLayer, error) {
 	if err != nil {
 		return nil, err
 	}
-	ln, err := tls.Listen("tcp", bind, t.serverConfig(pool))
+	ln, err := listenTLS(bind, t.serverConfig(pool))
 	if err != nil {
 		return nil, err
 	}
