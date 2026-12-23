@@ -30,6 +30,9 @@ type forwardReply struct {
 	Code    string `json:"code,omitempty"`
 	Leader  string `json:"leader,omitempty"`
 	Message string `json:"message,omitempty"`
+	// Index is where the command sits in the log. The caller waits until it has
+	// applied that far, so it can read the result back.
+	Index uint64 `json:"index,omitempty"`
 }
 
 const (
@@ -91,11 +94,11 @@ func (n *Node) ServeForward(addr string, t *TLS) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	ln, err := tls.Listen("tcp", addr, t.serverConfig(pool))
+	ln, err := listenTLS(addr, t.serverConfig(pool))
 	if err != nil {
 		return nil, err
 	}
-	n.forward = &forwarder{tls: t}
+	n.forward = &forwarder{tls: t, stop: func() { _ = ln.Close() }}
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -105,7 +108,7 @@ func (n *Node) ServeForward(addr string, t *TLS) (func(), error) {
 			go n.handleForward(c)
 		}
 	}()
-	return func() { _ = ln.Close() }, nil
+	return n.forward.stop, nil
 }
 
 func (n *Node) handleForward(c net.Conn) {
@@ -117,10 +120,18 @@ func (n *Node) handleForward(c net.Conn) {
 		return
 	}
 	// Apply, never forward again: this node is meant to be the leader.
-	_ = json.NewEncoder(c).Encode(encodeError(n.Apply(req.Command, 30*time.Second)))
+	idx, err := n.applyIndex(req.Command, 30*time.Second)
+	reply := encodeError(err)
+	if err == nil {
+		reply.Index = idx
+	}
+	_ = json.NewEncoder(c).Encode(reply)
 }
 
-type forwarder struct{ tls *TLS }
+type forwarder struct {
+	tls  *TLS
+	stop func()
+}
 
 // ApplyOrForward writes through this node when it leads, and otherwise sends
 // the command to the leader. Without forwarding set up, a follower returns
@@ -161,5 +172,10 @@ func (n *Node) forwardTo(leaderRaftAddr string, cmd Command, timeout time.Durati
 	if err := json.NewDecoder(io.LimitReader(c, maxForwardBytes)).Decode(&reply); err != nil {
 		return err
 	}
-	return reply.err()
+	if err := reply.err(); err != nil {
+		return err
+	}
+	// The leader has applied it; wait until this node has too, because callers
+	// read what they wrote straight back from their own database.
+	return n.waitApplied(reply.Index, 10*time.Second)
 }

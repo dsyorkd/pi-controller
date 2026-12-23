@@ -232,6 +232,11 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	dnssdSvc := services.NewDNSSDService(db)
 	caSvc := services.NewCAService(db, cfg.App.DataDir)
+	if repl != nil {
+		if err := shareCA(cfg, caSvc, repl); err != nil {
+			return errors.Wrapf(err, "failed to share the fleet CA")
+		}
+	}
 	apiOpts = append(apiOpts, api.WithDNSSD(dnssdSvc), api.WithCA(caSvc), api.WithUICert(services.NewUICertService(caSvc, dnssdSvc, cfg.App.DataDir)))
 	fl, ferr := startFleet(cfg, db, log)
 	if ferr != nil {

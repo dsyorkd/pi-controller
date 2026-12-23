@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -117,6 +118,7 @@ type Config struct {
 type Node struct {
 	// forward is set by ServeForward, and lets this node pass writes to the leader.
 	forward *forwarder
+	fsm     *fsm
 	// created is true when Start formed a brand new group.
 	created   bool
 	r         *raft.Raft
@@ -161,13 +163,14 @@ func Start(cfg Config) (*Node, error) {
 		_ = transport.Close()
 		return nil, fmt.Errorf("replicated: snapshot store: %w", err)
 	}
-	r, err := raft.NewRaft(rc, &fsm{store: cfg.Store}, logs, logs, snaps, transport)
+	machine := &fsm{store: cfg.Store}
+	r, err := raft.NewRaft(rc, machine, logs, logs, snaps, transport)
 	if err != nil {
 		_ = logs.Close()
 		_ = transport.Close()
 		return nil, fmt.Errorf("replicated: start raft: %w", err)
 	}
-	n := &Node{r: r, transport: transport, logs: logs}
+	n := &Node{r: r, transport: transport, logs: logs, fsm: machine}
 
 	if cfg.Bootstrap {
 		has, err := raft.HasExistingState(logs, logs, snaps)
@@ -190,22 +193,42 @@ func Start(cfg Config) (*Node, error) {
 // Apply replicates a command and waits until it is applied on this node. It
 // returns ErrNotLeader on a follower.
 func (n *Node) Apply(cmd Command, timeout time.Duration) error {
+	_, err := n.applyIndex(cmd, timeout)
+	return err
+}
+
+// applyIndex applies cmd and also returns its position in the log, so a caller
+// on another node can wait until it has applied that position too.
+func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 	if n.r.State() != raft.Leader {
-		return ErrNotLeader{Leader: string(n.r.Leader())}
+		return 0, ErrNotLeader{Leader: string(n.r.Leader())}
 	}
 	data, err := json.Marshal(cmd)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	f := n.r.Apply(data, timeout)
 	if err := f.Error(); err != nil {
 		if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
-			return ErrNotLeader{Leader: string(n.r.Leader())}
+			return 0, ErrNotLeader{Leader: string(n.r.Leader())}
 		}
-		return err
+		return 0, err
 	}
 	if resp, ok := f.Response().(error); ok && resp != nil {
-		return resp
+		return f.Index(), resp
+	}
+	return f.Index(), nil
+}
+
+// waitApplied blocks until this node has applied the log up to index, so what a
+// forwarded write changed can be read back here.
+func (n *Node) waitApplied(index uint64, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for n.fsm.applied.Load() < index {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("replicated: the write was accepted but this node has not caught up with it yet")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	return nil
 }
@@ -250,6 +273,9 @@ func (n *Node) Leader() string { return string(n.r.Leader()) }
 
 // Close stops the node.
 func (n *Node) Close() error {
+	if n.forward != nil {
+		n.forward.stop()
+	}
 	err := n.r.Shutdown().Error()
 	if cerr := n.transport.Close(); err == nil {
 		err = cerr
@@ -264,15 +290,20 @@ func (n *Node) Close() error {
 type fsm struct {
 	mu    sync.Mutex
 	store Store
+	// applied is the last log position whose command the store has finished
+	// applying. (Raft's own applied index only says the entry was handed over.)
+	applied atomic.Uint64
 }
 
 func (f *fsm) Apply(l *raft.Log) interface{} {
 	var cmd Command
 	if err := json.Unmarshal(l.Data, &cmd); err != nil {
+		f.applied.Store(l.Index)
 		return fmt.Errorf("replicated: bad command: %w", err)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	defer f.applied.Store(l.Index)
 	return f.store.Apply(cmd)
 }
 
