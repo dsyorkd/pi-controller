@@ -91,7 +91,7 @@ func newTLSLayer(bind string, advertise net.Addr, t *TLS) (*tlsLayer, error) {
 	if err != nil {
 		return nil, err
 	}
-	ln, err := tls.Listen("tcp", bind, t.serverConfig(pool))
+	ln, err := listenTLS(bind, t.serverConfig(pool))
 	if err != nil {
 		return nil, err
 	}

@@ -71,8 +71,8 @@ signing key is yours to set the same on every node and is not shared.)
   curl -k -X POST https://leader:8080/api/v1/fleet/invite \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d '{"id": "pi-04", "address": "192.168.4.13"}' > invite.json
-  # on pi-04, in <data_dir>/raft-tls (key mode 0600):
-  jq -r .ca invite.json > ca.pem; jq -r .cert invite.json > node.pem; jq -r .key invite.json > node.key
+  # on pi-04, in <data_dir>/raft-tls (node.pem holds the key: mode 0600):
+  jq -r .ca invite.json > ca.pem; jq -r '.cert, .key' invite.json > node.pem   # one file: certificate, then key
   ```
 
   The answer holds the node's private key, so move it over a channel you trust and

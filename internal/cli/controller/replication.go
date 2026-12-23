@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"github.com/dsyorkd/pi-controller/internal/logger"
@@ -62,7 +63,7 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		dir = filepath.Join(cfg.App.DataDir, "raft")
 	}
 	if !rc.Bootstrap && !hasRaftState(dir) {
-		if err := refuseLocalData(db); err != nil {
+		if err := refuseLocalData(cfg, db); err != nil {
 			return nil, err
 		}
 	}
@@ -85,12 +86,11 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		_ = node.Close()
 		return nil, fmt.Errorf("listen for forwarded writes: %w", err)
 	}
-	if node.Created() {
-		if err := seedFleet(node, store); err != nil {
+	if rc.Bootstrap {
+		if err := ensureSeeded(node, store, db, log); err != nil {
 			_ = node.Close()
 			return nil, err
 		}
-		log.Info("Started a new fleet and shared this node's records with it")
 	}
 	log.WithFields(map[string]interface{}{"address": addr, "bootstrap": rc.Bootstrap}).Info("Fleet replication is on")
 	if !rc.Bootstrap && !node.IsLeader() {
@@ -105,7 +105,10 @@ func hasRaftState(dir string) bool {
 }
 
 // refuseLocalData stops a joining node that already holds shared records.
-func refuseLocalData(db *storage.Database) error {
+func refuseLocalData(cfg *config.Config, db *storage.Database) error {
+	if ca.Exists(filepath.Join(cfg.App.DataDir, "ca")) {
+		return fmt.Errorf("this node already has a certificate authority of its own in %s; joining would leave the fleet with two roots. Move it aside first", filepath.Join(cfg.App.DataDir, "ca"))
+	}
 	for _, m := range []interface{}{&models.Node{}, &models.Cluster{}, &models.User{}} {
 		var n int64
 		if err := db.DB().Model(m).Count(&n).Error; err != nil {
@@ -116,6 +119,37 @@ func refuseLocalData(db *storage.Database) error {
 				"Start it with a fresh database (move the old one aside), or make it the first node with fleet.replication.bootstrap")
 		}
 	}
+	return nil
+}
+
+const seededSetting = "fleet.seeded"
+
+// ensureSeeded shares what the first node already holds with the fleet, once. It
+// is decided by a record in the fleet's own state, not by whether the Raft log
+// was just created, so a first start that fails halfway (a busy port, a crash)
+// is finished on the next start instead of leaving joiners without the data.
+func ensureSeeded(node *replicated.Node, store replicated.MultiStore, db *storage.Database, log logger.Interface) error {
+	var n int64
+	if err := db.DB().Model(&models.Setting{}).Where("key = ?", seededSetting).Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	if err := node.WaitLeader(10 * time.Second); err != nil {
+		return err
+	}
+	if !node.IsLeader() {
+		log.Warn("This node is not the fleet's leader, so it did not share its existing records; restart it once it is, or admit it as a joiner")
+		return nil
+	}
+	if err := seedFleet(node, store); err != nil {
+		return err
+	}
+	if err := node.Apply(replicated.Command{Type: replicated.CmdSetSetting, Key: seededSetting, Value: "1"}, 10*time.Second); err != nil {
+		return err
+	}
+	log.Info("Shared this node's existing records with the fleet")
 	return nil
 }
 
