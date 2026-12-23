@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"net"
 	"os"
 	"path/filepath"
@@ -52,6 +53,7 @@ func enrol(t *testing.T, seed, joiner *config.Config, id string) {
 	b, err := services.IssueNodeBundle(root, id, joiner.Fleet.AdvertiseAddr, services.NodeCertTTL)
 	require.NoError(t, err)
 	require.NoError(t, writeIdentity(tlsDir(joiner), b))
+	joiner.Fleet.Replication.JoinVia = seed.Fleet.Replication.NodeID
 }
 
 func TestReplicationIsOffUnlessEnabled(t *testing.T) {
@@ -168,8 +170,10 @@ func TestLoginKeyAndStoredSecretsKeyAreSharedWithAJoiner(t *testing.T) {
 }
 
 func TestAJoinerWithoutAnIdentityIsToldHowToGetOne(t *testing.T) {
-	_, err := startReplication(replConfig(t, "pi-05", 18505, false), testDB(t), logger.Default())
-	assert.ErrorContains(t, err, "/api/v1/fleet/invite")
+	cfg := replConfig(t, "pi-05", 18505, false)
+	cfg.Fleet.Replication.JoinVia = "pi-03"
+	_, err := startReplication(cfg, testDB(t), logger.Default())
+	assert.ErrorContains(t, err, "pi fleet enrol")
 }
 
 func TestTheFirstNodeShareTheFleetCAAndALaterNodeCanSignWithIt(t *testing.T) {
@@ -195,11 +199,11 @@ func TestTheFirstNodeShareTheFleetCAAndALaterNodeCanSignWithIt(t *testing.T) {
 	require.NoError(t, shareCA(joinCfg, joinCA, services.RaftReplicator{Node: joiner}))
 	require.Eventually(t, joinCA.Ready, 10*time.Second, 50*time.Millisecond, "the joiner receives the root")
 
-	b, err := joinCA.IssueNode("pi-05", "10.0.0.5")
+	adopted, err := joinCA.Get()
 	require.NoError(t, err)
 	root, err := seedCA.Get()
 	require.NoError(t, err)
-	assert.Equal(t, root.Fingerprint(), b.Fingerprint, "both nodes sign with the one fleet root")
+	assert.Equal(t, root.Fingerprint(), adopted.Fingerprint(), "both nodes sign with the one fleet root")
 }
 
 func TestAHalfWrittenIdentityIsMadeAgainOnTheFirstNodeAndRefusedOnOthers(t *testing.T) {
@@ -245,6 +249,7 @@ func TestANodeWithACAOfItsOwnRefusesToJoin(t *testing.T) {
 	cfg := replConfig(t, "pi-06", 18611, false)
 	_, err := ca.New(filepath.Join(cfg.App.DataDir, "ca"), "old")
 	require.NoError(t, err)
+	cfg.Fleet.Replication.JoinVia = "pi-03"
 	_, err = startReplication(cfg, testDB(t), logger.Default())
 	assert.ErrorContains(t, err, "certificate authority of its own")
 }
@@ -333,4 +338,36 @@ func TestAFirstStartThatFailedHalfwayIsFinishedOnTheNextStart(t *testing.T) {
 		joinDB.DB().Model(&models.Node{}).Where("mac_address = ?", "aa:00:00:00:00:13").Count(&n)
 		return n == 1
 	}, 10*time.Second, 50*time.Millisecond, "the records the first node held reach the joiner")
+}
+
+func TestANodeRenewsAnExpiringCertificate(t *testing.T) {
+	cfg := replConfig(t, "pi-03", 18571, true)
+	db := testDB(t)
+	node, err := startReplication(cfg, db, logger.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = node.Close() })
+	svc := services.NewCAService(db, cfg.App.DataDir)
+	require.NoError(t, shareCA(cfg, svc, services.RaftReplicator{Node: node}))
+	node.SetSigner(svc.SignRenewal)
+
+	// Give the node a certificate that is nearly out of date.
+	root, err := svc.Get()
+	require.NoError(t, err)
+	short, err := services.IssueNodeBundle(root, "pi-03", "127.0.0.1", 24*time.Hour)
+	require.NoError(t, err)
+	require.NoError(t, writeIdentity(tlsDir(cfg), short))
+	path := filepath.Join(tlsDir(cfg), tlsNodeFile)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	require.NoError(t, node.WaitLeader(10*time.Second))
+	require.NoError(t, renewIfDue(tlsDir(cfg), node))
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotEqual(t, string(before), string(after), "the certificate was replaced")
+	due, err := ca.NeedsRenewal(after, renewWindow)
+	require.NoError(t, err)
+	assert.False(t, due, "the new certificate is good for a long time")
+	_, err = tls.LoadX509KeyPair(path, path)
+	assert.NoError(t, err, "the new key matches the new certificate")
 }

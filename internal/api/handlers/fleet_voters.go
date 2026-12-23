@@ -15,6 +15,7 @@ import (
 type VoterAdmitter interface {
 	AddVoter(id, addr string) error
 	AddNonvoter(id, addr string) error
+	RemoveServer(id string) error
 }
 
 // VoterHandler lets an admin admit nodes to the fleet's shared state.
@@ -64,4 +65,19 @@ func notLeaderResponse(c *gin.Context, err error) bool {
 	}
 	c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Service Unavailable", "message": nl.Error(), "leader": nl.Leader})
 	return true
+}
+
+// Remove takes a node out of the fleet's shared state. It can no longer send
+// writes or take part in the group; its certificate is simply no longer enough.
+func (h *VoterHandler) Remove(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "a node id is required"})
+		return
+	}
+	if err := h.voters.RemoveServer(id); err != nil {
+		respondServiceError(c, h.log, err, "fleet node", "Could not remove the node from the fleet")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"removed": id})
 }

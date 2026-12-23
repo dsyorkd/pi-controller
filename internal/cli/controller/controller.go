@@ -236,6 +236,18 @@ func runServer(cmd *cobra.Command, args []string) error {
 		if err := shareCA(cfg, caSvc, repl); err != nil {
 			return errors.Wrapf(err, "failed to share the fleet CA")
 		}
+		raftNode.SetSigner(caSvc.SignRenewal)
+		enrolSvc, eerr := services.NewFleetEnrolService(db, caSvc)
+		if eerr != nil {
+			return errors.Wrapf(eerr, "failed to set up node enrolment")
+		}
+		enrolSvc.SetReplicator(repl)
+		apiOpts = append(apiOpts, api.WithFleetEnrol(enrolSvc))
+		renewCtx, stopRenew := context.WithCancel(context.Background())
+		defer stopRenew()
+		certStatus := &services.CertStatus{}
+		apiOpts = append(apiOpts, api.WithFleetIdentity(certStatus))
+		startCertRenewal(renewCtx, cfg, raftNode, certStatus, log)
 	}
 	apiOpts = append(apiOpts, api.WithDNSSD(dnssdSvc), api.WithCA(caSvc), api.WithUICert(services.NewUICertService(caSvc, dnssdSvc, cfg.App.DataDir)))
 	fl, ferr := startFleet(cfg, db, log)

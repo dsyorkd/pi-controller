@@ -64,32 +64,52 @@ signing key is yours to set the same on every node and is not shared.)
   aside first.
 - **Enrol a node first.** Raft and forwarded writes run over mutual TLS, and a
   node is only accepted if its certificate was issued directly by the fleet's CA
-  and carries a node identity. (A certificate from a cluster's own CA, or a
-  service certificate you approved, does not count.) The first node makes the CA
-  and its own certificate in `<data_dir>/raft-tls`. For any other node, an admin
-  asks a serving node to sign one, and saves the answer on the new node before it
-  starts:
+  and carries a node identity, and the node is a member of the group. (A
+  certificate from a cluster's own CA, or a service certificate you approved,
+  does not count.) The first node makes the CA and its own certificate in
+  `<data_dir>/raft-tls`. Any other node enrols like this:
 
   ```sh
-  curl -k -X POST https://leader:8080/api/v1/fleet/invite \
+  # An admin, against a serving node (use https and --cacert, not -k): a
+  # single-use token for that node's id and address
+  curl --cacert fleet-ca.pem -X POST https://leader:8080/api/v1/fleet/enrol-tokens \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d '{"id": "pi-04", "address": "192.168.4.13"}' > invite.json
-  # on pi-04, in <data_dir>/raft-tls (node.pem holds the key: mode 0600):
-  jq -r .ca invite.json > ca.pem; jq -r '.cert, .key' invite.json > node.pem   # one file: certificate, then key
+    -d '{"id": "pi-04", "address": "192.168.4.13"}'
+  # -> {"token": "...", "expires": "...", "fingerprint": "..."}
+
+  # On the new node (keep the token out of the process list and shell history):
+  echo '<token>' | sudo pi fleet enrol --controller https://leader:8080 \
+    --fingerprint <fingerprint> --token-file - --id pi-04
   ```
 
-  The answer holds the node's private key, so move it over a channel you trust and
-  delete it afterwards. Check that the CA fingerprint in the answer matches the one
-  on the Certificates page. Certificates last a year; enrol the node again before
-  then.
+  Then set `fleet.replication.join_via` on the new node to the id of the node
+  that will admit it. Until it is admitted, the new node talks Raft to that node only.
+
+  The node makes its own key, so the private key never leaves it, and it proves
+  it holds the token with a MAC instead of sending it. It checks the CA
+  fingerprint first, and checks that the certificate it gets back is for its own
+  key, its own id and the CA it pinned. Compare the fingerprint with the one on the
+  Certificates page. Tokens last an hour by default, work once, and are for one
+  node id and address. The node's certificate and key are saved together in
+  `<data_dir>/raft-tls/node.pem`.
+  Certificates last a year and renew themselves through the leader 90 days before
+  they expire; a node that stays off past that is enrolled again.
+  `GET /api/v1/fleet/identity` shows when this node's certificate runs out and
+  whether the last renewal failed, so a failing renewal is seen well before then.
 - **Admit a node** from the leader (admin login). Add `"voter": false` for a small
   node that should follow without taking part in elections:
 
   ```sh
-  curl -k -X POST https://leader:8080/api/v1/fleet/voters \
+  curl --cacert fleet-ca.pem -X POST https://leader:8080/api/v1/fleet/voters \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d '{"id": "pi-04", "addr": "192.168.4.13:7947"}'
   ```
+
+  A node must be admitted before it can reach the group, and its id must be the
+  same as in its certificate. To retire a node, remove it (the certificate alone
+  is no longer enough for the group): `DELETE /api/v1/fleet/voters/pi-04`. The
+  certificate still chains to the fleet CA, so anything else that trusts the fleet
+  CA must check membership too, not only the certificate.
 
 ### Known limits (this release)
 

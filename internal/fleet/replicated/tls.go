@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -21,6 +22,48 @@ type TLS struct {
 	// Cert returns this node's certificate. It is asked for on every
 	// connection, so a renewed certificate takes effect without a restart.
 	Cert func() (*tls.Certificate, error)
+
+	// JoinVia is the id of the node that will admit this one. Until this node has
+	// been given the group's membership it accepts Raft traffic from that node
+	// only; once it has one, from members.
+	JoinVia string
+
+	mu   sync.RWMutex
+	node *Node
+}
+
+// bind ties the TLS settings to the node, so connections can be checked against
+// the nodes the fleet has admitted.
+func (t *TLS) bind(n *Node) {
+	t.mu.Lock()
+	t.node = n
+	t.mu.Unlock()
+}
+
+func (t *TLS) bound() *Node {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.node
+}
+
+// allowRaft decides who may speak Raft to this node. A node that has not been
+// given the group's membership yet accepts only the node that is to admit it;
+// once it has a membership, only nodes in it.
+func (t *TLS) allowRaft(id string) bool {
+	n := t.bound()
+	if n == nil {
+		return true
+	}
+	if n.joining() {
+		return t.JoinVia != "" && id == t.JoinVia
+	}
+	return n.isMember(id)
+}
+
+// allowForward decides who may send writes: only admitted nodes.
+func (t *TLS) allowForward(id string) bool {
+	n := t.bound()
+	return n != nil && n.isMember(id)
 }
 
 func (t *TLS) pool() (*x509.CertPool, error) {
@@ -52,12 +95,21 @@ func requireRootIssued(cs tls.ConnectionState) error {
 }
 
 // serverConfig is used for peers that connect to this node.
-func (t *TLS) serverConfig(pool *x509.CertPool) *tls.Config {
+func (t *TLS) serverConfig(pool *x509.CertPool, allow func(id string) bool) *tls.Config {
 	return &tls.Config{
-		MinVersion:       tls.VersionTLS13,
-		ClientCAs:        pool,
-		ClientAuth:       tls.RequireAndVerifyClientCert,
-		VerifyConnection: requireRootIssued,
+		MinVersion: tls.VersionTLS13,
+		ClientCAs:  pool,
+		ClientAuth: tls.RequireAndVerifyClientCert,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if err := requireRootIssued(cs); err != nil {
+				return err
+			}
+			id, _ := ca.NodeID(cs.PeerCertificates[0])
+			if !allow(id) {
+				return errors.New("replicated: the peer is not a member of this fleet")
+			}
+			return nil
+		},
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return t.Cert()
 		},
@@ -91,7 +143,7 @@ func newTLSLayer(bind string, advertise net.Addr, t *TLS) (*tlsLayer, error) {
 	if err != nil {
 		return nil, err
 	}
-	ln, err := listenTLS(bind, t.serverConfig(pool))
+	ln, err := listenTLS(bind, t.serverConfig(pool, t.allowRaft))
 	if err != nil {
 		return nil, err
 	}
