@@ -167,6 +167,17 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 
 	router := gin.New()
 	router.HandleMethodNotAllowed = true
+	// Forwarding headers are believed only from configured proxies; by default
+	// the client address is the connection's own address, so a client cannot
+	// pick the address that rate limits and logs see.
+	trusted := cfg.TrustedProxies
+	if trusted == nil {
+		trusted = []string{}
+	}
+	if err := router.SetTrustedProxies(trusted); err != nil {
+		log.WithError(err).Warn("Ignoring invalid api.trusted_proxies; trusting no proxy")
+		_ = router.SetTrustedProxies([]string{})
+	}
 
 	// Initialize services
 	clusterService := services.NewClusterService(db, log)
@@ -268,6 +279,7 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 // setupRoutes configures all API routes and middleware
 func (s *Server) setupRoutes() {
 	// Global middleware
+	s.router.Use(middleware.BodyLimit(middleware.MaxRequestBodyBytes))
 	s.router.Use(middleware.Logger(s.logger))
 	s.router.Use(middleware.Recovery(s.logger))
 	s.router.Use(middleware.RequestID())
@@ -275,7 +287,7 @@ func (s *Server) setupRoutes() {
 	s.router.Use(skipForUI(s.rateLimiter.RateLimit())) // Add rate limiting (not to UI files)
 
 	if s.config.CORSEnabled {
-		s.router.Use(middleware.CORS())
+		s.router.Use(middleware.CORS(s.config.CORSAllowedOrigins))
 	}
 
 	// Health check endpoints (no auth required)

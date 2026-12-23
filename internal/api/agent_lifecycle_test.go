@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,6 +21,8 @@ import (
 	"github.com/dsyorkd/pi-controller/pkg/k8s"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
+
+var callSeq atomic.Int64
 
 type idleAgent struct{}
 
@@ -60,7 +64,8 @@ func agentCall(srv *Server, method, path, node, token string, body interface{}) 
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	req.RemoteAddr = "127.0.0.1:40000"
+	// A fresh client address per call: the rate limiter exempts nobody.
+	req.RemoteAddr = fmt.Sprintf("10.9.%d.%d:40000", (callSeq.Add(1)>>8)&255, callSeq.Load()&255)
 	rec := httptest.NewRecorder()
 	srv.Router().ServeHTTP(rec, req)
 	return rec

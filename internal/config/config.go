@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -86,6 +87,14 @@ type APIConfig struct {
 	TLSKeyFile   string `yaml:"tls_key_file"`
 	CORSEnabled  bool   `yaml:"cors_enabled"`
 	AuthEnabled  bool   `yaml:"auth_enabled"`
+	// CORSAllowedOrigins lists the web origins (such as https://ui.lan:5173)
+	// that may call the API from a browser. The UI served by the controller
+	// itself is same-origin and needs no entry. Empty means no other origin.
+	CORSAllowedOrigins []string `yaml:"cors_allowed_origins"`
+	// TrustedProxies lists the addresses or networks of reverse proxies in
+	// front of the API. Only requests from these may set X-Forwarded-For and
+	// similar headers. Empty (the default) trusts no proxy.
+	TrustedProxies []string `yaml:"trusted_proxies"`
 	// PublicURL is the address nodes reach this control plane at, such as
 	// https://pi-controller.lan:8080. It goes into the install command; when
 	// empty, the address the admin's request used is taken.
@@ -338,6 +347,13 @@ func Load(configPath string) (*Config, error) {
 
 // validate validates the configuration and sets derived values
 func (c *Config) validate() error {
+	for _, p := range c.API.TrustedProxies {
+		if net.ParseIP(p) == nil {
+			if _, _, err := net.ParseCIDR(p); err != nil {
+				return fmt.Errorf("api.trusted_proxies: %q is not an IP address or network", p)
+			}
+		}
+	}
 	// Ensure data directory exists
 	if c.App.DataDir != "" {
 		if err := os.MkdirAll(c.App.DataDir, 0755); err != nil {

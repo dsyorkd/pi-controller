@@ -10,12 +10,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,7 +77,7 @@ func (e *env) do(method, path string, body interface{}) *httptest.ResponseRecord
 	}
 	req := httptest.NewRequest(method, e.base+path, &buf)
 	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = "127.0.0.1:40000" // loopback is exempt from the rate limiter, which polling would trip
+	req.RemoteAddr = nextClientAddr() // a fresh address per call: the rate limiter exempts nobody, and polling would trip it
 	rec := httptest.NewRecorder()
 	e.srv.Router().ServeHTTP(rec, req)
 	return rec
@@ -256,4 +258,13 @@ func (e *env) helmGoodChart(t *testing.T, chartURL string) {
 	assert.Contains(t, names(e.list("/k8s/workloads?namespace=e2e-helm")), "demo-chart")
 	require.Equal(t, http.StatusNoContent, e.do("DELETE", "/helm/releases/demo", nil).Code)
 	e.eventually("demo chart removed", time.Minute, func() bool { return e.release("demo") == nil })
+}
+
+var clientSeq atomic.Int64
+
+// nextClientAddr returns a distinct client address for each request, so the
+// tests do not share one rate-limit budget.
+func nextClientAddr() string {
+	n := clientSeq.Add(1)
+	return fmt.Sprintf("10.6.%d.%d:40000", (n>>8)&255, n&255)
 }
