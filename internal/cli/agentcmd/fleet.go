@@ -3,7 +3,6 @@ package agentcmd
 import (
 	"bytes"
 	"crypto/ecdsa"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -111,7 +110,8 @@ func enrolNode(controller, fingerprint, token, id, dir string) error {
 	return os.WriteFile(filepath.Join(dir, "node.pem"), nodePEM, 0o600)
 }
 
-// postEnrol sends the CSR. The connection is not verified: the answer is, by
+// postEnrol sends the CSR. The connection is not verified (the serving node's
+// own certificate is usually self-signed, so there is nothing to verify it with): the answer is, by
 // the pinned CA and by this node's own key, and the token is only ever used
 // as a MAC key.
 func postEnrol(controller, tokenID string, csr []byte, mac string) ([]byte, error) {
@@ -119,10 +119,7 @@ func postEnrol(controller, tokenID string, csr []byte, mac string) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}}, //nolint:gosec // the reply is checked against the pinned CA
-	}
+	client := catrust.UnverifiedClient(30 * time.Second)
 	resp, err := client.Post(strings.TrimRight(controller, "/")+"/api/v1/fleet/enrol", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
