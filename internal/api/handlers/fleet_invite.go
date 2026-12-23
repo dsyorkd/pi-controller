@@ -45,5 +45,6 @@ func (h *InviteHandler) Invite(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, b)
+	// Plain PEM text, so `jq -r` writes usable files (a []byte would be base64).
+	c.JSON(http.StatusOK, gin.H{"ca": string(b.CAPEM), "cert": string(b.CertPEM), "key": string(b.KeyPEM), "fingerprint": b.Fingerprint})
 }

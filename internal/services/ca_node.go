@@ -3,6 +3,8 @@ package services
 import (
 	"fmt"
 	"net"
+	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/dsyorkd/pi-controller/internal/ca"
@@ -14,10 +16,39 @@ const NodeCertTTL = 365 * 24 * time.Hour
 // NodeBundle is what a node needs to take part in the fleet's encrypted traffic:
 // the CA it trusts and its own identity.
 type NodeBundle struct {
-	CAPEM       []byte `json:"ca"`
-	CertPEM     []byte `json:"cert"`
-	KeyPEM      []byte `json:"key"`
-	Fingerprint string `json:"fingerprint"`
+	CAPEM       []byte
+	CertPEM     []byte
+	KeyPEM      []byte
+	Fingerprint string
+}
+
+var (
+	nodeIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+	hostPattern   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+)
+
+// ValidNodeID reports whether id is safe to use as a node identity: it goes into
+// a certificate's identity URI, so only letters, digits, dot, dash and
+// underscore, up to 63 characters.
+func ValidNodeID(id string) bool { return nodeIDPattern.MatchString(id) }
+
+// nodeHost checks an address (an IP or a host name, optionally with a port) and
+// returns its host part for use as a certificate name.
+func nodeHost(address string) (string, error) {
+	host := address
+	if h, port, err := net.SplitHostPort(address); err == nil {
+		if n, perr := strconv.Atoi(port); perr != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("%w: %q has no valid port", ErrInvalidInput, address)
+		}
+		host = h
+	}
+	if net.ParseIP(host) != nil {
+		return host, nil
+	}
+	if len(host) > 253 || !hostPattern.MatchString(host) {
+		return "", fmt.Errorf("%w: %q is not an IP address or a host name", ErrInvalidInput, address)
+	}
+	return host, nil
 }
 
 // IssueNodeBundle makes a key and a node-identity certificate for the node
@@ -25,12 +56,12 @@ type NodeBundle struct {
 // Only the root signs these, so only a certificate from here is accepted as a
 // node by the fleet's Raft transport.
 func IssueNodeBundle(root *ca.CA, id, address string, ttl time.Duration) (*NodeBundle, error) {
-	if id == "" || address == "" {
-		return nil, fmt.Errorf("%w: a node id and its address are required", ErrInvalidInput)
+	if !ValidNodeID(id) {
+		return nil, fmt.Errorf("%w: a node id is letters, digits, dot, dash and underscore, up to 63 characters", ErrInvalidInput)
 	}
-	host := address
-	if h, _, err := net.SplitHostPort(address); err == nil {
-		host = h
+	host, err := nodeHost(address)
+	if err != nil {
+		return nil, err
 	}
 	opts := ca.SignOptions{TTL: ttl, Usage: ca.UsageBoth, URIs: nil}
 	opts.URIs = append(opts.URIs, ca.NodeURI(id))

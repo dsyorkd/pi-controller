@@ -33,3 +33,20 @@ func TestANodeBundleIsANodeIdentityIssuedByTheRoot(t *testing.T) {
 	_, err = IssueNodeBundle(root, "", "10.0.0.4", NodeCertTTL)
 	assert.ErrorIs(t, err, ErrInvalidInput)
 }
+
+func TestNodeIdsAndAddressesAreChecked(t *testing.T) {
+	root, err := ca.New(t.TempDir(), "test fleet")
+	require.NoError(t, err)
+	for _, id := range []string{"", "pi 04", "pi/04", "../x", "pi-04\n", "-pi", "a?b", "é", string(make([]byte, 64))} {
+		_, err := IssueNodeBundle(root, id, "10.0.0.4", NodeCertTTL)
+		assert.ErrorIs(t, err, ErrInvalidInput, "id %q", id)
+	}
+	for _, addr := range []string{"", "pi 04", "-bad.example", "a..b", "host/with/slash", "x@y", "10.0.0.4:notaport/x"} {
+		_, err := IssueNodeBundle(root, "pi-04", addr, NodeCertTTL)
+		assert.ErrorIs(t, err, ErrInvalidInput, "address %q", addr)
+	}
+	for _, ok := range [][2]string{{"pi-04", "10.0.0.4"}, {"Pi_04.lab", "pi-04.fleet.lan"}, {"n1", "[fe80::1]:7947"}, {"n1", "pi-04:7947"}} {
+		_, err := IssueNodeBundle(root, ok[0], ok[1], NodeCertTTL)
+		assert.NoError(t, err, "%v", ok)
+	}
+}
