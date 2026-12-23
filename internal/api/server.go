@@ -39,6 +39,7 @@ type Server struct {
 	dnssdService    *services.DNSSDService
 	caService       *services.CAService
 	uiCert          *services.UICertService
+	enrol           *services.FleetEnrolService
 	netObjService   *services.NetworkObjectService
 	monitor         *services.ClusterMonitor
 	kubeNodeFactory services.KubeNodeFactory
@@ -132,6 +133,11 @@ func WithCA(c *services.CAService) Option {
 // WithUICert lets this node's UI serve a certificate from the fleet CA once one is approved.
 func WithUICert(u *services.UICertService) Option {
 	return func(s *Server) { s.uiCert = u }
+}
+
+// WithFleetEnrol lets nodes enrol with a single-use token.
+func WithFleetEnrol(e *services.FleetEnrolService) Option {
+	return func(s *Server) { s.enrol = e }
 }
 
 // WithReplication makes the server write shared records through the fleet's
@@ -319,6 +325,10 @@ func (s *Server) setupRoutes() {
 	// Approve-in-UI enrollment: a node asks, an admin approves, the node polls for its token.
 	v1.POST("/join-requests", joinHandler.CreateRequest)
 	v1.POST("/join-requests/poll", joinHandler.PollRequest)
+	if s.enrol != nil {
+		// Public: the MAC over the node's CSR, made with a single-use token, is the credential.
+		v1.POST("/fleet/enrol", handlers.NewEnrolHandler(s.enrol, s.logger).Enrol)
+	}
 
 	// A node's agent speaks for itself with its agent token: upgrade mode, and
 	// uninstalling. The agent may be about to disappear, so there is no login.
@@ -476,8 +486,9 @@ func (s *Server) setupRoutes() {
 		v1.GET("/fleet/members", s.requireRole("viewer"), fleetHandler.Members)
 		if s.raftNode != nil {
 			v1.POST("/fleet/voters", s.requireRole("admin"), handlers.NewVoterHandler(s.raftNode, s.logger).Admit)
-			if s.caService != nil {
-				v1.POST("/fleet/invite", s.requireRole("admin"), handlers.NewInviteHandler(s.caService, s.logger).Invite)
+			v1.DELETE("/fleet/voters/:id", s.requireRole("admin"), handlers.NewVoterHandler(s.raftNode, s.logger).Remove)
+			if s.enrol != nil {
+				v1.POST("/fleet/enrol-tokens", s.requireRole("admin"), handlers.NewEnrolHandler(s.enrol, s.logger).CreateToken)
 			}
 		}
 

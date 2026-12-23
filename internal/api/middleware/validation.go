@@ -176,6 +176,9 @@ var opaqueBodyFields = map[string]struct{}{
 	// text. The agent hands it to the container as an environment variable and
 	// checks that it parses, so it never reaches SQL or HTML.
 	"dashboard": {},
+	// A certificate request is PEM text, whose dashes look like an SQL comment.
+	// It is parsed as a certificate request and never reaches SQL or HTML.
+	"csr": {},
 }
 
 // maxValidatedBodyBytes bounds how much of a request body is inspected.

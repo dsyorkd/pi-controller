@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
+	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
 
@@ -167,4 +169,60 @@ func shareCA(cfg *config.Config, svc *services.CAService, repl services.Replicat
 		return err
 	}
 	return nil
+}
+
+const (
+	renewWindow      = 90 * 24 * time.Hour // renew when this close to expiry
+	renewCheckPeriod = 6 * time.Hour
+)
+
+// startCertRenewal renews this node's certificate before it expires, by asking
+// the leader to sign a fresh one, until ctx ends.
+func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.Node, log logger.Interface) {
+	dir := tlsDir(cfg)
+	go func() {
+		t := time.NewTimer(time.Minute) // soon after start-up, once there is a leader
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			if err := renewIfDue(dir, node); err != nil {
+				log.WithError(err).Warn("Could not renew this node's fleet certificate")
+			}
+			t.Reset(renewCheckPeriod)
+		}
+	}()
+}
+
+func renewIfDue(dir string, node *replicated.Node) error {
+	path := filepath.Join(dir, tlsNodeFile)
+	raw, err := os.ReadFile(path) //nolint:gosec // fixed name under the configured dir
+	if err != nil {
+		return err
+	}
+	due, err := ca.NeedsRenewal(raw, renewWindow)
+	if err != nil || !due {
+		return err
+	}
+	key, err := ca.NewKey()
+	if err != nil {
+		return err
+	}
+	csr, err := ca.NewCSR(key, "node")
+	if err != nil {
+		return err
+	}
+	fresh, err := node.RenewCertificate(csr, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	keyPEM, err := ca.KeyPEM(key)
+	if err != nil {
+		return err
+	}
+	// Certificate and key replace the old pair in one rename.
+	return writeFileAtomic(path, nodePEM(fresh, keyPEM))
 }

@@ -119,6 +119,9 @@ type Node struct {
 	// forward is set by ServeForward, and lets this node pass writes to the leader.
 	forward *forwarder
 	fsm     *fsm
+
+	signMu sync.Mutex
+	signer CertSigner
 	// created is true when Start formed a brand new group.
 	created   bool
 	r         *raft.Raft
@@ -171,6 +174,9 @@ func Start(cfg Config) (*Node, error) {
 		return nil, fmt.Errorf("replicated: start raft: %w", err)
 	}
 	n := &Node{r: r, transport: transport, logs: logs, fsm: machine}
+	if cfg.TLS != nil {
+		cfg.TLS.bind(n)
+	}
 
 	if cfg.Bootstrap {
 		has, err := raft.HasExistingState(logs, logs, snaps)
@@ -239,6 +245,36 @@ func (n *Node) AddVoter(id, addr string) error {
 		return ErrNotLeader{Leader: string(n.r.Leader())}
 	}
 	return n.r.AddVoter(raft.ServerID(id), raft.ServerAddress(addr), 0, 10*time.Second).Error()
+}
+
+// RemoveServer takes a node out of the group. Call it on the leader. The node
+// can no longer send writes or take part in Raft, even with a certificate that
+// has not expired.
+func (n *Node) RemoveServer(id string) error {
+	if n.r.State() != raft.Leader {
+		return ErrNotLeader{Leader: string(n.r.Leader())}
+	}
+	return n.r.RemoveServer(raft.ServerID(id), 0, 10*time.Second).Error()
+}
+
+// isMember reports whether id is in the group's current membership.
+func (n *Node) isMember(id string) bool {
+	f := n.r.GetConfiguration()
+	if f.Error() != nil {
+		return false
+	}
+	for _, s := range f.Configuration().Servers {
+		if string(s.ID) == id {
+			return true
+		}
+	}
+	return false
+}
+
+// joining is true while this node has not been given any membership yet.
+func (n *Node) joining() bool {
+	f := n.r.GetConfiguration()
+	return f.Error() == nil && len(f.Configuration().Servers) == 0
 }
 
 // AddNonvoter adds a node that follows the log but does not vote, for small

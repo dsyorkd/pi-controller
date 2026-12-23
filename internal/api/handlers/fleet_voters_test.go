@@ -19,6 +19,7 @@ type fakeVoters struct {
 	follow string
 }
 
+func (f *fakeVoters) RemoveServer(string) error      { return f.err }
 func (f *fakeVoters) AddVoter(id, _ string) error    { f.voter = id; return f.err }
 func (f *fakeVoters) AddNonvoter(id, _ string) error { f.follow = id; return f.err }
 

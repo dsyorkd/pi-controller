@@ -22,6 +22,8 @@ const maxForwardBytes = 16 << 20
 
 type forwardRequest struct {
 	Command Command `json:"command"`
+	// CSR asks the node to sign a renewed certificate for the caller instead.
+	CSR string `json:"csr,omitempty"`
 }
 
 type forwardReply struct {
@@ -33,6 +35,8 @@ type forwardReply struct {
 	// Index is where the command sits in the log. The caller waits until it has
 	// applied that far, so it can read the result back.
 	Index uint64 `json:"index,omitempty"`
+	// Cert answers a CSR.
+	Cert string `json:"cert,omitempty"`
 }
 
 const (
@@ -94,7 +98,7 @@ func (n *Node) ServeForward(addr string, t *TLS) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	ln, err := listenTLS(addr, t.serverConfig(pool))
+	ln, err := listenTLS(addr, t.serverConfig(pool, t.allowForward))
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +121,14 @@ func (n *Node) handleForward(c net.Conn) {
 	var req forwardRequest
 	if err := json.NewDecoder(io.LimitReader(c, maxForwardBytes)).Decode(&req); err != nil {
 		_ = json.NewEncoder(c).Encode(forwardReply{Code: codeOther, Message: "bad request"})
+		return
+	}
+	if req.CSR != "" {
+		n.handleRenewal(c, req.CSR)
+		return
+	}
+	if !forwardable(req.Command) {
+		_ = json.NewEncoder(c).Encode(forwardReply{Code: codeOther, Message: "this command cannot be forwarded"})
 		return
 	}
 	// Apply, never forward again: this node is meant to be the leader.
@@ -146,30 +158,8 @@ func (n *Node) ApplyOrForward(cmd Command, timeout time.Duration) error {
 }
 
 func (n *Node) forwardTo(leaderRaftAddr string, cmd Command, timeout time.Duration) error {
-	fwd, err := ForwardAddr(leaderRaftAddr)
+	reply, err := n.exchange(leaderRaftAddr, forwardRequest{Command: cmd}, timeout)
 	if err != nil {
-		return err
-	}
-	host, _, err := net.SplitHostPort(fwd)
-	if err != nil {
-		return err
-	}
-	pool, err := n.forward.tls.pool()
-	if err != nil {
-		return err
-	}
-	d := &net.Dialer{Timeout: 5 * time.Second}
-	c, err := tls.DialWithDialer(d, "tcp", fwd, n.forward.tls.clientConfig(pool, host))
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(timeout + 30*time.Second))
-	if err := json.NewEncoder(c).Encode(forwardRequest{Command: cmd}); err != nil {
-		return err
-	}
-	var reply forwardReply
-	if err := json.NewDecoder(io.LimitReader(c, maxForwardBytes)).Decode(&reply); err != nil {
 		return err
 	}
 	if err := reply.err(); err != nil {
@@ -179,3 +169,40 @@ func (n *Node) forwardTo(leaderRaftAddr string, cmd Command, timeout time.Durati
 	// read what they wrote straight back from their own database.
 	return n.waitApplied(reply.Index, 10*time.Second)
 }
+
+// exchange sends one request to the node whose Raft address is given.
+func (n *Node) exchange(raftAddr string, req forwardRequest, timeout time.Duration) (forwardReply, error) {
+	var reply forwardReply
+	fwd, err := ForwardAddr(raftAddr)
+	if err != nil {
+		return reply, err
+	}
+	host, _, err := net.SplitHostPort(fwd)
+	if err != nil {
+		return reply, err
+	}
+	pool, err := n.forward.tls.pool()
+	if err != nil {
+		return reply, err
+	}
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	c, err := tls.DialWithDialer(d, "tcp", fwd, n.forward.tls.clientConfig(pool, host))
+	if err != nil {
+		return reply, err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(timeout + 30*time.Second))
+	if err := json.NewEncoder(c).Encode(req); err != nil {
+		return reply, err
+	}
+	err = json.NewDecoder(io.LimitReader(c, maxForwardBytes)).Decode(&reply)
+	return reply, err
+}
+
+// forwardable says which commands a follower may send to the leader. Restoring
+// the whole state is for the first node to do once, on itself.
+func forwardable(cmd Command) bool {
+	return cmd.Type != CmdImport
+}
+
+func jsonEncode(c net.Conn, v interface{}) error { return json.NewEncoder(c).Encode(v) }

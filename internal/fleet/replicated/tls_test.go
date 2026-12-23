@@ -25,13 +25,13 @@ import (
 
 // nodeTLS issues a certificate for a node from authority and returns its TLS
 // settings, trusting trust as the fleet CA.
-func nodeTLS(t *testing.T, authority *ca.CA, trust []byte) *TLS {
+func nodeTLS(t *testing.T, authority *ca.CA, trust []byte, id string) *TLS {
 	t.Helper()
 	key, err := ca.NewKey()
 	require.NoError(t, err)
 	csr, err := ca.NewCSR(key, "node")
 	require.NoError(t, err)
-	certPEM, err := authority.Sign(csr, ca.SignOptions{IPs: []net.IP{net.ParseIP("127.0.0.1")}, URIs: []*url.URL{ca.NodeURI("node")}, Usage: ca.UsageBoth})
+	certPEM, err := authority.Sign(csr, ca.SignOptions{IPs: []net.IP{net.ParseIP("127.0.0.1")}, URIs: []*url.URL{ca.NodeURI(id)}, Usage: ca.UsageBoth})
 	require.NoError(t, err)
 	keyPEM, err := ca.KeyPEM(key)
 	require.NoError(t, err)
@@ -61,9 +61,9 @@ func TestNodesWithFleetCertificatesReplicateOverTLS(t *testing.T) {
 	require.NoError(t, err)
 	root := fleetCA.CACertPEM()
 
-	a := newTLSMember(t, "pi-03", addr(18700), true, nodeTLS(t, fleetCA, root))
+	a := newTLSMember(t, "pi-03", addr(18700), true, nodeTLS(t, fleetCA, root, "pi-03"))
 	waitLeader(t, a)
-	b := newTLSMember(t, "pi-04", addr(18701), false, nodeTLS(t, fleetCA, root))
+	b := newTLSMember(t, "pi-04", addr(18701), false, nodeTLS(t, fleetCA, root, "pi-04"))
 	require.NoError(t, a.node.AddVoter(b.id, b.addr))
 
 	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 5*time.Second))
@@ -76,9 +76,9 @@ func TestANodeWithACertificateFromAnotherCAIsShutOut(t *testing.T) {
 	rogueCA, err := ca.New(t.TempDir(), "someone else")
 	require.NoError(t, err)
 
-	a := newTLSMember(t, "pi-03", addr(18710), true, nodeTLS(t, fleetCA, fleetCA.CACertPEM()))
+	a := newTLSMember(t, "pi-03", addr(18710), true, nodeTLS(t, fleetCA, fleetCA.CACertPEM(), "pi-03"))
 	waitLeader(t, a)
-	rogue := newTLSMember(t, "rogue", addr(18711), false, nodeTLS(t, rogueCA, fleetCA.CACertPEM()))
+	rogue := newTLSMember(t, "rogue", addr(18711), false, nodeTLS(t, rogueCA, fleetCA.CACertPEM(), "rogue"))
 
 	// The leader cannot talk to the rogue (a non-voter, so it cannot stall the leader), and
 	// nothing the leader writes reaches it.
@@ -123,7 +123,7 @@ func intermediateTLS(t *testing.T, fleetCA *ca.CA) *TLS {
 func TestACertificateFromAClusterIntermediateIsNotANodeIdentity(t *testing.T) {
 	fleetCA, err := ca.New(t.TempDir(), "test fleet")
 	require.NoError(t, err)
-	a := newTLSMember(t, "pi-03", addr(18740), true, nodeTLS(t, fleetCA, fleetCA.CACertPEM()))
+	a := newTLSMember(t, "pi-03", addr(18740), true, nodeTLS(t, fleetCA, fleetCA.CACertPEM(), "pi-03"))
 	waitLeader(t, a)
 	rogue := newTLSMember(t, "mint", addr(18741), false, intermediateTLS(t, fleetCA))
 
@@ -141,7 +141,7 @@ func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
 
 	var members []*member
 	for i, boot := range []bool{true, false} {
-		tc := nodeTLS(t, fleetCA, root)
+		tc := nodeTLS(t, fleetCA, root, "pi-0"+strconv.Itoa(i+3))
 		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(18720+i*10), boot, tc)
 		fwd, ferr := ForwardAddr(m.addr)
 		require.NoError(t, ferr)
@@ -203,7 +203,7 @@ func TestSilentConnectionsAreDroppedAndDoNotStopForwarding(t *testing.T) {
 	root := fleetCA.CACertPEM()
 	var members []*member
 	for i, boot := range []bool{true, false} {
-		tc := nodeTLS(t, fleetCA, root)
+		tc := nodeTLS(t, fleetCA, root, "pi-0"+strconv.Itoa(i+3))
 		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(18780+i*10), boot, tc)
 		fwd, ferr := ForwardAddr(m.addr)
 		require.NoError(t, ferr)
@@ -246,4 +246,87 @@ func TestSilentConnectionsAreDroppedAndDoNotStopForwarding(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 5*time.Second) == nil
 	}, 10*time.Second, 100*time.Millisecond)
+}
+
+// pair makes a leader and a follower that forward writes, over ports from base.
+func pair(t *testing.T, base int) (leader, follower *member, fleetCA *ca.CA) {
+	t.Helper()
+	var err error
+	fleetCA, err = ca.New(t.TempDir(), "test fleet")
+	require.NoError(t, err)
+	root := fleetCA.CACertPEM()
+	var members []*member
+	for i, boot := range []bool{true, false} {
+		id := "pi-0" + strconv.Itoa(i+3)
+		tc := nodeTLS(t, fleetCA, root, id)
+		m := newTLSMember(t, id, addr(base+i*10), boot, tc)
+		fwd, ferr := ForwardAddr(m.addr)
+		require.NoError(t, ferr)
+		stop, ferr := m.node.ServeForward(fwd, tc)
+		require.NoError(t, ferr)
+		t.Cleanup(stop)
+		m.node.SetSigner(func(peer *x509.Certificate, csr []byte) ([]byte, error) {
+			pid, ok := ca.NodeID(peer)
+			if !ok {
+				return nil, errors.New("not a node")
+			}
+			return fleetCA.Sign(csr, ca.SignOptions{IPs: peer.IPAddresses, URIs: []*url.URL{ca.NodeURI(pid)}, Usage: ca.UsageBoth})
+		})
+		if boot {
+			waitLeader(t, m)
+		} else {
+			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
+		}
+		members = append(members, m)
+	}
+	leader, follower = members[0], members[1]
+	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	return leader, follower, fleetCA
+}
+
+func TestANodeRenewsItsCertificateThroughTheLeader(t *testing.T) {
+	_, follower, _ := pair(t, 18760)
+	key, err := ca.NewKey()
+	require.NoError(t, err)
+	csr, err := ca.NewCSR(key, "pi-04")
+	require.NoError(t, err)
+	certPEM, err := follower.node.RenewCertificate(csr, 5*time.Second)
+	require.NoError(t, err)
+	blk, _ := pem.Decode(certPEM)
+	cert, err := x509.ParseCertificate(blk.Bytes)
+	require.NoError(t, err)
+	id, ok := ca.NodeID(cert)
+	require.True(t, ok)
+	assert.Equal(t, "pi-04", id, "the renewed certificate keeps the identity the node connected with")
+}
+
+func TestOnlyAdmittedNodesMayWriteThroughTheLeader(t *testing.T) {
+	leader, follower, fleetCA := pair(t, 18800)
+
+	// A node with a valid certificate that was never admitted gets nowhere.
+	otc := nodeTLS(t, fleetCA, fleetCA.CACertPEM(), "pi-09")
+	outsider := newTLSMember(t, "pi-09", addr(18820), false, otc)
+	fwd, err := ForwardAddr(outsider.addr)
+	require.NoError(t, err)
+	stop, err := outsider.node.ServeForward(fwd, otc)
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	_, err = outsider.node.exchange(leader.addr, forwardRequest{Command: Command{Type: CmdSetSetting, Key: "planted", Value: "x"}}, 5*time.Second)
+	assert.Error(t, err)
+	_, ok := leader.setting("planted")
+	assert.False(t, ok, "an unadmitted node cannot write")
+
+	// The state of the whole fleet cannot be replaced from a follower.
+	err = follower.node.ApplyOrForward(Command{Type: CmdImport, Value: "{}"}, 5*time.Second)
+	assert.Error(t, err)
+
+	// Removing a node takes its write access away, though its certificate is still valid.
+	require.NoError(t, follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "before", Value: "1"}, 5*time.Second))
+	require.NoError(t, leader.node.RemoveServer(follower.id))
+	require.Eventually(t, func() bool {
+		_, e := follower.node.exchange(leader.addr, forwardRequest{Command: Command{Type: CmdSetSetting, Key: "after", Value: "1"}}, 5*time.Second)
+		return e != nil
+	}, 10*time.Second, 100*time.Millisecond, "a removed node can no longer write")
+	_, ok = leader.setting("after")
+	assert.False(t, ok)
 }
