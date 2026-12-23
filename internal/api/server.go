@@ -280,6 +280,7 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 func (s *Server) setupRoutes() {
 	// Global middleware
 	s.router.Use(middleware.BodyLimit(middleware.MaxRequestBodyBytes))
+	s.router.Use(middleware.SecureHeaders())
 	s.router.Use(middleware.Logger(s.logger))
 	s.router.Use(middleware.Recovery(s.logger))
 	s.router.Use(middleware.RequestID())

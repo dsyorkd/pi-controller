@@ -41,7 +41,7 @@ func DefaultValidationConfig() *ValidationConfig {
 		MaxNameLength:  63,   // DNS-safe length
 		MaxDescLength:  255,  // Reasonable description length
 		MaxQueryLimit:  1000, // Prevent excessive queries
-		AllowedMethods: []string{"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"},
+		AllowedMethods: []string{"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"},
 		EnableSQLCheck: true,
 		EnableXSSCheck: true,
 	}

@@ -1,8 +1,11 @@
 package webui
 
 import (
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -91,5 +94,57 @@ func TestIsAPIPath(t *testing.T) {
 		if IsAPIPath(p) {
 			t.Errorf("%s should not be API", p)
 		}
+	}
+}
+
+func bigAsset() fstest.MapFS {
+	body := []byte(strings.Repeat("function f(){return 1}\n", 200))
+	return fstest.MapFS{
+		"index.html":        {Data: []byte("<html>shell</html>")},
+		"assets/app-abc.js": {Data: body},
+	}
+}
+
+func TestTextAssetsAreSentCompressedWhenAsked(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.NoRoute(Handler(bigAsset()))
+	req := httptest.NewRequest(http.MethodGet, "/assets/app-abc.js", nil)
+	req.Header.Set("Accept-Encoding", "br, gzip;q=0.8")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Header().Get("Content-Encoding") != "gzip" || w.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("not compressed: %v", w.Header())
+	}
+	zr, err := gzip.NewReader(w.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(zr)
+	if string(raw) != strings.Repeat("function f(){return 1}\n", 200) {
+		t.Fatal("decompressed body differs")
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Errorf("content type %q", ct)
+	}
+
+	// Without the header, or with gzip refused, it is sent as is.
+	for _, enc := range []string{"", "identity", "gzip;q=0"} {
+		req := httptest.NewRequest(http.MethodGet, "/assets/app-abc.js", nil)
+		if enc != "" {
+			req.Header.Set("Accept-Encoding", enc)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Header().Get("Content-Encoding") != "" {
+			t.Errorf("%q: compressed anyway", enc)
+		}
+	}
+}
+
+func TestHeadRequestsGetHeadersOnly(t *testing.T) {
+	w := serve(t, built(), http.MethodHead, "/")
+	if w.Code != 200 || w.Body.Len() != 0 {
+		t.Fatalf("HEAD /: %d with %d body bytes", w.Code, w.Body.Len())
 	}
 }

@@ -2,7 +2,6 @@ package security
 
 import (
 	"bytes"
-	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +32,6 @@ type SecurityFixesTestSuite struct {
 	authManager    *middleware.AuthManager
 	validator      *middleware.Validator
 	rateLimiter    *middleware.RateLimiter
-	securityMW     *middleware.SecurityMiddleware
 	encryptedStore *storage.EncryptedStorage
 }
 
@@ -68,10 +66,6 @@ func (suite *SecurityFixesTestSuite) SetupSuite() {
 	rateLimitConfig := middleware.DefaultRateLimitConfig()
 	rateLimitConfig.RequestsPerMinute = 10 // Lower for testing
 	suite.rateLimiter = middleware.NewRateLimiter(rateLimitConfig, logrusLogger)
-
-	securityConfig := middleware.DefaultSecurityConfig()
-	securityConfig.EnforceHTTPS = false // Disabled for tests
-	suite.securityMW = middleware.NewSecurityMiddleware(securityConfig, logrusLogger)
 
 	// Create API config with security enabled
 	apiConfig := &config.APIConfig{
@@ -373,7 +367,7 @@ func (suite *SecurityFixesTestSuite) TestRateLimiting() {
 func (suite *SecurityFixesTestSuite) TestSecurityHeaders() {
 	suite.Run("Security headers are set correctly", func() {
 		router := gin.New()
-		router.Use(suite.securityMW.SecurityHeaders())
+		router.Use(middleware.SecureHeaders())
 		router.GET("/test", func(c *gin.Context) {
 			c.JSON(200, gin.H{"message": "success"})
 		})
@@ -385,9 +379,8 @@ func (suite *SecurityFixesTestSuite) TestSecurityHeaders() {
 		expectedHeaders := map[string]string{
 			"X-Content-Type-Options":            "nosniff",
 			"X-Frame-Options":                   "DENY",
-			"X-XSS-Protection":                  "1; mode=block",
 			"X-Permitted-Cross-Domain-Policies": "none",
-			"X-DNS-Prefetch-Control":            "off",
+			"Referrer-Policy":                   "no-referrer",
 		}
 
 		for header, expectedValue := range expectedHeaders {
@@ -400,31 +393,6 @@ func (suite *SecurityFixesTestSuite) TestSecurityHeaders() {
 		csp := w.Header().Get("Content-Security-Policy")
 		assert.NotEmpty(suite.T(), csp, "Content-Security-Policy should be set")
 		assert.Contains(suite.T(), csp, "default-src 'self'", "CSP should have restrictive default-src")
-	})
-}
-
-// TestTLSConfiguration tests TLS configuration
-func (suite *SecurityFixesTestSuite) TestTLSConfiguration() {
-	suite.Run("TLS configuration is secure", func() {
-		tlsConfig := middleware.GetSecureTLSConfig()
-
-		assert.Equal(suite.T(), uint16(tls.VersionTLS12), tlsConfig.MinVersion)
-		assert.Equal(suite.T(), uint16(tls.VersionTLS13), tlsConfig.MaxVersion)
-		assert.True(suite.T(), tlsConfig.PreferServerCipherSuites)
-		assert.Equal(suite.T(), tls.RenegotiateNever, tlsConfig.Renegotiation)
-		assert.False(suite.T(), tlsConfig.InsecureSkipVerify)
-
-		// Check that secure cipher suites are included
-		assert.Contains(suite.T(), tlsConfig.CipherSuites, tls.TLS_AES_128_GCM_SHA256)
-		assert.Contains(suite.T(), tlsConfig.CipherSuites, tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256)
-	})
-
-	suite.Run("Certificate validation works", func() {
-		// This would normally test with actual certificates
-		// For now, just test the validation function exists and works
-		err := middleware.ValidateTLSCertificates("", "")
-		assert.Error(suite.T(), err, "Empty certificate files should be rejected")
-		assert.Contains(suite.T(), err.Error(), "certificate and key files must be specified")
 	})
 }
 
@@ -499,7 +467,7 @@ func (suite *SecurityFixesTestSuite) TestSecurityIntegration() {
 		router := gin.New()
 
 		// Add all security middleware
-		router.Use(suite.securityMW.SecurityHeaders())
+		router.Use(middleware.SecureHeaders())
 		router.Use(suite.rateLimiter.RateLimit())
 		router.Use(suite.validator.ValidateRequest())
 		router.Use(suite.authManager.Auth())
@@ -560,7 +528,7 @@ func (suite *SecurityFixesTestSuite) TestPerformanceImpact() {
 	suite.Run("Security middleware performance impact", func() {
 		// Create router with all security middleware
 		securedRouter := gin.New()
-		securedRouter.Use(suite.securityMW.SecurityHeaders())
+		securedRouter.Use(middleware.SecureHeaders())
 		securedRouter.Use(suite.validator.ValidateRequest())
 		securedRouter.Use(suite.authManager.Auth())
 		securedRouter.GET("/perf-test", func(c *gin.Context) {

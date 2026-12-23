@@ -7,11 +7,14 @@ package webui
 
 import (
 	"bytes"
+	"compress/gzip"
 	"embed"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -62,10 +65,14 @@ func Handler(assets fs.FS) gin.HandlerFunc {
 	// Request paths are only ever matched against this list of known files;
 	// the text of a request is never used to open anything.
 	known := map[string]string{}
+	zipped := map[string][]byte{}
 	if available {
 		_ = fs.WalkDir(assets, ".", func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() {
 				known[p] = p
+				if gz := compress(assets, p); gz != nil {
+					zipped[p] = gz
+				}
 			}
 			return nil
 		})
@@ -87,7 +94,71 @@ func Handler(assets fs.FS) gin.HandlerFunc {
 			return
 		}
 		setCacheHeader(c, name)
+		if gz, ok := zipped[name]; ok && acceptsGzip(c.Request) {
+			serveGzipped(c, name, gz)
+			return
+		}
 		serveFile(c, assets, name)
+	}
+}
+
+// compressible lists the extensions worth compressing; images and fonts are
+// already compressed.
+var compressible = map[string]bool{".js": true, ".css": true, ".html": true, ".svg": true, ".json": true, ".map": true, ".txt": true}
+
+// compress returns the gzip form of an embedded text file, or nil when it is
+// not worth compressing. It runs once at start-up, so serving costs nothing.
+func compress(assets fs.FS, name string) []byte {
+	if !compressible[path.Ext(name)] {
+		return nil
+	}
+	raw, err := fs.ReadFile(assets, name)
+	if err != nil || len(raw) < 512 {
+		return nil
+	}
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return nil
+	}
+	if _, err := zw.Write(raw); err != nil {
+		return nil
+	}
+	if err := zw.Close(); err != nil || buf.Len() >= len(raw) {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		coding, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {
+			continue
+		}
+		q := 1.0
+		if k, v, ok := strings.Cut(strings.ReplaceAll(params, " ", ""), "="); ok && strings.EqualFold(k, "q") {
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				q = f
+			}
+		}
+		return q > 0
+	}
+	return false
+}
+
+func serveGzipped(c *gin.Context, name string, gz []byte) {
+	ctype := mime.TypeByExtension(path.Ext(name))
+	if ctype == "" {
+		ctype = "application/octet-stream"
+	}
+	c.Header("Content-Type", ctype)
+	c.Header("Content-Encoding", "gzip")
+	c.Header("Vary", "Accept-Encoding")
+	c.Header("Content-Length", strconv.Itoa(len(gz)))
+	c.Status(http.StatusOK)
+	if c.Request.Method != http.MethodHead {
+		_, _ = c.Writer.Write(gz)
 	}
 }
 
