@@ -30,7 +30,9 @@ func DefaultRateLimitConfig() *RateLimitConfig {
 		CleanupInterval:   5 * time.Minute,
 		EnableByUser:      true,
 		EnableByIP:        true,
-		WhitelistedIPs:    []string{"127.0.0.1", "::1"},
+		// Nobody is exempt by default: behind a reverse proxy on this host every
+		// client would otherwise look like loopback and escape the limit.
+		WhitelistedIPs: nil,
 	}
 }
 

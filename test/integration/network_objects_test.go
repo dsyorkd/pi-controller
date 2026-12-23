@@ -3,9 +3,11 @@ package integration
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,6 +17,8 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/config"
 )
 
+var doJSONSeq atomic.Int64
+
 func doJSON(srv *api.Server, method, path string, body any) *httptest.ResponseRecorder {
 	var buf bytes.Buffer
 	if body != nil {
@@ -22,7 +26,9 @@ func doJSON(srv *api.Server, method, path string, body any) *httptest.ResponseRe
 	}
 	req, _ := http.NewRequest(method, path, &buf)
 	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = "127.0.0.1:1234" // loopback is exempt from the rate limiter
+	// A fresh client address per call: the rate limiter exempts nobody.
+	n := doJSONSeq.Add(1)
+	req.RemoteAddr = fmt.Sprintf("10.7.%d.%d:1234", (n>>8)&255, n&255)
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
 	return w

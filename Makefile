@@ -312,7 +312,7 @@ config-example: ## Generate example configuration
 	@echo "  read_timeout: \"30s\"" >> config/pi-controller.example.yaml
 	@echo "  write_timeout: \"30s\"" >> config/pi-controller.example.yaml
 	@echo "  cors_enabled: true" >> config/pi-controller.example.yaml
-	@echo "  auth_enabled: false" >> config/pi-controller.example.yaml
+	@echo "  auth_enabled: true" >> config/pi-controller.example.yaml
 	@echo "" >> config/pi-controller.example.yaml
 	@echo "grpc:" >> config/pi-controller.example.yaml
 	@echo "  host: \"0.0.0.0\"" >> config/pi-controller.example.yaml
