@@ -1,8 +1,9 @@
 name: PR gate
 
-# Approves a pull request only when every mechanical requirement in
-# docs/PR_REQUIREMENTS.md is met, and requests changes (listing what is
-# missing) when one is not. It never merges, and it holds no secrets: it
+# Registers GitHub's formal approval on a pull request only when the reviewer
+# agent has passed it (R9) and every mechanical requirement in
+# docs/PR_REQUIREMENTS.md is met. It requests changes (listing what is
+# missing) when a mechanical requirement fails. It never merges, and it holds no secrets: it
 # uses the workflow's own GITHUB_TOKEN and runs the default branch's copy
 # of this file, so a pull request cannot change the rules that judge it.
 #
@@ -12,12 +13,15 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
+  # The reviewer agent's verdict arrives as a comment.
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-gate-${{ github.event.workflow_run.head_sha }}
+  group: pr-gate-${{ github.event.workflow_run.head_sha || github.event.issue.number }}
   cancel-in-progress: true
 
 jobs:
@@ -25,8 +29,13 @@ jobs:
     name: Check requirements
     # Same-repository branches only. Fork pull requests are never approved here.
     if: >-
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       github.event.comment.author_association == 'OWNER' &&
+       contains(github.event.comment.body, '<!-- reviewer-verdict:'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -37,7 +46,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      EVENT_SHA: ${{ github.event.workflow_run.head_sha }}
+      COMMENT_PR: ${{ github.event.issue.number }}
       # Checks that must have succeeded (not merely been skipped).
       MUST_PASS: "Build, vet and test|SonarCloud Code Analysis"
       # Source files that need a test file in the same pull request.
@@ -49,10 +59,16 @@ jobs:
       - name: Find the pull request
         run: |
           set -euo pipefail
-          prs=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" --jq '[.[]|select(.state=="open" and .base.repo.full_name==.head.repo.full_name)|.number]')
-          pr=$(jq -r '.[0] // empty' <<<"$prs")
-          if [ -z "$pr" ]; then echo "No open same-repository pull request for $HEAD_SHA."; exit 0; fi
+          if [ -n "$COMMENT_PR" ]; then
+            pr="$COMMENT_PR"
+            sha=$(gh api "repos/$REPO/pulls/$pr" --jq 'select(.state=="open" and .head.repo.full_name==.base.repo.full_name)|.head.sha')
+          else
+            pr=$(gh api "repos/$REPO/commits/$EVENT_SHA/pulls" --jq '[.[]|select(.state=="open" and .base.repo.full_name==.head.repo.full_name)|.number]|.[0] // empty')
+            sha="$EVENT_SHA"
+          fi
+          if [ -z "${pr:-}" ] || [ -z "${sha:-}" ]; then echo "No open same-repository pull request."; exit 0; fi
           echo "PR=$pr" >> "$GITHUB_ENV"
+          echo "HEAD_SHA=$sha" >> "$GITHUB_ENV"
 
       - name: Wait for the other checks to finish
         if: env.PR != ''
@@ -146,17 +162,27 @@ jobs:
             --jq '[.data.repository.pullRequest.reviewThreads.nodes[]|select(.isResolved|not)]|length' 2>/dev/null || echo "?")
           if [ "$unresolved" != "0" ]; then fail "R8: $unresolved review thread(s) are unresolved (or could not be read)."; fi
 
+          # R9 the reviewer agent passed this exact commit. Its verdict is a comment
+          # by the repository owner's account (which every agent here uses) of the
+          # form: <!-- reviewer-verdict: approved sha=<full head sha> -->
+          # A new push changes the sha, so the verdict never carries over.
+          verdict=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" 2>/dev/null \
+            | jq -r --arg sha "$HEAD_SHA" '.[]|select(.author_association=="OWNER" and (.body|contains("<!-- reviewer-verdict: approved sha=" + $sha + " -->")))|.id' | head -1)
+          [ -n "$verdict" ] || waiting_review=1
+
           # Decide
           marker="<!-- pr-gate:$HEAD_SHA -->"
           if [ "${#problems[@]}" -gt 0 ]; then
             msg="$marker"$'\n'"**PR gate: not approved yet.** Fix these and push; the gate re-runs after CI."$'\n'
             for p in "${problems[@]}"; do msg+=$'\n'"- $p"; done
             event=REQUEST_CHANGES
+          elif [ -n "${waiting_review:-}" ]; then
+            echo "Mechanical requirements pass; waiting for the reviewer agent's verdict on $HEAD_SHA."; exit 0
           elif [ "${#manual[@]}" -gt 0 ]; then
             msg="$marker"$'\n'"**PR gate: all mechanical requirements pass, but I am not approving.** ${manual[*]}"
             event=COMMENT
           else
-            msg="$marker"$'\n'"**PR gate: approved.** Requirements R1-R8 in \`docs/PR_REQUIREMENTS.md\` are met. This is a mechanical check, not a substitute for judgment review; merging still needs the owner."
+            msg="$marker"$'\n'"**PR gate: approved.** The reviewer agent passed this commit (R9) and requirements R1-R8 in \`docs/PR_REQUIREMENTS.md\` are met."
             event=APPROVE
           fi
 

@@ -1,12 +1,16 @@
 # Pull request requirements
 
-A pull request is approved only when every requirement below is met. The
-**PR gate** workflow (`.github/workflows/pr-gate.yml`) checks R1-R8 and
-approves or requests changes on its own. Section B is judgment work that a
-program cannot do; GitHub Copilot code review applies it through
-`.github/copilot-instructions.md`, and a person decides the rest.
+## How a pull request moves
 
-The gate never merges. Merging stays with the owner.
+1. An agent opens the pull request and says so.
+2. A **reviewer agent** (a different session from the author) reads it against sections A and B below. It comments on every problem. When it passes the pull request it posts a comment containing `<!-- reviewer-verdict: approved sha=<full head commit sha> -->`.
+3. The author agent (or a new one) answers each comment with a commit or a justification. The reviewer decides whether a justification settles it. A new commit makes the old verdict void, so the reviewer looks again.
+4. The **PR gate** workflow (`.github/workflows/pr-gate.yml`) registers GitHub's formal approval only when the verdict matches the head commit (R9) and R1-R8 hold. It requests changes, listing what is missing, when a mechanical requirement fails.
+5. Once the gate has approved, the agent that owns the pull request merges it. A pull request the gate holds for a person (see below) waits for the owner.
+
+GitHub Copilot code review also applies section B through `.github/copilot-instructions.md`.
+
+The gate itself never merges.
 
 ## A. Checked by the gate
 
@@ -20,13 +24,14 @@ The gate never merges. Merging stays with the owner.
 | R6 | No private key or access token appears in added lines. |
 | R7 | Every check on the head commit is green, and `Build, vet and test` and `SonarCloud Code Analysis` have succeeded (skipped is not enough for these two). |
 | R8 | Every review thread is resolved. |
+| R9 | The reviewer agent's verdict comment names this exact head commit. The comment must come from the repository owner's account, which every agent here uses. |
 
 The gate holds back approval (it comments instead) when a pull request
 changes `.github/workflows/`, `.github/CODEOWNERS`, `.github/instructions/` or
 this file, because a pull request must not loosen the rules that judge it.
 It also ignores pull requests from forks.
 
-## B. Judged by review (Copilot and people)
+## B. Judged by the reviewer agent (and Copilot)
 
 1. **Security.** New input is validated at the boundary; no request path is used to open files; authentication and authorization are enforced on every new endpoint; secrets and keys are never logged; TLS is not weakened; new crypto uses the standard library. Every security fix has a test that fails without it.
 2. **Errors.** Errors are handled and wrapped with context, never discarded with `_`.
@@ -39,6 +44,6 @@ It also ignores pull requests from forks.
 
 ## C. Setup the gate needs
 
-- Repository Settings > Actions > General > Workflow permissions: turn on **Allow GitHub Actions to create and approve pull requests**. Without it the gate can still comment, but its approval is refused.
+- Repository Settings > Actions > General > Workflow permissions: turn on **Allow GitHub Actions to create and approve pull requests**. Every agent works under the owner's account, and GitHub does not let an author approve their own pull request, so the approval must come from another identity. The workflow's built-in token is the only one that needs no stored secret. Without the setting the gate can still comment, but its approval is refused.
 - The branch ruleset must accept the approval from `github-actions[bot]` (one approving review from someone other than the author).
 - Copilot code review (ruleset rule `copilot_code_review`) reads `.github/copilot-instructions.md`.
