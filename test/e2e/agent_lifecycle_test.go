@@ -228,7 +228,7 @@ func (e *lifeEnv) call(method, path, node, token string, body interface{}) *http
 		req.Header.Set("X-Pi-Node", node)
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	req.RemoteAddr = "127.0.0.1:40000"
+	req.RemoteAddr = nextClientAddr()
 	rec := httptest.NewRecorder()
 	e.srv.Router().ServeHTTP(rec, req)
 	return rec
