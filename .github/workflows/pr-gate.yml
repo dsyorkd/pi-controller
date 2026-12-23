@@ -122,9 +122,16 @@ jobs:
           done
 
           # R4 files: tests, pinned actions, secrets, protected paths
-          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100")
-          names=$(jq -r '.[].filename' <<<"$files")
-          if [ "$(jq -s 'add|length' <<<"$files")" -ge 3000 ]; then fail "R4: more than 3000 files changed; split it up."; fi
+          # Fail closed: if the file list cannot be read in full, never approve.
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100") || { echo "::error::Could not read the pull request's files."; exit 1; }
+          n_listed=$(jq -s 'add | length' <<<"$files") || { echo "::error::Could not parse the file list."; exit 1; }
+          n_changed=$(jq -r .changed_files <<<"$pr")
+          if [ -z "$n_listed" ] || [ "$n_listed" != "$n_changed" ]; then
+            echo "::error::File list ($n_listed) does not match the pull request's changed_files ($n_changed)."; exit 1
+          fi
+          # A rename counts as touching both the old and the new path.
+          names=$(jq -r '.[] | .filename, (.previous_filename // empty)' <<<"$files") || { echo "::error::Could not parse the file list."; exit 1; }
+          if [ "$n_listed" -ge 3000 ]; then fail "R4: more than 3000 files changed; split it up."; fi
 
           if grep -Eq "$PROTECTED_RE" <<<"$names"; then
             manual+=("It changes workflows, review rules or this gate's own requirements, so a person must review it.")
@@ -135,7 +142,7 @@ jobs:
             fail "R4: source files changed but no test file did. Add or update a test (only docs, chore, ci, build and style changes are exempt)."
           fi
 
-          added=$(jq -r '.[]|select(.patch!=null)|.filename as $f|.patch|split("\n")[]|select(startswith("+") and (startswith("+++")|not))|"\($f)\t\(.[1:])"' <<<"$files" 2>/dev/null || true)
+          added=$(jq -r '.[]|select(.patch!=null)|.filename as $f|.patch|split("\n")[]|select(startswith("+") and (startswith("+++")|not))|"\($f)\t\(.[1:])"' <<<"$files") || { echo "::error::Could not read the added lines."; exit 1; }
           # R5 GitHub Actions pinned to a full commit SHA
           unpinned=$(grep -E '^\.github/(workflows|actions)/.*\buses:[[:space:]]*[^[:space:]]+@' <<<"$added" \
             | grep -vE 'uses:[[:space:]]*\./' | grep -vE '@[0-9a-f]{40}([[:space:]]|$)' || true)
