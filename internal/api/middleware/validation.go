@@ -225,18 +225,12 @@ func (v *Validator) scanValue(path string, val interface{}) error {
 func (v *Validator) scanFields(path string, val interface{}, extra map[string]struct{}) error {
 	switch t := val.(type) {
 	case string:
-		if (v.config.EnableSQLCheck && v.containsSQLInjection(t)) ||
-			(v.config.EnableXSSCheck && v.containsXSS(t)) {
+		if v.suspicious(t) {
 			return fmt.Errorf("field %s contains potentially malicious content", path)
 		}
 	case map[string]interface{}:
 		for k, child := range t {
-			// Credentials are opaque secrets (hashed or verified, never
-			// interpolated), and legitimately contain quotes and semicolons.
-			if _, skip := opaqueBodyFields[strings.ToLower(k)]; skip {
-				continue
-			}
-			if _, skip := extra[strings.ToLower(k)]; skip {
+			if exemptField(k, extra) {
 				continue
 			}
 			if err := v.scanFields(path+"."+k, child, extra); err != nil {
@@ -251,6 +245,24 @@ func (v *Validator) scanFields(path string, val interface{}, extra map[string]st
 		}
 	}
 	return nil
+}
+
+// suspicious reports whether a string looks like an injection attempt.
+func (v *Validator) suspicious(s string) bool {
+	return (v.config.EnableSQLCheck && v.containsSQLInjection(s)) ||
+		(v.config.EnableXSSCheck && v.containsXSS(s))
+}
+
+// exemptField reports whether a field's value is opaque: credentials (hashed or
+// verified, never interpolated, and legitimately full of quotes and semicolons),
+// and the fields this route lists in extra.
+func exemptField(name string, extra map[string]struct{}) bool {
+	key := strings.ToLower(name)
+	if _, skip := opaqueBodyFields[key]; skip {
+		return true
+	}
+	_, skip := extra[key]
+	return skip
 }
 
 // ValidateName validates resource names (clusters, nodes, etc.)

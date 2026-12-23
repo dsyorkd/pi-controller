@@ -277,6 +277,32 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 	return s
 }
 
+// publicFleetRoutes is the one fleet route that needs no login.
+func (s *Server) publicFleetRoutes(v1 *gin.RouterGroup) {
+	if s.enrol == nil {
+		return
+	}
+	// The MAC over the node's CSR, made with a single-use token, is the
+	// credential. The global rate limiter applies (only loopback is exempt).
+	v1.POST("/fleet/enrol", handlers.NewEnrolHandler(s.enrol, s.logger).Enrol)
+}
+
+// adminFleetRoutes registers the routes for a fleet that shares its state.
+func (s *Server) adminFleetRoutes(v1 *gin.RouterGroup) {
+	if s.raftNode == nil {
+		return
+	}
+	voters := handlers.NewVoterHandler(s.raftNode, s.logger)
+	v1.POST("/fleet/voters", s.requireRole("admin"), voters.Admit)
+	v1.DELETE("/fleet/voters/:id", s.requireRole("admin"), voters.Remove)
+	if s.certStatus != nil {
+		v1.GET("/fleet/identity", s.requireRole("viewer"), func(c *gin.Context) { c.JSON(http.StatusOK, s.certStatus.View()) })
+	}
+	if s.enrol != nil {
+		v1.POST("/fleet/enrol-tokens", s.requireRole("admin"), handlers.NewEnrolHandler(s.enrol, s.logger).CreateToken)
+	}
+}
+
 // setupRoutes configures all API routes and middleware
 func (s *Server) setupRoutes() {
 	// Global middleware
@@ -331,11 +357,7 @@ func (s *Server) setupRoutes() {
 	// Approve-in-UI enrollment: a node asks, an admin approves, the node polls for its token.
 	v1.POST("/join-requests", joinHandler.CreateRequest)
 	v1.POST("/join-requests/poll", joinHandler.PollRequest)
-	if s.enrol != nil {
-		// Public: the MAC over the node's CSR, made with a single-use token, is the
-		// credential. The global rate limiter applies (only loopback is exempt).
-		v1.POST("/fleet/enrol", handlers.NewEnrolHandler(s.enrol, s.logger).Enrol)
-	}
+	s.publicFleetRoutes(v1)
 
 	// A node's agent speaks for itself with its agent token: upgrade mode, and
 	// uninstalling. The agent may be about to disappear, so there is no login.
@@ -491,16 +513,7 @@ func (s *Server) setupRoutes() {
 		v1.DELETE("/discovery/dns-sd/router/unifi", s.requireRole("admin"), dnssd.RemoveUnifi)
 		fleetHandler := handlers.NewFleetHandler(s.fleetMembers)
 		v1.GET("/fleet/members", s.requireRole("viewer"), fleetHandler.Members)
-		if s.raftNode != nil {
-			v1.POST("/fleet/voters", s.requireRole("admin"), handlers.NewVoterHandler(s.raftNode, s.logger).Admit)
-			if s.certStatus != nil {
-				v1.GET("/fleet/identity", s.requireRole("viewer"), func(c *gin.Context) { c.JSON(http.StatusOK, s.certStatus.View()) })
-			}
-			v1.DELETE("/fleet/voters/:id", s.requireRole("admin"), handlers.NewVoterHandler(s.raftNode, s.logger).Remove)
-			if s.enrol != nil {
-				v1.POST("/fleet/enrol-tokens", s.requireRole("admin"), handlers.NewEnrolHandler(s.enrol, s.logger).CreateToken)
-			}
-		}
+		s.adminFleetRoutes(v1)
 
 		// System information - require viewer role
 		system := v1.Group("/system")
