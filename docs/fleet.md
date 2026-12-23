@@ -31,6 +31,9 @@ Gossip only tells nodes who is up. Replication is what makes every serving node
 hold the same nodes, clusters, join tokens, logins, settings and network canvas.
 It is **off by default**; a single node runs exactly as before.
 
+> **Not ready to enable yet.** Leave replication off on real nodes until the
+> follow-up change to node admission and enrolment has been merged.
+
 Records are written through a Raft group: a change goes to the leader, is
 applied in the same order on every node, and each node keeps its own SQLite
 database. What only a machine can know (a node's status, last seen, maintenance
