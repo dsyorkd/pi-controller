@@ -2,6 +2,7 @@ package replicated
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"gorm.io/gorm"
@@ -12,6 +13,9 @@ import (
 
 // SettingsStore keeps the shared settings in a node's SQLite database.
 type SettingsStore struct{ DB *gorm.DB }
+
+// ErrSettingGone is the answer to setting.consume when the setting is not there.
+var ErrSettingGone = errors.New("setting is already gone")
 
 // Apply runs one command.
 func (s SettingsStore) Apply(cmd Command) error {
@@ -29,6 +33,18 @@ func (s SettingsStore) Apply(cmd Command) error {
 			return fmt.Errorf("setting.delete needs a key")
 		}
 		return s.DB.Where("key = ?", cmd.Key).Delete(&models.Setting{}).Error
+	case CmdConsumeSetting:
+		if cmd.Key == "" {
+			return fmt.Errorf("setting.consume needs a key")
+		}
+		res := s.DB.Where("key = ?", cmd.Key).Delete(&models.Setting{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrSettingGone
+		}
+		return nil
 	default:
 		return fmt.Errorf("unknown command %q", cmd.Type)
 	}

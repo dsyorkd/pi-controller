@@ -1,0 +1,193 @@
+package services
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"path/filepath"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/dsyorkd/pi-controller/internal/ca"
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/storage"
+)
+
+const (
+	enrolPrefix     = "fleet.enrol."
+	enrolDefaultTTL = time.Hour
+	enrolMaxTTL     = 24 * time.Hour
+)
+
+// FleetEnrolService lets a new node get its fleet identity without anyone
+// copying files. An admin makes a single-use token for one node id and address.
+// The node makes its own key, sends only the public half (a CSR) and proves it
+// holds the token with a MAC, so the token itself never crosses the wire and the
+// private key never leaves the node.
+type FleetEnrolService struct {
+	replication
+	db  *storage.Database
+	ca  *CAService
+	box *SecretBox
+}
+
+// NewFleetEnrolService creates the service. Tokens are sealed with the same
+// stored-secrets key the fleet already shares.
+func NewFleetEnrolService(db *storage.Database, caSvc *CAService) (*FleetEnrolService, error) {
+	keyPath := ""
+	var rows []struct{ File string }
+	if err := db.DB().Raw("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&rows).Error; err == nil && len(rows) == 1 && rows[0].File != "" {
+		keyPath = filepath.Join(filepath.Dir(rows[0].File), "secrets.key")
+	}
+	box, err := NewSecretBox(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	return &FleetEnrolService{db: db, ca: caSvc, box: box}, nil
+}
+
+type enrolRecord struct {
+	ID      string    `json:"id"`
+	Address string    `json:"address"`
+	Secret  string    `json:"secret"`
+	Expires time.Time `json:"expires"`
+}
+
+// EnrolToken is what an admin hands to the node being enrolled.
+type EnrolToken struct {
+	Token       string    `json:"token"`
+	Expires     time.Time `json:"expires"`
+	Fingerprint string    `json:"fingerprint"`
+}
+
+func randomHex(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// CreateToken makes a single-use token for the node called id at address.
+func (s *FleetEnrolService) CreateToken(id, address string, ttl time.Duration) (*EnrolToken, error) {
+	if !ValidNodeID(id) {
+		return nil, fmt.Errorf("%w: a node id is letters, digits, dot, dash and underscore, up to 63 characters", ErrInvalidInput)
+	}
+	if _, err := nodeHost(address); err != nil {
+		return nil, err
+	}
+	if ttl <= 0 {
+		ttl = enrolDefaultTTL
+	}
+	if ttl > enrolMaxTTL {
+		return nil, fmt.Errorf("%w: a token can last at most %s", ErrInvalidInput, enrolMaxTTL)
+	}
+	root, err := s.ca.Get()
+	if err != nil {
+		return nil, err
+	}
+	s.purgeExpired()
+	tokenID, err := randomHex(8)
+	if err != nil {
+		return nil, err
+	}
+	secret, err := randomHex(16)
+	if err != nil {
+		return nil, err
+	}
+	rec := enrolRecord{ID: id, Address: address, Secret: secret, Expires: time.Now().Add(ttl).UTC()}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := s.box.Seal(string(raw))
+	if err != nil {
+		return nil, err
+	}
+	if err := putSetting(s.db.DB(), s.repl, enrolPrefix+tokenID, sealed); err != nil {
+		return nil, err
+	}
+	return &EnrolToken{Token: tokenID + "." + secret, Expires: rec.Expires, Fingerprint: root.Fingerprint()}, nil
+}
+
+// Redeem signs the node's CSR if the MAC proves it holds a live token, and
+// uses the token up. Every failure looks the same to the caller.
+func (s *FleetEnrolService) Redeem(tokenID string, csrPEM []byte, mac string) (caPEM, certPEM []byte, err error) {
+	rec, err := s.load(tokenID)
+	if err != nil {
+		return nil, nil, ErrUnauthorized
+	}
+	if !ca.CheckTokenMAC(tokenID+"."+rec.Secret, csrPEM, mac) || time.Now().After(rec.Expires) {
+		return nil, nil, ErrUnauthorized
+	}
+	// Use the token up before signing. Consuming it is one atomic step (and on a
+	// fleet, one log entry), so of any number of racing requests only one wins.
+	if err := consumeSetting(s.db.DB(), s.repl, enrolPrefix+tokenID); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil, ErrUnauthorized
+		}
+		return nil, nil, err
+	}
+	root, err := s.ca.Get()
+	if err != nil {
+		return nil, nil, err
+	}
+	opts := ca.SignOptions{TTL: NodeCertTTL, Usage: ca.UsageBoth, URIs: []*url.URL{ca.NodeURI(rec.ID)}}
+	host := rec.Address
+	if h, _, serr := net.SplitHostPort(host); serr == nil {
+		host = h
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		opts.IPs = []net.IP{ip}
+	} else {
+		opts.Names = []string{host}
+	}
+	certPEM, err = root.Sign(csrPEM, opts)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	return root.CACertPEM(), certPEM, nil
+}
+
+func (s *FleetEnrolService) load(tokenID string) (*enrolRecord, error) {
+	var row models.Setting
+	if err := s.db.DB().Where("key = ?", enrolPrefix+tokenID).First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	plain, err := s.box.Open(row.Value)
+	if err != nil {
+		return nil, err
+	}
+	var rec enrolRecord
+	if err := json.Unmarshal([]byte(plain), &rec); err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// purgeExpired removes tokens that ran out or cannot be read, so unused ones do
+// not pile up in the fleet's state.
+func (s *FleetEnrolService) purgeExpired() {
+	var rows []models.Setting
+	if err := s.db.DB().Where("key LIKE ?", enrolPrefix+"%").Find(&rows).Error; err != nil {
+		return
+	}
+	for _, row := range rows {
+		plain, err := s.box.Open(row.Value)
+		var rec enrolRecord
+		if err == nil {
+			err = json.Unmarshal([]byte(plain), &rec)
+		}
+		if err != nil || time.Now().After(rec.Expires) {
+			_ = consumeSetting(s.db.DB(), s.repl, row.Key)
+		}
+	}
+}

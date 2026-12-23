@@ -1,8 +1,10 @@
 package services
 
 import (
+	"crypto/x509"
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
 	"strconv"
 	"time"
@@ -89,12 +91,20 @@ func IssueNodeBundle(root *ca.CA, id, address string, ttl time.Duration) (*NodeB
 	return &NodeBundle{CAPEM: root.CACertPEM(), CertPEM: certPEM, KeyPEM: keyPEM, Fingerprint: root.Fingerprint()}, nil
 }
 
-// IssueNode signs a node certificate with the fleet's CA, for an admin to hand
-// to a node that is joining.
-func (s *CAService) IssueNode(id, address string) (*NodeBundle, error) {
+// SignRenewal signs a renewed certificate for the node that presented peer: same
+// identity, same addresses, a fresh key and lifetime. The caller has already
+// proved who it is by connecting with peer, so a node can only renew itself.
+func (s *CAService) SignRenewal(peer *x509.Certificate, csrPEM []byte) ([]byte, error) {
+	id, ok := ca.NodeID(peer)
+	if !ok {
+		return nil, fmt.Errorf("%w: the caller is not a fleet node", ErrInvalidInput)
+	}
 	root, err := s.Get()
 	if err != nil {
 		return nil, err
 	}
-	return IssueNodeBundle(root, id, address, NodeCertTTL)
+	return root.Sign(csrPEM, ca.SignOptions{
+		Names: peer.DNSNames, IPs: peer.IPAddresses, URIs: []*url.URL{ca.NodeURI(id)},
+		TTL: NodeCertTTL, Usage: ca.UsageBoth,
+	})
 }
