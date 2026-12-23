@@ -40,6 +40,7 @@ type Server struct {
 	caService       *services.CAService
 	uiCert          *services.UICertService
 	enrol           *services.FleetEnrolService
+	certStatus      *services.CertStatus
 	netObjService   *services.NetworkObjectService
 	monitor         *services.ClusterMonitor
 	kubeNodeFactory services.KubeNodeFactory
@@ -133,6 +134,11 @@ func WithCA(c *services.CAService) Option {
 // WithUICert lets this node's UI serve a certificate from the fleet CA once one is approved.
 func WithUICert(u *services.UICertService) Option {
 	return func(s *Server) { s.uiCert = u }
+}
+
+// WithFleetIdentity shows this node's fleet certificate status.
+func WithFleetIdentity(c *services.CertStatus) Option {
+	return func(s *Server) { s.certStatus = c }
 }
 
 // WithFleetEnrol lets nodes enrol with a single-use token.
@@ -326,7 +332,8 @@ func (s *Server) setupRoutes() {
 	v1.POST("/join-requests", joinHandler.CreateRequest)
 	v1.POST("/join-requests/poll", joinHandler.PollRequest)
 	if s.enrol != nil {
-		// Public: the MAC over the node's CSR, made with a single-use token, is the credential.
+		// Public: the MAC over the node's CSR, made with a single-use token, is the
+		// credential. The global rate limiter applies (only loopback is exempt).
 		v1.POST("/fleet/enrol", handlers.NewEnrolHandler(s.enrol, s.logger).Enrol)
 	}
 
@@ -486,6 +493,9 @@ func (s *Server) setupRoutes() {
 		v1.GET("/fleet/members", s.requireRole("viewer"), fleetHandler.Members)
 		if s.raftNode != nil {
 			v1.POST("/fleet/voters", s.requireRole("admin"), handlers.NewVoterHandler(s.raftNode, s.logger).Admit)
+			if s.certStatus != nil {
+				v1.GET("/fleet/identity", s.requireRole("viewer"), func(c *gin.Context) { c.JSON(http.StatusOK, s.certStatus.View()) })
+			}
 			v1.DELETE("/fleet/voters/:id", s.requireRole("admin"), handlers.NewVoterHandler(s.raftNode, s.logger).Remove)
 			if s.enrol != nil {
 				v1.POST("/fleet/enrol-tokens", s.requireRole("admin"), handlers.NewEnrolHandler(s.enrol, s.logger).CreateToken)

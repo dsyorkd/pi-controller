@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
@@ -49,6 +50,27 @@ func deleteSettings(db *gorm.DB, r Replicator, keys ...string) error {
 		if err := db.Where("key = ?", k).Delete(&models.Setting{}).Error; err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// consumeSetting deletes a shared setting and reports ErrNotFound if it was
+// already gone. Of several callers racing for the same setting, exactly one
+// gets nil, on this node and across the fleet.
+func consumeSetting(db *gorm.DB, r Replicator, key string) error {
+	if r != nil {
+		err := r.Replicate(replicated.Command{Type: replicated.CmdConsumeSetting, Key: key})
+		if errors.Is(err, replicated.ErrSettingGone) {
+			return ErrNotFound
+		}
+		return err
+	}
+	res := db.Where("key = ?", key).Delete(&models.Setting{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

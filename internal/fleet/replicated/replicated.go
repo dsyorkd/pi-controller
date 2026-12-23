@@ -30,8 +30,11 @@ const (
 const (
 	CmdSetSetting    = "setting.set"
 	CmdDeleteSetting = "setting.delete"
-	CmdNodeUpsert    = "node.upsert"
-	CmdNodeDelete    = "node.delete"
+	// CmdConsumeSetting deletes a setting and fails if it was already gone, so of
+	// several callers racing to use something up exactly one succeeds.
+	CmdConsumeSetting = "setting.consume"
+	CmdNodeUpsert     = "node.upsert"
+	CmdNodeDelete     = "node.delete"
 
 	CmdNodeAssign    = "node.assign"
 	CmdClusterUpsert = "cluster.upsert"

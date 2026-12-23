@@ -245,7 +245,9 @@ func runServer(cmd *cobra.Command, args []string) error {
 		apiOpts = append(apiOpts, api.WithFleetEnrol(enrolSvc))
 		renewCtx, stopRenew := context.WithCancel(context.Background())
 		defer stopRenew()
-		startCertRenewal(renewCtx, cfg, raftNode, log)
+		certStatus := &services.CertStatus{}
+		apiOpts = append(apiOpts, api.WithFleetIdentity(certStatus))
+		startCertRenewal(renewCtx, cfg, raftNode, certStatus, log)
 	}
 	apiOpts = append(apiOpts, api.WithDNSSD(dnssdSvc), api.WithCA(caSvc), api.WithUICert(services.NewUICertService(caSvc, dnssdSvc, cfg.App.DataDir)))
 	fl, ferr := startFleet(cfg, db, log)

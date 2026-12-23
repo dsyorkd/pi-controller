@@ -3,10 +3,12 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,7 +32,7 @@ func (*fakeVoters) AddVoter(string, string) error    { return nil }
 func (*fakeVoters) AddNonvoter(string, string) error { return nil }
 func (f *fakeVoters) RemoveServer(id string) error   { f.removed = append(f.removed, id); return nil }
 
-func enrolServer(t *testing.T) (*Server, *middleware.AuthManager, *fakeVoters) {
+func enrolServer(t *testing.T, extra ...Option) (*Server, *middleware.AuthManager, *fakeVoters) {
 	t.Helper()
 	t.Setenv("PI_CONTROLLER_ENVIRONMENT", "development")
 	log := logger.Default()
@@ -47,7 +49,7 @@ func enrolServer(t *testing.T) (*Server, *middleware.AuthManager, *fakeVoters) {
 	require.NoError(t, err)
 	voters := &fakeVoters{}
 	srv := New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s", AuthEnabled: true}, log, db,
-		WithAuthManager(am), WithCA(caSvc), WithFleetEnrol(enrol), WithReplication(noRepl{}, voters))
+		append([]Option{WithAuthManager(am), WithCA(caSvc), WithFleetEnrol(enrol), WithReplication(noRepl{}, voters)}, extra...)...)
 	return srv, am, voters
 }
 
@@ -130,4 +132,33 @@ func TestRemovingAFleetNodeIsForAdmins(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, post(srv, "DELETE", "/api/v1/fleet/voters/pi-04", viewer, "").Code)
 	assert.Equal(t, http.StatusOK, post(srv, "DELETE", "/api/v1/fleet/voters/pi-04", admin, "").Code)
 	assert.Equal(t, []string{"pi-04"}, voters.removed)
+}
+
+func TestThePublicEnrolRouteIsRateLimited(t *testing.T) {
+	srv, _, _ := enrolServer(t)
+	limited := false
+	for i := 0; i < 200 && !limited; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/fleet/enrol", bytes.NewBufferString(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "203.0.113.9:40000" // not on the loopback exemption
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, req)
+		limited = rec.Code == http.StatusTooManyRequests
+	}
+	assert.True(t, limited, "guessing at the public enrol route is slowed down like any other public route")
+}
+
+func TestTheFleetIdentityRouteShowsWhenTheCertificateRunsOut(t *testing.T) {
+	status := &services.CertStatus{}
+	status.Record(time.Now().Add(40*24*time.Hour), errors.New("no leader yet"))
+	srv2, am2, _ := enrolServer(t, WithFleetIdentity(status))
+	viewer, err := am2.GenerateToken("2", "viewer", "access")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusUnauthorized, post(srv2, "GET", "/api/v1/fleet/identity", "", "").Code)
+	rec := post(srv2, "GET", "/api/v1/fleet/identity", viewer, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var out services.CertStatusView
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	assert.InDelta(t, 40, out.DaysLeft, 1)
+	assert.Equal(t, "no leader yet", out.LastError)
 }

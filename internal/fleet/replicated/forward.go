@@ -43,6 +43,7 @@ const (
 	codeTokenUnavailable = "token_unavailable"
 	codeRequestNotPend   = "request_not_pending"
 	codeNotLeader        = "not_leader"
+	codeSettingGone      = "setting_gone"
 	codeOther            = "error"
 )
 
@@ -55,6 +56,8 @@ func encodeError(err error) forwardReply {
 		return forwardReply{Code: codeTokenUnavailable}
 	case errors.Is(err, ErrRequestNotPending):
 		return forwardReply{Code: codeRequestNotPend}
+	case errors.Is(err, ErrSettingGone):
+		return forwardReply{Code: codeSettingGone}
 	case errors.As(err, &nl):
 		return forwardReply{Code: codeNotLeader, Leader: nl.Leader}
 	default:
@@ -70,6 +73,8 @@ func (r forwardReply) err() error {
 		return ErrTokenUnavailable
 	case codeRequestNotPend:
 		return ErrRequestNotPending
+	case codeSettingGone:
+		return ErrSettingGone
 	case codeNotLeader:
 		return ErrNotLeader{Leader: r.Leader}
 	default:

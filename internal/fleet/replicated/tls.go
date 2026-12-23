@@ -23,6 +23,11 @@ type TLS struct {
 	// connection, so a renewed certificate takes effect without a restart.
 	Cert func() (*tls.Certificate, error)
 
+	// JoinVia is the id of the node that will admit this one. Until this node has
+	// been given the group's membership it accepts Raft traffic from that node
+	// only; once it has one, from members.
+	JoinVia string
+
 	mu   sync.RWMutex
 	node *Node
 }
@@ -42,11 +47,17 @@ func (t *TLS) bound() *Node {
 }
 
 // allowRaft decides who may speak Raft to this node. A node that has not been
-// given the group's membership yet accepts the leader that is about to; once it
-// has a membership, only nodes in it.
+// given the group's membership yet accepts only the node that is to admit it;
+// once it has a membership, only nodes in it.
 func (t *TLS) allowRaft(id string) bool {
 	n := t.bound()
-	return n == nil || n.joining() || n.isMember(id)
+	if n == nil {
+		return true
+	}
+	if n.joining() {
+		return t.JoinVia != "" && id == t.JoinVia
+	}
+	return n.isMember(id)
 }
 
 // allowForward decides who may send writes: only admitted nodes.

@@ -53,6 +53,7 @@ func enrol(t *testing.T, seed, joiner *config.Config, id string) {
 	b, err := services.IssueNodeBundle(root, id, joiner.Fleet.AdvertiseAddr, services.NodeCertTTL)
 	require.NoError(t, err)
 	require.NoError(t, writeIdentity(tlsDir(joiner), b))
+	joiner.Fleet.Replication.JoinVia = seed.Fleet.Replication.NodeID
 }
 
 func TestReplicationIsOffUnlessEnabled(t *testing.T) {
@@ -169,8 +170,10 @@ func TestLoginKeyAndStoredSecretsKeyAreSharedWithAJoiner(t *testing.T) {
 }
 
 func TestAJoinerWithoutAnIdentityIsToldHowToGetOne(t *testing.T) {
-	_, err := startReplication(replConfig(t, "pi-05", 18505, false), testDB(t), logger.Default())
-	assert.ErrorContains(t, err, "/api/v1/fleet/invite")
+	cfg := replConfig(t, "pi-05", 18505, false)
+	cfg.Fleet.Replication.JoinVia = "pi-03"
+	_, err := startReplication(cfg, testDB(t), logger.Default())
+	assert.ErrorContains(t, err, "pi fleet enrol")
 }
 
 func TestTheFirstNodeShareTheFleetCAAndALaterNodeCanSignWithIt(t *testing.T) {
@@ -246,6 +249,7 @@ func TestANodeWithACAOfItsOwnRefusesToJoin(t *testing.T) {
 	cfg := replConfig(t, "pi-06", 18611, false)
 	_, err := ca.New(filepath.Join(cfg.App.DataDir, "ca"), "old")
 	require.NoError(t, err)
+	cfg.Fleet.Replication.JoinVia = "pi-03"
 	_, err = startReplication(cfg, testDB(t), logger.Default())
 	assert.ErrorContains(t, err, "certificate authority of its own")
 }

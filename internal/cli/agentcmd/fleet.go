@@ -28,7 +28,7 @@ const defaultFleetTLSDir = serverDataDir + "/raft-tls"
 func NewFleetCommand() *cobra.Command {
 	root := &cobra.Command{Use: "fleet", Short: "Take part in the fleet's shared state"}
 
-	var controller, fingerprint, token, id, dir string
+	var controller, fingerprint, token, tokenFile, id, dir string
 	enrol := &cobra.Command{
 		Use:   "enrol",
 		Short: "Get this node's fleet identity with a token an admin made for it",
@@ -41,8 +41,13 @@ address, and gives you the token and the CA fingerprint. The fingerprint is
 checked before anything is trusted, and the token is never sent: only a MAC made
 with it is.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			tok, err := readToken(token, tokenFile, cmd.InOrStdin())
+			if err != nil {
+				return err
+			}
+			token = tok
 			if controller == "" || fingerprint == "" || token == "" || id == "" {
-				return errors.New("--controller, --fingerprint, --token and --id are required")
+				return errors.New("--controller, --fingerprint, --token (or --token-file) and --id are required")
 			}
 			if err := enrolNode(controller, fingerprint, token, id, dir); err != nil {
 				return err
@@ -53,7 +58,8 @@ with it is.`,
 	}
 	enrol.Flags().StringVar(&controller, "controller", "", "a serving node, e.g. https://pi-03:8080")
 	enrol.Flags().StringVar(&fingerprint, "fingerprint", "", "SHA-256 fingerprint of the fleet CA")
-	enrol.Flags().StringVar(&token, "token", "", "the single-use enrolment token")
+	enrol.Flags().StringVar(&token, "token", "", "the single-use enrolment token (visible in the process list: prefer --token-file)")
+	enrol.Flags().StringVar(&tokenFile, "token-file", "", "read the token from this file, or - for standard input")
 	enrol.Flags().StringVar(&id, "id", "", "this node's id, as the token was made for")
 	enrol.Flags().StringVar(&dir, "dir", defaultFleetTLSDir, "where to save the identity (the controller's fleet.replication.tls_dir)")
 
@@ -62,7 +68,11 @@ with it is.`,
 }
 
 func enrolNode(controller, fingerprint, token, id, dir string) error {
-	caPEM, err := catrust.Fetch(controller, fingerprint)
+	fetched, err := catrust.Fetch(controller, fingerprint)
+	if err != nil {
+		return err
+	}
+	caPEM, err := onlyPinnedCertificate(fetched, fingerprint)
 	if err != nil {
 		return err
 	}
@@ -160,4 +170,58 @@ func checkIssued(certPEM, caPEM []byte, id string, key *ecdsa.PrivateKey) error 
 		return errors.New("the certificate is not for this node's key")
 	}
 	return nil
+}
+
+// onlyPinnedCertificate returns the one certificate in body, re-encoded, after
+// checking it is the one that was pinned. The download is not otherwise
+// trusted, so anything else in it (a second certificate, trailing data) is a
+// reason to stop rather than to save it into the fleet's trust.
+func onlyPinnedCertificate(body []byte, fingerprint string) ([]byte, error) {
+	var certs []*pem.Block
+	rest := body
+	for {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			return nil, errors.New("the CA download holds something other than a certificate")
+		}
+		certs = append(certs, blk)
+	}
+	if len(certs) != 1 || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("the CA download must hold exactly one certificate")
+	}
+	one := pem.EncodeToMemory(certs[0])
+	got, err := catrust.Fingerprint(one)
+	if err != nil {
+		return nil, err
+	}
+	if got != catrust.NormalizeFingerprint(fingerprint) {
+		return nil, errors.New("the CA download does not match the fingerprint you pinned")
+	}
+	return one, nil
+}
+
+// readToken takes the token from a file ("-" is standard input) when one is
+// named, so it need not appear in the process list or the shell history.
+func readToken(token, file string, stdin io.Reader) (string, error) {
+	if file == "" {
+		return token, nil
+	}
+	if token != "" {
+		return "", errors.New("use --token or --token-file, not both")
+	}
+	var raw []byte
+	var err error
+	if file == "-" {
+		raw, err = io.ReadAll(io.LimitReader(stdin, 4096))
+	} else {
+		raw, err = os.ReadFile(file) //nolint:gosec // the operator names this file
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
 }

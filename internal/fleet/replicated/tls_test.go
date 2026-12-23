@@ -37,7 +37,7 @@ func nodeTLS(t *testing.T, authority *ca.CA, trust []byte, id string) *TLS {
 	require.NoError(t, err)
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	require.NoError(t, err)
-	return &TLS{CAPEM: trust, Cert: func() (*tls.Certificate, error) { return &pair, nil }}
+	return &TLS{CAPEM: trust, JoinVia: "pi-03", Cert: func() (*tls.Certificate, error) { return &pair, nil }}
 }
 
 func newTLSMember(t *testing.T, id, addr string, bootstrap bool, tc *TLS) *member {
@@ -170,6 +170,11 @@ func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
 		_, ok := follower.setting(key)
 		require.True(t, ok, "write %d is visible on the follower as soon as the call returns", i)
 	}
+
+	// Consuming a setting works once, and the second try's answer survives forwarding.
+	require.NoError(t, follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "once", Value: "1"}, 5*time.Second))
+	require.NoError(t, follower.node.ApplyOrForward(Command{Type: CmdConsumeSetting, Key: "once"}, 5*time.Second))
+	assert.ErrorIs(t, follower.node.ApplyOrForward(Command{Type: CmdConsumeSetting, Key: "once"}, 5*time.Second), ErrSettingGone)
 
 	// Errors the caller tells apart survive the trip.
 	err = follower.node.ApplyOrForward(Command{Type: CmdTokenUse, Key: "nope", Now: time.Now().UTC()}, 5*time.Second)
@@ -329,4 +334,36 @@ func TestOnlyAdmittedNodesMayWriteThroughTheLeader(t *testing.T) {
 	}, 10*time.Second, 100*time.Millisecond, "a removed node can no longer write")
 	_, ok = leader.setting("after")
 	assert.False(t, ok)
+}
+
+func TestAJoiningNodeTalksOnlyToTheNodeThatAdmitsIt(t *testing.T) {
+	fleetCA, err := ca.New(t.TempDir(), "test fleet")
+	require.NoError(t, err)
+	root := fleetCA.CACertPEM()
+	joiner := newTLSMember(t, "pi-04", addr(18830), false, nodeTLS(t, fleetCA, root, "pi-04"))
+
+	// Another holder of a valid fleet certificate is turned away before it is admitted.
+	other := nodeTLS(t, fleetCA, root, "pi-09")
+	pool, err := other.pool()
+	require.NoError(t, err)
+	c, err := tls.Dial("tcp", joiner.addr, other.clientConfig(pool, "127.0.0.1"))
+	if err == nil {
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		_, _ = c.Write([]byte("x"))
+		_, err = c.Read(make([]byte, 1))
+	}
+	assert.Error(t, err, "a certificate that is not the admitting node's is refused")
+
+	// The node named to admit it gets through.
+	leaderTLS := nodeTLS(t, fleetCA, root, "pi-03")
+	pool, err = leaderTLS.pool()
+	require.NoError(t, err)
+	c2, err := tls.Dial("tcp", joiner.addr, leaderTLS.clientConfig(pool, "127.0.0.1"))
+	require.NoError(t, err)
+	defer c2.Close()
+	_ = c2.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	_, rerr := c2.Read(make([]byte, 1))
+	var nerr net.Error
+	assert.True(t, errors.As(rerr, &nerr) && nerr.Timeout(), "the admitting node's connection stays open: %v", rerr)
 }

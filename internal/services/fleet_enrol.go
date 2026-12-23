@@ -91,6 +91,7 @@ func (s *FleetEnrolService) CreateToken(id, address string, ttl time.Duration) (
 	if err != nil {
 		return nil, err
 	}
+	s.purgeExpired()
 	tokenID, err := randomHex(8)
 	if err != nil {
 		return nil, err
@@ -124,8 +125,12 @@ func (s *FleetEnrolService) Redeem(tokenID string, csrPEM []byte, mac string) (c
 	if !ca.CheckTokenMAC(tokenID+"."+rec.Secret, csrPEM, mac) || time.Now().After(rec.Expires) {
 		return nil, nil, ErrUnauthorized
 	}
-	// Use the token up before signing, so a second request cannot reuse it.
-	if err := deleteSettings(s.db.DB(), s.repl, enrolPrefix+tokenID); err != nil {
+	// Use the token up before signing. Consuming it is one atomic step (and on a
+	// fleet, one log entry), so of any number of racing requests only one wins.
+	if err := consumeSetting(s.db.DB(), s.repl, enrolPrefix+tokenID); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil, ErrUnauthorized
+		}
 		return nil, nil, err
 	}
 	root, err := s.ca.Get()
@@ -166,4 +171,23 @@ func (s *FleetEnrolService) load(tokenID string) (*enrolRecord, error) {
 		return nil, err
 	}
 	return &rec, nil
+}
+
+// purgeExpired removes tokens that ran out or cannot be read, so unused ones do
+// not pile up in the fleet's state.
+func (s *FleetEnrolService) purgeExpired() {
+	var rows []models.Setting
+	if err := s.db.DB().Where("key LIKE ?", enrolPrefix+"%").Find(&rows).Error; err != nil {
+		return
+	}
+	for _, row := range rows {
+		plain, err := s.box.Open(row.Value)
+		var rec enrolRecord
+		if err == nil {
+			err = json.Unmarshal([]byte(plain), &rec)
+		}
+		if err != nil || time.Now().After(rec.Expires) {
+			_ = consumeSetting(s.db.DB(), s.repl, row.Key)
+		}
+	}
 }

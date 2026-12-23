@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,9 +46,9 @@ func fleetTLS(cfg *config.Config, id, advertise string) (*replicated.TLS, error)
 		// Only the first node may make its own identity; and when its files are
 		// missing or half-written it simply makes them again.
 		if !cfg.Fleet.Replication.Bootstrap {
-			return nil, fmt.Errorf("this node has no usable fleet identity in %s (%v). Ask an admin of the fleet to enrol it "+
-				"(POST /api/v1/fleet/invite with {\"id\": %q, \"address\": %q}) and save the answer's ca as %s, and its cert followed by its key as %s",
-				dir, err, id, advertise, tlsCAFile, tlsNodeFile)
+			return nil, fmt.Errorf("this node has no usable fleet identity in %s (%v). Ask an admin of the fleet for an enrolment token "+
+				"(POST /api/v1/fleet/enrol-tokens with {\"id\": %q, \"address\": %q}) and run `pi fleet enrol` on this node",
+				dir, err, id, advertise)
 		}
 		if err := makeFirstIdentity(cfg, dir, id, advertise); err != nil {
 			return nil, err
@@ -56,7 +57,7 @@ func fleetTLS(cfg *config.Config, id, advertise string) (*replicated.TLS, error)
 			return nil, fmt.Errorf("load the new fleet identity: %w", err)
 		}
 	}
-	return &replicated.TLS{CAPEM: caPEM, Cert: l.get}, nil
+	return &replicated.TLS{CAPEM: caPEM, Cert: l.get, JoinVia: cfg.Fleet.Replication.JoinVia}, nil
 }
 
 // readIdentity checks that the CA and the node's key pair are all there and fit
@@ -178,7 +179,7 @@ const (
 
 // startCertRenewal renews this node's certificate before it expires, by asking
 // the leader to sign a fresh one, until ctx ends.
-func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.Node, log logger.Interface) {
+func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.Node, status *services.CertStatus, log logger.Interface) {
 	dir := tlsDir(cfg)
 	go func() {
 		t := time.NewTimer(time.Minute) // soon after start-up, once there is a leader
@@ -189,7 +190,10 @@ func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.
 				return
 			case <-t.C:
 			}
-			if err := renewIfDue(dir, node); err != nil {
+			err := renewIfDue(dir, node)
+			expires, _ := certExpiry(filepath.Join(dir, tlsNodeFile))
+			status.Record(expires, err)
+			if err != nil {
 				log.WithError(err).Warn("Could not renew this node's fleet certificate")
 			}
 			t.Reset(renewCheckPeriod)
@@ -225,4 +229,21 @@ func renewIfDue(dir string, node *replicated.Node) error {
 	}
 	// Certificate and key replace the old pair in one rename.
 	return writeFileAtomic(path, nodePEM(fresh, keyPEM))
+}
+
+// certExpiry reads when the certificate at the head of a node.pem runs out.
+func certExpiry(path string) (time.Time, error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // fixed name under the configured dir
+	if err != nil {
+		return time.Time{}, err
+	}
+	blk, _ := pem.Decode(raw)
+	if blk == nil {
+		return time.Time{}, fmt.Errorf("no certificate in %s", path)
+	}
+	cert, err := x509.ParseCertificate(blk.Bytes)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return cert.NotAfter, nil
 }

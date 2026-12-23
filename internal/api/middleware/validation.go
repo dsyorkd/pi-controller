@@ -176,9 +176,15 @@ var opaqueBodyFields = map[string]struct{}{
 	// text. The agent hands it to the container as an environment variable and
 	// checks that it parses, so it never reaches SQL or HTML.
 	"dashboard": {},
-	// A certificate request is PEM text, whose dashes look like an SQL comment.
-	// It is parsed as a certificate request and never reaches SQL or HTML.
-	"csr": {},
+}
+
+// opaqueRouteFields are fields exempt from scanning on particular routes only. A
+// certificate request is PEM text, whose dashes look like an SQL comment; on
+// these routes it is parsed as a certificate request and never reaches SQL or
+// HTML. Elsewhere a field of that name is scanned like any other.
+var opaqueRouteFields = map[string]map[string]struct{}{
+	"/api/v1/fleet/enrol": {"csr": {}},
+	"/api/v1/ca/requests": {"csr": {}},
 }
 
 // maxValidatedBodyBytes bounds how much of a request body is inspected.
@@ -207,11 +213,16 @@ func (v *Validator) validateBody(c *gin.Context) error {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil // malformed JSON is reported by the handler's binder
 	}
-	return v.scanValue("body", payload)
+	return v.scanFields("body", payload, opaqueRouteFields[c.Request.URL.Path])
 }
 
 // scanValue walks decoded JSON and checks every string for malicious patterns.
 func (v *Validator) scanValue(path string, val interface{}) error {
+	return v.scanFields(path, val, nil)
+}
+
+// scanFields is scanValue with extra field names that are exempt on this route.
+func (v *Validator) scanFields(path string, val interface{}, extra map[string]struct{}) error {
 	switch t := val.(type) {
 	case string:
 		if (v.config.EnableSQLCheck && v.containsSQLInjection(t)) ||
@@ -225,13 +236,16 @@ func (v *Validator) scanValue(path string, val interface{}) error {
 			if _, skip := opaqueBodyFields[strings.ToLower(k)]; skip {
 				continue
 			}
-			if err := v.scanValue(path+"."+k, child); err != nil {
+			if _, skip := extra[strings.ToLower(k)]; skip {
+				continue
+			}
+			if err := v.scanFields(path+"."+k, child, extra); err != nil {
 				return err
 			}
 		}
 	case []interface{}:
 		for _, child := range t {
-			if err := v.scanValue(path, child); err != nil {
+			if err := v.scanFields(path, child, extra); err != nil {
 				return err
 			}
 		}
