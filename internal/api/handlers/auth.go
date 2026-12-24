@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -30,7 +32,9 @@ type LoginRequest struct {
 
 // RefreshRequest is the body for POST /auth/refresh.
 type RefreshRequest struct {
-	RefreshToken string `json:"refresh_token" binding:"required"`
+	// RefreshToken is sent by clients that keep it themselves (the CLI, the desktop app, older pages). A browser page
+	// leaves it out and the HttpOnly cookie is used instead.
+	RefreshToken string `json:"refresh_token"`
 }
 
 // Login authenticates a user and returns a token pair.
@@ -48,7 +52,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 	h.auditLogin(c, req.Username, true)
-	c.JSON(http.StatusOK, pair)
+	h.deliver(c, pair)
 }
 
 // auditLogin records who tried to sign in, from where, and whether it worked.
@@ -71,20 +75,51 @@ func (h *AuthHandler) auditLogin(c *gin.Context, username string, ok bool) {
 	entry.Warn("Login failed")
 }
 
-// Refresh exchanges a refresh token for a new token pair.
+// Refresh exchanges a refresh token for a new token pair. The token comes from the body, or for the web page from
+// its HttpOnly cookie. A request that relies on the cookie must say it is the web page (a header another site cannot
+// add without the browser asking this controller first) and must come from this controller's own origin.
 func (h *AuthHandler) Refresh(c *gin.Context) {
 	var req RefreshRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
 		return
 	}
+	token := req.RefreshToken
+	if token == "" {
+		cookie, err := c.Cookie(RefreshCookie)
+		if err != nil || cookie == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "refresh_token is required"})
+			return
+		}
+		if !isWebClient(c) || !fromOwnOrigin(c) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden", "message": "The refresh cookie can only be used by this controller's own page"})
+			return
+		}
+		token = cookie
+	}
 
-	pair, err := h.service.Refresh(req.RefreshToken)
+	pair, err := h.service.Refresh(token)
 	if err != nil {
+		if services.IsUnauthorized(err) {
+			clearRefreshCookie(c) // a cookie the controller refuses is no use to keep
+		}
 		h.respond(c, err, "Token refresh failed")
 		return
 	}
-	c.JSON(http.StatusOK, pair)
+	h.deliver(c, pair)
+}
+
+// deliver sends a token pair. To the web page the refresh token goes only in an HttpOnly cookie, so a script on the
+// page can never read it; every other client gets it in the body as before.
+func (h *AuthHandler) deliver(c *gin.Context, pair *services.TokenPair) {
+	if !isWebClient(c) {
+		c.JSON(http.StatusOK, pair)
+		return
+	}
+	setRefreshCookie(c, pair.RefreshToken, h.service.RefreshTTL())
+	out := *pair
+	out.RefreshToken = ""
+	c.JSON(http.StatusOK, out)
 }
 
 // callerID is the numeric ID of the signed-in user.
@@ -108,6 +143,7 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 		respondServiceError(c, h.logger, err, "User", "Logout failed")
 		return
 	}
+	clearRefreshCookie(c)
 	c.Status(http.StatusNoContent)
 }
 
@@ -122,6 +158,7 @@ func (h *AuthHandler) LogoutAll(c *gin.Context) {
 		respondServiceError(c, h.logger, err, "User", "Logout failed")
 		return
 	}
+	clearRefreshCookie(c)
 	c.Status(http.StatusNoContent)
 }
 
@@ -154,7 +191,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		respondServiceError(c, h.logger, err, "User", "Password change failed")
 		return
 	}
-	c.JSON(http.StatusOK, pair)
+	h.deliver(c, pair)
 }
 
 // ListUsers returns every account (admin).
