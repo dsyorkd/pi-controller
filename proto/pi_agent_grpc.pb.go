@@ -34,6 +34,8 @@ const (
 	PiAgentService_GetFirewall_FullMethodName               = "/pi_agent.PiAgentService/GetFirewall"
 	PiAgentService_GetSSH_FullMethodName                    = "/pi_agent.PiAgentService/GetSSH"
 	PiAgentService_GetSecurity_FullMethodName               = "/pi_agent.PiAgentService/GetSecurity"
+	PiAgentService_GetPiConfig_FullMethodName               = "/pi_agent.PiAgentService/GetPiConfig"
+	PiAgentService_PiConfigAction_FullMethodName            = "/pi_agent.PiAgentService/PiConfigAction"
 	PiAgentService_GetSensors_FullMethodName                = "/pi_agent.PiAgentService/GetSensors"
 	PiAgentService_GetWifi_FullMethodName                   = "/pi_agent.PiAgentService/GetWifi"
 	PiAgentService_GetSysctl_FullMethodName                 = "/pi_agent.PiAgentService/GetSysctl"
@@ -88,6 +90,8 @@ type PiAgentServiceClient interface {
 	GetFirewall(ctx context.Context, in *GetFirewallRequest, opts ...grpc.CallOption) (*GetFirewallResponse, error)
 	GetSSH(ctx context.Context, in *GetSSHRequest, opts ...grpc.CallOption) (*GetSSHResponse, error)
 	GetSecurity(ctx context.Context, in *GetSecurityRequest, opts ...grpc.CallOption) (*GetSecurityResponse, error)
+	GetPiConfig(ctx context.Context, in *GetPiConfigRequest, opts ...grpc.CallOption) (*PiConfigView, error)
+	PiConfigAction(ctx context.Context, in *PiConfigRequest, opts ...grpc.CallOption) (*PiConfigView, error)
 	GetSensors(ctx context.Context, in *GetSensorsRequest, opts ...grpc.CallOption) (*GetSensorsResponse, error)
 	GetWifi(ctx context.Context, in *GetWifiRequest, opts ...grpc.CallOption) (*WifiView, error)
 	GetSysctl(ctx context.Context, in *GetSysctlRequest, opts ...grpc.CallOption) (*GetSysctlResponse, error)
@@ -276,6 +280,26 @@ func (c *piAgentServiceClient) GetSecurity(ctx context.Context, in *GetSecurityR
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetSecurityResponse)
 	err := c.cc.Invoke(ctx, PiAgentService_GetSecurity_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetPiConfig(ctx context.Context, in *GetPiConfigRequest, opts ...grpc.CallOption) (*PiConfigView, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PiConfigView)
+	err := c.cc.Invoke(ctx, PiAgentService_GetPiConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) PiConfigAction(ctx context.Context, in *PiConfigRequest, opts ...grpc.CallOption) (*PiConfigView, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PiConfigView)
+	err := c.cc.Invoke(ctx, PiAgentService_PiConfigAction_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -568,6 +592,8 @@ type PiAgentServiceServer interface {
 	GetFirewall(context.Context, *GetFirewallRequest) (*GetFirewallResponse, error)
 	GetSSH(context.Context, *GetSSHRequest) (*GetSSHResponse, error)
 	GetSecurity(context.Context, *GetSecurityRequest) (*GetSecurityResponse, error)
+	GetPiConfig(context.Context, *GetPiConfigRequest) (*PiConfigView, error)
+	PiConfigAction(context.Context, *PiConfigRequest) (*PiConfigView, error)
 	GetSensors(context.Context, *GetSensorsRequest) (*GetSensorsResponse, error)
 	GetWifi(context.Context, *GetWifiRequest) (*WifiView, error)
 	GetSysctl(context.Context, *GetSysctlRequest) (*GetSysctlResponse, error)
@@ -656,6 +682,12 @@ func (UnimplementedPiAgentServiceServer) GetSSH(context.Context, *GetSSHRequest)
 }
 func (UnimplementedPiAgentServiceServer) GetSecurity(context.Context, *GetSecurityRequest) (*GetSecurityResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSecurity not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetPiConfig(context.Context, *GetPiConfigRequest) (*PiConfigView, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetPiConfig not implemented")
+}
+func (UnimplementedPiAgentServiceServer) PiConfigAction(context.Context, *PiConfigRequest) (*PiConfigView, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PiConfigAction not implemented")
 }
 func (UnimplementedPiAgentServiceServer) GetSensors(context.Context, *GetSensorsRequest) (*GetSensorsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSensors not implemented")
@@ -1019,6 +1051,42 @@ func _PiAgentService_GetSecurity_Handler(srv interface{}, ctx context.Context, d
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PiAgentServiceServer).GetSecurity(ctx, req.(*GetSecurityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetPiConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetPiConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetPiConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetPiConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetPiConfig(ctx, req.(*GetPiConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_PiConfigAction_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PiConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).PiConfigAction(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_PiConfigAction_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).PiConfigAction(ctx, req.(*PiConfigRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1532,6 +1600,14 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSecurity",
 			Handler:    _PiAgentService_GetSecurity_Handler,
+		},
+		{
+			MethodName: "GetPiConfig",
+			Handler:    _PiAgentService_GetPiConfig_Handler,
+		},
+		{
+			MethodName: "PiConfigAction",
+			Handler:    _PiAgentService_PiConfigAction_Handler,
 		},
 		{
 			MethodName: "GetSensors",

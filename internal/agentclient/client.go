@@ -877,6 +877,36 @@ func (c *Client) BootLineAction(ctx context.Context, node *models.Node, req *pb.
 	return resp, nil
 }
 
+// GetPiConfig reads the hardware settings in a Raspberry Pi's config.txt.
+func (c *Client) GetPiConfig(ctx context.Context, node *models.Node) (*pb.PiConfigView, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetPiConfig(ctx, &pb.GetPiConfigRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s config.txt: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// PiConfigAction stages, keeps or discards a change of config.txt.
+func (c *Client) PiConfigAction(ctx context.Context, node *models.Node, req *pb.PiConfigRequest) (*pb.PiConfigView, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PiConfigAction(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s config.txt change: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // GetWifi reads the node's Wi-Fi devices, saved networks and the networks in range.
 func (c *Client) GetWifi(ctx context.Context, node *models.Node) (*pb.WifiView, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

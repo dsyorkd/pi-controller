@@ -33,6 +33,8 @@ service PiAgentService {
   rpc GetFirewall(GetFirewallRequest) returns (GetFirewallResponse);
   rpc GetSSH(GetSSHRequest) returns (GetSSHResponse);
   rpc GetSecurity(GetSecurityRequest) returns (GetSecurityResponse);
+  rpc GetPiConfig(GetPiConfigRequest) returns (PiConfigView);
+  rpc PiConfigAction(PiConfigRequest) returns (PiConfigView);
   rpc GetSensors(GetSensorsRequest) returns (GetSensorsResponse);
   rpc GetWifi(GetWifiRequest) returns (WifiView);
   rpc GetSysctl(GetSysctlRequest) returns (GetSysctlResponse);
@@ -1062,6 +1064,43 @@ message FormatResult {
   string label = 3;
   string uuid = 4;
   repeated string steps = 5;
+}
+
+// ---- Raspberry Pi config.txt: a short list of hardware settings, tried with a one-time boot ----
+
+message GetPiConfigRequest {}
+
+message PiConfigRequest {
+  string action = 1;      // stage, set_permanent, make_permanent or discard
+  string setting = 2;     // one of the ids the view lists
+  string value = 3;       // on or off
+  bool ack_risk = 4;
+  bool dry_run = 5;
+}
+
+message PiConfigSetting {
+  string id = 1;
+  string description = 2;
+  string file = 3;        // on, off, or conditional (set in a section for certain models, so not changed here)
+  string running = 4;     // yes, no or unknown: what the running system shows
+  string risk = 5;
+  string note = 6;
+}
+
+message PiConfigView {
+  bool supported = 1;
+  string unsupported = 2;          // why nothing is offered
+  string path = 3;
+  repeated PiConfigSetting settings = 4;
+  bool one_time = 5;               // a one-time boot (tryboot) is available
+  string one_time_note = 6;
+  string state = 7;                // none, staged, waiting, worked, not_applied or changed
+  string staged_setting = 8;
+  string staged_value = 9;
+  repeated string diff = 10;       // the lines the staged or proposed change adds (+) and takes away (-)
+  repeated string warnings = 11;
+  bool backup_exists = 12;
+  string restore_help = 13;
 }
 
 // ---- Sensors: temperatures, fans, voltages, power, throttling (read only) ----
