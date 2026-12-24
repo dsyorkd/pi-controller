@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/dsyorkd/pi-controller/internal/ca"
@@ -32,6 +34,7 @@ type ClusterWorker interface {
 	Apply(ctx context.Context, id uint, manifest, namespace string) ([]k8s.AppliedObject, error)
 	InstallChart(ctx context.Context, id uint, spec k8s.HelmChartSpec) error
 	Charts(ctx context.Context, id uint) ([]k8s.HelmRelease, error)
+	ServerVersion(ctx context.Context, id uint) (string, error)
 }
 
 // ClusterCAStatus says how far a cluster is toward getting certificates from the fleet CA.
@@ -87,6 +90,9 @@ func (s *ClusterCAService) Enable(ctx context.Context, clusterID uint, clusterNa
 	if err != nil {
 		return ClusterCAStatus{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
+	if err := s.checkKubernetesVersion(ctx, clusterID); err != nil {
+		return ClusterCAStatus{}, err
+	}
 	if _, err := s.cluster.Apply(ctx, clusterID, intermediateSecretManifest(certPEM, keyPEM), ""); err != nil {
 		return ClusterCAStatus{}, err
 	}
@@ -99,6 +105,45 @@ func (s *ClusterCAService) Enable(ctx context.Context, clusterID uint, clusterNa
 		return ClusterCAStatus{}, err
 	}
 	return s.Status(ctx, clusterID)
+}
+
+// The Kubernetes versions cert-manager CertManagerVersion supports (minor
+// numbers; cert-manager.io/docs/releases lists 1.33 to 1.36 for v1.21). Keep
+// these in step with CertManagerVersion.
+const (
+	certManagerMinMinor = 33
+	certManagerMaxMinor = 36
+)
+
+var kubeVersionPattern = regexp.MustCompile(`^v?(\d+)\.(\d+)`)
+
+// checkKubernetesVersion refuses to install cert-manager on a cluster whose
+// Kubernetes is outside the range the pinned chart supports, instead of
+// installing something unsupported. A cluster that already has cert-manager
+// installed through this controller is left as it is.
+func (s *ClusterCAService) checkKubernetesVersion(ctx context.Context, clusterID uint) error {
+	if charts, err := s.cluster.Charts(ctx, clusterID); err == nil {
+		for _, c := range charts {
+			if c.Name == certManagerRelease && c.Namespace == certManagerNS {
+				return nil
+			}
+		}
+	}
+	v, err := s.cluster.ServerVersion(ctx, clusterID)
+	if err != nil {
+		return fmt.Errorf("could not check the cluster's Kubernetes version before installing cert-manager: %w", err)
+	}
+	m := kubeVersionPattern.FindStringSubmatch(v)
+	if m == nil {
+		return fmt.Errorf("%w: the cluster reports an unrecognised Kubernetes version %q", ErrInvalidInput, v)
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	if major != 1 || minor < certManagerMinMinor || minor > certManagerMaxMinor {
+		return fmt.Errorf("%w: cert-manager %s supports Kubernetes 1.%d to 1.%d (K3s v1.%d to v1.%d), but this cluster runs %s; upgrade or reinstall the cluster with a K3s in that range",
+			ErrInvalidInput, CertManagerVersion, certManagerMinMinor, certManagerMaxMinor, certManagerMinMinor, certManagerMaxMinor, v)
+	}
+	return nil
 }
 
 // certManagerVersion is the version to ask for: the one already installed when
