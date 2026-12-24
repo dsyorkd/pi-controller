@@ -33,6 +33,7 @@ type CAService struct {
 	secretMu sync.RWMutex
 	secret   []byte
 	legacy   [][]byte
+	warn     func(msg string, err error)
 	// joiner is set on a node that must never make a root of its own: with a
 	// shared fleet it takes the fleet's, and until that arrives it has none.
 	joiner bool
@@ -79,17 +80,21 @@ func (s *CAService) importRoot(blob []byte) (*ca.CA, error) {
 	return nil, err
 }
 
-// resealRoot is best effort: if it fails the root still opens with the old
-// secret and is sealed again the next time it is adopted.
+// resealRoot is best effort and reports a failure through the warn function:
+// the root still opens with the old secret and is sealed again the next time
+// it is adopted.
 func (s *CAService) resealRoot(c *ca.CA) {
 	blob, err := c.Export(s.sealingSecret())
-	if err != nil {
-		return
+	if err == nil {
+		err = putSetting(s.db.DB(), s.repl, caRootSetting, base64.StdEncoding.EncodeToString(blob))
 	}
-	if err := putSetting(s.db.DB(), s.repl, caRootSetting, base64.StdEncoding.EncodeToString(blob)); err != nil {
-		return
+	if err != nil && s.warn != nil {
+		s.warn("Could not seal the fleet's CA again under the new key; it still opens with the old one", err)
 	}
 }
+
+// SetWarn sets where problems that do not stop the service are reported.
+func (s *CAService) SetWarn(warn func(msg string, err error)) { s.warn = warn }
 
 // NewCAService creates the service. dir is where the CA key and certificate
 // are kept. Nothing is created until the CA is first used.
