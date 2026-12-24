@@ -221,6 +221,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return dnsChange{}, nil
 	case changeKindNetwork:
 		return networkChange{}, nil
+	case changeKindMount:
+		return mountChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -683,8 +685,7 @@ func overlaps(a, b *changeRecord) bool {
 			return true
 		}
 	}
-	const fstab = "/etc/fstab"
-	return a.Kind == "mount" && pb[fstab] || b.Kind == "mount" && pa[fstab]
+	return a.Kind == changeKindMount && pb[fstabPath] || b.Kind == changeKindMount && pa[fstabPath]
 }
 
 func undoPaths(r *changeRecord) map[string]bool {
@@ -746,8 +747,11 @@ func StartChangeRecovery() {
 
 // scopeOf names what a change is about beyond its kind.
 func scopeOf(ch *pb.SystemChange) string {
-	if ch.GetKind() == changeKindNetwork {
+	switch ch.GetKind() {
+	case changeKindNetwork:
 		return ch.GetInterface()
+	case changeKindMount:
+		return ch.GetMountpoint()
 	}
 	return ""
 }

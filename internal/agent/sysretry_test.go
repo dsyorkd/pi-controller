@@ -269,3 +269,9 @@ func TestAHostnameRollBackThatStoppedHalfWayRunsAgainCleanly(t *testing.T) {
 	kept, _ := filepath.Glob(filepath.Join(ce.fs.root, "etc/hostname.pi-edited-*"))
 	assert.Empty(t, kept, "the second pass does not mistake its own restored file for an edit")
 }
+
+func TestCommandsRunInTheCLocaleSoTheirMessagesCanBeMatched(t *testing.T) {
+	out, err := runCommand(context.Background(), "sh", "-c", "echo $LC_ALL")
+	require.NoError(t, err)
+	assert.Equal(t, "C\n", string(out))
+}
