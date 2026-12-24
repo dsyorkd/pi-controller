@@ -62,7 +62,7 @@ func (a *lifeAgent) K3sStatus(_ context.Context, n *models.Node, _ bool) (*pb.Ge
 		return nil, status.Error(codes.Unauthenticated, "bad token")
 	}
 	if a.installed[n.Name] {
-		return &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLED}, nil
+		return &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLED, Version: "v1.34.13+k3s1"}, nil
 	}
 	return &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_NOT_INSTALLED}, nil
 }
