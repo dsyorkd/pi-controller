@@ -35,6 +35,7 @@ type fakeSystemAgent struct {
 	calls       []string
 	jobState    string
 	jobErr      string
+	lastLogs    *pb.GetLogsRequest
 	lastChange  *pb.SystemChange // the change the node was last asked to plan or apply
 	power       *fakePower       // when set, what the node says about a restart
 	format      *fakeFormat      // when set, the node's one data disk
@@ -190,6 +191,23 @@ func (f *fakeSystemAgent) Accounts(context.Context, *models.Node) (*pb.GetAccoun
 		return nil, f.err
 	}
 	return &pb.GetAccountsResponse{Known: true, CanChange: true, SudoGroup: "sudo", Users: []*pb.AccountUser{{Name: "pi", Uid: 1000, Password: "set"}}}, nil
+}
+
+func (f *fakeSystemAgent) Jobs(context.Context, *models.Node) (*pb.GetJobsResponse, error) {
+	f.calls = append(f.calls, "jobs")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetJobsResponse{TimersKnown: true, CronKnown: true, Timers: []*pb.JobTimer{{Unit: "backup.timer", NextUnix: 1798000000}}}, nil
+}
+
+func (f *fakeSystemAgent) Logs(_ context.Context, _ *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error) {
+	f.calls = append(f.calls, "logs")
+	f.lastLogs = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetLogsResponse{Scanned: 1, Entries: []*pb.LogEntry{{Priority: 0, Source: "kernel", Message: "panic"}}}, nil
 }
 
 func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecurityResponse, error) {
@@ -441,6 +459,9 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/sensors", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/accounts", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/accounts", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/jobs", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/logs", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/logs", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "operator", http.StatusForbidden},
@@ -1101,6 +1122,34 @@ func TestAKernelSettingTypedWithALeadingZeroOrSignIsStillSeenAsDone(t *testing.T
 		require.Less(t, rec.Code, 300, typed+": "+rec.Body.String())
 		assert.NotContains(t, rec.Body.String(), "not ", typed)
 	}
+}
+
+func TestJobsAndLogsAreAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/jobs", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "backup.timer")
+	rec = rawCall(srv, "GET", "/api/v1/nodes/1/system/logs?unit=ssh.service&priority=3&since=6h&boot=previous&kernel=true&text=fail&lines=50", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"priority":0`, "emergency is a real priority, not a missing one")
+	assert.Contains(t, rec.Body.String(), `"time_ms":0`)
+	l := agent.lastLogs
+	require.NotNil(t, l)
+	assert.Equal(t, "ssh.service", l.Unit)
+	assert.EqualValues(t, 3, l.Priority)
+	assert.Equal(t, "6h", l.Since)
+	assert.Equal(t, "previous", l.Boot)
+	assert.True(t, l.Kernel)
+	assert.Equal(t, "fail", l.Text)
+	assert.EqualValues(t, 50, l.Lines)
+	for _, q := range []string{"priority=9", "priority=x", "lines=0", "lines=5000", "text=a%0Ab"} {
+		assert.Equal(t, http.StatusBadRequest, rawCall(srv, "GET", "/api/v1/nodes/1/system/logs?"+q, "", "").Code, q)
+	}
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "reading is not an action")
 }
 
 func TestAReadingOfExactlyZeroIsSentNotLeftOut(t *testing.T) {
