@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -436,4 +437,84 @@ func TestUnconstrainedRootsAreLeftAlone(t *testing.T) {
 	if _, err := root.Sign(csr, SignOptions{Names: []string{"example.com"}}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestExtendAddsToTheLimitsAndRefusesToLiftThem(t *testing.T) {
+	k, err := DefaultConstraints().Extend([]string{"Home.Example.com.", "lab.example.org"}, []string{"203.0.113.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := NewConstrained(t.TempDir(), "", k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := NewKey()
+	csr, _ := NewCSR(key, "x")
+	if _, err := root.Sign(csr, SignOptions{Names: []string{"pi-03.home.example.com"}, IPs: []net.IP{net.ParseIP("203.0.113.9")}}); err != nil {
+		t.Fatalf("added limits must be allowed: %v", err)
+	}
+	if _, err := root.Sign(csr, SignOptions{Names: []string{"example.com"}}); err == nil {
+		t.Fatal("the parent of an added domain is still outside")
+	}
+	for _, bad := range [][2][]string{{{""}, nil}, {{"*.example.com"}, nil}, {nil, {"0.0.0.0/0"}}, {nil, {"::/0"}}, {nil, {"nonsense"}}} {
+		if _, err := DefaultConstraints().Extend(bad[0], bad[1]); err == nil {
+			t.Fatalf("%v must be refused", bad)
+		}
+	}
+}
+
+// Go and OpenSSL must agree: the same certificate verifies for a name inside the
+// root's limits and fails for one outside, because the constraints are in the
+// certificate and not just in this program.
+func TestOpenSSLAgreesWithGoAboutTheConstraints(t *testing.T) {
+	openssl, err := exec.LookPath("openssl")
+	if err != nil {
+		t.Skip("openssl is not installed")
+	}
+	root, err := NewConstrained(t.TempDir(), "", DefaultConstraints())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	rootFile := write("root.pem", root.CACertPEM())
+	key, _ := NewKey()
+	csr, _ := NewCSR(key, "x")
+	pool := x509.NewCertPool()
+	pool.AddCert(root.cert)
+
+	check := func(name string, ips []net.IP, names []string, host string, wantOK bool) {
+		t.Helper()
+		root.noCheck = true // sign even outside the limits, so the verifiers are what refuse
+		pemBytes, err := root.Sign(csr, SignOptions{Names: names, IPs: ips, Usage: UsageServer})
+		root.noCheck = false
+		if err != nil {
+			t.Fatal(err)
+		}
+		leafFile := write(name+".pem", pemBytes)
+		blk, _ := pem.Decode(pemBytes)
+		leaf, _ := x509.ParseCertificate(blk.Bytes)
+		opts := x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		if host != "" {
+			opts.DNSName = host
+		}
+		_, goErr := leaf.Verify(opts)
+		args := []string{"verify", "-CAfile", rootFile, "-purpose", "sslserver"}
+		if host != "" {
+			args = append(args, "-verify_hostname", host)
+		}
+		out, sslErr := exec.Command(openssl, append(args, leafFile)...).CombinedOutput() //nolint:gosec // fixed binary, test-made files
+		if (goErr == nil) != wantOK || (sslErr == nil) != wantOK {
+			t.Fatalf("%s: want ok=%v, go=%v openssl=%v (%s)", name, wantOK, goErr, sslErr, out)
+		}
+	}
+	check("inside", []net.IP{net.ParseIP("192.168.4.12")}, []string{"pi-03.local"}, "pi-03.local", true)
+	check("outside-name", nil, []string{"example.com"}, "example.com", false)
+	check("outside-ip", []net.IP{net.ParseIP("8.8.8.8")}, []string{"pi-03.local"}, "", false)
 }

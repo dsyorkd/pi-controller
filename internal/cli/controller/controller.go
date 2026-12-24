@@ -19,6 +19,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/agentclient"
 	"github.com/dsyorkd/pi-controller/internal/api"
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
+	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/errors"
 	"github.com/dsyorkd/pi-controller/internal/fleet"
@@ -264,6 +265,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	dnssdSvc := services.NewDNSSDService(db)
 	caSvc := services.NewCAService(db, cfg.App.DataDir)
+	caSvc.SetRootConstraints(func() (ca.Constraints, error) {
+		domain := ""
+		if d, derr := dnssdSvc.Get(); derr == nil {
+			domain = d.Domain
+		}
+		return rootLimits(cfg, domain)
+	})
 	caSvc.SetWarn(func(msg string, err error) { log.WithError(err).Warn(msg) })
 	if repl != nil {
 		if err := shareCA(cfg, caSvc, repl); err != nil {

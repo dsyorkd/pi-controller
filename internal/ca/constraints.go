@@ -152,3 +152,28 @@ func (k Constraints) Permitted(names, ips []string) (okNames, okIPs []string) {
 	}
 	return okNames, okIPs
 }
+
+// Extend adds domains and address ranges to the constraints, for names a fleet
+// really uses beyond the defaults. Constraints are fixed when a root is made, so
+// this is read at creation. It refuses what would lift the limit altogether.
+func (k Constraints) Extend(domains, ranges []string) (Constraints, error) {
+	out := Constraints{DNS: append([]string(nil), k.DNS...), IPs: append([]*net.IPNet(nil), k.IPs...)}
+	for _, d := range domains {
+		d = strings.ToLower(strings.Trim(strings.TrimSpace(d), "."))
+		if d == "" || strings.ContainsAny(d, " /*@:") {
+			return k, fmt.Errorf("ca: %q is not a usable domain for the root's name constraints", d)
+		}
+		out.DNS = append(out.DNS, d)
+	}
+	for _, r := range ranges {
+		_, n, err := net.ParseCIDR(strings.TrimSpace(r))
+		if err != nil {
+			return k, fmt.Errorf("ca: %q is not an address range like 10.0.0.0/8: %w", r, err)
+		}
+		if ones, _ := n.Mask.Size(); ones == 0 {
+			return k, fmt.Errorf("ca: the range %s would allow every address, which is the limit the constraints exist to set", r)
+		}
+		out.IPs = append(out.IPs, n)
+	}
+	return out, nil
+}

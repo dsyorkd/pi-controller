@@ -440,3 +440,20 @@ such as `pi-03` is outside the constraints, so a node's web certificate asks for
 `pi-03.local` instead, and a bare name in a node's address is left out of its
 certificate (its identity does not depend on it). A cluster's intermediate must
 stay inside the same limits. Roots made earlier are not changed.
+
+The limits are written into the root when it is made and cannot be changed
+afterwards: widening them means making a new root and enrolling every node
+again. If you use your own domain at home (`home.example.com`) or a node on a
+public address, add them before the first node starts:
+
+    fleet:
+      ca_extra_domains: [home.example.com]
+      ca_extra_ranges: ["203.0.113.0/24"]
+
+The fleet's DNS domain (Settings, fleet DNS) is added automatically when one is
+set at that moment. A range that would allow every address is refused.
+
+**Browsers.** Because bare host names are not covered, `https://pi-03:8080` shows
+a certificate warning on a new install. Use `https://pi-03.local:8080`, a fleet
+DNS name, or the node's IP address: the certificate lists what it covers on the
+node's certificate page.
