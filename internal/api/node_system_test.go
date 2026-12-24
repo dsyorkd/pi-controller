@@ -33,6 +33,7 @@ type fakeSystemAgent struct {
 	calls    []string
 	jobState string
 	jobErr   string
+	format   *fakeFormat
 }
 
 func (f *fakeSystemAgent) ServiceAction(_ context.Context, _ *models.Node, unit, action string) (*pb.ServiceInfo, error) {

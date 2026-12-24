@@ -86,6 +86,48 @@ func (h *NodeSystemHandler) ServiceAction(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"service": svc})
 }
 
+// PlanFormat says what is on a disk and whether it may be formatted. Nothing is written.
+func (h *NodeSystemHandler) PlanFormat(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.FormatRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send a disk (such as /dev/sdb) and a filesystem"})
+		return
+	}
+	out, err := h.service.PlanFormat(c.Request.Context(), id, req)
+	if h.fail(c, err, "Failed to plan the format") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// ApplyFormat erases a disk. Admin only; audited, with what the disk held.
+func (h *NodeSystemHandler) ApplyFormat(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.FormatRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send a disk, a filesystem, the disk's name and serial number and the plan's digest"})
+		return
+	}
+	out, err := h.service.ApplyFormat(c.Request.Context(), id, req, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to format the disk") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // ServiceLogs returns the newest journal lines of a service.
 func (h *NodeSystemHandler) ServiceLogs(c *gin.Context) {
 	if h.unavailable(c) {

@@ -60,6 +60,11 @@ service PiAgentService {
   rpc DeployApp(DeployAppRequest) returns (DeployAppResponse);
   rpc RemoveApp(RemoveAppRequest) returns (RemoveAppResponse);
   rpc GetAppStatus(GetAppStatusRequest) returns (GetAppStatusResponse);
+
+  // Erase a whole disk and put a new filesystem on it. Irreversible, so it is not a rolled-back
+  // change: the plan names what is on the disk, and the request must repeat its name and serial.
+  rpc PlanFormat(FormatRequest) returns (FormatPlan);
+  rpc ApplyFormat(FormatRequest) returns (FormatResult);
 }
 
 // GPIO pin configuration request
@@ -890,4 +895,44 @@ message GetSecurityResponse {
   repeated string warnings = 9;
   bool truncated = 10;
   string sudo_detail = 11; // why the sudo rules are incomplete or could not be read
+}
+
+// FormatRequest asks to erase one whole disk. The device, the filesystem and the label make the plan;
+// the rest must come from a plan the person has read.
+message FormatRequest {
+  string device = 1;        // the whole disk, for example /dev/sdb
+  string fstype = 2;        // ext4, xfs or btrfs
+  string label = 3;         // may be empty
+  string confirm_name = 4;  // the disk's name typed by the person (sdb)
+  string serial = 5;        // the serial number the plan showed; checked again right before the erase
+  string plan_digest = 6;   // the digest of the plan that was read
+}
+
+// FormatPlan says what is on a disk and whether it may be formatted.
+message FormatPlan {
+  string device = 1;
+  string name = 2;
+  string type = 3;
+  int64 size_bytes = 4;
+  string model = 5;
+  string serial = 6;
+  string wwn = 7;
+  string transport = 8;
+  bool removable = 9;
+  repeated string contents = 10;     // every partition and filesystem that would be destroyed
+  repeated string refusals = 11;     // why it must not be formatted; empty if it may be
+  string fstype = 12;
+  string label = 13;
+  repeated string available_fstypes = 14;
+  string digest = 15;
+  string identity_note = 16;         // for example that the disk reports no serial number
+}
+
+// FormatResult is what the disk looks like after the erase.
+message FormatResult {
+  string device = 1;
+  string fstype = 2;
+  string label = 3;
+  string uuid = 4;
+  repeated string steps = 5;
 }
