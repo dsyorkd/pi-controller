@@ -81,6 +81,10 @@ func (s *AuthService) accountFor(claims *middleware.JWTClaims) (*models.User, er
 	if claims.Username != "" {
 		return &user, q.Where("username = ?", claims.Username).First(&user).Error
 	}
+	if s.repl != nil {
+		// Numeric IDs differ between nodes, so a token that names no account is not trusted in a fleet.
+		return nil, ErrUnauthorized
+	}
 	id, err := strconv.ParseUint(claims.UserID, 10, 32)
 	if err != nil {
 		return nil, ErrUnauthorized
@@ -446,7 +450,7 @@ func (s *AuthService) DeleteUser(id uint) error {
 	if s.repl != nil {
 		err = lastAdminError(s.repl.Replicate(replicated.Command{Type: replicated.CmdUserDelete, Key: user.Username}))
 	} else {
-		err = s.db.DB().Delete(user).Error
+		err = s.db.DB().Unscoped().Delete(user).Error
 	}
 	if err == nil && s.OnRevoked != nil {
 		s.OnRevoked(user.Username)

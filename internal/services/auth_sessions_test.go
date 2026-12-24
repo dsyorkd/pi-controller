@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
+	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 	testutils "github.com/dsyorkd/pi-controller/internal/testing"
@@ -192,4 +193,23 @@ func TestARecreatedAccountDoesNotInheritOldTokens(t *testing.T) {
 	assert.False(t, alive(t, am, old.AccessToken), "an old token must not work for a new account of the same name")
 	_, err = svc.Refresh(old.RefreshToken)
 	assert.ErrorIs(t, err, ErrUnauthorized)
+}
+
+type nopReplicator struct{}
+
+func (nopReplicator) Replicate(replicated.Command) error { return nil }
+
+func TestTokensWithoutAnAccountNameAreRefusedInAFleet(t *testing.T) {
+	svc, am := newAuthFixture(t)
+	adminRow, err := svc.userByID(1)
+	require.NoError(t, err)
+	idOnly, err := am.GenerateSessionToken("1", "", "admin", middleware.TokenTypeAccess, adminRow.TokenVersion)
+	require.NoError(t, err)
+	assert.True(t, alive(t, am, idOnly), "without replication an ID-only token still works")
+
+	svc.SetReplicator(nopReplicator{})
+	assert.False(t, alive(t, am, idOnly), "in a fleet it must not")
+	named, err := svc.Login("admin", "initial-admin-pw")
+	require.NoError(t, err)
+	assert.True(t, alive(t, am, named.AccessToken))
 }

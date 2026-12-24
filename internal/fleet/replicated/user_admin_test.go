@@ -50,3 +50,14 @@ func TestAnOlderRecordCannotLowerTheTokenVersion(t *testing.T) {
 	require.NoError(t, s.DB.Where("username = ?", "a").First(&u).Error)
 	assert.Equal(t, 5, u.TokenVersion)
 }
+
+func TestASnapshotSetsTheVersionExactly(t *testing.T) {
+	s := userStoreForTest(t)
+	require.NoError(t, upsert(s, "a", "admin", false, 900))
+	// A recreated account of the same name with a lower random version.
+	snap := []byte(`[{"username":"a","password_hash":"h","role":"admin","token_version":17}]`)
+	require.NoError(t, s.Restore(snap))
+	var u models.User
+	require.NoError(t, s.DB.Where("username = ?", "a").First(&u).Error)
+	assert.Equal(t, 17, u.TokenVersion)
+}

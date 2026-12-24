@@ -70,9 +70,9 @@ func post(srv *Server, method, path, token, body string) *httptest.ResponseRecor
 
 func TestEnrolmentTokensAreForAdminsAndCheckTheirInput(t *testing.T) {
 	srv, am, _ := enrolServer(t)
-	admin, err := am.GenerateToken("1", "admin", "access")
+	admin, err := am.GenerateSessionToken("1", "admin", "admin", "access", 0)
 	require.NoError(t, err)
-	viewer, err := am.GenerateToken("2", "viewer", "access")
+	viewer, err := am.GenerateSessionToken("2", "viewer", "viewer", "access", 0)
 	require.NoError(t, err)
 	good := `{"id":"pi-04","address":"10.0.0.4"}`
 	const path = "/api/v1/fleet/enrol-tokens"
@@ -102,7 +102,7 @@ func TestEnrolmentTokensAreForAdminsAndCheckTheirInput(t *testing.T) {
 
 func TestAnEnrolmentNeedsTheTokenAndCannotBeReplayed(t *testing.T) {
 	srv, am, _ := enrolServer(t)
-	admin, err := am.GenerateToken("1", "admin", "access")
+	admin, err := am.GenerateSessionToken("1", "admin", "admin", "access", 0)
 	require.NoError(t, err)
 	rec := post(srv, "POST", "/api/v1/fleet/enrol-tokens", admin, `{"id":"pi-04","address":"10.0.0.4"}`)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -131,8 +131,8 @@ func TestAnEnrolmentNeedsTheTokenAndCannotBeReplayed(t *testing.T) {
 
 func TestRemovingAFleetNodeIsForAdmins(t *testing.T) {
 	srv, am, voters := enrolServer(t)
-	admin, _ := am.GenerateToken("1", "admin", "access")
-	viewer, _ := am.GenerateToken("2", "viewer", "access")
+	admin, _ := am.GenerateSessionToken("1", "admin", "admin", "access", 0)
+	viewer, _ := am.GenerateSessionToken("2", "viewer", "viewer", "access", 0)
 	assert.Equal(t, http.StatusForbidden, post(srv, "DELETE", "/api/v1/fleet/voters/pi-04", viewer, "").Code)
 	assert.Equal(t, http.StatusOK, post(srv, "DELETE", "/api/v1/fleet/voters/pi-04", admin, "").Code)
 	assert.Equal(t, []string{"pi-04"}, voters.removed)
@@ -156,7 +156,7 @@ func TestTheFleetIdentityRouteShowsWhenTheCertificateRunsOut(t *testing.T) {
 	status := &services.CertStatus{}
 	status.Record(time.Now().Add(40*24*time.Hour), errors.New("no leader yet"))
 	srv2, am2, _ := enrolServer(t, WithFleetIdentity(status))
-	viewer, err := am2.GenerateToken("2", "viewer", "access")
+	viewer, err := am2.GenerateSessionToken("2", "viewer", "viewer", "access", 0)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusUnauthorized, post(srv2, "GET", "/api/v1/fleet/identity", "", "").Code)
 	rec := post(srv2, "GET", "/api/v1/fleet/identity", viewer, "")

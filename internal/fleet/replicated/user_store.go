@@ -37,7 +37,7 @@ func (s UserStore) Apply(cmd Command) error {
 					return err
 				}
 			}
-			return upsertUser(tx, r)
+			return upsertUser(tx, r, false)
 		})
 	case CmdUserDelete:
 		if cmd.Key == "" {
@@ -82,7 +82,10 @@ func keepAnAdmin(tx *gorm.DB, username string) error {
 	return nil
 }
 
-func upsertUser(tx *gorm.DB, r UserRecord) error {
+// upsertUser writes an account. From the log the token version never goes down,
+// so a replayed record cannot revive revoked sessions; a snapshot is
+// authoritative and sets the version exactly.
+func upsertUser(tx *gorm.DB, r UserRecord, authoritative bool) error {
 	if err := tx.Unscoped().Where("deleted_at IS NOT NULL AND username = ?", r.Username).Delete(&models.User{}).Error; err != nil {
 		return err
 	}
@@ -93,7 +96,7 @@ func upsertUser(tx *gorm.DB, r UserRecord) error {
 	}
 	u.Username, u.PasswordHash, u.Role, u.Disabled = r.Username, r.PasswordHash, r.Role, r.Disabled
 	// A replayed or older record must not bring revoked sessions back to life.
-	if r.TokenVersion > u.TokenVersion {
+	if authoritative || r.TokenVersion > u.TokenVersion {
 		u.TokenVersion = r.TokenVersion
 	}
 	if u.Role == "" {
@@ -134,7 +137,7 @@ func (s UserStore) Restore(data []byte) error {
 			return err
 		}
 		for _, u := range want {
-			if err := upsertUser(tx, u); err != nil {
+			if err := upsertUser(tx, u, true); err != nil {
 				return err
 			}
 		}

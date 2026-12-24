@@ -67,7 +67,7 @@ func plainAuthServer(t *testing.T) (*Server, *services.AuthService) {
 
 func TestUserRoutesAreForAdmins(t *testing.T) {
 	srv, am, _ := enrolServer(t)
-	viewer, err := am.GenerateToken("2", "viewer", "access")
+	viewer, err := am.GenerateSessionToken("2", "viewer", "viewer", "access", 0)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusForbidden, post(srv, "GET", "/api/v1/users", viewer, "").Code)
 	assert.Equal(t, http.StatusForbidden, post(srv, "POST", "/api/v1/users", viewer, `{"username":"x","password":"long-enough-pw","role":"admin"}`).Code)
