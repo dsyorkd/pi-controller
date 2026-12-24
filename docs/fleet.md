@@ -203,6 +203,14 @@ change was made") instead of sending it to the new leader, because applying a
 join or a token use twice would be wrong. Look at the current state (is the node
 there, is the token used) before trying again.
 
+### Sessions are not replicated yet
+
+Sign-ins on a node are sessions kept in that node's own database: refresh tokens rotate, and an old one used again
+ends its session. With replication on, a token could arrive at a node that never saw its session, so a fleet keeps
+the earlier behaviour instead: refresh tokens are not rotated or tracked, a sign-out ends every session of the
+account, and only a password change, disabling the account or "sign out everywhere" ends a stolen token before it
+expires. Replicating sessions is on the list of things to finish before replication is turned on for real nodes.
+
 ### Upgrade every node before turning replication on
 
 Replicated commands can change between versions. Upgrade every node to the same

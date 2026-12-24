@@ -38,6 +38,7 @@ type fakeSystemAgent struct {
 	lastChange *pb.SystemChange // the change the node was last asked to plan or apply
 	power      *fakePower       // when set, what the node says about a restart
 	format     *fakeFormat      // when set, the node's one data disk
+	manyBans   bool             // the fail2ban jail has more bans than the view lists
 }
 
 // fakePower is a node that restarts: its boot id changes once a reboot was asked for.
@@ -134,6 +135,22 @@ func (f *fakeSystemAgent) Firewall(context.Context, *models.Node) (*pb.GetFirewa
 		Listening: []*pb.ListeningPort{{Protocol: "tcp", Address: "0.0.0.0", Port: 22, Process: "sshd"}}}, nil
 }
 
+func (f *fakeSystemAgent) GetBootLine(context.Context, *models.Node) (*pb.BootLineView, error) {
+	f.calls = append(f.calls, "bootline")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.BootLineView{Loader: "raspberrypi", FileLine: "quiet", OneTime: true, State: "none"}, nil
+}
+
+func (f *fakeSystemAgent) BootLineAction(_ context.Context, _ *models.Node, req *pb.BootLineRequest) (*pb.BootLineView, error) {
+	f.calls = append(f.calls, "bootline "+req.Action+" "+req.Setting+"="+req.Value)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.BootLineView{Loader: "raspberrypi", State: "staged", Before: "quiet", After: "quiet loglevel=3"}, nil
+}
+
 func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlResponse, error) {
 	f.calls = append(f.calls, "sysctl")
 	if f.err != nil {
@@ -156,16 +173,28 @@ func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecuri
 		return nil, f.err
 	}
 	banned := []string{"203.0.113.7"}
+	var truncated bool
+	if f.manyBans { // a jail with more bans than the view lists: the first 100 only
+		truncated = true
+		banned = nil
+		for i := 1; i <= 100; i++ {
+			banned = append(banned, fmt.Sprintf("198.51.100.%d", i))
+		}
+	}
 	if c := f.lastChange; c != nil && c.Kind == "security" {
 		switch c.SecurityAction {
 		case "fail2ban_ban":
-			banned = append(banned, c.SecurityIp) // the node did what it was asked
+			if !f.manyBans {
+				banned = append(banned, c.SecurityIp) // the node did what it was asked
+			}
 		case "fail2ban_unban":
-			banned = nil
+			if !f.manyBans {
+				banned = nil
+			}
 		}
 	}
 	return &pb.GetSecurityResponse{AutoUpdates: &pb.SecurityAutoUpdates{Tool: "unattended-upgrades", Installed: true, Enabled: true, Known: true},
-		Fail2Ban: &pb.SecurityFail2Ban{Installed: true, Active: true, Known: true, Jails: []*pb.SecurityJail{{Name: "sshd", BannedIps: banned}}},
+		Fail2Ban: &pb.SecurityFail2Ban{Installed: true, Active: true, Known: true, Jails: []*pb.SecurityJail{{Name: "sshd", BannedIps: banned, BannedTruncated: truncated}}},
 		Accounts: []*pb.SecurityAccount{{Name: "pi", Uid: 1000, CanLogin: true, State: "ok", NeverExpires: true}}, AccountsKnown: true,
 		Warnings: []string{"the account test has an empty password"}}, nil
 }
@@ -361,6 +390,10 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 	}{
 		{"GET", "/api/v1/nodes/1/system/firewall", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/firewall", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/bootline", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/bootline", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "operator", http.StatusForbidden},
@@ -895,6 +928,35 @@ func TestBanningAndLettingBackInAnAddressCarriesTheJailAndIsRecorded(t *testing.
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", long).Code)
 }
 
+func TestKernelLineWritesAreRecordedButAReadAndADryRunAreNot(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	require.Equal(t, http.StatusOK, rawCall(srv, "GET", "/api/v1/nodes/1/system/bootline", "", "").Code)
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/bootline", "", `{"action":"stage","setting":"loglevel","value":"3","dry_run":true}`).Code)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/bootline", "", `{"action":"stage","setting":"loglevel","value":"3"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "boot", act.Area)
+	assert.Equal(t, "loglevel", act.Target)
+	assert.Contains(t, act.Detail, "loglevel = 3")
+	assert.Equal(t, models.NodeActionOK, act.Result)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/bootline", "", `{"action":"reformat"}`).Code)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/bootline", "", `{"action":"stage","setting":"loglevel","value":"`+strings.Repeat("9", 200)+`"}`).Code)
+}
+
+func TestATrialBootIsARebootAndTheRequestSaysSo(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/power/plan", "", `{"action":"shutdown","trial":true}`).Code)
+	assert.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/power/plan", "", `{"action":"reboot","trial":true}`).Code)
+}
+
 func TestTheKernelSettingsViewIsAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
 	agent := &fakeSystemAgent{}
 	srv, db := systemServer(t, agent)
@@ -936,4 +998,21 @@ func TestAKernelSettingTypedWithALeadingZeroOrSignIsStillSeenAsDone(t *testing.T
 		require.Less(t, rec.Code, 300, typed+": "+rec.Body.String())
 		assert.NotContains(t, rec.Body.String(), "not ", typed)
 	}
+}
+
+func TestABanPastTheFirstHundredIsNotRolledBackForNotBeingInTheShortList(t *testing.T) {
+	agent := &fakeSystemAgent{manyBans: true}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"security","security_action":"fail2ban_ban","security_jail":"sshd","security_ip":"203.0.113.250"}`
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+
+	// Letting an address in is still checked against the list: one that is listed was not let in.
+	agent = &fakeSystemAgent{manyBans: true}
+	srv, db = systemServer(t, agent)
+	addNode(t, db)
+	body = `{"kind":"security","security_action":"fail2ban_unban","security_jail":"sshd","security_ip":"198.51.100.5"}`
+	rec = rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	assert.GreaterOrEqual(t, rec.Code, 400, "the address is still in the list, so the change did not take")
 }

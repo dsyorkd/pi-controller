@@ -66,11 +66,6 @@ func IsUnauthorized(err error) bool {
 	return errors.Is(err, ErrUnauthorized)
 }
 
-// IsForbidden checks if error is ErrForbidden
-func IsForbidden(err error) bool {
-	return errors.Is(err, ErrForbidden)
-}
-
 // IsConflict checks if error is ErrConflict
 func IsConflict(err error) bool {
 	return errors.Is(err, ErrConflict)

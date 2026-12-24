@@ -510,7 +510,9 @@ func (s *NodeSystemService) verifySecurity(ctx context.Context, node *models.Nod
 				for _, ip := range j.GetBannedIps() {
 					banned = banned || ip == want
 				}
-				if banned != (req.SecurityAction == "fail2ban_ban") {
+				if banned != (req.SecurityAction == "fail2ban_ban") && !(j.GetBannedTruncated() && !banned) {
+					// A jail with more than 100 bans lists only the first 100, so an address missing from the list
+					// is not proof that it is not banned; the node has already checked it against its full list.
 					return fmt.Errorf("the node reports %s %s in %s", req.SecurityIP, map[bool]string{true: "banned", false: "not banned"}[banned], req.SecurityJail)
 				}
 				return nil

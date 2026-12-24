@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
 const { ConnectionStore } = require('./connections');
 const { installKubeconfig } = require('./kubeconfig');
@@ -7,12 +8,14 @@ const { discoverNodes } = require('./discovery');
 const { discoverViaDns, systemSearchDomain } = require('./dnssd');
 const { Settings } = require('./settings');
 const { probeCertificate, pinnedDecision } = require('./tls');
+const { sameOrigin, permissionAllowed } = require('./origin');
 
 // Sent on every request to the connected node so the API can tell the desktop
 // app from a browser. The app is a client only: it never registers as a node.
 const CLIENT_TYPE_HEADER = 'X-Client-Type';
 const CLIENT_TYPE = 'desktop';
 const PARTITION = 'persist:pi-controller-nodes';
+const LOCAL_PAGE = path.join(__dirname, '..', 'renderer', 'index.html');
 
 let store;
 let settings;
@@ -27,9 +30,15 @@ function configureSession() {
   const ses = nodeSession();
   ses.webRequest.onBeforeSendHeaders((details, cb) => {
     const headers = { ...details.requestHeaders };
-    if (active && details.url.startsWith(active.url)) headers[CLIENT_TYPE_HEADER] = CLIENT_TYPE;
+    if (active && sameOrigin(details.url, active.url)) headers[CLIENT_TYPE_HEADER] = CLIENT_TYPE;
     cb({ requestHeaders: headers });
   });
+  // Pages served by nodes get no camera, location, notifications and so on.
+  for (const s of [ses, session.defaultSession]) {
+    s.setPermissionRequestHandler((_wc, permission, cb) => cb(permissionAllowed(permission)));
+    s.setPermissionCheckHandler((_wc, permission) => permissionAllowed(permission));
+    s.setDevicePermissionHandler(() => false);
+  }
   // -3 means "use Chromium's verdict"; 0 accepts. Only a pinned fingerprint overrides it.
   ses.setCertificateVerifyProc((req, cb) => {
     if (req.verificationResult === 'OK') return cb(0);
@@ -48,6 +57,7 @@ function createWindow() {
     title: 'Pi Controller',
     webPreferences: localWebPrefs(),
   });
+  lockToLocalPage(win);
   win.on('closed', () => { if (BrowserWindow.getAllWindows().length === 0) app.quit(); });
   showConnections();
 }
@@ -55,7 +65,14 @@ function createWindow() {
 function showConnections() {
   active = null;
   win.setTitle('Pi Controller');
-  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {});
+  win.loadFile(LOCAL_PAGE, {});
+}
+
+// The connections window has the full bridge, so it never leaves its own page.
+function lockToLocalPage(w) {
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.webContents.on('will-redirect', (e) => e.preventDefault());
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 }
 
 function localWebPrefs() {
@@ -81,12 +98,13 @@ async function connect(id) {
     if (/^https?:/.test(u)) shell.openExternal(u);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e, to) => {
-    if (!to.startsWith(conn.url)) {
-      e.preventDefault();
-      if (/^https?:/.test(to)) shell.openExternal(to);
-    }
-  });
+  const keepInside = (e, to) => {
+    if (sameOrigin(to, conn.url)) return;
+    e.preventDefault();
+    if (/^https?:/.test(to)) shell.openExternal(to);
+  };
+  win.webContents.on('will-navigate', keepInside);
+  win.webContents.on('will-redirect', keepInside);
   win.webContents.on('did-fail-load', (_e, code, desc, failedUrl, isMain) => {
     if (isMain && code !== -3) showError(conn, desc);
   });
@@ -133,6 +151,7 @@ function backToConnections() {
     title: 'Pi Controller',
     webPreferences: localWebPrefs(),
   });
+  lockToLocalPage(win);
   win.on('closed', () => { if (BrowserWindow.getAllWindows().length === 0) app.quit(); });
   old.destroy();
   showConnections();
@@ -141,7 +160,7 @@ function backToConnections() {
 // Only the main frame of the connected node may use the remote bridge.
 function fromActiveNode(event) {
   const frame = event.senderFrame;
-  return Boolean(active && frame && !frame.parent && frame.url.startsWith(`${active.url}/`));
+  return Boolean(active && frame && !frame.parent && sameOrigin(frame.url, active.url));
 }
 
 async function installKubeconfigFromUi(event, clusterName, kubeconfig) {
@@ -160,31 +179,45 @@ async function installKubeconfigFromUi(event, clusterName, kubeconfig) {
   return { ok: true, file, context };
 }
 
+// The connections window's own page, and nothing else, may use the local bridge.
+function fromLocalUi(event) {
+  const frame = event.senderFrame;
+  return Boolean(frame && !frame.parent && frame.url === pathToFileURL(LOCAL_PAGE).href);
+}
+
+// Wrap a handler so that it refuses callers other than the local page.
+function local(handler) {
+  return (event, ...args) => {
+    if (!fromLocalUi(event)) throw new Error('Not allowed.');
+    return handler(event, ...args);
+  };
+}
+
 function registerIpc() {
   ipcMain.handle('kubeconfig:install', installKubeconfigFromUi);
-  ipcMain.handle('connections:list', () => store.list());
-  ipcMain.handle('connections:add', (_e, name, address) => store.add(name, address));
-  ipcMain.handle('connections:rename', (_e, id, name) => store.rename(id, name));
-  ipcMain.handle('connections:remove', (_e, id) => store.remove(id));
-  ipcMain.handle('connections:forget-certificate', (_e, id) => store.unpin(id));
-  ipcMain.handle('nodes:discover', async () => {
+  ipcMain.handle('connections:list', local(() => store.list()));
+  ipcMain.handle('connections:add', local((_e, name, address) => store.add(name, address)));
+  ipcMain.handle('connections:rename', local((_e, id, name) => store.rename(id, name)));
+  ipcMain.handle('connections:remove', local((_e, id) => store.remove(id)));
+  ipcMain.handle('connections:forget-certificate', local((_e, id) => store.unpin(id)));
+  ipcMain.handle('nodes:discover', local(async () => {
     const saved = new Set(store.list().map((c) => c.url));
     // mDNS finds nodes on this network; DNS-SD finds them across routed networks.
     const domain = settings.get().dnsDomain || systemSearchDomain();
     const [local, routed] = await Promise.all([discoverNodes(), domain ? discoverViaDns(domain) : []]);
     const all = new Map([...local, ...routed].map((n) => [n.url, n]));
     return [...all.values()].filter((n) => !saved.has(n.url));
-  });
-  ipcMain.handle('settings:get', () => ({ ...settings.get(), searchDomain: systemSearchDomain() }));
-  ipcMain.handle('settings:set-dns-domain', (_e, domain) => settings.setDnsDomain(domain));
-  ipcMain.handle('connections:connect', async (_e, id) => {
+  }));
+  ipcMain.handle('settings:get', local(() => ({ ...settings.get(), searchDomain: systemSearchDomain() })));
+  ipcMain.handle('settings:set-dns-domain', local((_e, domain) => settings.setDnsDomain(domain)));
+  ipcMain.handle('connections:connect', local(async (_e, id) => {
     try {
       await connect(id);
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err.message };
     }
-  });
+  }));
 }
 
 function buildMenu() {

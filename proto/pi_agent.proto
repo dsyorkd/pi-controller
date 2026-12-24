@@ -42,6 +42,8 @@ service PiAgentService {
   rpc PreviewPackageJob(StartPackageJobRequest) returns (PackagePreview);
   rpc PlanPower(PowerRequest) returns (PowerPlan);
   rpc ApplyPower(PowerRequest) returns (PowerStatus);
+  rpc GetBootLine(GetBootLineRequest) returns (BootLineView);
+  rpc BootLineAction(BootLineRequest) returns (BootLineView);
   rpc PlanSystemChange(SystemChange) returns (SystemChangePlan);
   rpc ApplySystemChange(ApplySystemChangeRequest) returns (SystemChangeStatus);
   rpc ConfirmSystemChange(ConfirmSystemChangeRequest) returns (SystemChangeStatus);
@@ -514,6 +516,7 @@ message PowerRequest {
   string confirm_hostname = 2;
   bool acknowledge = 3;
   string plan_digest = 4;       // the digest of the plan the person read; a different fresh plan is refused
+  bool trial = 5;               // a reboot that boots once with the staged kernel command line (reboot only)
 }
 
 // PowerPlan says what a reboot or shutdown would interrupt, and whether it is refused.
@@ -527,6 +530,7 @@ message PowerPlan {
   string comes_back_detail = 7;
   bool needs_hostname = 8;      // the person must type the node's name
   string digest = 9;            // of the action, name, refusal, warnings and comes-back text
+  bool trial = 10;              // this reboot is the one-time boot of a staged kernel command line
 }
 
 // PowerStatus says the request was accepted; the restart follows a moment later.
@@ -865,6 +869,7 @@ message SecurityJail {
   int32 total_banned = 3;
   int32 currently_failed = 4;
   repeated string banned_ips = 5;  // the addresses banned now (at most 100)
+  bool banned_truncated = 6;       // more are banned than are listed
 }
 
 message SecurityFail2ban {
@@ -934,6 +939,49 @@ message GetSecurityResponse {
   repeated string warnings = 9;
   bool truncated = 10;
   string sudo_detail = 11; // why the sudo rules are incomplete or could not be read
+}
+
+// The kernel command line, with a one-time boot to try a change before it is kept.
+message GetBootLineRequest {}
+
+message BootLineRequest {
+  string action = 1;     // stage, set_permanent, make_permanent, discard, restore_backup
+  string setting = 2;    // the id of one of the settings in the view
+  string value = 3;
+  bool remove = 4;       // take the setting out instead of setting it
+  bool ack_risk = 5;     // the person read the extra warning for this setting
+  bool dry_run = 6;      // only say what would happen
+}
+
+message BootSetting {
+  string id = 1;
+  string description = 2;
+  string range = 3;       // what values are allowed
+  string running = 4;     // the value in the line the node is running with now
+  string in_file = 5;     // the value in the line the loader will use from now on
+  string risk = 6;        // what can go wrong
+  bool extra_yes = 7;     // needs the extra acknowledgement
+  bool offered = 8;       // can be changed in this mode
+  string not_offered = 9; // why not
+}
+
+message BootLineView {
+  string loader = 1;        // raspberrypi or grub; empty when none is recognised
+  string unsupported = 2;   // why nothing can be changed here
+  string running_line = 3;  // /proc/cmdline
+  string file_line = 4;     // the line the loader will use from now on
+  bool one_time = 5;        // a one-time boot is available
+  string one_time_note = 6; // why it is not
+  string state = 7;         // none, staged, waiting, worked, not_applied, changed
+  string staged_line = 8;
+  string backup_line = 9;
+  string restore_help = 10; // how to put the old line back by hand
+  repeated BootSetting settings = 11;
+  repeated string warnings = 12;
+  string before = 13;       // for an action: the line before
+  string after = 14;        // and after
+  bool netboot = 15;
+  repeated string files = 16;
 }
 
 message GetSysctlRequest {}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -164,4 +165,22 @@ func TestFail2banChangesRefuseWhatIsNotSo(t *testing.T) {
 	p, err := securityChange{}.plan(context.Background(), e, f2bReq(secF2BBan, "sshd", "203.0.113.8"))
 	require.NoError(t, err)
 	assert.Contains(t, p.Refused, "not installed")
+}
+
+func TestTheViewSaysWhenItListsOnlyTheFirstHundredBans(t *testing.T) {
+	var ips []string
+	for i := 1; i <= 120; i++ {
+		ips = append(ips, "198.51.100."+strconv.Itoa(i))
+	}
+	n := newF2B(t, ips...)
+	f := securityFail2ban(context.Background(), n.sysEnv)
+	require.Len(t, f.Jails, 1)
+	assert.Len(t, f.Jails[0].BannedIps, 100)
+	assert.True(t, f.Jails[0].BannedTruncated)
+	// The change itself is checked against the full list.
+	c := newChanges(t)
+	_, err := c.apply(context.Background(), n.sysEnv, f2bReq(secF2BBan, "sshd", "203.0.113.50"), 60)
+	require.NoError(t, err)
+	assert.True(t, n.banned["203.0.113.50"])
+	assert.NoError(t, f2bVerify(context.Background(), n.sysEnv, f2bReq(secF2BBan, "sshd", "203.0.113.50")))
 }

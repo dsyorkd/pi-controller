@@ -40,6 +40,8 @@ const (
 	PiAgentService_PreviewPackageJob_FullMethodName         = "/pi_agent.PiAgentService/PreviewPackageJob"
 	PiAgentService_PlanPower_FullMethodName                 = "/pi_agent.PiAgentService/PlanPower"
 	PiAgentService_ApplyPower_FullMethodName                = "/pi_agent.PiAgentService/ApplyPower"
+	PiAgentService_GetBootLine_FullMethodName               = "/pi_agent.PiAgentService/GetBootLine"
+	PiAgentService_BootLineAction_FullMethodName            = "/pi_agent.PiAgentService/BootLineAction"
 	PiAgentService_PlanSystemChange_FullMethodName          = "/pi_agent.PiAgentService/PlanSystemChange"
 	PiAgentService_ApplySystemChange_FullMethodName         = "/pi_agent.PiAgentService/ApplySystemChange"
 	PiAgentService_ConfirmSystemChange_FullMethodName       = "/pi_agent.PiAgentService/ConfirmSystemChange"
@@ -92,6 +94,8 @@ type PiAgentServiceClient interface {
 	PreviewPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*PackagePreview, error)
 	PlanPower(ctx context.Context, in *PowerRequest, opts ...grpc.CallOption) (*PowerPlan, error)
 	ApplyPower(ctx context.Context, in *PowerRequest, opts ...grpc.CallOption) (*PowerStatus, error)
+	GetBootLine(ctx context.Context, in *GetBootLineRequest, opts ...grpc.CallOption) (*BootLineView, error)
+	BootLineAction(ctx context.Context, in *BootLineRequest, opts ...grpc.CallOption) (*BootLineView, error)
 	PlanSystemChange(ctx context.Context, in *SystemChange, opts ...grpc.CallOption) (*SystemChangePlan, error)
 	ApplySystemChange(ctx context.Context, in *ApplySystemChangeRequest, opts ...grpc.CallOption) (*SystemChangeStatus, error)
 	ConfirmSystemChange(ctx context.Context, in *ConfirmSystemChangeRequest, opts ...grpc.CallOption) (*SystemChangeStatus, error)
@@ -334,6 +338,26 @@ func (c *piAgentServiceClient) ApplyPower(ctx context.Context, in *PowerRequest,
 	return out, nil
 }
 
+func (c *piAgentServiceClient) GetBootLine(ctx context.Context, in *GetBootLineRequest, opts ...grpc.CallOption) (*BootLineView, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BootLineView)
+	err := c.cc.Invoke(ctx, PiAgentService_GetBootLine_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) BootLineAction(ctx context.Context, in *BootLineRequest, opts ...grpc.CallOption) (*BootLineView, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BootLineView)
+	err := c.cc.Invoke(ctx, PiAgentService_BootLineAction_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) PlanSystemChange(ctx context.Context, in *SystemChange, opts ...grpc.CallOption) (*SystemChangePlan, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SystemChangePlan)
@@ -528,6 +552,8 @@ type PiAgentServiceServer interface {
 	PreviewPackageJob(context.Context, *StartPackageJobRequest) (*PackagePreview, error)
 	PlanPower(context.Context, *PowerRequest) (*PowerPlan, error)
 	ApplyPower(context.Context, *PowerRequest) (*PowerStatus, error)
+	GetBootLine(context.Context, *GetBootLineRequest) (*BootLineView, error)
+	BootLineAction(context.Context, *BootLineRequest) (*BootLineView, error)
 	PlanSystemChange(context.Context, *SystemChange) (*SystemChangePlan, error)
 	ApplySystemChange(context.Context, *ApplySystemChangeRequest) (*SystemChangeStatus, error)
 	ConfirmSystemChange(context.Context, *ConfirmSystemChangeRequest) (*SystemChangeStatus, error)
@@ -622,6 +648,12 @@ func (UnimplementedPiAgentServiceServer) PlanPower(context.Context, *PowerReques
 }
 func (UnimplementedPiAgentServiceServer) ApplyPower(context.Context, *PowerRequest) (*PowerStatus, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ApplyPower not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetBootLine(context.Context, *GetBootLineRequest) (*BootLineView, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetBootLine not implemented")
+}
+func (UnimplementedPiAgentServiceServer) BootLineAction(context.Context, *BootLineRequest) (*BootLineView, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method BootLineAction not implemented")
 }
 func (UnimplementedPiAgentServiceServer) PlanSystemChange(context.Context, *SystemChange) (*SystemChangePlan, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method PlanSystemChange not implemented")
@@ -1067,6 +1099,42 @@ func _PiAgentService_ApplyPower_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_GetBootLine_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetBootLineRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetBootLine(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetBootLine_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetBootLine(ctx, req.(*GetBootLineRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_BootLineAction_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BootLineRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).BootLineAction(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_BootLineAction_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).BootLineAction(ctx, req.(*BootLineRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_PlanSystemChange_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(SystemChange)
 	if err := dec(in); err != nil {
@@ -1420,6 +1488,14 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ApplyPower",
 			Handler:    _PiAgentService_ApplyPower_Handler,
+		},
+		{
+			MethodName: "GetBootLine",
+			Handler:    _PiAgentService_GetBootLine_Handler,
+		},
+		{
+			MethodName: "BootLineAction",
+			Handler:    _PiAgentService_BootLineAction_Handler,
 		},
 		{
 			MethodName: "PlanSystemChange",
