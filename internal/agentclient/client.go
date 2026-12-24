@@ -595,6 +595,21 @@ func (c *Client) ConfirmSystemChange(ctx context.Context, node *models.Node, id 
 	return resp, nil
 }
 
+// RetrySystemChangeRollback runs the roll back of a change again, when the last try did not finish.
+func (c *Client) RetrySystemChangeRollback(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.RetrySystemChangeRollback(ctx, &pb.ConfirmSystemChangeRequest{ChangeId: id})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s retry roll back: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // SystemChange reads a change's state; an empty id means the latest.
 func (c *Client) SystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

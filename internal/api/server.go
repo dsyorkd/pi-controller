@@ -555,6 +555,7 @@ func (s *Server) setupRoutes() {
 			nodes.POST("/:id/system/changes/plan", s.requireRole("admin"), sysHandler.PlanSystemChange)
 			nodes.POST("/:id/system/changes", s.requireRole("admin"), sysHandler.ApplySystemChange)
 			nodes.GET("/:id/system/changes/latest", s.requireRole("admin"), sysHandler.LatestSystemChange)
+			nodes.POST("/:id/system/changes/:change_id/retry-rollback", s.requireRole("admin"), sysHandler.RetryRollback)
 			nodes.GET("/:id/system/packages/jobs/:job", s.requireRole("admin"), sysHandler.PackageJob)
 			nodes.GET("/:id/apps/:app", s.requireRole("viewer"), appHandler.Status)
 

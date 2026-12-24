@@ -71,7 +71,9 @@ func newChanges(t *testing.T) *changes {
 	trustedUID = uint32(os.Getuid())
 	minConfirmSecs = 0
 	t.Cleanup(func() { minConfirmSecs = 30 })
-	return &changes{dir: filepath.Join(t.TempDir(), "changes"), timers: map[string]*time.Timer{}}
+	c := &changes{dir: filepath.Join(t.TempDir(), "changes"), timers: map[string]*time.Timer{}}
+	t.Cleanup(c.shutdown) // no timer or retry outlives the test that made it
+	return c
 }
 
 func hostChange(name string) *pb.SystemChange {

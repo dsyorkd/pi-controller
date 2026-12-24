@@ -498,9 +498,7 @@ func TestBothUndoStepsAreSavedBeforeTheFirstChange(t *testing.T) {
 func TestARollBackThatCannotFinishIsRetriedUntilItDoes(t *testing.T) {
 	e, f := nmNode(t)
 	c := newChanges(t)
-	old := revertRetry
-	revertRetry = 20 * time.Millisecond
-	t.Cleanup(func() { revertRetry = old })
+	c.retryEvery = 20 * time.Millisecond
 	st, err := c.apply(context.Background(), e, dnsChangeReq("9.9.9.9"), 60)
 	require.NoError(t, err)
 	// NetworkManager is not up yet: the restore fails.
@@ -562,9 +560,7 @@ func TestARestartPicksUpARollBackThatWasStillRetrying(t *testing.T) {
 func TestARollBackThatCanNeverFinishEndsAsFailedAndUnblocksTheNextChange(t *testing.T) {
 	e, _ := nmNode(t)
 	c := newChanges(t)
-	oldR, oldG := revertRetry, revertGiveUp
-	revertRetry, revertGiveUp = 10*time.Millisecond, 80*time.Millisecond
-	t.Cleanup(func() { revertRetry, revertGiveUp = oldR, oldG })
+	c.retryEvery, c.giveUpAfter = 10*time.Millisecond, 80*time.Millisecond
 	st, err := c.apply(context.Background(), e, dnsChangeReq("9.9.9.9"), 60)
 	require.NoError(t, err)
 

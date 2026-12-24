@@ -43,6 +43,7 @@ type mountEnv struct {
 	failMount   bool
 	fuserOut    string // pids that have files open
 	fuserHangs  bool
+	umountFails bool   // umount says the target is busy
 	mkdirToLink string // mkdir makes a link to this instead of a folder (a race with someone else)
 }
 
@@ -87,7 +88,9 @@ func newMountEnv(t *testing.T, proc string) *mountEnv {
 				_ = os.MkdirAll(filepath.Join(me.fs.root, args[1]), 0o755)
 			}
 		case name == "rmdir":
-			_ = os.Remove(filepath.Join(me.fs.root, args[0]))
+			if err := os.Remove(filepath.Join(me.fs.root, args[0])); err != nil {
+				return []byte("rmdir: failed to remove '" + args[0] + "': No such file or directory"), errors.New("exit status 1")
+			}
 		case name == mountCmd:
 			if me.failMount {
 				return []byte("mount: wrong fs type"), errors.New("exit 32")
@@ -95,6 +98,12 @@ func newMountEnv(t *testing.T, proc string) *mountEnv {
 			src, target := args[len(args)-2], args[len(args)-1]
 			me.appendMount(src + " " + target + " ext4 rw,nosuid,nodev 0 0\n")
 		case name == umountCmd:
+			if me.umountFails {
+				return []byte("umount: " + args[0] + ": target is busy."), errors.New("exit status 32")
+			}
+			if !strings.Contains(me.mounts(), " "+args[0]+" ") {
+				return []byte("umount: " + args[0] + ": not mounted."), errors.New("exit status 32")
+			}
 			me.dropMount(args[0])
 		default:
 			_ = key
@@ -530,4 +539,59 @@ func TestAMountThatHangsWhenReadFailsInsteadOfBlockingEverything(t *testing.T) {
 	assert.Less(t, time.Since(start), 3*time.Second)
 	assert.Empty(t, c.inFlight(), "it was rolled back, so later changes are not blocked")
 	assert.NotContains(t, me.mounts(), "/mnt/data")
+}
+
+func TestAMountRollBackThatStoppedHalfWayCanBeTriedAgain(t *testing.T) {
+	me := newMountEnv(t, baseProcMounts)
+	c := newChanges(t)
+	st, err := c.apply(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/mnt/data", true, false), 60)
+	require.NoError(t, err)
+	assert.Contains(t, me.fstab(), "/mnt/data")
+
+	me.umountFails = true
+	c.settleRevert(me.sysEnv, c.find(st.ChangeId), "it was not confirmed in time, so it was rolled back", changeReverted)
+	g, _ := c.get(me.sysEnv, st.ChangeId)
+	assert.True(t, g.CanRetryRollback, "the unmount did not work, so the mount is still there")
+
+	// By the time the person retries, the disk has been unmounted by hand: the undo finds its work done.
+	me.umountFails = false
+	me.dropMount("/mnt/data")
+	_, err = c.retryRollback(me.sysEnv, st.ChangeId)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		g, _ := c.get(me.sysEnv, st.ChangeId)
+		return g.State == changeReverted && !g.CanRetryRollback
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.NotContains(t, me.fstab(), "/mnt/data", "the fstab line is gone")
+	_, statErr := os.Stat(filepath.Join(me.fs.root, "mnt/data"))
+	assert.True(t, os.IsNotExist(statErr), "and the folder it made")
+}
+
+func TestAMountRollBackIsNotRetriedOverANewerChangeToTheSameMount(t *testing.T) {
+	me := newMountEnv(t, baseProcMounts)
+	c := newChanges(t)
+	a, err := c.apply(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/mnt/data", false, false), 60)
+	require.NoError(t, err)
+	me.umountFails = true
+	c.settleRevert(me.sysEnv, c.find(a.ChangeId), "x", changeReverted)
+	me.umountFails = false
+	// Someone fixes it by hand, then makes a new, unrelated mount of another disk at another folder: not a conflict.
+	me.dropMount("/mnt/data")
+	b, err := c.apply(context.Background(), me.sysEnv, mountReq("/dev/sdb", "/mnt/other", false, false), 60)
+	require.NoError(t, err)
+	_, err = c.confirm(me.sysEnv, b.ChangeId)
+	require.NoError(t, err)
+	_, err = c.retryRollback(me.sysEnv, a.ChangeId)
+	require.NoError(t, err, "another mount point does not overlap")
+	require.Eventually(t, func() bool { g, _ := c.get(me.sysEnv, a.ChangeId); return g.State == changeReverted }, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestAnFstabWriterBlocksTheRetryOfAMountRollBack(t *testing.T) {
+	a := &changeRecord{ID: "1-a", Kind: changeKindMount, Scope: "/mnt/data", Started: time.Now(), Stuck: true, State: changeReverted}
+	b := &changeRecord{ID: "2-b", Kind: changeKindMount, Scope: "/mnt/other", Started: time.Now().Add(time.Second), State: changeDone,
+		Undo: []undoStep{{Op: "file", Path: fstabPath}}}
+	assert.True(t, overlaps(a, b), "another mount point, but it wrote fstab")
+	b.Undo = nil
+	assert.False(t, overlaps(a, b))
+	assert.Equal(t, "/mnt/data", scopeOf(mountReq("/dev/sda1", "/mnt/data", false, false)))
 }

@@ -89,6 +89,8 @@ type changeRecord struct {
 	Final    string     `json:"final,omitempty"` // the state it ends in once rolled back
 	Since    time.Time  `json:"since,omitempty"` // when the first roll back began
 	Tries    int        `json:"tries,omitempty"` // how many roll backs have failed
+	Scope    string     `json:"scope,omitempty"` // what the change is about beyond its kind (the interface of a network change), to tell whether a newer change overlaps it
+	Stuck    bool       `json:"stuck,omitempty"` // the last roll back did not finish; it can be tried again
 	Kept     []string   `json:"kept,omitempty"`  // edited copies saved beside restored files, removed with the record
 }
 
@@ -231,6 +233,51 @@ type changes struct {
 	dir       string
 	recovered sync.Once
 	timers    map[string]*time.Timer
+	// retryEvery and giveUpAfter are how long a roll back waits between tries and
+	// when it is given up; zero means the defaults. They live here, not in
+	// package variables, so that tests running side by side do not share them.
+	retryEvery  time.Duration
+	giveUpAfter time.Duration
+	closed      bool           // shutdown has begun: no new timers, no new background work
+	bg          sync.WaitGroup // timer callbacks and retries that are running
+}
+
+// shutdown stops every timer and waits for background work that is already running.
+// The agent never calls it; tests do, so nothing outlives them.
+func (c *changes) shutdown() {
+	c.mu.Lock()
+	c.closed = true
+	for id, t := range c.timers {
+		t.Stop()
+		delete(c.timers, id)
+	}
+	c.mu.Unlock()
+	c.bg.Wait()
+}
+
+// enter marks the start of background work; false once shutdown has begun.
+func (c *changes) enter() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	c.bg.Add(1)
+	return true
+}
+
+func (c *changes) retryDelay() time.Duration {
+	if c.retryEvery > 0 {
+		return c.retryEvery
+	}
+	return revertRetry
+}
+
+func (c *changes) giveUpDelay() time.Duration {
+	if c.giveUpAfter > 0 {
+		return c.giveUpAfter
+	}
+	return revertGiveUp
 }
 
 var agentChanges = &changes{dir: defaultChangeDir, timers: map[string]*time.Timer{}}
@@ -278,6 +325,7 @@ func status2pb(r *changeRecord) *pb.SystemChangeStatus {
 	if !r.Deadline.IsZero() {
 		st.Deadline = timestamppb.New(r.Deadline)
 	}
+	st.CanRetryRollback = r.Stuck && (r.State == changeFailed || r.State == changeReverted)
 	if !r.Finished.IsZero() {
 		st.FinishedAt = timestamppb.New(r.Finished)
 	}
@@ -320,13 +368,29 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 				}
 			}
 		case "cmd":
-			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil {
+			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil && !alreadyUndone(u.Argv, string(out)) {
 				errs = append(errs, fmt.Errorf("%s: %w %s", strings.Join(u.Argv, " "), err, firstLine(string(out), nil)))
 			}
 		}
 		cancel()
 	}
 	return notes, errors.Join(errs...)
+}
+
+// alreadyUndone says whether a failed undo command failed only because what it
+// puts back is already back, as when an earlier pass stopped part way: a roll
+// back has to be safe to run again.
+func alreadyUndone(argv []string, out string) bool {
+	out = strings.ToLower(out)
+	switch filepath.Base(argv[0]) {
+	case "umount":
+		return strings.Contains(out, "not mounted") || strings.Contains(out, "no mount point specified")
+	case "mount":
+		return strings.Contains(out, "already mounted")
+	case "rmdir", "rm":
+		return strings.Contains(out, "no such file or directory")
+	}
+	return false
 }
 
 // keepEditedCopy saves a file that someone or something changed after this
@@ -353,12 +417,12 @@ func keepEditedCopy(full string, u undoStep, id string) (note, kept string) {
 	return u.Path + " was edited after this change; the old one was put back and your version is kept at " + u.Path + ".pi-edited-" + id, keep
 }
 
-// revertRetry is how long to wait before trying a roll back again; a variable for tests.
-var revertRetry = 15 * time.Second
+// revertRetry is how long to wait before trying a roll back again.
+const revertRetry = 15 * time.Second
 
 // revertGiveUp is how long a roll back is retried before it is called failed
-// and stops blocking other changes; a variable for tests.
-var revertGiveUp = 10 * time.Minute
+// and stops blocking other changes.
+const revertGiveUp = 10 * time.Minute
 
 // retryRevert says whether a roll back that failed is tried again. For network
 // and DNS changes the usual cause is NetworkManager not being up yet (at boot),
@@ -380,8 +444,9 @@ func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalSta
 	if err != nil {
 		rec.Tries++
 	}
-	if err != nil && retryRevert(rec.Kind) && time.Since(rec.Since) >= revertGiveUp {
-		rec.State, rec.Why, rec.Final, rec.Finished = changeFailed, "", "", time.Now()
+	rec.Stuck = false
+	if err != nil && retryRevert(rec.Kind) && time.Since(rec.Since) >= c.giveUpDelay() {
+		rec.State, rec.Why, rec.Final, rec.Finished, rec.Stuck = changeFailed, "", "", time.Now(), true
 		rec.Detail = fmt.Sprintf("%s; rolling back could not be finished after %d tries over %s (%s). The node may still be on the new setting; check it and put the old one back by hand",
 			detail, rec.Tries, time.Since(rec.Since).Round(time.Second), err.Error())
 		c.save(rec)
@@ -390,9 +455,18 @@ func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalSta
 	}
 	if err != nil && retryRevert(rec.Kind) {
 		rec.State, rec.Why, rec.Final = changeReverting, why, finalState
-		rec.Detail = detail + "; rolling back is not finished (" + err.Error() + "), trying again in " + revertRetry.String()
+		rec.Detail = detail + "; rolling back is not finished (" + err.Error() + "), trying again in " + c.retryDelay().String()
 		c.save(rec)
-		t := time.AfterFunc(revertRetry, func() { c.settleRevert(e, rec, why, finalState) })
+		if c.closed {
+			return
+		}
+		t := time.AfterFunc(c.retryDelay(), func() {
+			if !c.enter() {
+				return
+			}
+			defer c.bg.Done()
+			c.settleRevert(e, rec, why, finalState)
+		})
 		if old := c.timers[rec.ID]; old != nil {
 			old.Stop()
 		}
@@ -404,6 +478,7 @@ func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalSta
 	rec.Detail = detail
 	if err != nil {
 		rec.Detail = detail + "; rolling back did not finish cleanly: " + err.Error()
+		rec.Stuck = true
 	}
 	c.save(rec)
 	delete(c.timers, rec.ID)
@@ -424,6 +499,10 @@ func (c *changes) watch(e sysEnv, rec *changeRecord) {
 		wait = watchCap
 	}
 	t := time.AfterFunc(wait, func() {
+		if !c.enter() {
+			return
+		}
+		defer c.bg.Done()
 		c.mu.Lock()
 		delete(c.timers, id)
 		cur := c.find(id)
@@ -440,7 +519,11 @@ func (c *changes) watch(e sysEnv, rec *changeRecord) {
 		}
 	})
 	c.mu.Lock()
-	c.timers[id] = t
+	if c.closed {
+		t.Stop()
+	} else {
+		c.timers[id] = t
+	}
 	c.mu.Unlock()
 }
 
@@ -523,7 +606,7 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	}
 	var idb [6]byte
 	_, _ = rand.Read(idb[:])
-	rec := &changeRecord{ID: fmt.Sprintf("%d-%s", time.Now().Unix(), hex.EncodeToString(idb[:])), Kind: ch.GetKind(), Summary: plan.Summary, State: changeApplying, Started: time.Now(), Undo: []undoStep{}}
+	rec := &changeRecord{ID: fmt.Sprintf("%d-%s", time.Now().Unix(), hex.EncodeToString(idb[:])), Kind: ch.GetKind(), Scope: scopeOf(ch), Summary: plan.Summary, State: changeApplying, Started: time.Now(), Undo: []undoStep{}}
 	c.prune(keepChanges - 1)
 	c.save(rec)
 	c.mu.Unlock()
@@ -566,6 +649,11 @@ func packageWorkBusy(e sysEnv) string {
 func (c *changes) inFlight() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.inFlightLocked()
+}
+
+// inFlightLocked is inFlight for a caller that already holds c.mu.
+func (c *changes) inFlightLocked() string {
 	for _, r := range c.load() {
 		if r.State == changeApplying || r.State == changePending || r.State == changeReverting {
 			return "a settings change (" + r.Summary + ") is still waiting to be confirmed or rolled back"
@@ -596,6 +684,89 @@ func (c *changes) confirm(e sysEnv, id string) (*pb.SystemChangeStatus, error) {
 	rec.State, rec.Finished = changeDone, time.Now()
 	c.save(rec)
 	return status2pb(rec), nil
+}
+
+// retryRollback runs the saved undo steps again for a change whose roll back
+// ended without finishing, so a person can try once the cause (a service that
+// was down, a link that was cut) has been put right. Only one change at a time.
+func (c *changes) retryRollback(e sysEnv, id string) (*pb.SystemChangeStatus, error) {
+	c.recoverAll(e)
+	// One lock from the checks to the state change, so an apply cannot slip in beside the retry.
+	c.mu.Lock()
+	if busy := c.inFlightLocked(); busy != "" {
+		c.mu.Unlock()
+		return nil, status.Error(codes.FailedPrecondition, busy)
+	}
+	rec := c.find(id)
+	if rec == nil {
+		c.mu.Unlock()
+		return nil, status.Error(codes.NotFound, "no such change")
+	}
+	if !rec.Stuck || (rec.State != changeFailed && rec.State != changeReverted) {
+		c.mu.Unlock()
+		return nil, status.Errorf(codes.FailedPrecondition, "this change is %s and its roll back did not fail, so there is nothing to try again", rec.State)
+	}
+	// Putting back an old value over a newer change would undo that change.
+	for _, other := range c.load() {
+		if other.ID != rec.ID && other.Started.After(rec.Started) && overlaps(rec, other) && holdsSetting(other) {
+			c.mu.Unlock()
+			return nil, status.Errorf(codes.FailedPrecondition, "a newer change (%s) on the same setting is %s; trying this roll back again would put the old value over it", other.Summary, other.State)
+		}
+	}
+	why := "rolling back was tried again by request"
+	rec.State, rec.Why, rec.Final = changeReverting, why, changeReverted
+	rec.Since, rec.Tries, rec.Stuck, rec.Finished = time.Now(), 0, false, time.Time{}
+	rec.Detail = why
+	c.save(rec)
+	st := status2pb(rec)
+	started := !c.closed
+	if started {
+		c.bg.Add(1)
+	}
+	c.mu.Unlock()
+	if started {
+		go func() {
+			defer c.bg.Done()
+			c.settleRevert(e, rec, why, changeReverted)
+		}()
+	}
+	return st, nil
+}
+
+// holdsSetting says whether a change is, or may still be, what the node runs on.
+func holdsSetting(r *changeRecord) bool {
+	switch r.State {
+	case changeApplying, changePending, changeDone, changeReverting:
+		return true
+	}
+	return r.Stuck // a roll back that did not finish may have left it in place
+}
+
+// overlaps says whether two changes touch the same setting: the same kind and
+// scope (the interface of a network change, the mount point of a mount), or a
+// file they both wrote. A mount's roll back also counts any change that wrote
+// /etc/fstab.
+func overlaps(a, b *changeRecord) bool {
+	if a.Kind == b.Kind && a.Scope == b.Scope {
+		return true
+	}
+	pa, pb := undoPaths(a), undoPaths(b)
+	for p := range pa {
+		if pb[p] {
+			return true
+		}
+	}
+	return a.Kind == changeKindMount && pb[fstabPath] || b.Kind == changeKindMount && pa[fstabPath]
+}
+
+func undoPaths(r *changeRecord) map[string]bool {
+	m := map[string]bool{}
+	for _, u := range r.Undo {
+		if (u.Op == "file" || u.Op == "link") && u.Path != "" {
+			m[u.Path] = true
+		}
+	}
+	return m
 }
 
 // get reports one change, or the latest.
@@ -630,6 +801,11 @@ func (s *AgentService) ConfirmSystemChange(_ context.Context, req *pb.ConfirmSys
 	return agentChanges.confirm(realSysEnv(), req.GetChangeId())
 }
 
+// RetrySystemChangeRollback runs a stuck change's roll back again.
+func (s *AgentService) RetrySystemChangeRollback(_ context.Context, req *pb.ConfirmSystemChangeRequest) (*pb.SystemChangeStatus, error) {
+	return agentChanges.retryRollback(realSysEnv(), req.GetChangeId())
+}
+
 // GetSystemChange reports a change, or the latest.
 func (s *AgentService) GetSystemChange(_ context.Context, req *pb.GetSystemChangeRequest) (*pb.SystemChangeStatus, error) {
 	return agentChanges.get(realSysEnv(), req.GetChangeId())
@@ -638,4 +814,15 @@ func (s *AgentService) GetSystemChange(_ context.Context, req *pb.GetSystemChang
 // StartChangeRecovery rolls back changes a restart interrupted. It is called as the agent starts.
 func StartChangeRecovery() {
 	go agentChanges.recoverAll(realSysEnv())
+}
+
+// scopeOf names what a change is about beyond its kind.
+func scopeOf(ch *pb.SystemChange) string {
+	switch ch.GetKind() {
+	case changeKindNetwork:
+		return ch.GetInterface()
+	case changeKindMount:
+		return ch.GetMountpoint()
+	}
+	return ""
 }
