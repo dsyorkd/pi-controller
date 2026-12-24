@@ -117,6 +117,13 @@ func upsertUser(tx *gorm.DB, r UserRecord, authoritative bool, now time.Time) er
 			u.CreatedAt = now.Truncate(time.Millisecond)
 		}
 	}
+	// An account that existed before replication has a creation time of its own
+	// on each node. Once a record names the account's creation time, every node
+	// adopts it, so from then on all of them agree on which account a snapshot
+	// describes and an older snapshot cannot lower its version.
+	if exists && r.CreatedMs != 0 && !sameAccount {
+		u.CreatedAt = time.UnixMilli(r.CreatedMs).UTC()
+	}
 	// A replayed or older record must not bring revoked sessions back to life.
 	if (authoritative && !sameAccount) || r.TokenVersion > u.TokenVersion {
 		u.TokenVersion = r.TokenVersion

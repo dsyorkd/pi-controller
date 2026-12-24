@@ -71,3 +71,31 @@ func TestAnAccountHasTheSameIdentityOnEveryNode(t *testing.T) {
 	require.NoError(t, b.Restore(snap))
 	assert.Equal(t, 50, version(t, b, "a"))
 }
+
+// An account made before replication has a different creation time on each node.
+// The first record that names one adopts it everywhere, and from then on an
+// older snapshot cannot lower the version on any node.
+func TestAccountsFromBeforeReplicationConvergeOnOneCreationTime(t *testing.T) {
+	a, b := userStoreForTest(t), userStoreForTest(t)
+	require.NoError(t, a.Apply(Command{Type: CmdUserUpsert, Now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+		User: &UserRecord{Username: "u", PasswordHash: "h", Role: "admin", TokenVersion: 5}}))
+	require.NoError(t, b.Apply(Command{Type: CmdUserUpsert, Now: time.Date(2026, 12, 2, 17, 30, 0, 0, time.UTC),
+		User: &UserRecord{Username: "u", PasswordHash: "h", Role: "admin", TokenVersion: 8}}))
+
+	snapA, err := a.Snapshot() // the log's first record of the account, from node a
+	require.NoError(t, err)
+	require.NoError(t, b.Restore(snapA))
+
+	created := func(s UserStore) int64 {
+		var u models.User
+		require.NoError(t, s.DB.Where("username = ?", "u").First(&u).Error)
+		return u.CreatedAt.UnixMilli()
+	}
+	assert.Equal(t, created(a), created(b), "both nodes now agree on the account's creation time")
+
+	// sessions are revoked on b, then an old snapshot is restored
+	require.NoError(t, b.Apply(Command{Type: CmdUserUpsert, Now: time.Now(),
+		User: &UserRecord{Username: "u", PasswordHash: "h", Role: "admin", TokenVersion: 700}}))
+	require.NoError(t, b.Restore(snapA))
+	assert.Equal(t, 700, version(t, b, "u"))
+}
