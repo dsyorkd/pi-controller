@@ -12,18 +12,36 @@ import (
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
-const (
-	changeKindNetwork = "network"
-	notNMReason       = "this node's network is not managed by NetworkManager, and only NetworkManager is supported for changes so far (netplan, systemd-networkd and ifupdown are shown but not changed)"
-)
+const changeKindNetwork = "network"
+
+// notNMReason says plainly why a node's network cannot be changed from here,
+// naming what the node uses when that can be told.
+func notNMReason(e sysEnv) string {
+	var what string
+	switch {
+	case pathExists(e.fs.path("/etc/netplan")):
+		what = "netplan"
+	case pathExists(e.fs.path("/etc/systemd/network")) || pathExists(e.fs.path("/run/systemd/netif")):
+		what = "systemd-networkd"
+	case pathExists(e.fs.path("/etc/network/interfaces")):
+		what = "ifupdown (/etc/network/interfaces)"
+	}
+	if what == "" {
+		return "this node's network is not managed by NetworkManager, and only NetworkManager is supported for network changes so far"
+	}
+	return "this node's network is set up with " + what + ". Only NetworkManager is supported for network changes so far; support for " + what + " is planned"
+}
 
 // nmTarget finds the NetworkManager connection a change is about and reads it.
 func nmTarget(ctx context.Context, e sysEnv, dev string) (nmConn, nmIPv4, string) {
 	if !e.has(nmcli) {
-		return nmConn{}, nmIPv4{}, "NetworkManager is in use here but the nmcli tool is not installed, so its connections cannot be changed"
+		if pathExists(e.fs.path("/run/NetworkManager")) {
+			return nmConn{}, nmIPv4{}, "NetworkManager is in use here but the nmcli tool is not installed, so its connections cannot be changed"
+		}
+		return nmConn{}, nmIPv4{}, notNMReason(e)
 	}
 	if !nmRunning(ctx, e) {
-		return nmConn{}, nmIPv4{}, notNMReason
+		return nmConn{}, nmIPv4{}, notNMReason(e)
 	}
 	conn, err := nmFor(ctx, e, dev)
 	if err != nil {

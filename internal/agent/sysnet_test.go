@@ -364,5 +364,12 @@ func TestNetworkChangeIsRefusedWithoutNetworkManager(t *testing.T) {
 	ce := newChangeEnv(t)
 	p, err := newChanges(t).plan(context.Background(), ce.sysEnv, netReq("eth0", "dhcp", "", ""))
 	require.NoError(t, err)
-	assert.Contains(t, p.Refused, "nmcli")
+	assert.Contains(t, p.Refused, "only NetworkManager is supported")
+	for dir, name := range map[string]string{"etc/netplan/50.yaml": "netplan", "etc/systemd/network/10.network": "systemd-networkd", "etc/network/interfaces": "ifupdown"} {
+		n := newChangeEnv(t)
+		writeFile(t, n.fs.root, dir, "")
+		p, err = newChanges(t).plan(context.Background(), n.sysEnv, netReq("eth0", "dhcp", "", ""))
+		require.NoError(t, err)
+		assert.Contains(t, p.Refused, "set up with "+name, name)
+	}
 }
