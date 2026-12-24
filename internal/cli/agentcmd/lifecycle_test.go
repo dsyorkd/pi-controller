@@ -334,3 +334,26 @@ func TestUninstall_RemoveServerFollowsTheConfiguredLocations(t *testing.T) {
 	assert.NoFileExists(t, db+"-wal")
 	assert.NoDirExists(t, tls, "the fleet identity in a configured directory is deleted")
 }
+
+func TestUninstall_RemoveServerWithUnreadableConfigDeletesNothing(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	unit := filepath.Join(n.root, "etc/systemd/system", serverServiceName)
+	require.NoError(t, os.WriteFile(unit, []byte("[Unit]"), 0o644))
+	db := filepath.Join(n.dataDir, "pi-controller.db")
+	require.NoError(t, os.WriteFile(db, []byte("data"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/pi/pi.yaml"), []byte("app: [not: valid"), 0o644))
+
+	err := runUninstall(n.sys, n.api(t), n.flags(), false, true)
+	require.Error(t, err)
+	assert.FileExists(t, db, "nothing is deleted when the server's data cannot be located")
+	assert.FileExists(t, unit, "the unit stays, so the command can be retried")
+	assert.FileExists(t, n.exe)
+}
+
+func TestWithin(t *testing.T) {
+	assert.True(t, within("/var/lib/pi", "/var/lib/pi"))
+	assert.True(t, within("/var/lib/pi/raft", "/var/lib/pi"))
+	assert.False(t, within("/var/lib/pi-other", "/var/lib/pi"), "a path that only shares a prefix is outside")
+	assert.False(t, within("/var/lib", "/var/lib/pi"))
+}

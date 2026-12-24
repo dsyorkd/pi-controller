@@ -2,6 +2,7 @@ package agentcmd
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -323,15 +324,16 @@ var agentOwnFiles = []string{linkFileName, "agent.token", "agent-tls.crt", "agen
 var fleetIdentityFiles = []string{"ca.pem", "node.pem", "node.key"}
 
 // removeIdentityDir deletes the fleet identity files in a TLS directory, then
-// the directory if it is empty.
+// the directory if it is empty. Files that are not there are not an error.
 func removeIdentityDir(dir string) error {
+	var errs []error
 	for _, name := range fleetIdentityFiles {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove %s: %w", filepath.Join(dir, name), err)
+			errs = append(errs, err)
 		}
 	}
 	_ = os.Remove(dir)
-	return nil
+	return errors.Join(errs...)
 }
 
 // serverPaths are the places the server's config says it keeps its data, read
@@ -351,50 +353,88 @@ type serverPaths struct {
 	} `yaml:"fleet"`
 }
 
+// serverSecretFiles are the files the server keeps in its data directory that
+// hold keys, passwords or data.
+var serverSecretFiles = []string{
+	"ca/ca.key", "ca/ca.crt", "jwt.secret", "initial-admin-password", "ui.key", "ui.pending.key",
+}
+
+// within reports whether path is dir or inside it, on a path boundary.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // removeServerData deletes the server's data: everything in the default data
-// directory, and the database and fleet identity wherever the config puts
-// them. Configured locations outside the default are listed when anything may
-// remain there, since only their known files are deleted.
+// directory, and the known secret, database and fleet identity files wherever
+// the config puts them. It returns every failure, so that nothing is reported as
+// removed that was not, and lists configured locations outside the default that
+// may hold more.
 func removeServerData(s *system) error {
 	def := s.path(serverDataDir)
-	var extra []string
-	if raw, err := os.ReadFile(s.path(installedConfig)); err == nil {
+	var errs []error
+	var elsewhere []string
+	rm := func(path string) {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+	}
+	raw, err := os.ReadFile(s.path(installedConfig))
+	switch {
+	case err == nil:
 		var sp serverPaths
-		if yaml.Unmarshal(raw, &sp) == nil {
-			dataDir := sp.App.DataDir
-			if sp.Fleet.Replication.TLSDir != "" {
-				_ = removeIdentityDir(sp.Fleet.Replication.TLSDir)
-				extra = append(extra, sp.Fleet.Replication.TLSDir)
-			} else if dataDir != "" {
-				_ = removeIdentityDir(filepath.Join(dataDir, "raft-tls"))
+		if err := yaml.Unmarshal(raw, &sp); err != nil {
+			return fmt.Errorf("read the server config %s to find its data (nothing was deleted): %w", s.path(installedConfig), err)
+		}
+		dataDir := sp.App.DataDir
+		if dataDir != "" && !within(dataDir, def) {
+			for _, f := range serverSecretFiles {
+				rm(filepath.Join(dataDir, f))
 			}
-			if p := sp.Database.Path; p != "" {
-				if !filepath.IsAbs(p) && dataDir != "" {
-					p = filepath.Join(dataDir, p)
-				}
-				if filepath.IsAbs(p) {
-					for _, suffix := range []string{"", "-wal", "-shm"} {
-						_ = os.Remove(p + suffix)
-					}
-					extra = append(extra, p)
+			if m, _ := filepath.Glob(filepath.Join(dataDir, "backups", "pre-fleet-*.db")); len(m) > 0 {
+				for _, f := range m {
+					rm(f)
 				}
 			}
-			if dataDir != "" && filepath.Clean(dataDir) != filepath.Clean(serverDataDir) {
-				extra = append(extra, dataDir)
+			if err := removeIdentityDir(filepath.Join(dataDir, "raft-tls")); err != nil {
+				errs = append(errs, err)
 			}
-			if d := sp.Fleet.Replication.DataDir; d != "" {
-				extra = append(extra, d)
+			elsewhere = append(elsewhere, dataDir)
+		}
+		if t := sp.Fleet.Replication.TLSDir; t != "" && !within(t, def) {
+			if err := removeIdentityDir(t); err != nil {
+				errs = append(errs, err)
 			}
 		}
+		if p := sp.Database.Path; p != "" {
+			if !filepath.IsAbs(p) && dataDir != "" {
+				p = filepath.Join(dataDir, p)
+			}
+			if filepath.IsAbs(p) && !within(p, def) {
+				for _, suffix := range []string{"", "-wal", "-shm"} {
+					rm(p + suffix)
+				}
+				rm(filepath.Join(filepath.Dir(p), "secrets.key"))
+				elsewhere = append(elsewhere, filepath.Dir(p))
+			}
+		}
+		if d := sp.Fleet.Replication.DataDir; d != "" && !within(d, def) {
+			elsewhere = append(elsewhere, d) // the Raft log: listed, not deleted
+		}
+	case !os.IsNotExist(err):
+		return fmt.Errorf("read the server config to find its data (nothing was deleted): %w", err)
 	}
-	_ = removeIdentityDir(filepath.Join(def, "raft-tls"))
+	if err := removeIdentityDir(filepath.Join(def, "raft-tls")); err != nil {
+		errs = append(errs, err)
+	}
 	if err := os.RemoveAll(def); err != nil {
-		return fmt.Errorf("remove %s: %w", def, err)
+		errs = append(errs, err)
 	}
-	for _, p := range extra {
-		if _, err := os.Stat(p); err == nil && !strings.HasPrefix(filepath.Clean(p), filepath.Clean(serverDataDir)) {
-			s.say("The server config also uses %s; its database and fleet certificates were deleted but check that nothing else there needs removing.", p)
-		}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("could not remove all of the server's data; nothing else was removed, fix this and run again: %w", err)
+	}
+	for _, p := range elsewhere {
+		s.say("The server config also keeps data in %s: its known secret and database files were deleted; check that nothing else you need removed is left there.", p)
 	}
 	return nil
 }
@@ -403,7 +443,9 @@ func removeServerData(s *system) error {
 // itself if nothing else is left in it.
 func removeAgentData(s *system, dir, tokenFile string) error {
 	// The fleet identity of a node lives in a raft-tls directory next to its data.
-	_ = removeIdentityDir(filepath.Join(dir, "raft-tls"))
+	if err := removeIdentityDir(filepath.Join(dir, "raft-tls")); err != nil {
+		return err
+	}
 	for _, name := range append([]string{filepath.Base(tokenFile)}, agentOwnFiles...) {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove %s: %w", filepath.Join(dir, name), err)
@@ -440,6 +482,13 @@ func runUninstall(s *system, api *controllerAPI, f *lifecycleFlags, keepData, re
 
 	if hasServer {
 		_ = s.run("systemctl", "disable", "--now", serverServiceName)
+		// The unit file stays until the server's data is gone, so a failed removal
+		// can be retried with the same command.
+		if !keepData {
+			if err := removeServerData(s); err != nil {
+				return err
+			}
+		}
 		_ = os.Remove(serverUnit)
 		_ = s.run("systemctl", "daemon-reload")
 	}
@@ -449,12 +498,6 @@ func runUninstall(s *system, api *controllerAPI, f *lifecycleFlags, keepData, re
 		_ = s.run("systemctl", "daemon-reload")
 	}
 	if !keepData {
-		if hasServer {
-			// The server's own data (database, CA, keys) goes only on the explicit flag.
-			if err := removeServerData(s); err != nil {
-				return err
-			}
-		}
 		if err := removeAgentData(s, files.dir, files.tokenFile); err != nil {
 			return err
 		}
