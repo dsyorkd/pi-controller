@@ -6,7 +6,6 @@ import (
 	"os"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -70,7 +69,7 @@ func jobTimers(ctx context.Context, e sysEnv, r *pb.GetJobsResponse) {
 	if len(units) == 0 {
 		return
 	}
-	args := append([]string{"show", "--timestamp=unix", "--property=" + timerShowProp}, units...)
+	args := append([]string{"show", "--timestamp=utc", "--property=" + timerShowProp}, units...)
 	so, err := e.run(ctx, "systemctl", args...)
 	if err != nil && len(so) == 0 {
 		// An older systemd does not know --timestamp: the timers are listed without times.
@@ -107,14 +106,14 @@ func jobTimers(ctx context.Context, e sysEnv, r *pb.GetJobsResponse) {
 	})
 }
 
-// unixTime reads systemd's "@1700000000" (and nothing else: a date in words is not guessed at).
+// unixTime reads systemd's date in UTC ("Fri 2026-12-25 00:00:00 UTC", what --timestamp=utc prints) and nothing else:
+// an empty value means the timer has no such time, and anything odd is shown as no time.
 func unixTime(s string) int64 {
-	s = strings.TrimPrefix(strings.TrimSpace(s), "@")
-	n, err := strconv.ParseInt(s, 10, 64)
-	if err != nil || n <= 0 || n > time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC).Unix() {
+	tm, err := time.Parse("Mon 2006-01-02 15:04:05 MST", strings.TrimSpace(s))
+	if err != nil || tm.Location().String() != "UTC" || tm.Unix() <= 0 || tm.Year() > 2200 {
 		return 0
 	}
-	return n
+	return tm.Unix()
 }
 
 // readCronFile reads a regular file (never through a link) up to a size limit.

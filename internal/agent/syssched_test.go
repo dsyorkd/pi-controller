@@ -18,15 +18,15 @@ Description=Nightly backup
 Unit=backup.service
 UnitFileState=enabled
 ActiveState=active
-NextElapseUSecRealtime=@1798000000
-LastTriggerUSec=@1797900000
+NextElapseUSecRealtime=Wed 2026-12-23 04:26:40 UTC
+LastTriggerUSec=Tue 2026-12-22 00:40:00 UTC
 
 Id=apt-daily.timer
 Description=Daily apt
 Unit=apt-daily.service
 UnitFileState=static
 ActiveState=active
-NextElapseUSecRealtime=@1797950000
+NextElapseUSecRealtime=Tue 2026-12-22 14:33:20 UTC
 LastTriggerUSec=
 
 Id=old.timer
@@ -40,7 +40,7 @@ LastTriggerUSec=
 
 func jobsNode(t *testing.T) sysEnv {
 	t.Helper()
-	show := "systemctl show --timestamp=unix --property=" + timerShowProp + " apt-daily.timer backup.timer old.timer"
+	show := "systemctl show --timestamp=utc --property=" + timerShowProp + " apt-daily.timer backup.timer old.timer"
 	e := fakeEnv(t, []string{"systemctl"}, map[string]string{
 		"systemctl list-units --type=timer --all --no-legend --plain --no-pager": "backup.timer loaded active waiting Nightly backup\napt-daily.timer loaded active waiting Daily apt\n",
 		"systemctl list-unit-files --type=timer --no-legend --plain --no-pager":  "backup.timer enabled enabled\napt-daily.timer static -\nold.timer disabled enabled\nweird name.timer enabled\n",
@@ -115,12 +115,12 @@ func TestAnOlderSystemdWithoutTimestampsStillListsTheTimersWithoutTimes(t *testi
 	run := e.run
 	e.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		for _, a := range args {
-			if a == "--timestamp=unix" {
+			if a == "--timestamp=utc" {
 				return nil, os.ErrInvalid
 			}
 		}
 		if len(args) > 0 && args[0] == "show" {
-			return []byte(strings.ReplaceAll(strings.ReplaceAll(timerShow, "@1798000000", "Fri 2026-12-25 00:00:00 UTC"), "@1797900000", "Thu 2026-12-24 00:00:00 UTC")), nil
+			return []byte(strings.ReplaceAll(timerShow, " UTC", " CET")), nil
 		}
 		return run(ctx, name, args...)
 	}
