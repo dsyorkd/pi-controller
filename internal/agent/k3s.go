@@ -106,6 +106,8 @@ type K3sManager struct {
 	runner  CommandRunner
 	fetch   func(ctx context.Context, url string) ([]byte, error)
 	timeout time.Duration
+	// units runs the install script in a unit of its own, when this node has systemd.
+	units installUnits
 
 	mu      sync.Mutex
 	busy    pb.K3SPhase // INSTALLING, UNINSTALLING or unspecified
@@ -122,6 +124,7 @@ func NewK3sManager(log logger.Interface) *K3sManager {
 		runner:  execRunner{},
 		fetch:   httpFetch,
 		timeout: k3sInstallTimeout,
+		units:   defaultInstallUnits,
 	}
 }
 
@@ -337,7 +340,7 @@ func (m *K3sManager) install(req *pb.InstallK3SRequest) error {
 
 	// An install script runs package managers: on a timeout it is asked to stop
 	// (SIGTERM) and left to finish its step, not killed in the middle of a package.
-	out, err := m.runner.Run(withStopGrace(ctx, killGraceDefault), env, "sh", args...)
+	out, err := m.units.run(ctx, m.runner, "k3s", env, args)
 	if err != nil {
 		return fmt.Errorf("install script failed: %w: %s", err, tail(string(out)))
 	}
@@ -361,6 +364,10 @@ func (m *K3sManager) Uninstall() error {
 	defer m.mu.Unlock()
 	if m.busy != pb.K3SPhase_K3S_PHASE_UNSPECIFIED {
 		return fmt.Errorf("a K3s operation is already in progress")
+	}
+	if m.units.available != nil && m.units.available() && installUnitActive(context.Background(), m.runner, "k3s") {
+		// An install that outlived an agent restart is still running in its own unit.
+		return fmt.Errorf("a K3s install is still running; wait for it to finish")
 	}
 	role := m.installedRoleLocked()
 	if role == pb.K3SRole_K3S_ROLE_UNSPECIFIED {
@@ -417,6 +424,11 @@ func (m *K3sManager) Status(ctx context.Context, includeCredentials bool) *pb.Ge
 	m.mu.Unlock()
 
 	resp := &pb.GetK3SStatusResponse{Message: failure}
+	if busy == pb.K3SPhase_K3S_PHASE_UNSPECIFIED && m.units.available != nil && m.units.available() && installUnitActive(ctx, m.runner, "k3s") {
+		// The agent was restarted while the installer, which runs in a unit of its own, carried on.
+		busy = pb.K3SPhase_K3S_PHASE_INSTALLING
+		installing = role
+	}
 	switch {
 	case busy == pb.K3SPhase_K3S_PHASE_INSTALLING:
 		resp.Phase, resp.Role = busy, installing
