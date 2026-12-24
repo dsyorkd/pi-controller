@@ -271,20 +271,26 @@ func (w *AgentWatcher) evaluate(ctx context.Context, r probeResult, removalsAllo
 
 // kubernetesAgrees asks the cluster whether it also sees the node as not
 // serving. A silent agent alone can be a blocked port; a node Kubernetes still
-// reports Ready is working. If the cluster cannot be asked, nothing is removed.
-// With no Kubernetes connection configured there is nothing to ask.
+// reports Ready is working. If the cluster cannot be asked, or the node's
+// Kubernetes name was never recorded (its hostname may differ from its display
+// name, so "not found" would prove nothing), nothing is removed. The server
+// always wires a Kubernetes client in whenever it runs this watcher.
 func (w *AgentWatcher) kubernetesAgrees(ctx context.Context, n *models.Node) bool {
-	if w.kube == nil || n.ClusterID == nil {
+	if n.ClusterID == nil {
 		return true
+	}
+	if w.kube == nil {
+		return false
+	}
+	if n.NodeName == "" {
+		w.logger.WithField("node", n.Name).Warn("Agent silent, but the node's Kubernetes name is not recorded; not removing it")
+		return false
 	}
 	var c models.Cluster
 	if err := w.db.DB().First(&c, *n.ClusterID).Error; err != nil {
 		return false
 	}
 	name := n.NodeName
-	if name == "" {
-		name = n.Name
-	}
 	notReady := false
 	cctx, cancel := context.WithTimeout(ctx, watchProbeTimeout)
 	defer cancel()

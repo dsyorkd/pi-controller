@@ -448,3 +448,15 @@ func TestClusterDeleteUnlinksNodesAndStopsK3s(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"master", "worker"}, f.agent.removed, "servers too")
 }
+
+func TestWatcher_UnknownKubernetesNameMeansNoRemoval(t *testing.T) {
+	f := newLifeFixture(t)
+	// Kubernetes knows the worker under its hostname; the controller never recorded it.
+	require.NoError(t, f.db.DB().Model(&models.Node{}).Where("id = ?", f.worker.ID).Update("node_name", "").Error)
+	f.kube.ready = map[string]bool{"worker-hostname": true}
+	f.check()
+	f.agent.setDown("worker", true)
+	f.advance(testGrace + time.Minute)
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID)
+}
