@@ -791,3 +791,27 @@ func BenchmarkGPIOController_ReadPin(b *testing.B) {
 		}
 	}
 }
+
+// A controller that restarted asks again for what the pin already has. That must
+// not touch the hardware: reconfiguring releases the line and takes it as an
+// output driven low, which can drop a live relay.
+func TestConfiguringAPinTheSameWayAgainLeavesItAlone(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MockMode = true
+	c := NewController(cfg, nil, logrus.New())
+	require.NoError(t, c.Initialize(context.Background()))
+	defer c.Close()
+
+	pin := PinConfig{Pin: 17, Direction: DirectionOutput, PullMode: PullNone}
+	require.NoError(t, c.ConfigurePin(pin, "agent"))
+	require.NoError(t, c.WritePin(17, High, "agent"))
+
+	require.NoError(t, c.ConfigurePin(pin, "agent"), "asking again is fine")
+	m, ok := c.impl.(*MockGPIO)
+	require.True(t, ok)
+	assert.Equal(t, High, m.pins[17].value, "and the relay stays on")
+
+	// A different configuration still goes through.
+	require.NoError(t, c.ConfigurePin(PinConfig{Pin: 17, Direction: DirectionInput, PullMode: PullNone}, "agent"))
+	assert.Equal(t, DirectionInput, c.activePins[17].Direction)
+}

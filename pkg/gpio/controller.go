@@ -58,9 +58,12 @@ type Controller struct {
 	logger         *logrus.Entry
 	available      bool
 	activePins     map[int]*PinState
-	activeOps      int
-	mutex          sync.RWMutex
-	opMutex        sync.Mutex
+	// applied is what each pin was last configured with, so asking again for the
+	// same thing changes nothing on the hardware (see ConfigurePin).
+	applied   map[int]PinConfig
+	activeOps int
+	mutex     sync.RWMutex
+	opMutex   sync.Mutex
 }
 
 // NewController creates a new GPIO controller with enhanced security
@@ -77,6 +80,7 @@ func NewController(config *Config, securityConfig *SecurityConfig, logger *logru
 		securityConfig: securityConfig,
 		logger:         logger.WithField("component", "gpio"),
 		activePins:     make(map[int]*PinState),
+		applied:        make(map[int]PinConfig),
 	}
 
 	// Initialize with enhanced security defaults
@@ -290,6 +294,18 @@ func (c *Controller) ConfigurePin(config PinConfig, userID string) error {
 		}
 	}
 
+	// A controller that restarted, or another one, asks for the configuration the
+	// pin already has. Configuring again would release the line and take it as an
+	// output driven low, which can drop a live relay, so the same configuration is
+	// a no-op: the pin keeps its direction, pull and value.
+	c.mutex.RLock()
+	prev, had := c.applied[config.Pin]
+	c.mutex.RUnlock()
+	if had && prev == config {
+		c.logger.WithField("pin", config.Pin).Debug("GPIO pin already has this configuration; left as it is")
+		return nil
+	}
+
 	if err := c.impl.ConfigurePin(config); err != nil {
 		c.logger.WithFields(logrus.Fields{
 			"pin":       config.Pin,
@@ -309,6 +325,7 @@ func (c *Controller) ConfigurePin(config PinConfig, userID string) error {
 		PullMode:  config.PullMode,
 		Timestamp: time.Now().UTC(),
 	}
+	c.applied[config.Pin] = config
 	c.mutex.Unlock()
 
 	c.logger.WithFields(logrus.Fields{

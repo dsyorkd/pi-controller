@@ -3,7 +3,13 @@ package agent
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"runtime/debug"
+	"time"
 
+	"github.com/shirou/gopsutil/v3/host"
+	"github.com/shirou/gopsutil/v3/load"
+	"github.com/shirou/gopsutil/v3/mem"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -17,6 +23,7 @@ type GPIOService struct {
 	pb.UnimplementedPiAgentServiceServer
 	controller *gpio.Controller
 	logger     logger.Interface
+	started    time.Time
 }
 
 // NewGPIOService creates a new GPIO service instance
@@ -42,6 +49,7 @@ func NewGPIOService(logger logger.Interface) (*GPIOService, error) {
 	return &GPIOService{
 		controller: controller,
 		logger:     logger.WithField("component", "gpio-service"),
+		started:    time.Now(),
 	}, nil
 }
 
@@ -221,29 +229,40 @@ func (s *GPIOService) AgentHealth(ctx context.Context, req *pb.AgentHealthReques
 	return &pb.AgentHealthResponse{
 		Status:        status,
 		Timestamp:     timestamppb.Now(),
-		Version:       "1.0.0", // TODO: Get from build info
-		Uptime:        "0s",    // TODO: Calculate uptime
+		Version:       buildVersion(),
+		Uptime:        time.Since(s.started).Round(time.Second).String(),
 		GpioAvailable: gpioAvailable,
 	}, nil
 }
 
-// GetSystemInfo returns system information
+// buildVersion is the module version this binary was built from, or "dev".
+func buildVersion() string {
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
+}
+
+// GetSystemInfo returns system information measured on this machine.
 func (s *GPIOService) GetSystemInfo(ctx context.Context, req *pb.GetSystemInfoRequest) (*pb.GetSystemInfoResponse, error) {
-	// TODO: Implement system info collection
-	// For now, return basic placeholder info
-	return &pb.GetSystemInfoResponse{
-		Hostname:        "pi-agent",
-		Platform:        "linux",
-		Architecture:    "arm64",
-		CpuCores:        4,
-		MemoryTotal:     4 * 1024 * 1024 * 1024, // 4GB
-		MemoryAvailable: 2 * 1024 * 1024 * 1024, // 2GB
-		KernelVersion:   "6.0.0",
-		LoadAverage_1M:  0.1,
-		LoadAverage_5M:  0.2,
-		LoadAverage_15M: 0.3,
-		Timestamp:       timestamppb.Now(),
-	}, nil
+	resp := &pb.GetSystemInfoResponse{
+		Platform:     runtime.GOOS,
+		Architecture: runtime.GOARCH,
+		CpuCores:     int32(runtime.NumCPU()),
+		Timestamp:    timestamppb.Now(),
+	}
+	if info, err := host.InfoWithContext(ctx); err == nil {
+		resp.Hostname = info.Hostname
+		resp.KernelVersion = info.KernelVersion
+	}
+	if vm, err := mem.VirtualMemoryWithContext(ctx); err == nil {
+		resp.MemoryTotal = int64(vm.Total)
+		resp.MemoryAvailable = int64(vm.Available)
+	}
+	if avg, err := load.AvgWithContext(ctx); err == nil {
+		resp.LoadAverage_1M, resp.LoadAverage_5M, resp.LoadAverage_15M = float32(avg.Load1), float32(avg.Load5), float32(avg.Load15)
+	}
+	return resp, nil
 }
 
 // Helper functions to convert between protobuf and internal types
