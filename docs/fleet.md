@@ -374,7 +374,14 @@ Nodes that are not holders still work:
   forwards the redemption to a holder; the token's own secret is what authorises
   it, and the forwarding node never sees the root key. Making a token is done on
   a holder, because a holder cannot tell from a forwarded request whether an admin
-  asked for it.
+  asked for it. If a holder has just been removed, or cannot be reached, the next
+  one is tried, within one minute in all. If a request was sent to a holder and
+  its answer never came back, no other holder is asked: the token may already be
+  used. The node then gets an error saying it may have been enrolled. Check the
+  fleet's node list, and make a new token if the node is not there. A renewal
+  does not have this problem and goes on to the next holder.
+- A member can make about ten requests a minute of a holder, in bursts of five,
+  renewals included. More are refused with "too many requests".
 - The UI certificate and a cluster's intermediate CA still need the root key and
   say which node to use when the node is not a holder.
 

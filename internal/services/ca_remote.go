@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 )
 
 // A node that does not hold the fleet's root key cannot sign. What needs the
@@ -30,9 +33,11 @@ const (
 	kindNotHolder    = "not_holder"
 )
 
-// RemoteCaller sends a request to the member called id and returns its answer.
-// An error from the far end carries OpKind() (see replicated.OpError).
-type RemoteCaller func(id, op string, payload []byte) ([]byte, error)
+// RemoteCaller sends a request to the member called id and returns its answer,
+// giving up after timeout. An error from the far end carries OpKind() (see
+// replicated.OpError); one where the request was sent and no answer came is a
+// *replicated.ErrReplyLost.
+type RemoteCaller func(id, op string, payload []byte, timeout time.Duration) ([]byte, error)
 
 // SetRemote lets this node ask holders to sign when it is not one itself.
 func (s *CAService) SetRemote(c RemoteCaller) {
@@ -41,10 +46,21 @@ func (s *CAService) SetRemote(c RemoteCaller) {
 	s.mu.Unlock()
 }
 
-// callHolder tries each holder other than this node, in turn, until one
-// answers. An answer that is an error from the holder ends the search: the
-// request was understood and refused.
-func (s *CAService) callHolder(op string, payload []byte) ([]byte, error) {
+// holderCallBudget is all the time one forwarded request gets, however many holders it tries.
+const holderCallBudget = 60 * time.Second
+
+// ErrOutcomeUnknown is returned when a request was sent to a holder and its answer
+// did not come back. For an enrolment the token may already be used.
+var ErrOutcomeUnknown = errors.New("the request reached a holder but its answer was lost, so it may have been carried out")
+
+// callHolder asks the holders in turn until one answers, within one overall
+// budget. It goes on to the next holder when one has just been removed (it says
+// it is not a holder), cannot be reached or is too busy. It stops when a holder
+// answers with a refusal (unauthorized, conflict, invalid), because the next one
+// would say the same. And it stops when the request was sent and no answer came
+// back, unless retry says another try is harmless: the first holder may have
+// carried it out, and doing it twice would spend a token twice.
+func (s *CAService) callHolder(op string, payload []byte, retry bool) ([]byte, error) {
 	s.mu.Lock()
 	call := s.remote
 	s.mu.Unlock()
@@ -52,18 +68,31 @@ func (s *CAService) callHolder(op string, payload []byte) ([]byte, error) {
 	if call == nil || h == nil {
 		return nil, ErrNotHolder
 	}
+	deadline := time.Now().Add(holderCallBudget)
 	var last error
 	for _, id := range s.Holders() {
 		if id == h.nodeID {
 			continue
 		}
-		out, err := call(id, op, payload)
+		left := time.Until(deadline)
+		if left <= 0 {
+			break
+		}
+		out, err := call(id, op, payload, left)
 		if err == nil {
 			return out, nil
 		}
 		var k interface{ OpKind() string }
 		if errors.As(err, &k) {
+			if k.OpKind() == kindNotHolder {
+				last = kindToError(kindNotHolder, err.Error())
+				continue
+			}
 			return nil, kindToError(k.OpKind(), err.Error())
+		}
+		var lost *replicated.ErrReplyLost
+		if errors.As(err, &lost) && !retry {
+			return nil, fmt.Errorf("%w: %v", ErrOutcomeUnknown, lost.Err)
 		}
 		last = err
 	}
@@ -155,7 +184,10 @@ func (s *FleetEnrolService) redeemRemote(tokenID string, csr []byte, mac string)
 	if err != nil {
 		return nil, nil, err
 	}
-	out, err := s.ca.callHolder(opEnrolRedeem, raw)
+	out, err := s.ca.callHolder(opEnrolRedeem, raw, false)
+	if errors.Is(err, ErrOutcomeUnknown) {
+		return nil, nil, fmt.Errorf("%w. The node may have been enrolled: check the fleet's node list, and make a new token if it is not there", err)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

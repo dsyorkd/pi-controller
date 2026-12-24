@@ -60,6 +60,7 @@ const (
 	codeSettingGone      = "setting_gone"
 	codeClaimed          = "claimed"
 	codeOp               = "op"
+	codeRateLimited      = "rate_limited"
 	codeOther            = "error"
 	codeOutcomeUnknown   = "outcome_unknown"
 )
@@ -98,6 +99,8 @@ func (r forwardReply) err() error {
 		return ErrSettingGone
 	case codeClaimed:
 		return ErrClaimed
+	case codeRateLimited:
+		return ErrTooManyRequests
 	case codeOutcomeUnknown:
 		return ErrOutcomeUnknown
 	case codeNotLeader:
@@ -154,6 +157,17 @@ func (n *Node) handleForward(c net.Conn) {
 		_ = json.NewEncoder(c).Encode(forwardReply{Code: codeOther, Message: "bad request"})
 		return
 	}
+	// The handshake checked this peer when it connected; check again now that the
+	// request is here, in case it was removed or revoked in between. This is for
+	// every kind of request: writes, renewals and requests for a holder.
+	if tc, ok := c.(*tls.Conn); ok {
+		if f := n.forward.Load(); f != nil {
+			if err := f.tls.allowedPeer(tc.ConnectionState(), f.tls.allowForward); err != nil {
+				_ = json.NewEncoder(c).Encode(forwardReply{Code: codeOther, Message: "this node may not send requests"})
+				return
+			}
+		}
+	}
 	if req.CSR != "" {
 		n.handleRenewal(c, req.CSR)
 		return
@@ -167,16 +181,6 @@ func (n *Node) handleForward(c net.Conn) {
 		// changes, which never reach the state machine.
 		_ = json.NewEncoder(c).Encode(forwardReply{Index: n.r.AppliedIndex(), Commit: n.r.CommitIndex()})
 		return
-	}
-	// The handshake checked this peer when it connected; check again now that the
-	// request is here, in case it was removed or revoked in between.
-	if tc, ok := c.(*tls.Conn); ok {
-		if f := n.forward.Load(); f != nil {
-			if err := f.tls.allowedPeer(tc.ConnectionState(), f.tls.allowForward); err != nil {
-				_ = json.NewEncoder(c).Encode(forwardReply{Code: codeOther, Message: "this node may not send writes"})
-				return
-			}
-		}
 	}
 	if g := n.forwardGuard(); g != nil {
 		tc, ok := c.(*tls.Conn)
@@ -238,6 +242,21 @@ func (n *Node) forwardTo(leaderRaftAddr string, cmd Command, timeout time.Durati
 
 // exchange sends one request to the node whose Raft address is given.
 func (n *Node) exchange(raftAddr string, req forwardRequest, timeout time.Duration) (forwardReply, error) {
+	return n.exchangeBy(raftAddr, req, time.Now().Add(timeout+30*time.Second))
+}
+
+// ErrReplyLost says a request was sent and no answer came back, so it may or may
+// not have been carried out. Before it was sent, a failure is a plain error.
+type ErrReplyLost struct{ Err error }
+
+func (e *ErrReplyLost) Error() string {
+	return "the request was sent but no answer came back, so it may have been carried out: " + e.Err.Error()
+}
+func (e *ErrReplyLost) Unwrap() error { return e.Err }
+
+// exchangeBy is exchange with the moment to give up at, for callers that spend
+// one budget on several tries.
+func (n *Node) exchangeBy(raftAddr string, req forwardRequest, deadline time.Time) (forwardReply, error) {
 	var reply forwardReply
 	fwd, err := ForwardAddr(raftAddr)
 	if err != nil {
@@ -255,18 +274,27 @@ func (n *Node) exchange(raftAddr string, req forwardRequest, timeout time.Durati
 	if err != nil {
 		return reply, err
 	}
-	d := &net.Dialer{Timeout: 5 * time.Second}
+	dial := 5 * time.Second
+	if left := time.Until(deadline); left < dial {
+		if left <= 0 {
+			return reply, errors.New("replicated: out of time before the request was sent")
+		}
+		dial = left
+	}
+	d := &net.Dialer{Timeout: dial}
 	c, err := tls.DialWithDialer(d, "tcp", fwd, fwdr.tls.clientConfig(pool, host, fwd))
 	if err != nil {
 		return reply, err
 	}
 	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(timeout + 30*time.Second))
+	_ = c.SetDeadline(deadline)
 	if err := json.NewEncoder(c).Encode(req); err != nil {
-		return reply, err
+		return reply, &ErrReplyLost{Err: err}
 	}
-	err = json.NewDecoder(io.LimitReader(c, maxForwardBytes)).Decode(&reply)
-	return reply, err
+	if err := json.NewDecoder(io.LimitReader(c, maxForwardBytes)).Decode(&reply); err != nil {
+		return reply, &ErrReplyLost{Err: err}
+	}
+	return reply, nil
 }
 
 // forwardable says which commands a follower may send to the leader. Restoring

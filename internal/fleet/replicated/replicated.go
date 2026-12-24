@@ -171,6 +171,7 @@ type Node struct {
 	signer    CertSigner
 	guard     ForwardGuard
 	opHandler OpHandler
+	limits    requestLimits
 	// created is true when Start formed a brand new group.
 	created bool
 	started time.Time

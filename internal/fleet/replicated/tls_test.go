@@ -667,3 +667,52 @@ func TestRenewalFallsBackToAHolderWhenTheLeaderIsNotOne(t *testing.T) {
 	_, err = follower.node.RenewCertificateFrom([]string{"pi-99"}, csr, 2*time.Second)
 	assert.Error(t, err, "a holder that is not a member is skipped, and the errors are reported")
 }
+
+// A member cannot hammer a holder: requests are limited per member, for requests
+// to a holder and for renewals alike.
+func TestAMemberIsLimitedInHowOftenItCanAskAHolder(t *testing.T) {
+	leader, follower, _ := pair(t, 19200)
+	leader.node.SetOpHandler(func(op string, _ *x509.Certificate, payload []byte) ([]byte, error) { return payload, nil })
+	var got error
+	for i := 0; i < requestBurst+3; i++ {
+		_, got = follower.node.CallNode("pi-03", "echo", []byte("x"), 5*time.Second)
+		if got != nil {
+			assert.GreaterOrEqual(t, i, requestBurst, "the burst is allowed first")
+			break
+		}
+	}
+	require.ErrorIs(t, got, ErrTooManyRequests)
+	assert.Contains(t, got.Error(), "too many requests")
+
+	// Renewals draw on the same allowance.
+	key, err := ca.NewKey()
+	require.NoError(t, err)
+	csr, err := ca.NewCSR(key, "node")
+	require.NoError(t, err)
+	_, err = follower.node.RenewCertificate(csr, 5*time.Second)
+	assert.ErrorIs(t, err, ErrTooManyRequests)
+}
+
+// A node that has been taken out of the fleet can neither renew through a holder
+// nor ask one to enrol a node.
+func TestARemovedNodeCannotRenewOrAskAHolderToEnrol(t *testing.T) {
+	leader, follower, _ := pair(t, 19230)
+	leader.node.SetOpHandler(func(op string, _ *x509.Certificate, payload []byte) ([]byte, error) { return payload, nil })
+	key, err := ca.NewKey()
+	require.NoError(t, err)
+	csr, err := ca.NewCSR(key, "node")
+	require.NoError(t, err)
+
+	_, err = follower.node.CallNode("pi-03", "echo", []byte("x"), 5*time.Second)
+	require.NoError(t, err, "a member is answered")
+	_, err = follower.node.RenewCertificateFrom([]string{"pi-03"}, csr, 5*time.Second)
+	require.NoError(t, err)
+
+	require.NoError(t, leader.node.RemoveServer(follower.id))
+	require.Eventually(t, func() bool {
+		_, err := follower.node.CallNode("pi-03", "echo", []byte("x"), 2*time.Second)
+		return err != nil
+	}, 5*time.Second, 100*time.Millisecond, "a removed node is refused")
+	_, err = follower.node.RenewCertificateFrom([]string{"pi-03"}, csr, 3*time.Second)
+	assert.Error(t, err, "and cannot renew, from the leader or from a holder")
+}

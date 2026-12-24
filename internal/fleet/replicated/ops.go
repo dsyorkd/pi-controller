@@ -1,10 +1,15 @@
 package replicated
 
 import (
+	"sync"
+
+	"golang.org/x/time/rate"
+
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"github.com/dsyorkd/pi-controller/internal/ca"
 	"net"
 	"time"
 )
@@ -63,6 +68,10 @@ func (n *Node) handleOp(c net.Conn, req forwardRequest) {
 			return
 		}
 	}
+	if !n.allowRequest(peers[0]) {
+		reply = forwardReply{Code: codeRateLimited, Message: ErrTooManyRequests.Error()}
+		return
+	}
 	out, err := h(req.Op, peers[0], req.Payload)
 	if err != nil {
 		reply = forwardReply{Code: codeOp, Message: err.Error()}
@@ -75,7 +84,9 @@ func (n *Node) handleOp(c net.Conn, req forwardRequest) {
 	reply = forwardReply{Payload: out}
 }
 
-// CallNode sends a request to the member called id and returns its answer.
+// CallNode sends a request to the member called id and returns its answer. The
+// timeout is all the time there is, dialling included. If the request was sent
+// and no answer came, the error is an *ErrReplyLost: it may have been carried out.
 func (n *Node) CallNode(id, op string, payload []byte, timeout time.Duration) ([]byte, error) {
 	if n.forward.Load() == nil {
 		return nil, errors.New("replicated: forwarding is not set up on this node")
@@ -84,7 +95,7 @@ func (n *Node) CallNode(id, op string, payload []byte, timeout time.Duration) ([
 	if !ok {
 		return nil, fmt.Errorf("replicated: node %q is not a member of this fleet", id)
 	}
-	reply, err := n.exchange(addr, forwardRequest{Op: op, Payload: payload}, timeout)
+	reply, err := n.exchangeBy(addr, forwardRequest{Op: op, Payload: payload}, time.Now().Add(timeout))
 	if err != nil {
 		return nil, err
 	}
@@ -109,4 +120,39 @@ func (n *Node) addrOf(id string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// ErrTooManyRequests answers a member that asks a holder for too much, too fast.
+var ErrTooManyRequests = errors.New("too many requests from this node; wait a minute and try again")
+
+// A member may make about ten requests a minute of a holder, in bursts of up to
+// five. It is far above what renewing and enrolling need and far below what it
+// takes to hammer a holder with token guesses.
+const (
+	requestEvery = 6 * time.Second
+	requestBurst = 5
+)
+
+type requestLimits struct {
+	mu sync.Mutex
+	by map[string]*rate.Limiter
+}
+
+func (n *Node) allowRequest(peer *x509.Certificate) bool {
+	id, _ := ca.NodeID(peer)
+	if id == "" {
+		return false
+	}
+	l := &n.limits
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.by == nil || len(l.by) > 1024 {
+		l.by = map[string]*rate.Limiter{}
+	}
+	lim, ok := l.by[id]
+	if !ok {
+		lim = rate.NewLimiter(rate.Every(requestEvery), requestBurst)
+		l.by[id] = lim
+	}
+	return lim.Allow()
 }
