@@ -133,12 +133,34 @@ func BuildHelmChart(s HelmChartSpec) (*unstructured.Unstructured, error) {
 	}}, nil
 }
 
+// ErrHelmChartNotOurs is returned when installing over a chart pi does not manage.
+var ErrHelmChartNotOurs = errors.New("helm chart is not managed by pi")
+
 // InstallHelmChart installs, or upgrades, a chart. It returns once the
 // cluster has accepted the request; the install itself runs on the cluster.
+// It refuses to replace a chart that pi did not install.
 func (c *Client) InstallHelmChart(ctx context.Context, s HelmChartSpec) error {
 	obj, err := BuildHelmChart(s)
 	if err != nil {
 		return err
+	}
+	// Never replace a chart pi did not install (K3s's own traefik, for example).
+	// Carry on only when the chart is known not to exist; any other lookup
+	// error stops the install.
+	dyn, err := c.dynamicAccess()
+	if err != nil {
+		return err
+	}
+	existing, err := dyn.client.Resource(helmChartGVR).Namespace(helmNamespace).Get(ctx, obj.GetName(), metav1.GetOptions{})
+	switch {
+	case err == nil:
+		if existing.GetLabels()[managedByLabel] != managedByValue {
+			return fmt.Errorf("%w: a Helm chart named %q already exists and was not installed by pi", ErrHelmChartNotOurs, obj.GetName())
+		}
+	case apierrors.IsNotFound(err), meta.IsNoMatchError(err):
+		// nothing to protect (no Helm controller is reported by the apply below)
+	default:
+		return fmt.Errorf("could not check for an existing Helm chart %q: %w", obj.GetName(), err)
 	}
 	if _, err := c.applyObjects(ctx, []*unstructured.Unstructured{obj}, helmNamespace); err != nil {
 		if strings.Contains(err.Error(), "no resource type") {

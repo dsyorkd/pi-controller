@@ -240,6 +240,9 @@ func (s *ClusterExplorer) InstallChart(ctx context.Context, id uint, spec k8s.He
 	_, err := explore(ctx, s, id, func(ctx context.Context, c KubeExplorerClient) (struct{}, error) {
 		return struct{}{}, c.InstallHelmChart(ctx, spec)
 	})
+	if errors.Is(err, k8s.ErrHelmChartNotOurs) {
+		return fmt.Errorf("%w: %s", ErrConflict, err.Error())
+	}
 	return err
 }
 

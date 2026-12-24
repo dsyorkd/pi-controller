@@ -172,3 +172,10 @@ func TestFleetSurvivesAMalformedNetdataReply(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotPanics(t, func() { _, _ = s.Fleet(context.Background(), 0) })
 }
+
+func TestSnapRangeKeepsTheCacheSmall(t *testing.T) {
+	assert.Equal(t, 300, snapRange(1))
+	assert.Equal(t, 600, snapRange(301))
+	assert.Equal(t, 3600, snapRange(3601-1))
+	assert.Equal(t, maxRangeSecs, snapRange(1<<30))
+}
