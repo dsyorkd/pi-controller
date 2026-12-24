@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"github.com/dsyorkd/pi-controller/internal/catrust"
+	"github.com/dsyorkd/pi-controller/internal/models"
 )
 
 // PinStore remembers which certificate each node's agent must present. A node
@@ -57,6 +58,11 @@ func (p *MemPins) SetPin(id uint, fp string) error {
 
 // WithPins stores agent certificate pins in p.
 func WithPins(p PinStore) Option { return func(c *Client) { c.pins = p } }
+
+// WithLegacy says which nodes were registered before agents served TLS and may
+// still be reached in plaintext until they are upgraded. Without it no node is
+// legacy, and a node whose agent does not speak TLS is simply unreachable.
+func WithLegacy(f func(*models.Node) bool) Option { return func(c *Client) { c.legacy = f } }
 
 // WithWarn sends the client's warnings (legacy plaintext agents, first-use
 // pins) to f.

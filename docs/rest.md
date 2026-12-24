@@ -221,8 +221,9 @@ refuses to start without one. It also always serves TLS.
   reinstall a node or replace its certificate, join it again to pin the new one.
   To verify agents against a CA instead, set `agent_client.ca_file`.
 - Upgrading: agents installed before this change served plaintext. Upgrade the
-  control plane first. It keeps reaching those agents in plaintext, with a
-  warning in its log, until they are upgraded. The first connection to an
+  control plane first. The nodes it already had are remembered, and it keeps
+  reaching those agents in plaintext, with a warning in its log, until they are
+  upgraded. A node registered after the upgrade is never reached in plaintext. The first connection to an
   upgraded agent pins its certificate, and from then on that node can never be
   reached in plaintext again. Until a node is upgraded, its token and any K3s
   credentials cross the network unencrypted.

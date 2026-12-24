@@ -106,11 +106,12 @@ func UnverifiedClient(timeout time.Duration) *http.Client {
 func UnverifiedTLS(check func(leafDER []byte) error) *tls.Config {
 	cfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} //nolint:gosec // the single documented exception; see above
 	if check != nil {
-		cfg.VerifyPeerCertificate = func(raw [][]byte, _ [][]*x509.Certificate) error {
-			if len(raw) == 0 {
+		// VerifyConnection runs on every handshake, resumed ones included.
+		cfg.VerifyConnection = func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
 				return errors.New("the server sent no certificate")
 			}
-			return check(raw[0])
+			return check(state.PeerCertificates[0].Raw)
 		}
 	}
 	return cfg

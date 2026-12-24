@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/storage"
@@ -43,4 +44,44 @@ func (p *AgentPins) SetPin(nodeID uint, fingerprint string) error {
 // Forget drops a node's pin, for example when the node is deleted.
 func (p *AgentPins) Forget(nodeID uint) error {
 	return deleteSettings(p.db.DB(), p.repl, pinKey(nodeID))
+}
+
+// legacyCutoffKey holds the moment agents started serving TLS, as RFC 3339, or
+// "none" on an install that never had a node without it.
+const legacyCutoffKey = "agent.legacy_cutoff"
+
+// MarkLegacyCutoff records, once, which nodes are legacy: those registered
+// before this moment. Only they may be reached in plaintext (until their agent
+// is upgraded). On a fresh install, with no nodes yet, nobody is legacy. Call it
+// at start-up, before any node can join.
+func (p *AgentPins) MarkLegacyCutoff() error {
+	var s models.Setting
+	if err := p.db.DB().Where("key = ?", legacyCutoffKey).Limit(1).Find(&s).Error; err != nil {
+		return err
+	}
+	if s.Key != "" {
+		return nil
+	}
+	var nodes int64
+	if err := p.db.DB().Model(&models.Node{}).Count(&nodes).Error; err != nil {
+		return err
+	}
+	value := "none"
+	if nodes > 0 {
+		value = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	return putSetting(p.db.DB(), p.repl, legacyCutoffKey, value)
+}
+
+// IsLegacy reports whether a node was registered before agents served TLS.
+func (p *AgentPins) IsLegacy(n *models.Node) bool {
+	var s models.Setting
+	if err := p.db.DB().Where("key = ?", legacyCutoffKey).Limit(1).Find(&s).Error; err != nil || s.Key == "" || s.Value == "none" {
+		return false
+	}
+	cutoff, err := time.Parse(time.RFC3339Nano, s.Value)
+	if err != nil {
+		return false
+	}
+	return !n.CreatedAt.IsZero() && n.CreatedAt.Before(cutoff)
 }

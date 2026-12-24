@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,7 +127,7 @@ func TestUpgradePathFromPlaintext(t *testing.T) {
 	stop := serveAgent(t, addr, "")
 	pins := &MemPins{}
 	var warned []string
-	c := New(port, 2*time.Second, WithPins(pins), WithWarn(func(f string, a ...interface{}) { warned = append(warned, fmt.Sprintf(f, a...)) }))
+	c := New(port, 2*time.Second, WithPins(pins), WithLegacy(func(*models.Node) bool { return true }), WithWarn(func(f string, a ...interface{}) { warned = append(warned, fmt.Sprintf(f, a...)) }))
 	t.Cleanup(func() { _ = c.Close() })
 
 	// 1. the old agent still works, with a warning, and nothing is pinned
@@ -151,6 +152,66 @@ func TestUpgradePathFromPlaintext(t *testing.T) {
 	stop()
 	serveAgent(t, addr, "")
 	require.Error(t, call(c), "a pinned node must never be reached in plaintext")
+}
+
+// plainCounter is a plaintext "agent" that counts the calls it receives.
+func plainCounter(t *testing.T, addr string) *int32 {
+	t.Helper()
+	var n int32
+	ln, err := net.Listen("tcp", addr)
+	require.NoError(t, err)
+	srv := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req interface{}, _ *grpc.UnaryServerInfo, h grpc.UnaryHandler) (interface{}, error) {
+		atomic.AddInt32(&n, 1)
+		return h(ctx, req)
+	}))
+	pb.RegisterPiAgentServiceServer(srv, netAgent{})
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Stop)
+	return &n
+}
+
+// A node that is not marked legacy is never reached in plaintext, whatever
+// stops its TLS probe: nothing may be sent to whoever answered.
+func TestANewNodeIsNeverContactedInPlaintext(t *testing.T) {
+	addr, port := freeAddr(t)
+	calls := plainCounter(t, addr)
+
+	for name, opts := range map[string][]Option{
+		"no legacy policy":    nil,
+		"policy says not old": {WithLegacy(func(*models.Node) bool { return false })},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New(port, 2*time.Second, append([]Option{WithToken("secret")}, opts...)...)
+			t.Cleanup(func() { _ = c.Close() })
+			require.Error(t, call(c))
+			_, pinned := c.pins.Pin(7)
+			assert.False(t, pinned)
+		})
+	}
+	assert.Zero(t, atomic.LoadInt32(calls), "the plaintext listener must receive no calls")
+}
+
+// A connection reset during the probe is not a reason to fall back either.
+func TestAResetProbeDoesNotDowngradeANewNode(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	var accepted int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			atomic.AddInt32(&accepted, 1)
+			_ = conn.Close() // reset the handshake
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	c := New(port, time.Second, WithToken("secret"))
+	t.Cleanup(func() { _ = c.Close() })
+	require.Error(t, call(c))
+	assert.EqualValues(t, 1, atomic.LoadInt32(&accepted), "only the probe connected; no call was attempted")
 }
 
 func TestUnreachableAgentIsNotTreatedAsLegacy(t *testing.T) {

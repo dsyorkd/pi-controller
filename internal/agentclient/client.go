@@ -28,6 +28,7 @@ type Client struct {
 	token   string
 	creds   credentials.TransportCredentials
 	pins    PinStore
+	legacy  func(*models.Node) bool
 	warn    func(format string, args ...interface{})
 
 	mu         sync.Mutex
@@ -104,7 +105,7 @@ func (c *Client) ReadGPIO(ctx context.Context, nodeAddr string, dev *models.GPIO
 	ctx, cancel := context.WithTimeout(c.authCtx(ctx, dev), c.timeout)
 	defer cancel()
 
-	addr, agent, err := c.agent(dev.NodeID, nodeAddr)
+	addr, agent, err := c.agent(deviceNode(dev), nodeAddr)
 	if err != nil {
 		return 0, err
 	}
@@ -125,7 +126,7 @@ func (c *Client) WriteGPIO(ctx context.Context, nodeAddr string, dev *models.GPI
 	ctx, cancel := context.WithTimeout(c.authCtx(ctx, dev), c.timeout)
 	defer cancel()
 
-	addr, agent, err := c.agent(dev.NodeID, nodeAddr)
+	addr, agent, err := c.agent(deviceNode(dev), nodeAddr)
 	if err != nil {
 		return err
 	}
@@ -152,11 +153,12 @@ type agentConn struct {
 // reached over TLS with a pinned certificate. The one exception is an agent
 // that has no pin and does not speak TLS, which is an agent from before this
 // change: it is reached in plaintext, with a warning, until it is upgraded.
-func (c *Client) agent(nodeID uint, nodeAddr string) (string, pb.PiAgentServiceClient, error) {
+func (c *Client) agent(node *models.Node, nodeAddr string) (string, pb.PiAgentServiceClient, error) {
 	if nodeAddr == "" {
 		return "", nil, fmt.Errorf("node has no IP address")
 	}
 	addr := net.JoinHostPort(nodeAddr, strconv.Itoa(c.port))
+	nodeID := node.ID
 	key := fmt.Sprintf("%d@%s", nodeID, addr)
 
 	c.mu.Lock()
@@ -170,7 +172,7 @@ func (c *Client) agent(nodeID uint, nodeAddr string) (string, pb.PiAgentServiceC
 	}
 	if !ok {
 		var err error
-		ac, err = c.dial(nodeID, addr)
+		ac, err = c.dial(node, addr)
 		if err != nil {
 			return "", nil, err
 		}
@@ -179,7 +181,8 @@ func (c *Client) agent(nodeID uint, nodeAddr string) (string, pb.PiAgentServiceC
 	return addr, pb.NewPiAgentServiceClient(ac.conn), nil
 }
 
-func (c *Client) dial(nodeID uint, addr string) (*agentConn, error) {
+func (c *Client) dial(node *models.Node, addr string) (*agentConn, error) {
+	nodeID := node.ID
 	var creds credentials.TransportCredentials
 	legacy := false
 	switch {
@@ -190,7 +193,10 @@ func (c *Client) dial(nodeID uint, addr string) (*agentConn, error) {
 		if !pinned {
 			got, err := probe(context.Background(), addr)
 			switch {
-			case errors.Is(err, errNotTLS):
+			case errors.Is(err, errNotTLS) && c.legacy != nil && c.legacy(node):
+				// Only a node that was already registered before agents served TLS
+				// may be reached in plaintext. Any other node answering without TLS
+				// is an error, however the probe failed.
 				legacy = true
 				c.warn("node %d at %s still serves its agent in plaintext: upgrade it (pi upgrade) so its token and K3s credentials are encrypted", nodeID, addr)
 			case err != nil:
@@ -295,7 +301,7 @@ func pullMode(p models.GPIOPullMode) pb.AgentGPIOPullMode {
 func (c *Client) InstallK3s(ctx context.Context, node *models.Node, req *pb.InstallK3SRequest) error {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.ID, node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return err
 	}
@@ -309,7 +315,7 @@ func (c *Client) InstallK3s(ctx context.Context, node *models.Node, req *pb.Inst
 func (c *Client) UninstallK3s(ctx context.Context, node *models.Node) error {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.ID, node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return err
 	}
@@ -324,7 +330,7 @@ func (c *Client) UninstallK3s(ctx context.Context, node *models.Node) error {
 func (c *Client) K3sStatus(ctx context.Context, node *models.Node, includeCredentials bool) (*pb.GetK3SStatusResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.ID, node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +346,7 @@ func (c *Client) K3sStatus(ctx context.Context, node *models.Node, includeCreden
 func (c *Client) DeployApp(ctx context.Context, node *models.Node, req *pb.DeployAppRequest) error {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.ID, node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return err
 	}
@@ -354,7 +360,7 @@ func (c *Client) DeployApp(ctx context.Context, node *models.Node, req *pb.Deplo
 func (c *Client) RemoveApp(ctx context.Context, node *models.Node, req *pb.RemoveAppRequest) error {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.ID, node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return err
 	}
@@ -368,7 +374,7 @@ func (c *Client) RemoveApp(ctx context.Context, node *models.Node, req *pb.Remov
 func (c *Client) AppStatus(ctx context.Context, node *models.Node, app string) (*pb.GetAppStatusResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.ID, node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -383,7 +389,7 @@ func (c *Client) AppStatus(ctx context.Context, node *models.Node, app string) (
 func (c *Client) NetworkInfo(ctx context.Context, node *models.Node) (*pb.GetNetworkInfoResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.ID, node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -392,4 +398,14 @@ func (c *Client) NetworkInfo(ctx context.Context, node *models.Node) (*pb.GetNet
 		return nil, fmt.Errorf("agent %s network info: %w", node.IPAddress, err)
 	}
 	return resp, nil
+}
+
+// deviceNode is the device's node, with its ID filled in even when the node was
+// not preloaded.
+func deviceNode(dev *models.GPIODevice) *models.Node {
+	n := dev.Node
+	if n.ID == 0 {
+		n.ID = dev.NodeID
+	}
+	return &n
 }
