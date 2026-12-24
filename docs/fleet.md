@@ -342,6 +342,8 @@ Things to know before turning this on:
 - With a single holder, losing that node loses the ability to sign. Keep at
   least two holders.
 - Every node must run a build that knows about holder keys before this is on.
+- Turn holder keys on with a rolling restart, one node at a time, while the fleet has a leader. A node that
+  restarts waits up to 30 seconds to learn the leader before it records its holder key.
   An older build cannot be made to stop: it would take the fleet-secret path,
   and a node without a root could make a new one. A current build that has the
   setting off in a fleet that uses holder keys refuses to start the CA and says
