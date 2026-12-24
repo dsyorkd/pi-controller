@@ -37,7 +37,7 @@ RUN CGO_ENABLED=1 GOOS=linux CGO_CFLAGS="-DSQLITE_MAX_MMAP_SIZE=0" CGO_LDFLAGS="
     -o pi-controller ./cmd/pi-controller
 
 # Final stage
-FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # Install runtime dependencies
 RUN apk add --no-cache ca-certificates tzdata
