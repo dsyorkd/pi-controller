@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"testing"
@@ -408,7 +409,7 @@ func TestJobScriptStopsWhenThePlanChangedAfterTheCheck(t *testing.T) {
 	job := &pkgJob{ID: "9-1"}
 	argv, sim, err := pkgCommand("apt", "install", []string{"htop"})
 	require.NoError(t, err)
-	plan := planLines("apt", "Inst htop\n") // what the first dry run showed: nothing removed
+	plan := planNames("apt", "Inst htop\n") // what the first dry run showed: nothing removed
 	require.NoError(t, os.WriteFile(j.planPath(job.ID), []byte(plan), 0o600))
 	require.NoError(t, os.WriteFile(j.scriptPath(job.ID), []byte(j.jobScript(job, "apt", argv, sim)), 0o700))
 	run := func() (string, error) {
@@ -581,4 +582,193 @@ func TestOldJobsArePrunedAndBigLogsAreReadFromTheEnd(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, clampInt32(n), s.NextLine)
 	assert.LessOrEqual(t, len(s.Lines), maxJobLines)
+}
+
+// The files in testdata/dryrun are the real output of each package manager's
+// own dry run, captured in debian:12, fedora:41, opensuse/leap:15.6,
+// archlinux and alpine:3.20 containers (apt-get -s, dnf --assumeno,
+// zypper --dry-run, pacman -Rp, apk --simulate). dnf-remove1 and -remove2 are
+// the same dry run on two occasions: stdout and stderr came out in a
+// different order.
+func fixture(t *testing.T, name string) string {
+	b, err := os.ReadFile(filepath.Join("testdata", "dryrun", name))
+	require.NoError(t, err)
+	return string(b)
+}
+
+func TestRealDryRunOutputIsUnderstood(t *testing.T) {
+	cases := []struct {
+		mgr, file string
+		names     []string
+	}{
+		{"apt", "apt-remove1.txt", []string{"perl-base"}},
+		{"dnf", "dnf-remove1.txt", []string{"vim-data", "vim-minimal"}},
+		{"dnf", "dnf-remove2.txt", []string{"vim-data", "vim-minimal"}},
+		{"zypper", "zypper-remove1.txt", []string{"libzypp", "zypper"}},
+		{"pacman", "pacman-remove1.txt", []string{"base"}},
+		{"apk", "apk-remove1.txt", []string{"apk-tools", "ca-certificates-bundle", "libcrypto3", "libssl3", "ssl_client", "zlib"}},
+	}
+	for _, c := range cases {
+		out := fixture(t, c.file)
+		rems, ok := parseRemovals(c.mgr, []byte(out), nil)
+		require.True(t, ok, c.file)
+		var got []string
+		for _, r := range rems {
+			got = append(got, r.name)
+		}
+		sort.Strings(got)
+		assert.Equal(t, c.names, got, c.file)
+		assert.Equal(t, strings.Join(c.names, "\n")+"\n", planNames(c.mgr, out), c.file)
+	}
+	// What the real tools refuse to plan is not a plan.
+	_, ok := parseRemovals("dnf", []byte("Failed to resolve the transaction:\nProblem: installed package x requires y\n"), errors.New("exit 1"))
+	assert.False(t, ok)
+	_, ok = parseRemovals("pacman", []byte("error: failed to prepare transaction (could not satisfy dependencies)\n:: removing bash breaks dependency 'bash' required by audit\n"), errors.New("exit 1"))
+	assert.False(t, ok)
+	_, ok = parseRemovals("apt", []byte("E: Essential packages were removed and -y was used without --allow-remove-essential.\n"), errors.New("exit 100"))
+	assert.False(t, ok)
+}
+
+// The job's script uses awk and sort; Go uses parseRemovals. They must agree on real output.
+func TestScriptExtractionAgreesWithGoOnRealOutput(t *testing.T) {
+	for _, p := range []string{"awk", "sort", "sh"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip("no " + p)
+		}
+	}
+	files := map[string]string{"apt": "apt-remove1.txt", "dnf": "dnf-remove1.txt", "zypper": "zypper-remove1.txt", "pacman": "pacman-remove1.txt", "apk": "apk-remove1.txt"}
+	for mgr, file := range files {
+		cmd := exec.Command("sh", "-c", "awk "+shQuote(planAwk[mgr])+" "+shQuote(filepath.Join("testdata", "dryrun", file))+" | sort -u")
+		out, err := cmd.Output()
+		require.NoError(t, err, mgr)
+		assert.Equal(t, planNames(mgr, fixture(t, file)), string(out), mgr)
+	}
+	// And on dnf's reordered output, the removals are still the same.
+	a, b := fixture(t, "dnf-remove1.txt"), fixture(t, "dnf-remove2.txt")
+	assert.NotEqual(t, a, b, "the two real runs differ as text")
+	assert.Equal(t, planNames("dnf", a), planNames("dnf", b))
+}
+
+func TestPlanIgnoresNoiseButNotRemovals(t *testing.T) {
+	zy := fixture(t, "zypper-remove1.txt")
+	noisy := strings.Replace(zy, "-18.5 MiB", "-18.7 MiB", -1) + "Download speed 1.2 MiB/s, 13:42:07\n"
+	assert.Equal(t, planNames("zypper", zy), planNames("zypper", noisy))
+	more := strings.Replace(zy, "libzypp zypper", "libzypp openssh zypper", 1)
+	assert.NotEqual(t, planNames("zypper", zy), planNames("zypper", more))
+	pac := fixture(t, "pacman-remove1.txt")
+	assert.Equal(t, planNames("pacman", pac), planNames("pacman", "warning: database file for 'core' does not exist\n"+pac))
+}
+
+func TestScriptCapsTheLogButNeverStopsThePackageManager(t *testing.T) {
+	for _, p := range []string{"awk", "sort", "sh"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip("no " + p)
+		}
+	}
+	maxLogWrite = 2000
+	defer func() { maxLogWrite = 64 << 20 }()
+	j := newJobs(t, nil)
+	bin := t.TempDir()
+	done := filepath.Join(t.TempDir(), "done")
+	fake := "#!/bin/sh\ni=0; while [ $i -lt 3000 ]; do echo \"line $i of output\"; i=$((i+1)); done\necho finished > " + done + "\nexit 7\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "pacman"), []byte(fake), 0o755))
+	job := &pkgJob{ID: "8-1"}
+	require.NoError(t, os.WriteFile(j.scriptPath(job.ID), []byte(j.jobScript(job, "pacman", []string{"pacman", "-S", "x"}, nil)), 0o700))
+	cmd := exec.Command("sh", j.scriptPath(job.ID))
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, _ := cmd.CombinedOutput()
+	assert.FileExists(t, done, "the package manager ran to the end")
+	assert.Less(t, len(out), 4000)
+	assert.Contains(t, string(out), "output cut here")
+	assert.Contains(t, string(out), "line 0 of output")
+	b, _ := os.ReadFile(j.exitPath(job.ID))
+	assert.Equal(t, "7", strings.TrimSpace(string(b)), "its exit code is kept")
+
+	var sb strings.Builder
+	cw := &cappedWriter{w: &sb, left: 10}
+	n, err := cw.Write([]byte("0123456789abcdef"))
+	require.NoError(t, err)
+	assert.Equal(t, 16, n)
+	n, err = cw.Write([]byte("more"))
+	require.NoError(t, err)
+	assert.Equal(t, 4, n)
+	assert.Contains(t, sb.String(), "0123456789")
+	assert.NotContains(t, sb.String(), "abcdef")
+	assert.Contains(t, sb.String(), "output cut here")
+}
+
+// Runs the job's script inside each real package manager's container: the
+// plan check must pass when nothing changed and stop the job when it did.
+// Needs docker and network access to the images, so it only runs when
+// PI_PKG_CONTAINERS=1 (go test ./internal/agent -run RealPackageManagers).
+func TestScriptInRealPackageManagers(t *testing.T) {
+	if os.Getenv("PI_PKG_CONTAINERS") != "1" {
+		t.Skip("set PI_PKG_CONTAINERS=1 to run against docker images")
+	}
+	cases := []struct {
+		image, mgr string
+		sim        []string
+	}{
+		{"debian:12", "apt", []string{"apt-get", "-s", "remove", "--allow-remove-essential", "-y", "perl-base"}},
+		{"fedora:41", "dnf", []string{"dnf", "--assumeno", "remove", "vim-minimal"}},
+		{"opensuse/leap:15.6", "zypper", []string{"zypper", "--non-interactive", "remove", "--dry-run", "zypper", "libzypp"}},
+		{"archlinux:latest", "pacman", []string{"pacman", "-Rp", "--print-format", "%n %v", "base"}},
+		{"alpine:3.20", "apk", []string{"apk", "del", "--simulate", "apk-tools"}},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		j := &packageJobs{dir: "/s"}
+		job := &pkgJob{ID: c.mgr}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, c.mgr+".sh"), []byte(j.jobScript(job, c.mgr, []string{"echo", "REAL-RAN"}, c.sim)), 0o755))
+		// The first plan is made by the same awk the agent's Go code is tested against.
+		first := "sh -c " + shQuote(shJoin(c.sim)+" 2>&1 | awk "+shQuote(planAwk[c.mgr])+" | sort -u > /s/"+c.mgr+".plan")
+		run := func(cmd string) string {
+			out, _ := exec.Command("docker", "run", "--rm", "-e", "LC_ALL=C", "-v", dir+":/s", c.image, "sh", "-c", cmd).CombinedOutput()
+			return string(out)
+		}
+		out := run(first + "; sh /s/" + c.mgr + ".sh; echo exit=$?")
+		assert.Contains(t, out, "REAL-RAN", c.image+": "+out)
+		assert.Contains(t, out, "exit=0", c.image)
+		out = run("echo somethingelse > /s/" + c.mgr + ".plan; sh /s/" + c.mgr + ".sh; echo exit=$?")
+		assert.Contains(t, out, planChangedLine, c.image)
+		assert.NotContains(t, out, "REAL-RAN", c.image)
+		assert.Contains(t, out, "exit=75", c.image)
+	}
+}
+
+func TestPreviewListsEverythingTheChangeWouldRemove(t *testing.T) {
+	e := fakeEnv(t, []string{"apt-get"}, nil)
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("Reading package lists...\nRemv libfoo1 [1.2]\nRemv openssh-server [1:9.2]\nRemv htop [3]\n"), nil
+	}
+	j := newJobs(t, nil)
+	p, err := j.preview(context.Background(), e, "remove", []string{"libfoo1"})
+	require.NoError(t, err)
+	assert.True(t, p.Simulated)
+	require.Len(t, p.Removals, 3)
+	assert.Equal(t, "libfoo1", p.Removals[0].Name)
+	assert.Empty(t, p.Removals[0].KeptReason)
+	assert.NotEmpty(t, p.Removals[1].KeptReason, "the protected one is marked")
+	assert.Contains(t, p.Refused, "openssh-server")
+	assert.Contains(t, p.Output, "Remv htop [3]")
+
+	// A dry run that fails is reported, not shown as an empty change.
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("E: Unable to locate package nosuch\n"), errors.New("exit 100")
+	}
+	p, err = j.preview(context.Background(), e, "install", []string{"nosuch"})
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "could not work out")
+
+	// Requests that are never allowed are refused before anything runs.
+	_, err = j.preview(context.Background(), e, "remove", []string{"openssh-server"})
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	_, err = j.preview(context.Background(), e, "install", []string{"--force"})
+	assert.Equal(t, codes.InvalidArgument, code(err))
+
+	// A manager that cannot simulate says so.
+	pe := fakeEnv(t, []string{"pacman"}, nil)
+	p, err = j.preview(context.Background(), pe, "install", []string{"htop"})
+	require.NoError(t, err)
+	assert.False(t, p.Simulated)
 }

@@ -40,6 +40,10 @@ const (
 	defaultJobDir    = "/var/lib/pi-agent/jobs"
 )
 
+// maxLogWrite is how much of a job's output is kept in its log. Past it the
+// output is dropped, but the package manager keeps running.
+var maxLogWrite = int64(64 << 20)
+
 // pollEvery is how often a systemd-run job is checked; a variable for tests.
 var pollEvery = 2 * time.Second
 
@@ -508,22 +512,25 @@ func (j *packageJobs) runningMessage() string {
 // code to a file, because systemd forgets a finished unit.
 func (j *packageJobs) jobScript(job *pkgJob, mgr string, argv, sim []string) string {
 	var b strings.Builder
-	exit := shQuote(j.exitPath(job.ID))
+	exit, code := shQuote(j.exitPath(job.ID)), shQuote(j.exitPath(job.ID)+".code")
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString("finish() { echo \"$1\" > " + exit + "; exit \"$1\"; }\n")
 	if sim != nil {
-		keep, drop := planExprs(mgr)
 		raw, now := shQuote(j.planPath(job.ID)+".raw"), shQuote(j.planPath(job.ID)+".now")
 		b.WriteString(shJoin(sim) + " > " + raw + " 2>&1; rc=$?\n")
 		if mgr == "dnf" {
 			// --assumeno ends with exit 1 after a complete plan.
 			b.WriteString("if grep -q -E 'Transaction Summary|Nothing to do' " + raw + "; then rc=0; else rc=1; fi\n")
 		}
-		b.WriteString("grep -E -- " + shQuote(keep) + " " + raw + " | grep -E -v -- " + shQuote(drop) + " > " + now + "\n")
-		b.WriteString("if [ \"$rc\" -ne 0 ] || ! cmp -s " + shQuote(j.planPath(job.ID)) + " " + now + "; then echo " + shQuote(planChangedLine) + "; finish 75; fi\n")
+		b.WriteString("awk " + shQuote(planAwk[mgr]) + " " + raw + " | sort -u > " + now + "\n")
+		b.WriteString("if [ \"$rc\" -ne 0 ] || [ \"$(cat " + shQuote(j.planPath(job.ID)) + ")\" != \"$(cat " + now + ")\" ]; then echo " + shQuote(planChangedLine) + "; finish 75; fi\n")
 	}
-	b.WriteString(shJoin(argv) + "\n")
-	b.WriteString("finish \"$?\"\n")
+	// The package manager's output goes through a counter that stops writing
+	// to the log past maxLogWrite but keeps reading, so the manager is never
+	// stopped by a full pipe or a closed one.
+	b.WriteString("{ " + shJoin(argv) + "; echo \"$?\" > " + code + "; } 2>&1 | awk -v max=" + strconv.FormatInt(maxLogWrite, 10) +
+		` '{ n += length($0) + 1; if (n <= max) { print; fflush() } else if (!cut) { cut = 1; print "[output cut here: the log is limited to " max " bytes; the job is still running]"; fflush() } }'` + "\n")
+	b.WriteString("finish \"$(cat " + code + " 2>/dev/null || echo 1)\"\n")
 	return b.String()
 }
 
@@ -582,7 +589,7 @@ func (j *packageJobs) runDirect(e sysEnv, job *pkgJob, mgr string, argv, sim []s
 	defer f.Close()
 	if sim != nil { // the same check the systemd script makes
 		out, serr := e.run(ctx, sim[0], sim[1:]...)
-		if _, ok := parseRemovals(mgr, out, serr); !ok || planLines(mgr, string(out)) != plan {
+		if _, ok := parseRemovals(mgr, out, serr); !ok || planNames(mgr, string(out)) != plan {
 			_, _ = f.WriteString(planChangedLine + "\n")
 			j.mu.Lock()
 			j.settle(job, 75, nil)
@@ -590,7 +597,7 @@ func (j *packageJobs) runDirect(e sysEnv, job *pkgJob, mgr string, argv, sim []s
 			return
 		}
 	}
-	code, runErr := j.exec(ctx, argv, f)
+	code, runErr := j.exec(ctx, argv, &cappedWriter{w: f, left: maxLogWrite})
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if runErr == nil && ctx.Err() != nil && code != 0 {
@@ -650,4 +657,78 @@ func (s *AgentService) StartPackageJob(ctx context.Context, req *pb.StartPackage
 // GetPackageJob reports a job's state and its output from a given line.
 func (s *AgentService) GetPackageJob(_ context.Context, req *pb.GetPackageJobRequest) (*pb.PackageJobStatus, error) {
 	return agentJobs.get(realSysEnv(), req.GetJobId(), int(req.GetFromLine()))
+}
+
+// cappedWriter passes on up to left bytes and drops the rest, always reporting
+// success so that the process writing to it is never stopped by it.
+type cappedWriter struct {
+	mu   sync.Mutex
+	w    io.Writer
+	left int64
+	cut  bool
+}
+
+func (c *cappedWriter) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if int64(len(p)) <= c.left {
+		c.left -= int64(len(p))
+		_, _ = c.w.Write(p)
+		return len(p), nil
+	}
+	if !c.cut {
+		c.cut = true
+		_, _ = c.w.Write(p[:c.left])
+		_, _ = fmt.Fprintf(c.w, "\n[output cut here: the log is limited; the job is still running]\n")
+		c.left = 0
+	}
+	return len(p), nil
+}
+
+const maxPreviewLines = 200
+
+// preview runs the package manager's own dry run of a request and reports
+// everything it would remove, marking what is protected. It changes nothing.
+func (j *packageJobs) preview(ctx context.Context, e sysEnv, action string, pkgs []string) (*pb.PackagePreview, error) {
+	pc := newProtectCtx(e)
+	if err := checkPackageJob(action, pkgs, pc); err != nil {
+		return nil, err
+	}
+	mgr := detectPackageManager(e.has)
+	_, sim, err := pkgCommand(mgr, action, pkgs)
+	if err != nil {
+		return nil, err
+	}
+	if sim == nil {
+		return &pb.PackagePreview{Simulated: false}, nil
+	}
+	out, runErr := e.run(ctx, sim[0], sim[1:]...)
+	res := &pb.PackagePreview{Simulated: true}
+	for _, l := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		if len(res.Output) >= maxPreviewLines {
+			break
+		}
+		if len(l) > maxLineLength {
+			l = l[:maxLineLength] + "…"
+		}
+		res.Output = append(res.Output, l)
+	}
+	rems, ok := parseRemovals(mgr, out, runErr)
+	if !ok {
+		res.Refused = fmt.Sprintf("could not work out what this change would do (%s), so it would not be run", firstLine(string(out), runErr))
+		return res, nil
+	}
+	for _, r := range rems {
+		why := pc.protectedReason(r.name, r.version)
+		res.Removals = append(res.Removals, &pb.PackageRemoval{Name: r.name, Version: r.version, KeptReason: why})
+		if why != "" && res.Refused == "" {
+			res.Refused = fmt.Sprintf("this change would also remove %s, which is kept installed: %s", r.name, why)
+		}
+	}
+	return res, nil
+}
+
+// PreviewPackageJob shows what a package request would do, without doing it.
+func (s *AgentService) PreviewPackageJob(ctx context.Context, req *pb.StartPackageJobRequest) (*pb.PackagePreview, error) {
+	return agentJobs.preview(ctx, realSysEnv(), req.GetAction(), req.GetPackages())
 }
