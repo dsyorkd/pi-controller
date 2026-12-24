@@ -329,25 +329,14 @@ func (s *GPIOService) Read(id uint) (*models.GPIODevice, error) {
 		}
 	}
 
-	// A read that finds the value it found last time adds nothing: polling
+	// A read that finds the value it found last time stores nothing: polling
 	// must not grow the table (a viewer may read as often as the rate limit allows).
-	reading := models.GPIOReading{
-		DeviceID:  device.ID,
-		Value:     float64(device.Value),
-		Timestamp: time.Now(),
-	}
-	var last models.GPIOReading
-	lookup := s.db.DB().Where("device_id = ?", device.ID).Order("timestamp DESC, id DESC").Limit(1).Find(&last).Error
-	unchanged := lookup == nil && last.ID != 0 && last.Value == reading.Value
-
-	if !unchanged {
-		if err := s.db.DB().Create(&reading).Error; err != nil {
-			s.logger.WithFields(map[string]interface{}{
-				"device_id": id,
-				"error":     err,
-			}).Error("Failed to create GPIO reading")
-			return nil, errors.Wrapf(err, "failed to create GPIO reading")
-		}
+	if _, err := s.db.RecordGPIOReading(device.ID, float64(device.Value), true); err != nil {
+		s.logger.WithFields(map[string]interface{}{
+			"device_id": id,
+			"error":     err,
+		}).Error("Failed to create GPIO reading")
+		return nil, errors.Wrapf(err, "failed to create GPIO reading")
 	}
 
 	s.logger.WithFields(map[string]interface{}{
@@ -466,16 +455,22 @@ func (s *GPIOService) GetReadings(filter GPIOReadingFilter) ([]models.GPIOReadin
 }
 
 // RunRetention deletes readings older than retention now and then every hour
-// until ctx ends. A retention of zero keeps readings forever.
+// until ctx ends. A retention of zero keeps readings forever. The first pass
+// logs what it removed and which cutoff it used.
 func (s *GPIOService) RunRetention(ctx context.Context, retention time.Duration) {
 	if retention <= 0 {
+		s.logger.Info(`GPIO readings are kept forever (gpio.retention_period is "0")`)
 		return
 	}
 	go func() {
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
-		for {
-			_, _ = s.CleanupOldReadings(retention) // logged inside
+		for first := true; ; first = false {
+			n, err := s.CleanupOldReadingsContext(ctx, retention)
+			if first && err == nil {
+				s.logger.Infof(`GPIO readings older than %s (before %s) were trimmed: %d deleted. Each device keeps its newest reading, and a reading is stored only when the value changes. Set gpio.retention_period to "0" to keep everything.`,
+					retention, time.Now().Add(-retention).UTC().Format(time.RFC3339), n)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -485,20 +480,43 @@ func (s *GPIOService) RunRetention(ctx context.Context, retention time.Duration)
 	}()
 }
 
-// CleanupOldReadings removes GPIO readings older than the specified duration
+// retentionBatch is how many rows one delete removes, so a large first clean-up
+// does not hold the database for long.
+const retentionBatch = 1000
+
+// CleanupOldReadings removes GPIO readings older than the specified duration,
+// except that every device keeps its newest reading however old it is.
 func (s *GPIOService) CleanupOldReadings(olderThan time.Duration) (int64, error) {
+	return s.CleanupOldReadingsContext(context.Background(), olderThan)
+}
+
+// CleanupOldReadingsContext is CleanupOldReadings in batches, stopping between
+// batches when ctx ends.
+func (s *GPIOService) CleanupOldReadingsContext(ctx context.Context, olderThan time.Duration) (int64, error) {
 	cutoffTime := time.Now().Add(-olderThan)
-
-	result := s.db.DB().Where("timestamp < ?", cutoffTime).Delete(&models.GPIOReading{})
-	if result.Error != nil {
-		s.logger.WithError(result.Error).Error("Failed to cleanup old GPIO readings")
-		return 0, errors.Wrapf(result.Error, "failed to cleanup old GPIO readings")
+	var total int64
+	for ctx.Err() == nil {
+		var ids []uint
+		// A row goes only if the same device has a newer one (the id breaks ties).
+		if err := s.db.DB().Raw(`SELECT r.id FROM gpio_readings r WHERE r.timestamp < ? AND EXISTS (
+			SELECT 1 FROM gpio_readings n WHERE n.device_id = r.device_id
+			AND (n.timestamp > r.timestamp OR (n.timestamp = r.timestamp AND n.id > r.id))) LIMIT ?`,
+			cutoffTime, retentionBatch).Scan(&ids).Error; err != nil {
+			s.logger.WithError(err).Error("Failed to cleanup old GPIO readings")
+			return total, errors.Wrapf(err, "failed to cleanup old GPIO readings")
+		}
+		if len(ids) == 0 {
+			break
+		}
+		res := s.db.DB().Where("id IN ?", ids).Delete(&models.GPIOReading{})
+		if res.Error != nil {
+			s.logger.WithError(res.Error).Error("Failed to cleanup old GPIO readings")
+			return total, errors.Wrapf(res.Error, "failed to cleanup old GPIO readings")
+		}
+		total += res.RowsAffected
 	}
-
-	s.logger.WithFields(map[string]interface{}{
-		"deleted_count": result.RowsAffected,
-		"cutoff_time":   cutoffTime,
-	}).Info("Cleaned up old GPIO readings")
-
-	return result.RowsAffected, nil
+	if total > 0 {
+		s.logger.WithFields(map[string]interface{}{"deleted_count": total, "cutoff_time": cutoffTime}).Debug("Cleaned up old GPIO readings")
+	}
+	return total, ctx.Err()
 }

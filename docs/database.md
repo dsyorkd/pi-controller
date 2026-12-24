@@ -21,3 +21,12 @@ If you copy the database somewhere (to move or inspect it), keep that mode.
 ## Logging
 
 Queries are logged only at the `debug` level. A lookup that finds nothing (an unknown user name at sign-in, for example) is not logged as an error, because the statement would repeat what was typed.
+
+## GPIO readings
+
+GPIO history is trimmed, and it holds changes only.
+
+- A read of a pin stores a row only when the value differs from the last stored one (over REST and gRPC). Writes always store a row.
+- `gpio.retention_period` (default `24h`) says how long readings are kept. The controller deletes older ones when it starts and then every hour, in batches of 1000 so the database is never held for long, and it logs how many the first pass removed and the cutoff it used.
+- Each device always keeps its newest reading, however old, so a pin that has held its value for a week still has a last value in its history.
+- Set `gpio.retention_period: "0"` to keep everything. A value that is not a duration (such as `24h` or `168h`) stops the controller at start.

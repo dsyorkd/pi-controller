@@ -69,3 +69,61 @@ func TestARetentionOfZeroKeepsEverything(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	assert.EqualValues(t, 1, readingCount(t, db))
 }
+
+func TestADevicesOnlyReadingSurvivesHoweverOldItIs(t *testing.T) {
+	svc, db, dev := gpioFixture(t)
+	require.NoError(t, db.DB().Create(&models.GPIOReading{DeviceID: dev.ID, Value: 1, Timestamp: time.Now().Add(-90 * 24 * time.Hour)}).Error)
+
+	n, err := svc.CleanupOldReadingsContext(context.Background(), 24*time.Hour)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.EqualValues(t, 1, readingCount(t, db))
+}
+
+func TestOnlyTheNewestOldReadingOfEachDeviceIsKeptAndTiesGoByID(t *testing.T) {
+	svc, db, dev := gpioFixture(t)
+	other := models.GPIODevice{Name: "o", PinNumber: 18, NodeID: dev.NodeID, Direction: models.GPIODirectionInput, Status: models.GPIOStatusActive}
+	require.NoError(t, db.DB().Create(&other).Error)
+	old := time.Now().Add(-72 * time.Hour)
+	// dev: three readings at the same instant, other: two at different times.
+	var ids []uint
+	for i := 0; i < 3; i++ {
+		r := models.GPIOReading{DeviceID: dev.ID, Value: float64(i), Timestamp: old}
+		require.NoError(t, db.DB().Create(&r).Error)
+		ids = append(ids, r.ID)
+	}
+	require.NoError(t, db.DB().Create(&models.GPIOReading{DeviceID: other.ID, Value: 1, Timestamp: old.Add(-time.Hour)}).Error)
+	newest := models.GPIOReading{DeviceID: other.ID, Value: 2, Timestamp: old}
+	require.NoError(t, db.DB().Create(&newest).Error)
+
+	n, err := svc.CleanupOldReadingsContext(context.Background(), 24*time.Hour)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, n)
+	var left []models.GPIOReading
+	require.NoError(t, db.DB().Order("id").Find(&left).Error)
+	require.Len(t, left, 2)
+	assert.Equal(t, ids[2], left[0].ID, "the highest id wins a tie")
+	assert.Equal(t, newest.ID, left[1].ID)
+}
+
+func TestACleanupLargerThanOneBatchFinishesAndStopsWhenCancelled(t *testing.T) {
+	svc, db, dev := gpioFixture(t)
+	old := time.Now().Add(-72 * time.Hour)
+	rows := make([]models.GPIOReading, 0, 2500)
+	for i := 0; i < 2500; i++ {
+		rows = append(rows, models.GPIOReading{DeviceID: dev.ID, Value: float64(i), Timestamp: old.Add(time.Duration(i) * time.Second)})
+	}
+	require.NoError(t, db.DB().CreateInBatches(rows, 500).Error)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	n, err := svc.CleanupOldReadingsContext(ctx, 24*time.Hour)
+	assert.Error(t, err, "a cancelled context stops the clean-up")
+	assert.Zero(t, n)
+	assert.EqualValues(t, 2500, readingCount(t, db))
+
+	n, err = svc.CleanupOldReadingsContext(context.Background(), 24*time.Hour)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2499, n)
+	assert.EqualValues(t, 1, readingCount(t, db))
+}

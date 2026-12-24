@@ -200,3 +200,25 @@ func TestForeignKeysStayOffWhileTheDataHasOrphans(t *testing.T) {
 // sqliteDialectForTest opens path the way the controller does, without
 // choosing the foreign key setting.
 func sqliteDialectForTest(path string) gorm.Dialector { return SQLite(path) }
+
+func TestRecordGPIOReadingStoresOnlyChangesWhenAsked(t *testing.T) {
+	db := openAt(t, filepath.Join(t.TempDir(), "pi.db"))
+	node := models.Node{Name: "n", IPAddress: "192.0.2.1", MACAddress: "02:00:00:00:00:01"}
+	require.NoError(t, db.DB().Create(&node).Error)
+	dev := models.GPIODevice{Name: "d", PinNumber: 17, NodeID: node.ID}
+	require.NoError(t, db.DB().Create(&dev).Error)
+
+	added, err := db.RecordGPIOReading(dev.ID, 1, true)
+	require.NoError(t, err)
+	assert.True(t, added)
+	added, err = db.RecordGPIOReading(dev.ID, 1, true)
+	require.NoError(t, err)
+	assert.False(t, added, "same value again")
+	added, err = db.RecordGPIOReading(dev.ID, 0, true)
+	require.NoError(t, err)
+	assert.True(t, added, "a change")
+	added, err = db.RecordGPIOReading(dev.ID, 0, false)
+	require.NoError(t, err)
+	assert.True(t, added, "writes always store")
+	assert.EqualValues(t, 3, count(t, db, "gpio_readings"))
+}
