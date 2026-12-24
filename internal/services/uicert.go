@@ -1,8 +1,10 @@
 package services
 
 import (
+	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/dsyorkd/pi-controller/internal/ca"
+	"github.com/dsyorkd/pi-controller/internal/enroll"
 )
 
 const (
@@ -30,6 +33,10 @@ type UICertService struct {
 	ca  *CAService
 	dns *DNSSDService
 	dir string // <data_dir>/tls
+	// keyFile is the key of the configured certificate. A request reuses it, so
+	// the public key (what nodes pin) stays the same when the CA certificate
+	// replaces the configured one, and again at every renewal.
+	keyFile string
 
 	mu       sync.Mutex
 	loaded   *tls.Certificate
@@ -42,11 +49,54 @@ func NewUICertService(caSvc *CAService, dns *DNSSDService, dataDir string) *UICe
 	return &UICertService{ca: caSvc, dns: dns, dir: filepath.Join(dataDir, "tls")}
 }
 
+// SetServingKey makes requests reuse the (ECDSA) key in keyFile, normally the key
+// of the certificate the UI is configured with. A key that is not ECDSA is
+// ignored and each request gets a new one.
+func (s *UICertService) SetServingKey(keyFile string) { s.keyFile = keyFile }
+
+// servingKey returns the key a request should use: the configured one if it can
+// be, else a new key. The second result says the configured key could not be
+// reused, so the public key (and with it the pin) changes.
+func (s *UICertService) servingKey() (key *ecdsa.PrivateKey, replaced bool, err error) {
+	if s.keyFile != "" {
+		if pemBytes, err := os.ReadFile(s.keyFile); err == nil {
+			if b, _ := pem.Decode(pemBytes); b != nil {
+				if k, err := x509.ParseECPrivateKey(b.Bytes); err == nil {
+					return k, false, nil
+				}
+				if k, err := x509.ParsePKCS8PrivateKey(b.Bytes); err == nil {
+					if ek, ok := k.(*ecdsa.PrivateKey); ok {
+						return ek, false, nil
+					}
+				}
+			}
+		}
+		replaced = true
+	}
+	key, err = ca.NewKey()
+	return key, replaced, err
+}
+
+// UIKeyChangedWarning is what an admin is told when a new UI key was made because
+// the configured one could not be reused.
+const UIKeyChangedWarning = "The configured TLS key is not an unencrypted ECDSA key, so a new key was made for the UI certificate. The pin of this node changes once the certificate is installed: nodes installed earlier must be pinned again."
+
+// ServedPin returns the public key pin of the CA certificate the UI serves now,
+// or "" while it serves the configured certificate (none installed, or the
+// installed one has expired).
+func (s *UICertService) ServedPin() string {
+	c, err := s.load()
+	if err != nil || c == nil || !time.Now().Before(c.Leaf.NotAfter) {
+		return ""
+	}
+	return enroll.Pin(c.Leaf)
+}
+
 func (s *UICertService) path(name string) string { return filepath.Join(s.dir, name) }
 
 // UICertStatus says where the UI certificate stands.
 type UICertStatus struct {
-	State     string   `json:"state"` // none, pending, installed, denied
+	State     string   `json:"state"` // none, pending, installed, expired, denied
 	RequestID string   `json:"request_id,omitempty"`
 	Names     []string `json:"names,omitempty"`
 	IPs       []string `json:"ips,omitempty"`
@@ -91,41 +141,59 @@ func localIPv4() ([]string, error) {
 
 // Request makes a key for this node's UI and asks the CA to sign it.
 func (s *UICertService) Request() (*ca.Request, error) {
+	r, _, err := s.RequestWithNote()
+	return r, err
+}
+
+// RequestWithNote is Request that also returns a warning for the admin ("" when
+// there is none): the pin changes when the configured key could not be reused.
+func (s *UICertService) RequestWithNote() (*ca.Request, string, error) {
+	r, replaced, err := s.request()
+	if err != nil {
+		return nil, "", err
+	}
+	if replaced {
+		return r, UIKeyChangedWarning, nil
+	}
+	return r, "", nil
+}
+
+func (s *UICertService) request() (*ca.Request, bool, error) {
 	if _, err := s.ca.Get(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	names, ips, err := s.defaultNames()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	key, err := ca.NewKey()
+	key, replaced, err := s.servingKey()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	keyPEM, err := ca.KeyPEM(key)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	csr, err := ca.NewCSR(key, names[0])
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	r, err := s.ca.Submit(csr, "Web UI of "+names[0], names, ips, ca.UsageServer)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// The new key waits beside the request until its certificate is approved,
 	// so the key being served never changes before the certificate does.
 	if err := os.WriteFile(s.path(uiPendingKey), keyPEM, 0o600); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := os.WriteFile(s.path(uiPendingID), []byte(r.ID), 0o600); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return r, nil
+	return r, replaced, nil
 }
 
 // Sync installs the certificate once its request is approved.
@@ -179,6 +247,9 @@ func (s *UICertService) installedStatus() UICertStatus {
 	c, err := s.load()
 	if err != nil || c == nil {
 		return UICertStatus{State: "none"}
+	}
+	if !time.Now().Before(c.Leaf.NotAfter) {
+		return UICertStatus{State: "expired", Names: c.Leaf.DNSNames, NotAfter: c.Leaf.NotAfter.UTC().Format(time.RFC3339)}
 	}
 	return UICertStatus{State: "installed", Names: c.Leaf.DNSNames, NotAfter: c.Leaf.NotAfter.UTC().Format(time.RFC3339)}
 }

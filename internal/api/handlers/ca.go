@@ -198,12 +198,18 @@ func (h *CAHandler) UICertRequest(c *gin.Context) {
 	if !h.ready(c) || !h.uiReady(c) {
 		return
 	}
-	r, err := h.ui.Request()
+	r, warning, err := h.ui.RequestWithNote()
 	if err != nil {
 		respondServiceError(c, h.logger, err, caRequestName, "Failed to request a UI certificate")
 		return
 	}
-	c.JSON(http.StatusCreated, r)
+	if warning != "" {
+		h.logger.Warn(warning)
+	}
+	c.JSON(http.StatusCreated, struct {
+		*ca.Request
+		Warning string `json:"warning,omitempty"`
+	}{r, warning})
 }
 
 func (h *CAHandler) uiReady(c *gin.Context) bool {

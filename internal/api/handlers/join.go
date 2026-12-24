@@ -21,6 +21,9 @@ type InstallOptions struct {
 	// TLSCertFile is the certificate this server presents; empty when it
 	// does not serve TLS itself.
 	TLSCertFile string
+	// ServedPin, when set, returns the pin of the CA certificate the server is
+	// serving instead of the configured one, or "" when it serves the configured one.
+	ServedPin func() string
 }
 
 // JoinHandler issues join tokens and enrolls nodes.
@@ -113,8 +116,14 @@ func (h *JoinHandler) target(r *http.Request, insecure bool) (server, pin, warni
 		return "", "", "", errors.New(`no install command: the control plane is not using TLS; enable TLS, or send "insecure": true on a network you trust`)
 	}
 	if h.install.TLSCertFile != "" && strings.HasPrefix(server, "https://") {
-		if pin, err = enroll.PinFromFile(h.install.TLSCertFile); err != nil {
-			return "", "", "", err
+		// Pin the key the server really presents, not the configured file's.
+		if h.install.ServedPin != nil {
+			pin = h.install.ServedPin()
+		}
+		if pin == "" {
+			if pin, err = enroll.PinFromFile(h.install.TLSCertFile); err != nil {
+				return "", "", "", err
+			}
 		}
 	}
 	switch {
