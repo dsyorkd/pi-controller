@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -51,12 +50,11 @@ func (h *AppHandler) ids(c *gin.Context) (uint, string, bool) {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "App deployment is not enabled on this controller"})
 		return 0, "", false
 	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "Invalid node ID"})
+	id, ok := parseID(c, "node")
+	if !ok {
 		return 0, "", false
 	}
-	return uint(id), c.Param("app"), true
+	return id, c.Param("app"), true
 }
 
 // Status reports the app's phase, such as running or failed, and its ports.
