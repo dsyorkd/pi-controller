@@ -33,6 +33,7 @@ const (
 	PiAgentService_GetDiskHealth_FullMethodName             = "/pi_agent.PiAgentService/GetDiskHealth"
 	PiAgentService_GetFirewall_FullMethodName               = "/pi_agent.PiAgentService/GetFirewall"
 	PiAgentService_GetSSH_FullMethodName                    = "/pi_agent.PiAgentService/GetSSH"
+	PiAgentService_GetSecurity_FullMethodName               = "/pi_agent.PiAgentService/GetSecurity"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
 	PiAgentService_GetPackageJob_FullMethodName             = "/pi_agent.PiAgentService/GetPackageJob"
 	PiAgentService_PreviewPackageJob_FullMethodName         = "/pi_agent.PiAgentService/PreviewPackageJob"
@@ -77,6 +78,7 @@ type PiAgentServiceClient interface {
 	GetDiskHealth(ctx context.Context, in *GetDiskHealthRequest, opts ...grpc.CallOption) (*GetDiskHealthResponse, error)
 	GetFirewall(ctx context.Context, in *GetFirewallRequest, opts ...grpc.CallOption) (*GetFirewallResponse, error)
 	GetSSH(ctx context.Context, in *GetSSHRequest, opts ...grpc.CallOption) (*GetSSHResponse, error)
+	GetSecurity(ctx context.Context, in *GetSecurityRequest, opts ...grpc.CallOption) (*GetSecurityResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error)
@@ -244,6 +246,16 @@ func (c *piAgentServiceClient) GetSSH(ctx context.Context, in *GetSSHRequest, op
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetSSHResponse)
 	err := c.cc.Invoke(ctx, PiAgentService_GetSSH_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetSecurity(ctx context.Context, in *GetSecurityRequest, opts ...grpc.CallOption) (*GetSecurityResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetSecurityResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetSecurity_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -445,6 +457,7 @@ type PiAgentServiceServer interface {
 	GetDiskHealth(context.Context, *GetDiskHealthRequest) (*GetDiskHealthResponse, error)
 	GetFirewall(context.Context, *GetFirewallRequest) (*GetFirewallResponse, error)
 	GetSSH(context.Context, *GetSSHRequest) (*GetSSHResponse, error)
+	GetSecurity(context.Context, *GetSecurityRequest) (*GetSecurityResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error)
@@ -519,6 +532,9 @@ func (UnimplementedPiAgentServiceServer) GetFirewall(context.Context, *GetFirewa
 }
 func (UnimplementedPiAgentServiceServer) GetSSH(context.Context, *GetSSHRequest) (*GetSSHResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSSH not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetSecurity(context.Context, *GetSecurityRequest) (*GetSecurityResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetSecurity not implemented")
 }
 func (UnimplementedPiAgentServiceServer) StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartPackageJob not implemented")
@@ -837,6 +853,24 @@ func _PiAgentService_GetSSH_Handler(srv interface{}, ctx context.Context, dec fu
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PiAgentServiceServer).GetSSH(ctx, req.(*GetSSHRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetSecurity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSecurityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetSecurity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetSecurity_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetSecurity(ctx, req.(*GetSecurityRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1184,6 +1218,10 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSSH",
 			Handler:    _PiAgentService_GetSSH_Handler,
+		},
+		{
+			MethodName: "GetSecurity",
+			Handler:    _PiAgentService_GetSecurity_Handler,
 		},
 		{
 			MethodName: "StartPackageJob",

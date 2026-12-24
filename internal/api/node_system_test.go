@@ -88,6 +88,16 @@ func (f *fakeSystemAgent) Firewall(context.Context, *models.Node) (*pb.GetFirewa
 		Listening: []*pb.ListeningPort{{Protocol: "tcp", Address: "0.0.0.0", Port: 22, Process: "sshd"}}}, nil
 }
 
+func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecurityResponse, error) {
+	f.calls = append(f.calls, "security")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetSecurityResponse{AutoUpdates: &pb.SecurityAutoUpdates{Tool: "unattended-upgrades", Installed: true, Enabled: true, Known: true},
+		Accounts: []*pb.SecurityAccount{{Name: "pi", Uid: 1000, CanLogin: true, State: "ok", NeverExpires: true}}, AccountsKnown: true,
+		Warnings: []string{"the account test has an empty password"}}, nil
+}
+
 func (f *fakeSystemAgent) SSH(context.Context, *models.Node) (*pb.GetSSHResponse, error) {
 	f.calls = append(f.calls, "ssh")
 	if f.err != nil {
@@ -278,6 +288,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/firewall", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/firewall", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/security", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/security", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system", "operator", http.StatusOK},
@@ -672,6 +684,27 @@ func TestTheSSHViewIsAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
 	var n int64
 	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
 	assert.Zero(t, n, "reading is not an action")
+}
+
+func TestTheSecurityViewIsAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/security", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"tool":"unattended-upgrades"`)
+	assert.Contains(t, rec.Body.String(), `empty password`)
+	assert.Equal(t, []string{"security"}, agent.calls)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "reading is not an action")
+}
+
+func TestTheSecurityViewSaysWhenTheAgentIsTooOld(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{err: status.Error(codes.Unimplemented, "unknown method GetSecurity")})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/security", "", "")
+	assert.GreaterOrEqual(t, rec.Code, 400)
 }
 
 func TestTheSSHViewSaysWhenTheAgentIsTooOld(t *testing.T) {

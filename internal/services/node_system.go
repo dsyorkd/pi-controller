@@ -29,6 +29,7 @@ type SystemAgent interface {
 	DiskHealth(ctx context.Context, node *models.Node, refresh bool) (*pb.GetDiskHealthResponse, error)
 	Firewall(ctx context.Context, node *models.Node) (*pb.GetFirewallResponse, error)
 	SSH(ctx context.Context, node *models.Node) (*pb.GetSSHResponse, error)
+	Security(ctx context.Context, node *models.Node) (*pb.GetSecurityResponse, error)
 	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
 	PreviewPackageJob(ctx context.Context, node *models.Node, action string, packages []string) (*pb.PackagePreview, error)
@@ -198,6 +199,19 @@ func (s *NodeSystemService) SSH(ctx context.Context, nodeID uint) (*pb.GetSSHRes
 		return nil, err
 	}
 	out, err := s.agent.SSH(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Security reads a node's security posture. It only reads, so it is not recorded.
+func (s *NodeSystemService) Security(ctx context.Context, nodeID uint) (*pb.GetSecurityResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Security(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}

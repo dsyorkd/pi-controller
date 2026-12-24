@@ -595,6 +595,21 @@ func (c *Client) SSH(ctx context.Context, node *models.Node) (*pb.GetSSHResponse
 	return resp, nil
 }
 
+// Security reads the node's security posture: automatic updates, failed logins, intrusion blocking, MAC, sudo and accounts.
+func (c *Client) Security(ctx context.Context, node *models.Node) (*pb.GetSecurityResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 4*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetSecurity(ctx, &pb.GetSecurityRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s security: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ConfirmSystemChange keeps an applied change.
 func (c *Client) ConfirmSystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
