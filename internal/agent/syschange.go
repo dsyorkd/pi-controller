@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -60,6 +61,7 @@ const (
 	changeKindTimezone   = "timezone"
 	changeKindNTP        = "ntp"
 	changeKindDNS        = "dns"
+	changeKindAccount    = "account"
 	netbootRefusedReason = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
@@ -271,6 +273,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return securityChange{}, nil
 	case changeKindSysctl:
 		return sysctlChange{}, nil
+	case changeKindAccount:
+		return accountChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -422,13 +426,32 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 				}
 			}
 		case "cmd":
-			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil && !alreadyUndone(u.Argv, string(out)) {
+			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil && !alreadyUndone(u.Argv, string(out)) && !undoneByExit(u.Argv, err) {
 				errs = append(errs, fmt.Errorf("%s: %w %s", strings.Join(u.Argv, " "), err, firstLine(string(out), nil)))
 			}
 		}
 		cancel()
 	}
 	return notes, errors.Join(errs...)
+}
+
+// undoneByExit is alreadyUndone for tools that print their reason to the error stream, which is not kept: the
+// shadow tools say it with their exit status (6: no such user or group; 9: the name is already taken; 3 from
+// gpasswd: the user is not in the group, or is gone).
+func undoneByExit(argv []string, err error) bool {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return false
+	}
+	switch filepath.Base(argv[0]) {
+	case "userdel", "groupdel":
+		return ee.ExitCode() == 6
+	case "useradd", "groupadd":
+		return ee.ExitCode() == 9
+	case "gpasswd":
+		return ee.ExitCode() == 3
+	}
+	return false
 }
 
 // alreadyUndone says whether a failed undo command failed only because what it
@@ -443,6 +466,12 @@ func alreadyUndone(argv []string, out string) bool {
 		return strings.Contains(out, "already mounted")
 	case "rmdir", "rm":
 		return strings.Contains(out, "no such file or directory")
+	case "userdel", "groupdel":
+		return strings.Contains(out, "does not exist")
+	case "useradd", "groupadd":
+		return strings.Contains(out, "already exists")
+	case "gpasswd":
+		return strings.Contains(out, "is not a member")
 	}
 	return false
 }
@@ -490,7 +519,7 @@ const revertGiveUp = 10 * time.Minute
 // firewall's lock being held or the tool reloading, and giving up would leave the
 // node on rules that were never confirmed.
 func retryRevert(kind string) bool {
-	return kind == changeKindNetwork || kind == changeKindDNS || kind == changeKindFirewall || kind == changeKindSSH
+	return kind == changeKindNetwork || kind == changeKindDNS || kind == changeKindFirewall || kind == changeKindSSH || kind == changeKindAccount
 }
 
 // settleRevert rolls a change back and records how that went. c.mu must not be held.
@@ -898,6 +927,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindSecurity
 	case changeKindSysctl:
 		return changeKindSysctl + ":" + ch.GetSysctlKey()
+	case changeKindAccount:
+		return changeKindAccount + ":" + ch.GetAccountName()
 	}
 	return ""
 }

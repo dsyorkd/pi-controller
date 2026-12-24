@@ -67,6 +67,14 @@ every agent call, and the agent must run as root to install.
   For multi-server clusters, the first server sets `cluster_init` (embedded
   etcd), and further servers use the server role with `server_url` and `token`.
 - `UninstallK3s` runs the matching uninstall script.
+- Installers (K3s and Docker) run in a transient systemd unit of their own
+  (`pi-install-k3s`, `pi-install-docker`) when the node has systemd, so an agent
+  that crashes, is killed or is restarted mid-install does not stop the install.
+  The installer's token goes to the unit through a root-only file that is removed
+  when it ends, never on a command line. A restarted agent notices the running
+  unit, reports `installing`, refuses a second install of the same thing and
+  cleans up afterwards. Without systemd the installer runs as a plain child, as
+  before. The real-systemd check is the gated test `PI_UNIT_REAL=1`.
 - `GetK3sStatus` reports `not_installed`, `installing`, `installed`,
   `uninstalling` or `failed` with the last error. With `include_credentials`, an
   installed server also returns its node token and kubeconfig.

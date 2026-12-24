@@ -75,6 +75,7 @@ func newTestK3s(t *testing.T, runner *fakeRunner) (*K3sManager, K3sPaths) {
 	m := NewK3sManager(logger.Default())
 	m.paths = paths
 	m.runner = runner
+	m.units = installUnits{}
 	m.fetch = func(context.Context, string) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
 	return m, paths
 }

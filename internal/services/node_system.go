@@ -36,6 +36,7 @@ type SystemAgent interface {
 	GetPiConfig(ctx context.Context, node *models.Node) (*pb.PiConfigView, error)
 	PiConfigAction(ctx context.Context, node *models.Node, req *pb.PiConfigRequest) (*pb.PiConfigView, error)
 	Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlResponse, error)
+	Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error)
 	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
 	PreviewPackageJob(ctx context.Context, node *models.Node, action string, packages []string) (*pb.PackagePreview, error)
@@ -222,6 +223,19 @@ func (s *NodeSystemService) Sysctl(ctx context.Context, nodeID uint) (*pb.GetSys
 		return nil, err
 	}
 	out, err := s.agent.Sysctl(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Accounts reads a node's users and groups. It only reads, so it is not recorded.
+func (s *NodeSystemService) Accounts(ctx context.Context, nodeID uint) (*pb.GetAccountsResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Accounts(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}

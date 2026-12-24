@@ -37,6 +37,7 @@ service PiAgentService {
   rpc PiConfigAction(PiConfigRequest) returns (PiConfigView);
   rpc GetSensors(GetSensorsRequest) returns (GetSensorsResponse);
   rpc GetSysctl(GetSysctlRequest) returns (GetSysctlResponse);
+  rpc GetAccounts(GetAccountsRequest) returns (GetAccountsResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -484,6 +485,13 @@ message SystemChange {
   string sysctl_key = 34;        // kind "sysctl": one of the keys the page offers
   string sysctl_value = 35;      // kind "sysctl", set: a whole number
   bool ack_risk = 36;            // the person read the warning that came with the plan
+  string account_action = 45;    // kind "account": create_user, delete_user, lock_user, unlock_user, set_shell, add_to_group, remove_from_group, set_sudo, create_group or delete_group
+  string account_name = 46;      // the user, or for create_group and delete_group the group
+  string account_group = 47;     // add_to_group and remove_from_group: the group
+  string account_shell = 48;     // create_user and set_shell: a login shell listed in /etc/shells
+  string account_comment = 49;   // create_user: the full name or note
+  repeated string account_groups = 50; // create_user: other groups to join
+  string account_sudo = 51;      // create_user and set_sudo: yes or no
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -1145,4 +1153,43 @@ message GetSensorsResponse {
   repeated string warnings = 5;      // what is hot, throttled or short of power right now
   bool pi = 6;                       // a Raspberry Pi: the firmware's throttle flags apply
   bool truncated = 7;
+}
+
+// Users and groups. A view of /etc/passwd, /etc/group and /etc/shadow with no password hash in it.
+message GetAccountsRequest {}
+
+message AccountUser {
+  string name = 1;
+  uint32 uid = 2;
+  uint32 gid = 3;
+  string comment = 4;
+  string home = 5;
+  string shell = 6;
+  repeated string groups = 7;     // every group it is in, the primary one first
+  string password = 8;            // set, locked (a password exists but is switched off), none (key only), empty or unknown
+  bool login = 9;                 // the shell is a login shell
+  bool sudo = 10;                 // in a sudo group, or named in sudoers
+  bool home_exists = 11;
+  bool system = 12;               // an id below 1000 that is not root, or 60000 and up: not changed from here
+  bool disabled = 13;             // its expiry date has passed, so it cannot log in at all
+  repeated string warnings = 14;
+}
+
+message AccountGroup {
+  string name = 1;
+  uint32 gid = 2;
+  repeated string members = 3;    // named in the group file; users whose primary group it is are in primary_of
+  repeated string primary_of = 4;
+  bool system = 5;
+}
+
+message GetAccountsResponse {
+  bool known = 1;                 // /etc/passwd and /etc/group could be read
+  bool can_change = 2;            // useradd, usermod, userdel, groupadd, groupdel and gpasswd are installed
+  string sudo_group = 3;          // the group that grants sudo on this node (sudo, wheel or admin), empty when none exists
+  repeated string shells = 4;     // login shells from /etc/shells that exist
+  repeated AccountUser users = 5;
+  repeated AccountGroup groups = 6;
+  repeated string warnings = 7;
+  bool truncated = 8;
 }
