@@ -473,3 +473,18 @@ func TestAChangeThatTimesOutIsRecordedAsUnknown(t *testing.T) {
 	assert.Equal(t, models.NodeActionUnknown, act.Result)
 	assert.Contains(t, act.Detail, "roll back by itself")
 }
+
+func TestANetworkChangeIsAppliedAndAuditedWithItsInterface(t *testing.T) {
+	agent := &fakeSystemAgent{inv: &pb.GetSystemInventoryResponse{Hostname: "pi-04"}}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"network","interface":"eth1","ipv4_method":"static","ipv4_address":"10.1.0.50/24","ipv4_gateway":"10.1.0.1","allow_path":true}`
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"apply network 120", "confirm 1-a"}, agent.calls)
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "network", act.Action)
+	assert.Equal(t, "eth1 static 10.1.0.50/24", act.Target)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"network","interface":"`+strings.Repeat("e", 300)+`"}`).Code)
+}
