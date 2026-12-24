@@ -158,6 +158,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	// Shared fleet state, when it is on: records then go through the Raft group.
 	raftNode, err := startReplication(cfg, db, log)
 	if err != nil {
+		log.WithError(err).Error("Fleet replication could not start, so this node is stopping rather than run with records that could drift from the fleet. Fix the problem below, or turn fleet.replication.enabled off.")
 		return errors.Wrapf(err, "failed to start fleet replication")
 	}
 	var repl services.Replicator
@@ -261,6 +262,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	dnssdSvc := services.NewDNSSDService(db)
 	caSvc := services.NewCAService(db, cfg.App.DataDir)
+	caSvc.SetWarn(func(msg string, err error) { log.WithError(err).Warn(msg) })
 	if repl != nil {
 		if err := shareCA(cfg, caSvc, repl); err != nil {
 			return errors.Wrapf(err, "failed to share the fleet CA")

@@ -155,6 +155,16 @@ survivor. Its own records are backed up and replaced by the fleet's. If the
 controller is still running the command refuses, and with no Raft state it
 changes nothing.
 
+### When replication cannot start
+
+If replication is on and cannot start (a weak or missing secret, a certificate that
+cannot work, a node that cannot reach its Raft folder), the controller logs the
+reason and stops. It does not carry on with replication off: a node that is a
+fleet member and accepts local writes would drift from the fleet, and one that
+checks logins without the fleet's records could accept sessions that were ended on
+another node. To get the UI back, fix the problem or set
+`fleet.replication.enabled: false` (the node then runs on its own records).
+
 ### Upgrade every node before turning replication on
 
 Replicated commands can change between versions. A node that does not know a

@@ -121,3 +121,28 @@ func TestCARootSealedByEarlierCodeOpensAndIsSealedAgain(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, root.Fingerprint(), again.Fingerprint())
 }
+
+func TestAFailedResealIsReported(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	oldSecret := []byte("fleet-secret-0123456789\n")
+	newSecret := []byte("derived-new-secret-0123456789")
+	before := NewCAService(db, t.TempDir())
+	before.SetSealingSecret(oldSecret)
+	_, err := before.Init("")
+	require.NoError(t, err)
+
+	after := NewCAService(db, t.TempDir())
+	var got error
+	after.SetWarn(func(_ string, err error) { got = err })
+	after.SetSealingSecret(newSecret, oldSecret)
+	require.NoError(t, db.DB().Exec("drop table settings").Error)
+	after.resealRoot(mustRoot(t))
+	assert.Error(t, got)
+}
+
+func mustRoot(t *testing.T) *ca.CA {
+	t.Helper()
+	c, err := ca.New(t.TempDir(), "test")
+	require.NoError(t, err)
+	return c
+}
