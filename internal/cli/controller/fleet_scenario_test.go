@@ -197,3 +197,43 @@ func TestAFleetOfThreeFormsSharesLosesItsLeaderAndRecovers(t *testing.T) {
 	assert.True(t, survivor.has("scenario.two", "while one was down"))
 	require.NoError(t, survivor.set("scenario.five", "after recovery"))
 }
+
+// With holder keys on, a node that joins the fleet does not receive the root key
+// until a holder grants it.
+func TestWithHolderKeysAJoinerHasNoRootUntilAHolderGrantsIt(t *testing.T) {
+	log := logger.Default()
+	seedCfg := replConfig(t, "pi-03", 18701, true)
+	seedCfg.Fleet.Replication.CAHolderKeys = true
+	seedDB := testDB(t)
+	seed, err := startReplication(seedCfg, seedDB, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = seed.Close() })
+	seedCA := services.NewCAService(seedDB, seedCfg.App.DataDir)
+	require.NoError(t, shareCA(seedCfg, seedCA, services.RaftReplicator{Node: seed}))
+	assert.Equal(t, []string{"pi-03"}, seedCA.Holders())
+
+	joinCfg := replConfig(t, "pi-04", 18721, false)
+	joinCfg.Fleet.SecretFile = seedCfg.Fleet.SecretFile
+	joinCfg.Fleet.Replication.CAHolderKeys = true
+	joinCfg.Fleet.Replication.CAHolder = true
+	enrol(t, seedCfg, joinCfg, "pi-04")
+	joinDB := testDB(t)
+	joiner, err := startReplication(joinCfg, joinDB, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = joiner.Close() })
+	require.NoError(t, seed.AddVoter("pi-04", "127.0.0.1:18721"))
+	joinCA := services.NewCAService(joinDB, joinCfg.App.DataDir)
+	require.NoError(t, shareCA(joinCfg, joinCA, services.RaftReplicator{Node: joiner}))
+
+	require.Eventually(t, func() bool { _, ok := joinCA.SharedRootCertPEM(); return ok }, 10*time.Second, 50*time.Millisecond)
+	_, err = joinCA.Get()
+	assert.ErrorIs(t, err, services.ErrNotHolder, "the fleet secret alone gives it nothing")
+
+	require.Eventually(t, func() bool { return seedCA.AddHolder("pi-04") == nil }, 10*time.Second, 100*time.Millisecond, "the joiner's key reaches the seed")
+	require.Eventually(t, joinCA.IsHolder, 10*time.Second, 50*time.Millisecond)
+	got, err := joinCA.Get()
+	require.NoError(t, err)
+	root, err := seedCA.Get()
+	require.NoError(t, err)
+	assert.Equal(t, root.Fingerprint(), got.Fingerprint())
+}

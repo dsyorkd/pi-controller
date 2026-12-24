@@ -210,6 +210,13 @@ type ReplicationConfig struct {
 	// JoinVia is the id of the node that will admit this one (a node that is not
 	// the first). Until it has been admitted, only that node may talk to it.
 	JoinVia string `yaml:"join_via"`
+	// CAHolderKeys seals the fleet's root key to each holder's own key instead of
+	// the fleet secret, so only chosen nodes can sign (see docs/fleet.md). Off by
+	// default; every node of a fleet must set it the same way.
+	CAHolderKeys bool `yaml:"ca_holder_keys"`
+	// CAHolder asks to hold the root key. A holder already in the fleet then
+	// grants it with `pi fleet ca holder add`. The first node always holds it.
+	CAHolder bool `yaml:"ca_holder"`
 }
 
 // DiscoveryConfig contains node discovery settings
