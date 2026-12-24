@@ -304,6 +304,16 @@ func bindIP(v map[string]string) string {
 	}
 }
 
+// bindLabelArgs records on the container which address the app listens on, so
+// status can say so later.
+func bindLabelArgs(v map[string]string) []string {
+	ip := bindIP(v)
+	if ip == "" {
+		ip = "all"
+	}
+	return []string{"--label", bindLabel + "=" + ip}
+}
+
 // publish builds a docker -p value that listens on the chosen address only.
 func publish(v map[string]string, hostPort, containerPort string) string {
 	if ip := bindIP(v); ip != "" {
@@ -400,7 +410,7 @@ var appCatalog = map[string]*appSpec{
 		settings: []setting{webPortSetting("19100"), bindSetting()}, // 9100 is often taken, so this stays clear of it
 		run: func(v map[string]string, dir string) []string {
 			// On the host's network and process list, so it reports the node and not the container.
-			return []string{"--network", "host", "--pid", "host", "-v", "/:/host:ro,rslave"}
+			return append([]string{"--network", "host", "--pid", "host", "-v", "/:/host:ro,rslave"}, bindLabelArgs(v)...)
 		},
 		cmd: func(v map[string]string) []string {
 			return []string{"--path.rootfs=/host", "--web.listen-address=" + net.JoinHostPort(bindIP(v), v["web_port"])}
@@ -414,12 +424,12 @@ var appCatalog = map[string]*appSpec{
 		settings: []setting{{name: "targets", required: true, check: checkTargets}, webPortSetting("9090"), bindSetting()},
 		uid:      65534, // nobody, as the image runs it
 		run: func(v map[string]string, dir string) []string {
-			return []string{
+			return append(bindLabelArgs(v), []string{
 				"-p", publish(v, v["web_port"], "9090/tcp"), "--user", "65534",
 				"-e", "PROM_CONF=" + prometheusConfig(v["targets"]),
 				"-v", filepath.Join(dir, "data") + ":/prometheus",
 				"--entrypoint", "sh",
-			}
+			}...)
 		},
 		cmd: func(map[string]string) []string {
 			return []string{"-c", `printf '%s' "$PROM_CONF" > /tmp/prometheus.yml && exec /bin/prometheus --config.file=/tmp/prometheus.yml --storage.tsdb.path=/prometheus --storage.tsdb.retention.time=7d`}
@@ -440,14 +450,14 @@ var appCatalog = map[string]*appSpec{
 		uid: 472, // grafana, as the image runs it
 		run: func(v map[string]string, dir string) []string {
 			ds := fmt.Sprintf("apiVersion: 1\ndatasources:\n  - name: Prometheus\n    type: prometheus\n    access: proxy\n    url: %s\n    isDefault: true\n", v["prometheus_url"])
-			return []string{
+			return append(bindLabelArgs(v), []string{
 				"-p", publish(v, v["web_port"], "3000/tcp"), "--user", "472",
 				"-e", "GF_USERS_ALLOW_SIGN_UP=false",
 				"-e", "GF_DATASOURCE=" + ds,
 				"-e", "GF_DASHBOARD=" + v["dashboard"],
 				"-v", filepath.Join(dir, "data") + ":/var/lib/grafana",
 				"--entrypoint", "sh",
-			}
+			}...)
 		},
 		cmd: func(v map[string]string) []string { return []string{"-c", grafanaScript(v)} },
 		endpoints: func(web int) []*pb.AppEndpoint {
