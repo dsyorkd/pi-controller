@@ -91,6 +91,7 @@ type changeRecord struct {
 	Tries    int        `json:"tries,omitempty"` // how many roll backs have failed
 	Scope    string     `json:"scope,omitempty"` // what the change is about beyond its kind (the interface of a network change), to tell whether a newer change overlaps it
 	Stuck    bool       `json:"stuck,omitempty"` // the last roll back did not finish; it can be tried again
+	Conns    []string   `json:"conns,omitempty"` // firewall changes: the connections that were used while it waits, none of which may confirm it
 	Kept     []string   `json:"kept,omitempty"`  // edited copies saved beside restored files, removed with the record
 }
 
@@ -161,6 +162,39 @@ func (s *stepper) record(undo []string) {
 	s.save()
 }
 
+// snapshot saves what a file holds now, to be put back by the roll back, without changing it.
+// The file's tool changes it itself; markWritten then notes what it holds, so a hand edit made
+// after the change is kept as a copy beside the restored file instead of being lost.
+func (s *stepper) snapshot(p string) {
+	full := s.e.fs.path(p)
+	step := undoStep{Op: "file", Path: p}
+	if old, err := os.ReadFile(full); err == nil {
+		step.Content = old
+		if fi, err := os.Stat(full); err == nil {
+			step.Mode = uint32(fi.Mode().Perm())
+		}
+	} else {
+		step.Absent = true
+	}
+	s.rec.Undo = append(s.rec.Undo, step)
+	s.save()
+}
+
+// markWritten notes what the snapshotted files hold after the change.
+func (s *stepper) markWritten(paths ...string) {
+	for i := range s.rec.Undo {
+		u := &s.rec.Undo[i]
+		if u.Op != "file" || u.Wrote != "" || !containsStr(paths, u.Path) {
+			continue
+		}
+		if now, err := os.ReadFile(s.e.fs.path(u.Path)); err == nil {
+			sum := sha256.Sum256(now)
+			u.Wrote = hex.EncodeToString(sum[:])
+		}
+	}
+	s.save()
+}
+
 // atomicWrite writes a file by writing a new one beside it and renaming.
 func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -223,6 +257,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return networkChange{}, nil
 	case changeKindMount:
 		return mountChange{}, nil
+	case changeKindFirewall:
+		return firewallChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -427,7 +463,13 @@ const revertGiveUp = 10 * time.Minute
 // retryRevert says whether a roll back that failed is tried again. For network
 // and DNS changes the usual cause is NetworkManager not being up yet (at boot),
 // and giving up would leave the node on a setting that was never confirmed.
-func retryRevert(kind string) bool { return kind == changeKindNetwork || kind == changeKindDNS }
+//
+// A firewall change is retried too: the usual cause of a failed undo is the
+// firewall's lock being held or the tool reloading, and giving up would leave the
+// node on rules that were never confirmed.
+func retryRevert(kind string) bool {
+	return kind == changeKindNetwork || kind == changeKindDNS || kind == changeKindFirewall
+}
 
 // settleRevert rolls a change back and records how that went. c.mu must not be held.
 func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalState string) {
@@ -607,6 +649,9 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	var idb [6]byte
 	_, _ = rand.Read(idb[:])
 	rec := &changeRecord{ID: fmt.Sprintf("%d-%s", time.Now().Unix(), hex.EncodeToString(idb[:])), Kind: ch.GetKind(), Scope: scopeOf(ch), Summary: plan.Summary, State: changeApplying, Started: time.Now(), Undo: []undoStep{}}
+	if rec.Kind == changeKindFirewall {
+		rec.Conns = appendConn(rec.Conns, peerAddress(ctx))
+	}
 	c.prune(keepChanges - 1)
 	c.save(rec)
 	c.mu.Unlock()
@@ -797,8 +842,8 @@ func (s *AgentService) ApplySystemChange(ctx context.Context, req *pb.ApplySyste
 }
 
 // ConfirmSystemChange keeps an applied change.
-func (s *AgentService) ConfirmSystemChange(_ context.Context, req *pb.ConfirmSystemChangeRequest) (*pb.SystemChangeStatus, error) {
-	return agentChanges.confirm(realSysEnv(), req.GetChangeId())
+func (s *AgentService) ConfirmSystemChange(ctx context.Context, req *pb.ConfirmSystemChangeRequest) (*pb.SystemChangeStatus, error) {
+	return agentChanges.confirmFrom(ctx, realSysEnv(), req.GetChangeId())
 }
 
 // RetrySystemChangeRollback runs a stuck change's roll back again.
@@ -807,8 +852,8 @@ func (s *AgentService) RetrySystemChangeRollback(_ context.Context, req *pb.Conf
 }
 
 // GetSystemChange reports a change, or the latest.
-func (s *AgentService) GetSystemChange(_ context.Context, req *pb.GetSystemChangeRequest) (*pb.SystemChangeStatus, error) {
-	return agentChanges.get(realSysEnv(), req.GetChangeId())
+func (s *AgentService) GetSystemChange(ctx context.Context, req *pb.GetSystemChangeRequest) (*pb.SystemChangeStatus, error) {
+	return agentChanges.getFrom(ctx, realSysEnv(), req.GetChangeId())
 }
 
 // StartChangeRecovery rolls back changes a restart interrupted. It is called as the agent starts.
@@ -823,6 +868,64 @@ func scopeOf(ch *pb.SystemChange) string {
 		return ch.GetInterface()
 	case changeKindMount:
 		return ch.GetMountpoint()
+	case changeKindFirewall:
+		return changeKindFirewall
 	}
 	return ""
+}
+
+// appendConn remembers a connection (its address and port) once.
+func appendConn(conns []string, addr string) []string {
+	if addr == "" {
+		return conns
+	}
+	for _, c := range conns {
+		if c == addr {
+			return conns
+		}
+	}
+	return append(conns, addr)
+}
+
+// getFrom reports a change. A firewall change that is waiting remembers who
+// asked: a connection that was used before the change was confirmed may have
+// survived a rule that blocks new ones, so it is not allowed to confirm.
+func (c *changes) getFrom(ctx context.Context, e sysEnv, id string) (*pb.SystemChangeStatus, error) {
+	st, err := c.get(e, id)
+	if err == nil && st.Kind == changeKindFirewall && st.State == changePending {
+		c.mu.Lock()
+		if rec := c.find(st.ChangeId); rec != nil && rec.State == changePending {
+			n := len(rec.Conns)
+			rec.Conns = appendConn(rec.Conns, peerAddress(ctx))
+			if len(rec.Conns) != n {
+				c.save(rec)
+			}
+		}
+		c.mu.Unlock()
+	}
+	return st, err
+}
+
+// confirmFrom keeps a change. A firewall change must be confirmed over a
+// connection that was opened after the rules changed, because proving that new
+// connections work is the point of confirming it.
+func (c *changes) confirmFrom(ctx context.Context, e sysEnv, id string) (*pb.SystemChangeStatus, error) {
+	c.recoverAll(e)
+	c.mu.Lock()
+	rec := c.find(id)
+	if rec != nil && rec.Kind == changeKindFirewall && rec.State == changePending {
+		addr := peerAddress(ctx)
+		if addr == "" {
+			c.mu.Unlock()
+			return nil, status.Error(codes.FailedPrecondition, "a firewall change is confirmed from a new connection, and this one cannot be identified")
+		}
+		for _, used := range rec.Conns {
+			if used == addr {
+				c.mu.Unlock()
+				return nil, status.Error(codes.FailedPrecondition, "a firewall change is confirmed from a new connection: this connection was already open while the change waited, and it may have survived a rule that blocks new ones")
+			}
+		}
+	}
+	c.mu.Unlock()
+	return c.confirm(e, id)
 }

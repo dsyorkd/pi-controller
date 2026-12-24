@@ -34,6 +34,7 @@ type SystemAgent interface {
 	PlanSystemChange(ctx context.Context, node *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error)
 	ApplySystemChange(ctx context.Context, node *models.Node, ch *pb.SystemChange, confirmSeconds int) (*pb.SystemChangeStatus, error)
 	ConfirmSystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error)
+	ConfirmSystemChangeFresh(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error)
 	RetrySystemChangeRollback(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error)
 	SystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error)
 }

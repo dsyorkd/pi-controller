@@ -419,6 +419,10 @@ func readListening(ctx context.Context, e sysEnv) []*pb.ListeningPort {
 	if err != nil && len(out) == 0 {
 		return nil
 	}
+	return parseListening(out)
+}
+
+func parseListening(out []byte) []*pb.ListeningPort {
 	var res []*pb.ListeningPort
 	for _, l := range lines(out) {
 		f := strings.Fields(l)

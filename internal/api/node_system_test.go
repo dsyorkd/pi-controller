@@ -112,6 +112,11 @@ func (f *fakeSystemAgent) ConfirmSystemChange(_ context.Context, _ *models.Node,
 	return &pb.SystemChangeStatus{ChangeId: id, Kind: "hostname", State: "confirmed", StartedAt: timestamppb.Now()}, nil
 }
 
+func (f *fakeSystemAgent) ConfirmSystemChangeFresh(_ context.Context, _ *models.Node, id string) (*pb.SystemChangeStatus, error) {
+	f.calls = append(f.calls, "confirm-fresh "+id)
+	return &pb.SystemChangeStatus{ChangeId: id, Kind: "firewall", State: "confirmed", StartedAt: timestamppb.Now()}, nil
+}
+
 func (f *fakeSystemAgent) RetrySystemChangeRollback(_ context.Context, _ *models.Node, id string) (*pb.SystemChangeStatus, error) {
 	f.calls = append(f.calls, "retry "+id)
 	if f.err != nil {
@@ -608,4 +613,37 @@ func TestTheFirewallViewIsReadOnlyForAdminsAndNotRecorded(t *testing.T) {
 	var n int64
 	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
 	assert.Zero(t, n)
+}
+
+func TestAFirewallChangeIsConfirmedFromANewConnectionAndAudited(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"firewall","firewall_action":"allow","firewall_port":"8080","firewall_protocol":"tcp","firewall_source":"192.168.1.0/24","firewall_backend":"ufw"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"apply firewall 120", "firewall", "confirm-fresh 1-a"}, agent.calls, "it is not confirmed over the connection that applied it")
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "firewall", act.Action)
+	assert.Equal(t, "allow 8080/tcp from 192.168.1.0/24", act.Target)
+	assert.Equal(t, models.NodeActionOK, act.Result)
+}
+
+func TestAFirewallThatIsNotOnAfterEnablingIsNotConfirmed(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	// The fake firewall is on, so a disable cannot be confirmed.
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"firewall","firewall_action":"disable","firewall_backend":"ufw"}`)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.NotContains(t, strings.Join(agent.calls, ","), "confirm")
+}
+
+func TestAFirewallPlanShowsWhatTheNodeKeepsOpen(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"firewall","firewall_action":"deny","firewall_port":"8081","firewall_protocol":"tcp"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"kept_open":[]`)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"firewall","firewall_port":"`+strings.Repeat("9", 300)+`"}`).Code)
 }
