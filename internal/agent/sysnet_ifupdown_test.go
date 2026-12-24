@@ -147,3 +147,90 @@ func TestIfupdownMakesNoChangeOnANodeThatBootsFromTheNetwork(t *testing.T) {
 	assert.NotContains(t, n.ran(), "ifdown")
 	assert.Equal(t, debianIfaces, n.read("/etc/network/interfaces"))
 }
+
+func TestIfupdownRefusesWhenSomethingIsBuiltOnTheInterface(t *testing.T) {
+	cases := map[string]string{
+		"vlan stanza":     "iface eth0 inet dhcp\n\niface eth0.100 inet static\n  address 10.5.0.2/24\n",
+		"bridge ports":    "iface eth0 inet dhcp\n\niface br0 inet static\n  address 10.5.0.2/24\n  bridge_ports eth1 eth0\n",
+		"bridge dash":     "iface eth0 inet dhcp\n\niface br0 inet manual\n  bridge-ports eth0\n",
+		"bond slaves":     "iface eth0 inet dhcp\n\niface bond0 inet manual\n  bond-slaves eth0 eth1\n",
+		"bond underscore": "iface eth0 inet dhcp\n\niface bond0 inet manual\n  bond_slaves eth0\n",
+		"vlan raw device": "iface eth0 inet dhcp\n\niface v100 inet manual\n  vlan-raw-device eth0\n",
+		"vlan raw under":  "iface eth0 inet dhcp\n\niface v100 inet manual\n  vlan_raw_device eth0\n",
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			n := ifNode(t, body)
+			assert.Contains(t, n.planNet(t, "eth0", "static", "10.1.0.50/24", "10.1.0.1"), "built on")
+			_, err := newChanges(t).apply(context.Background(), n.sysEnv, netReq("eth0", "static", "10.1.0.50/24", "10.1.0.1"), 60)
+			assert.Error(t, err)
+			assert.NotContains(t, n.ran(), "ifdown")
+		})
+	}
+}
+
+func TestEveryBackendRefusesWhatTheKernelShowsStackedOnTheInterface(t *testing.T) {
+	for name, tc := range map[string]struct{ mk func(t *testing.T) *bkNode }{
+		"ifupdown": {func(t *testing.T) *bkNode { return ifNode(t, "iface eth0 inet dhcp\n") }},
+		"netplan": {func(t *testing.T) *bkNode {
+			n := newBK(t, "netplan")
+			n.put(t, "/etc/netplan/01.yaml", "network:\n  version: 2\n  ethernets:\n    eth0:\n      dhcp4: true\n")
+			return n
+		}},
+		"networkd": {func(t *testing.T) *bkNode {
+			n := newBK(t, "networkctl", "systemctl")
+			n.put(t, "/etc/systemd/network/10-eth0.network", "[Match]\nName=eth0\n[Network]\nDHCP=yes\n")
+			n.canned["networkctl status --no-pager eth0"] = "Network File: /etc/systemd/network/10-eth0.network\n"
+			return n
+		}},
+	} {
+		for kind, setup := range map[string]func(n *bkNode, t *testing.T){
+			"upper":  func(n *bkNode, t *testing.T) { n.put(t, "/sys/class/net/eth0/upper_br0", "") },
+			"vlan":   func(n *bkNode, t *testing.T) { n.put(t, "/sys/class/net/eth0.100/ifindex", "9") },
+			"member": func(n *bkNode, t *testing.T) { n.put(t, "/sys/class/net/eth0/master", "") },
+		} {
+			t.Run(name+" "+kind, func(t *testing.T) {
+				n := tc.mk(t)
+				setup(n, t)
+				why := n.planNet(t, "eth0", "static", "10.1.0.50/24", "10.1.0.1")
+				assert.Regexp(t, "built on|member of", why)
+				assert.NotContains(t, n.ran(), "apply")
+				assert.NotContains(t, n.ran(), "ifdown")
+			})
+		}
+	}
+}
+
+func TestIfupdownRefusesIfupdown2AndAnUnreadableVersion(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(n *bkNode, t *testing.T)
+		want  string
+	}{
+		"version says ifupdown2": {func(n *bkNode, _ *testing.T) { n.canned["ifup --version"] = "ifupdown2:3.0.0-1\n" }, "ifupdown2"},
+		"ifreload installed": {func(n *bkNode, _ *testing.T) {
+			old := n.has
+			n.has = func(b string) bool { return b == "ifreload" || old(b) }
+		}, "ifreload"},
+		"version unreadable": {func(n *bkNode, _ *testing.T) { n.canned["ifup --version"] = "" }, "could not be read|printed nothing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := ifNode(t, "iface eth0 inet dhcp\n")
+			tc.setup(n, t)
+			assert.Regexp(t, tc.want, n.planNet(t, "eth0", "static", "10.1.0.50/24", "10.1.0.1"))
+			_, err := newChanges(t).apply(context.Background(), n.sysEnv, netReq("eth0", "static", "10.1.0.50/24", "10.1.0.1"), 60)
+			assert.Error(t, err)
+			assert.NotContains(t, n.ran(), "ifdown eth0")
+		})
+	}
+}
+
+func TestNetworkdRefusesAFileThatNamesAVlanBridgeOrBond(t *testing.T) {
+	for _, key := range []string{"VLAN=eth0.100", "Bridge=br0", "Bond=bond0"} {
+		t.Run(key, func(t *testing.T) {
+			n := newBK(t, "networkctl", "systemctl")
+			n.put(t, "/etc/systemd/network/10-eth0.network", "[Match]\nName=eth0\n[Network]\nDHCP=yes\n"+key+"\n")
+			n.canned["networkctl status --no-pager eth0"] = "Network File: /etc/systemd/network/10-eth0.network\n"
+			assert.Contains(t, n.planNet(t, "eth0", "static", "10.1.0.50/24", "10.1.0.1"), "built on this interface or it belongs to one")
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -284,6 +285,56 @@ func (st *ifStanza) render(next nmIPv4, dev string) ([]string, error) {
 
 type ifupdownBackend struct{}
 
+// ifupdown2 installs the same ifup and ifdown but works differently (its own state, ifreload), and was never
+// run here, so a node that has it gets no change. A version that cannot be read is refused as well.
+func ifupdown2Problem(ctx context.Context, e sysEnv) string {
+	if e.has("ifreload") {
+		return "this node has ifupdown2 (ifreload is installed), which works differently from ifupdown and was not tried here, so no change is made"
+	}
+	out, err := e.run(ctx, "ifup", "--version")
+	v := strings.TrimSpace(string(out))
+	if err != nil && v == "" {
+		return "the version of ifup could not be read, so it is not known whether this is ifupdown or ifupdown2, and no change is made"
+	}
+	if v == "" {
+		return "ifup --version printed nothing, so it is not known whether this is ifupdown or ifupdown2, and no change is made"
+	}
+	if strings.Contains(strings.ToLower(v), "ifupdown2") {
+		return "this node has ifupdown2, which works differently from ifupdown and was not tried here, so no change is made"
+	}
+	return ""
+}
+
+var ifStackKeys = map[string]bool{
+	"bridge_ports": true, "bridge-ports": true, "bond-slaves": true, "bond_slaves": true,
+	"vlan-raw-device": true, "vlan_raw_device": true, "bond-primary": true, "bond_primary": true,
+}
+
+// ifStackedInFiles finds another stanza that names dev as a bridge port, bond slave or VLAN device, or is a
+// VLAN named <dev>.<id>.
+func ifStackedInFiles(files []*ifFile, dev string) string {
+	for _, f := range files {
+		for _, l := range f.lines {
+			fl := strings.Fields(l)
+			if len(fl) >= 2 && strings.ToLower(fl[0]) == "iface" {
+				if id, ok := strings.CutPrefix(fl[1], dev+"."); ok {
+					if _, err := strconv.Atoi(id); err == nil {
+						return fl[1] + " (a VLAN) is built on " + dev + " in " + f.path
+					}
+				}
+			}
+			if len(fl) >= 2 && ifStackKeys[ifKeyword(l)] {
+				for _, w := range fl[1:] {
+					if w == dev {
+						return dev + " is named by " + fl[0] + " in " + f.path + ", so a bridge, bond or VLAN is built on it"
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (ifupdownBackend) name() string { return "ifupdown" }
 
 func (ifupdownBackend) lookup(e sysEnv, dev string) (*ifStanza, string) {
@@ -306,7 +357,23 @@ func (ifupdownBackend) lookup(e sysEnv, dev string) (*ifStanza, string) {
 	return st, ""
 }
 
-func (b ifupdownBackend) target(_ context.Context, e sysEnv, dev string) (nmIPv4, string) {
+// guard is what a new change must pass beyond reading the stanza; reading back and undoing skip it.
+func (ifupdownBackend) guard(ctx context.Context, e sysEnv, dev string) string {
+	if w := ifupdown2Problem(ctx, e); w != "" {
+		return w
+	}
+	if files, err := readIfFiles(e); err == nil {
+		if w := ifStackedInFiles(files, dev); w != "" {
+			return w + ", so it is not changed from here"
+		}
+	}
+	return ""
+}
+
+func (b ifupdownBackend) target(ctx context.Context, e sysEnv, dev string) (nmIPv4, string) {
+	if w := b.guard(ctx, e, dev); w != "" {
+		return nmIPv4{}, w
+	}
 	st, why := b.lookup(e, dev)
 	if why != "" {
 		return nmIPv4{}, why
@@ -315,6 +382,9 @@ func (b ifupdownBackend) target(_ context.Context, e sysEnv, dev string) (nmIPv4
 }
 
 func (b ifupdownBackend) set(ctx context.Context, e sysEnv, s *stepper, dev string, _, next nmIPv4) error {
+	if w := b.guard(ctx, e, dev); w != "" {
+		return fmt.Errorf("%s", w)
+	}
 	st, why := b.lookup(e, dev)
 	if why != "" {
 		return fmt.Errorf("%s", why)
