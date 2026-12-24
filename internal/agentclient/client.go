@@ -458,6 +458,21 @@ func (c *Client) ServiceLogs(ctx context.Context, node *models.Node, unit string
 	return resp.GetLines(), nil
 }
 
+// DiskHealth reads the SMART health of the node's disks.
+func (c *Client) DiskHealth(ctx context.Context, node *models.Node) (*pb.GetDiskHealthResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 3*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetDiskHealth(ctx, &pb.GetDiskHealthRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s disk health: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // StartPackageJob starts a package action on the node and returns the job id.
 func (c *Client) StartPackageJob(ctx context.Context, node *models.Node, action string, pkgs []string, allowNetboot bool) (string, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

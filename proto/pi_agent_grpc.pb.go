@@ -30,6 +30,7 @@ const (
 	PiAgentService_GetSystemInventory_FullMethodName  = "/pi_agent.PiAgentService/GetSystemInventory"
 	PiAgentService_ServiceAction_FullMethodName       = "/pi_agent.PiAgentService/ServiceAction"
 	PiAgentService_GetServiceLogs_FullMethodName      = "/pi_agent.PiAgentService/GetServiceLogs"
+	PiAgentService_GetDiskHealth_FullMethodName       = "/pi_agent.PiAgentService/GetDiskHealth"
 	PiAgentService_StartPackageJob_FullMethodName     = "/pi_agent.PiAgentService/StartPackageJob"
 	PiAgentService_GetPackageJob_FullMethodName       = "/pi_agent.PiAgentService/GetPackageJob"
 	PiAgentService_PreviewPackageJob_FullMethodName   = "/pi_agent.PiAgentService/PreviewPackageJob"
@@ -70,6 +71,7 @@ type PiAgentServiceClient interface {
 	// Service control (systemd). Typed: a validated unit name and one action.
 	ServiceAction(ctx context.Context, in *ServiceActionRequest, opts ...grpc.CallOption) (*ServiceActionResponse, error)
 	GetServiceLogs(ctx context.Context, in *GetServiceLogsRequest, opts ...grpc.CallOption) (*GetServiceLogsResponse, error)
+	GetDiskHealth(ctx context.Context, in *GetDiskHealthRequest, opts ...grpc.CallOption) (*GetDiskHealthResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error)
@@ -206,6 +208,16 @@ func (c *piAgentServiceClient) GetServiceLogs(ctx context.Context, in *GetServic
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetServiceLogsResponse)
 	err := c.cc.Invoke(ctx, PiAgentService_GetServiceLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetDiskHealth(ctx context.Context, in *GetDiskHealthRequest, opts ...grpc.CallOption) (*GetDiskHealthResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetDiskHealthResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetDiskHealth_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -394,6 +406,7 @@ type PiAgentServiceServer interface {
 	// Service control (systemd). Typed: a validated unit name and one action.
 	ServiceAction(context.Context, *ServiceActionRequest) (*ServiceActionResponse, error)
 	GetServiceLogs(context.Context, *GetServiceLogsRequest) (*GetServiceLogsResponse, error)
+	GetDiskHealth(context.Context, *GetDiskHealthRequest) (*GetDiskHealthResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error)
@@ -458,6 +471,9 @@ func (UnimplementedPiAgentServiceServer) ServiceAction(context.Context, *Service
 }
 func (UnimplementedPiAgentServiceServer) GetServiceLogs(context.Context, *GetServiceLogsRequest) (*GetServiceLogsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetServiceLogs not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetDiskHealth(context.Context, *GetDiskHealthRequest) (*GetDiskHealthResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetDiskHealth not implemented")
 }
 func (UnimplementedPiAgentServiceServer) StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartPackageJob not implemented")
@@ -719,6 +735,24 @@ func _PiAgentService_GetServiceLogs_Handler(srv interface{}, ctx context.Context
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PiAgentServiceServer).GetServiceLogs(ctx, req.(*GetServiceLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetDiskHealth_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetDiskHealthRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetDiskHealth(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetDiskHealth_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetDiskHealth(ctx, req.(*GetDiskHealthRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1036,6 +1070,10 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetServiceLogs",
 			Handler:    _PiAgentService_GetServiceLogs_Handler,
+		},
+		{
+			MethodName: "GetDiskHealth",
+			Handler:    _PiAgentService_GetDiskHealth_Handler,
 		},
 		{
 			MethodName: "StartPackageJob",

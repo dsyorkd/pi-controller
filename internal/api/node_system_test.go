@@ -71,6 +71,10 @@ func (f *fakeSystemAgent) ServiceLogs(context.Context, *models.Node, string, int
 	return []string{"line one", "line two"}, f.err
 }
 
+func (f *fakeSystemAgent) DiskHealth(context.Context, *models.Node) (*pb.GetDiskHealthResponse, error) {
+	return &pb.GetDiskHealthResponse{SmartctlInstalled: true, Disks: []*pb.DiskHealth{{Device: "/dev/sda", Verdict: "warning", PercentUsed: -1}}}, f.err
+}
+
 func (f *fakeSystemAgent) PlanSystemChange(_ context.Context, _ *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error) {
 	f.calls = append(f.calls, "plan "+ch.Kind)
 	if f.err != nil {
@@ -472,4 +476,15 @@ func TestAChangeThatTimesOutIsRecordedAsUnknown(t *testing.T) {
 	require.NoError(t, db.DB().First(&act).Error)
 	assert.Equal(t, models.NodeActionUnknown, act.Result)
 	assert.Contains(t, act.Detail, "roll back by itself")
+}
+
+func TestDiskHealthIsReadOnlyForOperatorsAndNotRecorded(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/disks/health", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"verdict":"warning"`)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n)
 }

@@ -107,6 +107,22 @@ func (h *NodeSystemHandler) ServiceLogs(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"lines": out})
 }
 
+// DiskHealth returns the SMART health of the node's disks.
+func (h *NodeSystemHandler) DiskHealth(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.DiskHealth(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's disk health") {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"disks": out.GetDisks(), "smartctl_installed": out.GetSmartctlInstalled(), "message": out.GetMessage()})
+}
+
 // Actions lists what has been changed on the node, newest first.
 func (h *NodeSystemHandler) Actions(c *gin.Context) {
 	if h.unavailable(c) {
