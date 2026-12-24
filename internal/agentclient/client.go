@@ -433,6 +433,12 @@ func (c *Client) ServiceAction(ctx context.Context, node *models.Node, unit, act
 	return resp.GetService(), nil
 }
 
+// The agent serves at most maxLogLines journal lines per request.
+const (
+	maxLogLines     = 1000
+	defaultLogLines = 200
+)
+
 // ServiceLogs returns the newest journal lines of one service on the node.
 func (c *Client) ServiceLogs(ctx context.Context, node *models.Node, unit string, lines int) ([]string, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
@@ -440,6 +446,9 @@ func (c *Client) ServiceLogs(ctx context.Context, node *models.Node, unit string
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return nil, err
+	}
+	if lines < 1 || lines > maxLogLines {
+		lines = defaultLogLines
 	}
 	resp, err := stub.GetServiceLogs(ctx, &pb.GetServiceLogsRequest{Unit: unit, Lines: int32(lines)})
 	if err != nil {

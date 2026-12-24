@@ -141,6 +141,9 @@ func TestServiceActionIsAuditedAndGuardErrorsMapToHTTP(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"area":"services"`)
 
+	for _, bad := range []string{"abc", "0", "-5", "5000", "99999999999999999999"} {
+		assert.Equal(t, http.StatusBadRequest, agentCall(srv, "GET", "/api/v1/nodes/1/system/services/nginx.service/logs?lines="+bad, "", "", nil).Code, bad)
+	}
 	agent.err = nil
 	rec = agentCall(srv, "GET", "/api/v1/nodes/1/system/services/nginx.service/logs?lines=2", "", "", nil)
 	require.Equal(t, http.StatusOK, rec.Code)

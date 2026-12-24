@@ -91,7 +91,11 @@ func (h *NodeSystemHandler) ServiceLogs(c *gin.Context) {
 	if !ok {
 		return
 	}
-	lines, _ := strconv.Atoi(c.DefaultQuery("lines", "200"))
+	lines, err := strconv.Atoi(c.DefaultQuery("lines", "200"))
+	if err != nil || lines < 1 || lines > 1000 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Validation Failed", "message": "lines must be a number from 1 to 1000"})
+		return
+	}
 	out, err := h.service.ServiceLogs(c.Request.Context(), id, c.Param("unit"), lines)
 	if h.fail(c, err, "Failed to read the service's log") {
 		return
