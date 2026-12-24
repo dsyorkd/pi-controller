@@ -26,14 +26,7 @@ func startFakeZone(t *testing.T) *fakeZone {
 	z := &fakeZone{}
 	mux := dns.NewServeMux()
 	mux.HandleFunc(".", z.serve)
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	pc, ln := listenSamePort(t)
 	z.addr = pc.LocalAddr().String()
 	secrets := map[string]string{"pi-key.": testSecret}
 	accept := func(dns.Header) dns.MsgAcceptAction { return dns.MsgAccept }
@@ -43,6 +36,28 @@ func startFakeZone(t *testing.T) *fakeZone {
 	go func() { _ = tcp.ActivateAndServe() }()
 	t.Cleanup(func() { _ = udp.Shutdown(); _ = tcp.Shutdown() })
 	return z
+}
+
+// listenSamePort opens a UDP and a TCP socket on one port. The kernel picks a
+// free UDP port, but another process may already hold that number for TCP, so
+// ports that are taken are skipped and the next one is tried.
+func listenSamePort(t *testing.T) (net.PacketConn, net.Listener) {
+	t.Helper()
+	var lastErr error
+	for i := 0; i < 50; i++ {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("tcp", pc.LocalAddr().String())
+		if err == nil {
+			return pc, ln
+		}
+		lastErr = err
+		_ = pc.Close()
+	}
+	t.Fatalf("no port was free for both UDP and TCP: %v", lastErr)
+	return nil, nil
 }
 
 func (z *fakeZone) serve(w dns.ResponseWriter, r *dns.Msg) {
