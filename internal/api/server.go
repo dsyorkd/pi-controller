@@ -408,10 +408,12 @@ func (s *Server) setupRoutes() {
 		s.shared(authService)
 		authService.OnRevoked = func(username string) { s.hub.CloseUser(username) }
 		authHandler = handlers.NewAuthHandler(authService, s.logger)
+		authHandler.SetHTTPSCheck(s.authManager.ViaHTTPS)
 		authGroup := v1.Group("/auth")
 		// Passwords and refresh tokens never travel over plain HTTP when HTTPS is required
 		authGroup.POST("/login", s.authManager.RequireSecureTransport(), s.authManager.RequireReady(), authHandler.Login)
 		authGroup.POST("/refresh", s.authManager.RequireSecureTransport(), s.authManager.RequireReady(), authHandler.Refresh)
+		authGroup.POST("/signout", authHandler.Signout)
 	}
 
 	// The CA certificate is public so a person can check its fingerprint and trust it

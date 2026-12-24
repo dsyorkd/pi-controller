@@ -17,7 +17,13 @@ import (
 type AuthHandler struct {
 	service *services.AuthService
 	logger  logger.Interface
+	// viaHTTPS says whether a request arrived over HTTPS as far as the controller can tell, believing a forwarding
+	// header only from its trusted proxies. Nil means only a direct TLS connection counts.
+	viaHTTPS func(*gin.Context) bool
 }
+
+// SetHTTPSCheck sets how the handler decides a request came over HTTPS.
+func (h *AuthHandler) SetHTTPSCheck(f func(*gin.Context) bool) { h.viaHTTPS = f }
 
 // NewAuthHandler creates an auth handler.
 func NewAuthHandler(service *services.AuthService, logger logger.Interface) *AuthHandler {
@@ -86,7 +92,7 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 	}
 	token := req.RefreshToken
 	if token == "" {
-		cookie, err := c.Cookie(RefreshCookie)
+		cookie, err := c.Cookie(h.refreshCookieName(c))
 		if err != nil || cookie == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "refresh_token is required"})
 			return
@@ -101,7 +107,7 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 	pair, err := h.service.Refresh(token)
 	if err != nil {
 		if services.IsUnauthorized(err) {
-			clearRefreshCookie(c) // a cookie the controller refuses is no use to keep
+			h.clearRefreshCookie(c) // a cookie the controller refuses is no use to keep
 		}
 		h.respond(c, err, "Token refresh failed")
 		return
@@ -112,14 +118,32 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 // deliver sends a token pair. To the web page the refresh token goes only in an HttpOnly cookie, so a script on the
 // page can never read it; every other client gets it in the body as before.
 func (h *AuthHandler) deliver(c *gin.Context, pair *services.TokenPair) {
-	if !isWebClient(c) || !canUseCookie(c) {
+	if !isWebClient(c) || !h.canUseCookie(c) {
 		c.JSON(http.StatusOK, pair)
 		return
 	}
-	setRefreshCookie(c, pair.RefreshToken, h.service.RefreshTTL())
+	h.setRefreshCookie(c, pair.RefreshToken, h.service.RefreshTTL())
 	out := *pair
 	out.RefreshToken = ""
 	c.JSON(http.StatusOK, out)
+}
+
+// Signout ends the session that the refresh cookie belongs to, and clears the cookie, without needing an access token.
+// A page left idle past its access token's 15 minutes can still sign out, so the session does not stay good for the
+// rest of its seven days. It is refused unless it is the web page's own request, like a refresh with the cookie.
+func (h *AuthHandler) Signout(c *gin.Context) {
+	if !isWebClient(c) || !fromOwnOrigin(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden", "message": "Signing out with the cookie can only be done by this controller's own page"})
+		return
+	}
+	if token, err := c.Cookie(h.refreshCookieName(c)); err == nil && token != "" {
+		if err := h.service.EndSessionOfRefreshToken(token); err != nil && !services.IsUnauthorized(err) {
+			respondServiceError(c, h.logger, err, "User", "Logout failed")
+			return
+		}
+	}
+	h.clearRefreshCookie(c) // whatever the token was, the browser no longer keeps it
+	c.Status(http.StatusNoContent)
 }
 
 // callerID is the numeric ID of the signed-in user.
@@ -143,7 +167,7 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 		respondServiceError(c, h.logger, err, "User", "Logout failed")
 		return
 	}
-	clearRefreshCookie(c)
+	h.clearRefreshCookie(c)
 	c.Status(http.StatusNoContent)
 }
 
@@ -158,7 +182,7 @@ func (h *AuthHandler) LogoutAll(c *gin.Context) {
 		respondServiceError(c, h.logger, err, "User", "Logout failed")
 		return
 	}
-	clearRefreshCookie(c)
+	h.clearRefreshCookie(c)
 	c.Status(http.StatusNoContent)
 }
 
