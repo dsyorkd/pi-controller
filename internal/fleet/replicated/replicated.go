@@ -128,6 +128,7 @@ type Node struct {
 	signer CertSigner
 	// created is true when Start formed a brand new group.
 	created   bool
+	started   time.Time
 	r         *raft.Raft
 	transport *raft.NetworkTransport
 	logs      *boltdb.BoltStore
@@ -177,7 +178,7 @@ func Start(cfg Config) (*Node, error) {
 		_ = transport.Close()
 		return nil, fmt.Errorf("replicated: start raft: %w", err)
 	}
-	n := &Node{r: r, transport: transport, logs: logs, fsm: machine}
+	n := &Node{r: r, transport: transport, logs: logs, fsm: machine, started: time.Now()}
 	if cfg.TLS != nil {
 		cfg.TLS.bind(n)
 	}
