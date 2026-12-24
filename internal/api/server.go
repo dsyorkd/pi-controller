@@ -502,7 +502,12 @@ func (s *Server) setupRoutes() {
 			nodes.GET("/:id/gpio", s.requireRole("viewer"), nodeHandler.ListGPIO)
 			// What is installed and running on a node. Operators only: it lists
 			// services, disks and mounts, which a read-only viewer does not need.
-			nodes.GET("/:id/system", s.requireRole("operator"), handlers.NewNodeSystemHandler(s.nodeSystem, s.logger).Get)
+			sysHandler := handlers.NewNodeSystemHandler(s.nodeSystem, s.logger)
+			nodes.GET("/:id/system", s.requireRole("operator"), sysHandler.Get)
+			nodes.GET("/:id/system/services/:unit/logs", s.requireRole("operator"), sysHandler.ServiceLogs)
+			// Changes to a node's system run as root on it: admins only, and audited.
+			nodes.GET("/:id/system/actions", s.requireRole("admin"), sysHandler.Actions)
+			nodes.POST("/:id/system/services/:unit/:action", s.requireRole("admin"), sysHandler.ServiceAction)
 			nodes.GET("/:id/apps/:app", s.requireRole("viewer"), appHandler.Status)
 
 			// Write operations - require operator role

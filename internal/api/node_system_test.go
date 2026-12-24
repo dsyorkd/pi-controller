@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
@@ -20,9 +23,24 @@ import (
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
-type fakeSystemAgent struct{ err error }
+type fakeSystemAgent struct {
+	err   error
+	calls []string
+}
 
-func (f fakeSystemAgent) SystemInventory(_ context.Context, n *models.Node) (*pb.GetSystemInventoryResponse, error) {
+func (f *fakeSystemAgent) ServiceAction(_ context.Context, _ *models.Node, unit, action string) (*pb.ServiceInfo, error) {
+	f.calls = append(f.calls, action+" "+unit)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.ServiceInfo{Name: unit, ActiveState: "active", SubState: "running"}, nil
+}
+
+func (f *fakeSystemAgent) ServiceLogs(context.Context, *models.Node, string, int) ([]string, error) {
+	return []string{"line one", "line two"}, f.err
+}
+
+func (f *fakeSystemAgent) SystemInventory(_ context.Context, n *models.Node) (*pb.GetSystemInventoryResponse, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -86,4 +104,80 @@ func TestNodeSystemInventoryAgentDownAndMissing(t *testing.T) {
 
 	noAgent, _ := systemServer(t, nil)
 	assert.Equal(t, http.StatusNotImplemented, agentCall(noAgent, "GET", "/api/v1/nodes/1/system", "", "", nil).Code)
+}
+
+func TestServiceActionIsAuditedAndGuardErrorsMapToHTTP(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+
+	rec := agentCall(srv, "POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "", "", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"restart nginx.service"}, agent.calls)
+
+	agent.err = status.Error(codes.FailedPrecondition, "ssh.service is kept running because it provides remote login")
+	rec = agentCall(srv, "POST", "/api/v1/nodes/1/system/services/ssh.service/stop", "", "", nil)
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Contains(t, rec.Body.String(), "remote login")
+
+	agent.err = status.Error(codes.InvalidArgument, "that is not a valid service name")
+	assert.Equal(t, http.StatusBadRequest, agentCall(srv, "POST", "/api/v1/nodes/1/system/services/bad/start", "", "", nil).Code)
+	agent.err = status.Error(codes.NotFound, "service ghost.service does not exist on this node")
+	assert.Equal(t, http.StatusNotFound, agentCall(srv, "POST", "/api/v1/nodes/1/system/services/ghost.service/start", "", "", nil).Code)
+	assert.Equal(t, http.StatusNotFound, agentCall(srv, "POST", "/api/v1/nodes/9/system/services/nginx.service/start", "", "", nil).Code)
+
+	var acts []models.NodeAction
+	require.NoError(t, db.DB().Order("id").Find(&acts).Error)
+	require.Len(t, acts, 4, "every attempt on an existing node is on record, including refused ones")
+	assert.Equal(t, models.NodeActionOK, acts[0].Result)
+	assert.Equal(t, "restart", acts[0].Action)
+	assert.Equal(t, "nginx.service", acts[0].Target)
+	assert.Equal(t, models.NodeActionFailed, acts[1].Result)
+	assert.Contains(t, acts[1].Detail, "remote login")
+
+	rec = agentCall(srv, "GET", "/api/v1/nodes/1/system/actions", "", "", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"area":"services"`)
+
+	agent.err = nil
+	rec = agentCall(srv, "GET", "/api/v1/nodes/1/system/services/nginx.service/logs?lines=2", "", "", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "line two")
+}
+
+func TestSystemRoutesNeedTheRightRole(t *testing.T) {
+	t.Setenv("PI_CONTROLLER_ENVIRONMENT", "development")
+	log := logger.Default()
+	db, err := storage.New(&storage.Config{Path: filepath.Join(t.TempDir(), "pi.db"), MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error"}, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	am, err := middleware.NewAuthManager(middleware.DefaultAuthConfig(), log)
+	require.NoError(t, err)
+	agent := &fakeSystemAgent{}
+	srv := New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s", AuthEnabled: true}, log, db, WithAuthManager(am), WithSystemAgent(agent))
+	tokens := map[string]string{}
+	for i, role := range []string{"admin", "operator", "viewer"} {
+		require.NoError(t, db.DB().Create(&models.User{ID: uint(i + 1), Username: role, PasswordHash: "x", Role: role}).Error)
+		tokens[role], err = am.GenerateSessionToken(fmt.Sprint(i+1), role, role, "access", 0)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+
+	for _, c := range []struct {
+		method, path, role string
+		want               int
+	}{
+		{"GET", "/api/v1/nodes/1/system", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system", "operator", http.StatusOK},
+		{"GET", "/api/v1/nodes/1/system/services/nginx.service/logs", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/services/nginx.service/logs", "operator", http.StatusOK},
+		{"POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "admin", http.StatusOK},
+		{"GET", "/api/v1/nodes/1/system/actions", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/actions", "admin", http.StatusOK},
+	} {
+		assert.Equal(t, c.want, post(srv, c.method, c.path, tokens[c.role], "").Code, c.method+" "+c.path+" as "+c.role)
+	}
+	assert.Equal(t, []string{"restart nginx.service"}, agent.calls, "only the admin's request reached the agent")
 }

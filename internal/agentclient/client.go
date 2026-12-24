@@ -418,6 +418,36 @@ func (c *Client) SystemInventory(ctx context.Context, node *models.Node) (*pb.Ge
 	return resp, nil
 }
 
+// ServiceAction runs one validated systemd action on the node.
+func (c *Client) ServiceAction(ctx context.Context, node *models.Node, unit, action string) (*pb.ServiceInfo, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ServiceAction(ctx, &pb.ServiceActionRequest{Unit: unit, Action: action})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s service %s: %w", node.IPAddress, action, err)
+	}
+	return resp.GetService(), nil
+}
+
+// ServiceLogs returns the newest journal lines of one service on the node.
+func (c *Client) ServiceLogs(ctx context.Context, node *models.Node, unit string, lines int) ([]string, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetServiceLogs(ctx, &pb.GetServiceLogsRequest{Unit: unit, Lines: int32(lines)})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s service logs: %w", node.IPAddress, err)
+	}
+	return resp.GetLines(), nil
+}
+
 // deviceNode is the device's node, with its ID filled in even when the node was
 // not preloaded.
 func deviceNode(dev *models.GPIODevice) *models.Node {
