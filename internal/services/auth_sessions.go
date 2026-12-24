@@ -116,10 +116,15 @@ func (s *AuthService) rotate(user *models.User, claims *middleware.JWTClaims) (*
 			return nil, err
 		}
 		until := now.Add(SessionOverlap)
-		if err := db.Model(&models.Session{}).Where("id = ?", sess.ID).Updates(map[string]interface{}{
+		// Conditional on the identifier we just read: if another request rotated in between, it won and this one did not.
+		res := db.Model(&models.Session{}).Where("id = ? AND current_jti = ?", sess.ID, sess.CurrentJTI).Updates(map[string]interface{}{
 			"prev_jti": sess.CurrentJTI, "prev_until": until, "current_jti": next, "last_used_at": now,
-		}).Error; err != nil {
-			return nil, err
+		})
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.RowsAffected != 1 {
+			return nil, ErrUnauthorized
 		}
 		sess.PrevJTI, sess.PrevUntil, sess.CurrentJTI = sess.CurrentJTI, &until, next
 	case claims.ID != "" && claims.ID == sess.PrevJTI && sess.PrevUntil != nil && now.Before(*sess.PrevUntil):
@@ -163,5 +168,15 @@ func (s *AuthService) endAllSessions(username string) {
 	if err := s.db.DB().Model(&models.Session{}).Where("username = ? AND revoked_at IS NULL", username).
 		Update("revoked_at", time.Now().UTC()).Error; err != nil {
 		s.log.WithError(err).Warn("Failed to mark sessions ended")
+	}
+}
+
+// dropSessions deletes every session of an account that no longer exists.
+func (s *AuthService) dropSessions(username string) {
+	if !s.sessionsEnabled() {
+		return
+	}
+	if err := s.db.DB().Where("username = ?", username).Delete(&models.Session{}).Error; err != nil {
+		s.log.WithError(err).Warn("Failed to delete a removed account's sessions")
 	}
 }

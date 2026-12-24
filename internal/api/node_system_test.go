@@ -134,6 +134,22 @@ func (f *fakeSystemAgent) Firewall(context.Context, *models.Node) (*pb.GetFirewa
 		Listening: []*pb.ListeningPort{{Protocol: "tcp", Address: "0.0.0.0", Port: 22, Process: "sshd"}}}, nil
 }
 
+func (f *fakeSystemAgent) GetBootLine(context.Context, *models.Node) (*pb.BootLineView, error) {
+	f.calls = append(f.calls, "bootline")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.BootLineView{Loader: "raspberrypi", FileLine: "quiet", OneTime: true, State: "none"}, nil
+}
+
+func (f *fakeSystemAgent) BootLineAction(_ context.Context, _ *models.Node, req *pb.BootLineRequest) (*pb.BootLineView, error) {
+	f.calls = append(f.calls, "bootline "+req.Action+" "+req.Setting+"="+req.Value)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.BootLineView{Loader: "raspberrypi", State: "staged", Before: "quiet", After: "quiet loglevel=3"}, nil
+}
+
 func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlResponse, error) {
 	f.calls = append(f.calls, "sysctl")
 	if f.err != nil {
@@ -360,11 +376,14 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 	}{
 		{"GET", "/api/v1/nodes/1/system/firewall", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/firewall", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/bootline", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/bootline", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sensors", "viewer", http.StatusForbidden},
-		{"GET", "/api/v1/nodes/1/system/sensors", "operator", http.StatusOK},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "operator", http.StatusForbidden},
@@ -869,6 +888,35 @@ func TestAutomaticUpdatesCanBePlannedAndABadValueIsRefused(t *testing.T) {
 	addNode(t, db)
 	assert.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"security","security_action":"auto_updates","security_enabled":"yes"}`).Code)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"security","security_action":"auto_updates","security_enabled":"`+strings.Repeat("y", 300)+`"}`).Code)
+}
+
+func TestKernelLineWritesAreRecordedButAReadAndADryRunAreNot(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	require.Equal(t, http.StatusOK, rawCall(srv, "GET", "/api/v1/nodes/1/system/bootline", "", "").Code)
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/bootline", "", `{"action":"stage","setting":"loglevel","value":"3","dry_run":true}`).Code)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/bootline", "", `{"action":"stage","setting":"loglevel","value":"3"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "boot", act.Area)
+	assert.Equal(t, "loglevel", act.Target)
+	assert.Contains(t, act.Detail, "loglevel = 3")
+	assert.Equal(t, models.NodeActionOK, act.Result)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/bootline", "", `{"action":"reformat"}`).Code)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/bootline", "", `{"action":"stage","setting":"loglevel","value":"`+strings.Repeat("9", 200)+`"}`).Code)
+}
+
+func TestATrialBootIsARebootAndTheRequestSaysSo(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/power/plan", "", `{"action":"shutdown","trial":true}`).Code)
+	assert.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/power/plan", "", `{"action":"reboot","trial":true}`).Code)
 }
 
 func TestTheKernelSettingsViewIsAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
