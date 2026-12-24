@@ -115,8 +115,15 @@ func (a *Approvals) Submit(csrPEM []byte, label string, names, ips []string, usa
 	return r, nil
 }
 
+// decideMu makes deciding a request one step: without it two admins deciding
+// the same request together could both pass the "still pending" check, and a
+// certificate could be issued for a request that was recorded as denied.
+var decideMu sync.Mutex
+
 // Approve signs a pending request.
 func (a *Approvals) Approve(id, by string, ttl time.Duration) (*Request, error) {
+	decideMu.Lock()
+	defer decideMu.Unlock()
 	r, err := a.pending(id)
 	if err != nil {
 		return nil, err
@@ -135,6 +142,8 @@ func (a *Approvals) Approve(id, by string, ttl time.Duration) (*Request, error) 
 
 // Deny rejects a pending request.
 func (a *Approvals) Deny(id, by, reason string) (*Request, error) {
+	decideMu.Lock()
+	defer decideMu.Unlock()
 	r, err := a.pending(id)
 	if err != nil {
 		return nil, err
