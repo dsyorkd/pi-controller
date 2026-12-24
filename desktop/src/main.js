@@ -3,7 +3,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
 const { ConnectionStore } = require('./connections');
-const { installKubeconfig } = require('./kubeconfig');
+const { describeInstall, installKubeconfig } = require('./kubeconfig');
 const { discoverNodes } = require('./discovery');
 const { discoverViaDns, systemSearchDomain } = require('./dnssd');
 const { Settings } = require('./settings');
@@ -166,12 +166,16 @@ function fromActiveNode(event) {
 async function installKubeconfigFromUi(event, clusterName, kubeconfig) {
   if (!fromActiveNode(event)) throw new Error('Not allowed.');
   const name = String(clusterName ?? '').slice(0, 100);
+  const plan = describeInstall(String(kubeconfig ?? ''), name);
+  const replace = plan.replaces;
   const { response } = await dialog.showMessageBox(win, {
-    type: 'question',
-    message: `Add "${name}" to your kubeconfig?`,
-    detail: 'This adds a context for this cluster to ~/.kube/config. Your existing contexts are kept, and a backup of the original is saved next to it the first time.',
-    buttons: ['Cancel', 'Add'],
-    defaultId: 1,
+    type: replace ? 'warning' : 'question',
+    message: replace ? `Replace the kubectl context "${plan.context}"?` : `Add "${name}" to your kubeconfig?`,
+    detail: replace
+      ? `The context ${plan.context} in ~/.kube/config points at ${plan.existingServer}. This node would make it point at ${plan.server} instead, and kubectl would then send commands and secrets there. Only replace it if that is the same cluster.`
+      : `This adds the context ${plan.context}, which points at ${plan.server}, to ~/.kube/config. Your existing contexts are kept, and a backup of the original is saved next to it the first time.`,
+    buttons: replace ? ['Cancel', 'Replace'] : ['Cancel', 'Add'],
+    defaultId: replace ? 0 : 1,
     cancelId: 0,
   });
   if (response !== 1) return { ok: false, cancelled: true };

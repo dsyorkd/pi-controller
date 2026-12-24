@@ -101,12 +101,42 @@ function mergeKubeconfig(existingText, incomingText, clusterName) {
   return { text: YAML.stringify(merged), context: id };
 }
 
+/**
+ * Describes what installing would do, for the confirmation dialog: the context
+ * name, the server it would point at, and, when that context already exists,
+ * the server it points at now (so a replacement is never silent).
+ */
+function describeInstall(incomingText, clusterName, file = defaultKubeconfigPath()) {
+  const merged = mergeKubeconfig('', incomingText, clusterName);
+  const server = parse(merged.text, 'kubeconfig').clusters[0].cluster.server;
+  let existing = '';
+  try {
+    existing = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  const base = existing.trim() ? parse(existing, 'existing ~/.kube/config') : {};
+  const ctx = Array.isArray(base.contexts) ? base.contexts.find((c) => c?.name === merged.context) : null;
+  let existingServer = null;
+  if (ctx) {
+    const cl = Array.isArray(base.clusters) ? base.clusters.find((c) => c?.name === ctx.context?.cluster) : null;
+    existingServer = cl?.cluster?.server ?? 'an unknown address';
+  }
+  return { context: merged.context, server, existingServer, replaces: existingServer !== null && existingServer !== server };
+}
+
 function defaultKubeconfigPath() {
   return path.join(os.homedir(), '.kube', 'config');
 }
 
 /** Merges into the file, keeping a one-time backup of the original. */
 function installKubeconfig(incomingText, clusterName, file = defaultKubeconfigPath()) {
+  // Write through a symlink instead of replacing it with a plain file.
+  try {
+    file = fs.realpathSync(file);
+  } catch {
+    // does not exist yet
+  }
   let existing = '';
   try {
     existing = fs.readFileSync(file, 'utf8');
@@ -123,4 +153,4 @@ function installKubeconfig(incomingText, clusterName, file = defaultKubeconfigPa
   return { file, context: result.context };
 }
 
-module.exports = { mergeKubeconfig, installKubeconfig, defaultKubeconfigPath };
+module.exports = { describeInstall, mergeKubeconfig, installKubeconfig, defaultKubeconfigPath };
