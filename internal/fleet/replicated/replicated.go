@@ -114,6 +114,10 @@ type Config struct {
 	Bootstrap bool
 	// Fast shortens election timeouts, for tests.
 	Fast bool
+	// CompactEvery, for tests, makes Raft take a snapshot (and drop old log
+	// entries) every this many entries, so a node that was away has to install
+	// one. Zero leaves Raft's defaults.
+	CompactEvery int
 	// TLS, when set, encrypts and authenticates all Raft traffic.
 	TLS *TLS
 }
@@ -121,14 +125,18 @@ type Config struct {
 // Node is a member of the replicated group.
 type Node struct {
 	// forward is set by ServeForward, and lets this node pass writes to the leader.
-	forward *forwarder
+	forward atomic.Pointer[forwarder]
 	fsm     *fsm
 
 	signMu sync.Mutex
 	signer CertSigner
 	// created is true when Start formed a brand new group.
-	created   bool
-	started   time.Time
+	created bool
+	started time.Time
+	// ready is kept up to date by watchReady and read by CaughtUp.
+	ready     readiness
+	stopReady chan struct{}
+	closeOnce sync.Once
 	r         *raft.Raft
 	transport *raft.NetworkTransport
 	logs      *boltdb.BoltStore
@@ -150,6 +158,14 @@ func Start(cfg Config) (*Node, error) {
 		rc.ElectionTimeout = 100 * time.Millisecond
 		rc.LeaderLeaseTimeout = 50 * time.Millisecond
 		rc.CommitTimeout = 10 * time.Millisecond
+		// Small batches, so a node that is far behind catches up in several steps.
+		rc.MaxAppendEntries = 8
+	}
+
+	if cfg.CompactEvery > 0 {
+		rc.SnapshotThreshold = uint64(cfg.CompactEvery)
+		rc.TrailingLogs = 5
+		rc.SnapshotInterval = 50 * time.Millisecond
 	}
 
 	advertise, err := net.ResolveTCPAddr("tcp", cfg.Addr)
@@ -178,7 +194,7 @@ func Start(cfg Config) (*Node, error) {
 		_ = transport.Close()
 		return nil, fmt.Errorf("replicated: start raft: %w", err)
 	}
-	n := &Node{r: r, transport: transport, logs: logs, fsm: machine, started: time.Now()}
+	n := &Node{r: r, transport: transport, logs: logs, fsm: machine, started: time.Now(), stopReady: make(chan struct{})}
 	if cfg.TLS != nil {
 		cfg.TLS.bind(n)
 	}
@@ -198,6 +214,7 @@ func Start(cfg Config) (*Node, error) {
 			n.created = true
 		}
 	}
+	go n.watchReady()
 	return n, nil
 }
 
@@ -267,7 +284,7 @@ func (n *Node) AddVoter(id, addr string) error {
 	if err := validAddr(addr); err != nil {
 		return err
 	}
-	if n.forward != nil && !n.isVoter(id) {
+	if n.forward.Load() != nil && !n.isVoter(id) {
 		if err := n.r.AddNonvoter(raft.ServerID(id), raft.ServerAddress(addr), 0, 10*time.Second).Error(); err != nil {
 			return err
 		}
@@ -388,8 +405,9 @@ func (n *Node) Leader() string { return string(n.r.Leader()) }
 
 // Close stops the node.
 func (n *Node) Close() error {
-	if n.forward != nil {
-		n.forward.stop()
+	n.closeOnce.Do(func() { close(n.stopReady) })
+	if f := n.forward.Load(); f != nil {
+		f.stop()
 	}
 	err := n.r.Shutdown().Error()
 	if cerr := n.transport.Close(); err == nil {

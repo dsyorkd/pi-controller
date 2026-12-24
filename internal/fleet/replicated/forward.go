@@ -37,6 +37,9 @@ type forwardReply struct {
 	// Index is where the command sits in the log. The caller waits until it has
 	// applied that far, so it can read the result back.
 	Index uint64 `json:"index,omitempty"`
+	// Commit answers a status request with the highest log position this node
+	// knows to be committed. A follower uses it to tell whether it is behind.
+	Commit uint64 `json:"commit,omitempty"`
 	// Cert answers a CSR.
 	Cert string `json:"cert,omitempty"`
 }
@@ -109,7 +112,8 @@ func (n *Node) ServeForward(addr string, t *TLS) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	n.forward = &forwarder{tls: t, stop: func() { _ = ln.Close() }}
+	fwd := &forwarder{tls: t, stop: func() { _ = ln.Close() }}
+	n.forward.Store(fwd)
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -119,7 +123,7 @@ func (n *Node) ServeForward(addr string, t *TLS) (func(), error) {
 			go n.handleForward(c)
 		}
 	}()
-	return n.forward.stop, nil
+	return fwd.stop, nil
 }
 
 func (n *Node) handleForward(c net.Conn) {
@@ -137,7 +141,7 @@ func (n *Node) handleForward(c net.Conn) {
 	if req.Status {
 		// Raft's own applied index counts every entry, including membership
 		// changes, which never reach the state machine.
-		_ = json.NewEncoder(c).Encode(forwardReply{Index: n.r.AppliedIndex()})
+		_ = json.NewEncoder(c).Encode(forwardReply{Index: n.r.AppliedIndex(), Commit: n.r.CommitIndex()})
 		return
 	}
 	if !forwardable(req.Command) {
@@ -164,7 +168,7 @@ type forwarder struct {
 func (n *Node) ApplyOrForward(cmd Command, timeout time.Duration) error {
 	err := n.Apply(cmd, timeout)
 	var nl ErrNotLeader
-	if err == nil || !errors.As(err, &nl) || nl.Leader == "" || n.forward == nil {
+	if err == nil || !errors.As(err, &nl) || nl.Leader == "" || n.forward.Load() == nil {
 		return err
 	}
 	return n.forwardTo(nl.Leader, cmd, timeout)
@@ -194,12 +198,16 @@ func (n *Node) exchange(raftAddr string, req forwardRequest, timeout time.Durati
 	if err != nil {
 		return reply, err
 	}
-	pool, err := n.forward.tls.pool()
+	fwdr := n.forward.Load()
+	if fwdr == nil {
+		return reply, errors.New("replicated: this node does not serve forwarding")
+	}
+	pool, err := fwdr.tls.pool()
 	if err != nil {
 		return reply, err
 	}
 	d := &net.Dialer{Timeout: 5 * time.Second}
-	c, err := tls.DialWithDialer(d, "tcp", fwd, n.forward.tls.clientConfig(pool, host))
+	c, err := tls.DialWithDialer(d, "tcp", fwd, fwdr.tls.clientConfig(pool, host))
 	if err != nil {
 		return reply, err
 	}
