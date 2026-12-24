@@ -473,6 +473,21 @@ func (c *Client) StartPackageJob(ctx context.Context, node *models.Node, action 
 	return resp.GetJobId(), nil
 }
 
+// PreviewPackageJob asks the node what a package request would remove, without running it.
+func (c *Client) PreviewPackageJob(ctx context.Context, node *models.Node, action string, pkgs []string) (*pb.PackagePreview, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PreviewPackageJob(ctx, &pb.StartPackageJobRequest{Action: action, Packages: pkgs})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s package preview: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // PackageJob reads a package job's state and output from a line on.
 func (c *Client) PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

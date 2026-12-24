@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,7 +39,30 @@ func nodeTLS(t *testing.T, authority *ca.CA, trust []byte, id string) *TLS {
 	require.NoError(t, err)
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	require.NoError(t, err)
-	return &TLS{CAPEM: trust, JoinVia: "pi-03", Cert: func() (*tls.Certificate, error) { return &pair, nil }}
+	return &TLS{CAPEM: trust, JoinVia: "pi-03", Cert: func() (*tls.Certificate, error) { return &pair, nil },
+		Revoked: func(serial string) (bool, error) {
+			if revokedLookupFails.Load() {
+				return false, errors.New("the revoked list could not be read")
+			}
+			_, ok := revokedForTest.Load(serial)
+			return ok, nil
+		}}
+}
+
+// revokedForTest holds the serials the tests have revoked. Serials are unique
+// per certificate, so tests do not affect each other.
+var revokedForTest sync.Map
+
+// revokedLookupFails makes every revoked check fail, as a database error would.
+var revokedLookupFails atomic.Bool
+
+func serialOf(t *testing.T, tc *TLS) string {
+	t.Helper()
+	c, err := tc.Cert()
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(c.Certificate[0])
+	require.NoError(t, err)
+	return leaf.SerialNumber.Text(16)
 }
 
 func newTLSMember(t *testing.T, id, addr string, bootstrap bool, tc *TLS, opts ...func(*Config)) *member {
@@ -414,4 +439,81 @@ func TestAJoiningNodeTalksOnlyToTheNodeThatAdmitsIt(t *testing.T) {
 	_, rerr := c2.Read(make([]byte, 1))
 	var nerr net.Error
 	assert.True(t, errors.As(rerr, &nerr) && nerr.Timeout(), "the admitting node's connection stays open: %v", rerr)
+}
+
+// A revoked certificate is refused even though the fleet CA signed it and the
+// node is still in the group, both for new writes and on a connection that was
+// already open.
+func TestARevokedCertificateIsRefusedNewAndOpenConnections(t *testing.T) {
+	old := recheckEvery
+	recheckEvery = 200 * time.Millisecond
+	t.Cleanup(func() { recheckEvery = old })
+	leader, follower, _ := pair(t, 18830)
+	require.NoError(t, follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "before", Value: "1"}, 5*time.Second))
+
+	// An open Raft connection from the follower, made the way a peer would.
+	ftc := follower.node.forward.Load().tls
+	pool, err := ftc.pool()
+	require.NoError(t, err)
+	host, _, err := net.SplitHostPort(leader.addr)
+	require.NoError(t, err)
+	conn, err := tls.Dial("tcp", leader.addr, ftc.clientConfig(pool, host))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	revokedForTest.Store(serialOf(t, ftc), true)
+
+	require.Eventually(t, func() bool {
+		_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		_, rerr := conn.Read(make([]byte, 1))
+		var ne net.Error
+		return rerr != nil && !(errors.As(rerr, &ne) && ne.Timeout())
+	}, 10*time.Second, 100*time.Millisecond, "the open connection is closed")
+
+	_, err = follower.node.exchange(leader.addr, forwardRequest{Command: Command{Type: CmdSetSetting, Key: "after", Value: "1"}}, 5*time.Second)
+	assert.Error(t, err, "it cannot write any more")
+	_, ok := leader.setting("after")
+	assert.False(t, ok)
+}
+
+// A node must not talk to a server whose certificate has been revoked either.
+func TestANodeDoesNotDialAPeerWithARevokedCertificate(t *testing.T) {
+	leader, follower, _ := pair(t, 18850)
+	_, err := follower.node.exchange(leader.addr, forwardRequest{Status: true}, 5*time.Second)
+	require.NoError(t, err, "it works before the revocation")
+
+	revokedForTest.Store(serialOf(t, leader.node.forward.Load().tls), true)
+	_, err = follower.node.exchange(leader.addr, forwardRequest{Status: true}, 5*time.Second)
+	assert.Error(t, err)
+}
+
+// When the revoked list cannot be read, a new connection or write is refused,
+// but a connection that is already open is kept: one failed read must not cut
+// the links between the members.
+func TestAFailedRevokedLookupRefusesNewConnectionsButKeepsOpenOnes(t *testing.T) {
+	old := recheckEvery
+	recheckEvery = 150 * time.Millisecond
+	t.Cleanup(func() { recheckEvery = old })
+	leader, follower, _ := pair(t, 18870)
+
+	ftc := follower.node.forward.Load().tls
+	pool, err := ftc.pool()
+	require.NoError(t, err)
+	host, _, err := net.SplitHostPort(leader.addr)
+	require.NoError(t, err)
+	conn, err := tls.Dial("tcp", leader.addr, ftc.clientConfig(pool, host))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	time.Sleep(300 * time.Millisecond) // in TLS 1.3 the server finishes checking us after Dial returns
+	revokedLookupFails.Store(true)
+	t.Cleanup(func() { revokedLookupFails.Store(false) })
+	_, err = follower.node.exchange(leader.addr, forwardRequest{Command: Command{Type: CmdSetSetting, Key: "x", Value: "1"}}, 3*time.Second)
+	assert.Error(t, err, "a new write is refused")
+
+	time.Sleep(10 * recheckEvery)
+	_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	_, rerr := conn.Read(make([]byte, 1))
+	var ne net.Error
+	assert.True(t, errors.As(rerr, &ne) && ne.Timeout(), "the open connection is still there: %v", rerr)
 }

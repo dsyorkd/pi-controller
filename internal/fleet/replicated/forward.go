@@ -149,6 +149,16 @@ func (n *Node) handleForward(c net.Conn) {
 		_ = json.NewEncoder(c).Encode(forwardReply{Index: n.r.AppliedIndex(), Commit: n.r.CommitIndex()})
 		return
 	}
+	// The handshake checked this peer when it connected; check again now that the
+	// request is here, in case it was removed or revoked in between.
+	if tc, ok := c.(*tls.Conn); ok {
+		if f := n.forward.Load(); f != nil {
+			if err := f.tls.allowedPeer(tc.ConnectionState(), f.tls.allowForward); err != nil {
+				_ = json.NewEncoder(c).Encode(forwardReply{Code: codeOther, Message: "this node may not send writes"})
+				return
+			}
+		}
+	}
 	if !forwardable(req.Command) {
 		_ = json.NewEncoder(c).Encode(forwardReply{Code: codeOther, Message: "this command cannot be forwarded"})
 		return

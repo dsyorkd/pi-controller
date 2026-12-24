@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -51,11 +52,19 @@ func NewFleetEnrolService(db *storage.Database, caSvc *CAService) (*FleetEnrolSe
 	return &FleetEnrolService{db: db, ca: caSvc, box: box}, nil
 }
 
+// issueMu serialises enrolments on this node. Two serving nodes enrolling the
+// same id at the same moment are not covered (see the master plan).
+var issueMu sync.Mutex
+
 type enrolRecord struct {
 	ID      string    `json:"id"`
 	Address string    `json:"address"`
 	Secret  string    `json:"secret"`
 	Expires time.Time `json:"expires"`
+	// By is who made the token; Replace says the admin asked to replace an
+	// identity that already exists, which revokes the old certificates.
+	By      string `json:"by,omitempty"`
+	Replace bool   `json:"replace,omitempty"`
 }
 
 // EnrolToken is what an admin hands to the node being enrolled.
@@ -73,8 +82,11 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// CreateToken makes a single-use token for the node called id at address.
-func (s *FleetEnrolService) CreateToken(id, address string, ttl time.Duration) (*EnrolToken, error) {
+// CreateToken makes a single-use token for the node called id at address. by
+// is who asked for it. If a live certificate was already issued for id, it
+// refuses unless replace is set; enrolling with a replace token revokes the old
+// certificates, so a lost or stolen one stops working.
+func (s *FleetEnrolService) CreateToken(id, address string, ttl time.Duration, by string, replace bool) (*EnrolToken, error) {
 	if !ValidNodeID(id) {
 		return nil, fmt.Errorf("%w: a node id is letters, digits, dot, dash and underscore, up to 63 characters", ErrInvalidInput)
 	}
@@ -91,6 +103,12 @@ func (s *FleetEnrolService) CreateToken(id, address string, ttl time.Duration) (
 	if err != nil {
 		return nil, err
 	}
+	if existing, err := liveIssued(s.db.DB(), id); err != nil {
+		return nil, err
+	} else if len(existing) > 0 && !replace {
+		return nil, fmt.Errorf("%w: a certificate for node %q was already issued (by %s on %s); ask to replace it only if that node is lost or being set up again, which revokes the old one",
+			ErrConflict, id, existing[0].By, existing[0].Issued.Format("2006-01-02"))
+	}
 	s.purgeExpired()
 	tokenID, err := randomHex(8)
 	if err != nil {
@@ -100,7 +118,7 @@ func (s *FleetEnrolService) CreateToken(id, address string, ttl time.Duration) (
 	if err != nil {
 		return nil, err
 	}
-	rec := enrolRecord{ID: id, Address: address, Secret: secret, Expires: time.Now().Add(ttl).UTC()}
+	rec := enrolRecord{ID: id, Address: address, Secret: secret, Expires: time.Now().Add(ttl).UTC(), By: by, Replace: replace}
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return nil, err
@@ -124,6 +142,25 @@ func (s *FleetEnrolService) Redeem(tokenID string, csrPEM []byte, mac string) (c
 	}
 	if !ca.CheckTokenMAC(tokenID+"."+rec.Secret, csrPEM, mac) || time.Now().After(rec.Expires) {
 		return nil, nil, ErrUnauthorized
+	}
+	// Issuing is one step at a time on this node: the check for a live certificate
+	// and the record of the new one must not interleave with another enrolment, or
+	// two tokens made before either was used could both pass.
+	issueMu.Lock()
+	defer issueMu.Unlock()
+	// A request that lost a race for this same token is just unauthorized.
+	if _, lerr := s.load(tokenID); lerr != nil {
+		return nil, nil, ErrUnauthorized
+	}
+	if !rec.Replace {
+		live, err := liveIssued(s.db.DB(), rec.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(live) > 0 {
+			return nil, nil, fmt.Errorf("%w: a certificate for node %q was issued after this token was made (by %s); ask for a replace token if that node is lost or being set up again",
+				ErrConflict, rec.ID, live[0].By)
+		}
 	}
 	// Use the token up before signing. Consuming it is one atomic step (and on a
 	// fleet, one log entry), so of any number of racing requests only one wins.
@@ -150,6 +187,14 @@ func (s *FleetEnrolService) Redeem(tokenID string, csrPEM []byte, mac string) (c
 	certPEM, err = root.Sign(csrPEM, opts)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	if rec.Replace {
+		if _, err := revokeNode(s.db.DB(), s.repl, rec.ID); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := recordIssued(s.db.DB(), s.repl, certPEM, rec.ID, rec.Address, rec.By); err != nil {
+		return nil, nil, err
 	}
 	return root.CACertPEM(), certPEM, nil
 }

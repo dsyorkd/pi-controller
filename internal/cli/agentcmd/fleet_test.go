@@ -58,7 +58,7 @@ func fleetServerServing(t *testing.T, serve func([]byte) []byte) (*httptest.Serv
 
 func TestANodeEnrolsWithAToken(t *testing.T) {
 	srv, enrol, root := fleetServer(t)
-	tok, err := enrol.CreateToken("pi-04", "10.0.0.4", time.Hour)
+	tok, err := enrol.CreateToken("pi-04", "10.0.0.4", time.Hour, "tester", false)
 	require.NoError(t, err)
 	dir := t.TempDir()
 
@@ -74,7 +74,7 @@ func TestANodeEnrolsWithAToken(t *testing.T) {
 
 func TestEnrolmentRefusesTheWrongFingerprintAndTheWrongToken(t *testing.T) {
 	srv, enrol, root := fleetServer(t)
-	tok, err := enrol.CreateToken("pi-04", "10.0.0.4", time.Hour)
+	tok, err := enrol.CreateToken("pi-04", "10.0.0.4", time.Hour, "tester", false)
 	require.NoError(t, err)
 
 	assert.ErrorContains(t, enrolNode(srv.URL, "00:11", tok.Token, "pi-04", t.TempDir()), "fingerprint")
@@ -90,7 +90,7 @@ func TestEnrolmentRefusesTheWrongFingerprintAndTheWrongToken(t *testing.T) {
 
 func TestATokenIsOnlyGoodForItsNodeId(t *testing.T) {
 	srv, enrol, root := fleetServer(t)
-	tok, err := enrol.CreateToken("pi-04", "10.0.0.4", time.Hour)
+	tok, err := enrol.CreateToken("pi-04", "10.0.0.4", time.Hour, "tester", false)
 	require.NoError(t, err)
 	// The identity comes from the token, so asking as another id gets a certificate that fails the id check.
 	assert.ErrorContains(t, enrolNode(srv.URL, root.Fingerprint(), tok.Token, "pi-99", t.TempDir()), "not for node")
@@ -100,7 +100,7 @@ func TestAnExtraCertificateInTheCADownloadStopsEnrolment(t *testing.T) {
 	other, err := ca.New(t.TempDir(), "someone else")
 	require.NoError(t, err)
 	srv, enrol, root := fleetServerServing(t, func(b []byte) []byte { return append(append([]byte(nil), b...), other.CACertPEM()...) })
-	tok, err := enrol.CreateToken("pi-04", "10.0.0.4", time.Hour)
+	tok, err := enrol.CreateToken("pi-04", "10.0.0.4", time.Hour, "tester", false)
 	require.NoError(t, err)
 	dir := t.TempDir()
 
