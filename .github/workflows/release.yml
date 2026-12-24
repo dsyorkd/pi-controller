@@ -26,12 +26,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: dsyorkd/kubes-aura
-          ref: main
-          path: kubes-aura
-
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
@@ -41,8 +35,12 @@ jobs:
         with:
           node-version: 22.x
 
+      # The UI is the kubes-aura commit named in UI_VERSION; a missing or empty file stops the release
       - name: Build the web UI
-        run: make ui KUBES_AURA_DIR="$GITHUB_WORKSPACE/kubes-aura"
+        run: |
+          ref=$(cat UI_VERSION 2>/dev/null || true)
+          [ -n "$ref" ] || { echo "UI_VERSION is missing or empty" >&2; exit 1; }
+          make ui KUBES_AURA_REF="$ref"
 
       - name: Build the binaries (CGO-free)
         env:
@@ -87,5 +85,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          # One release per tag: a re-run must not make a second draft
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "A release for $TAG already exists; delete it first if this build should replace it" >&2
+            exit 1
+          fi
           gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" \
             --notes "Check a download with: sha256sum -c SHA256SUMS --ignore-missing"
