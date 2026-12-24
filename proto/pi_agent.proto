@@ -793,4 +793,6 @@ message GetSSHResponse {
   bool truncated = 20;
   bool settings_known = 21;     // sshd -T answered
   repeated string other_login_sources = 22; // keys or certificates may also come from these (AuthorizedKeysCommand, a certificate authority, principals)
+  repeated int32 session_ports = 23;        // the port of each open session, so one on the port being closed can be told from the others
+  bool sessions_known = 24;                 // the list of open sessions could be read
 }

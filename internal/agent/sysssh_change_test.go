@@ -35,7 +35,7 @@ func TestSSHRequestsAreCheckedBeforeAnything(t *testing.T) {
 	}
 	w, err := cleanSSH(sshSet("no", "prohibit-password", "2222"))
 	require.NoError(t, err)
-	assert.Equal(t, sshMark+"\nPasswordAuthentication no\nPermitRootLogin prohibit-password\nPort 2222\n", sshManaged{password: w.password, root: w.rootLogin, ports: []int{w.port}}.content())
+	assert.Equal(t, sshMark+"\nPasswordAuthentication no\nPermitRootLogin prohibit-password\nPort 2222\n", sshManaged{pwLogin: w.pwLogin, root: w.rootLogin, ports: []int{w.port}}.content())
 }
 
 func TestPasswordsStayOnWhenNobodyCouldLogInByKey(t *testing.T) {
@@ -282,8 +282,9 @@ func TestClosingTheOldPortKeepsOnlyTheOneChosenAndNeedsItToBeListening(t *testin
 	cmds["sshd -T"] = strings.Replace(sshEff, "port 22\n", "port 22\nport 2222\n", 1)
 	cmds["systemctl reload ssh.service"] = ""
 	cmds["ss -H -tulnp"] += "tcp LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:((\"sshd\",pid=812,fd=4))\n"
+	cmds["ss -H -tnp"] = "ESTAB 0 0 192.168.4.20:2222 192.168.4.5:50122 users:((\"sshd\",pid=1200,fd=4))\n"
 	// A drop-in this page made earlier holds both ports and a password setting that must survive.
-	writeFile(t, e.fs.root, "etc/ssh/sshd_config.d/00-pi-controller.conf", sshManaged{password: "no", ports: []int{22, 2222}}.content())
+	writeFile(t, e.fs.root, "etc/ssh/sshd_config.d/00-pi-controller.conf", sshManaged{pwLogin: "no", ports: []int{22, 2222}}.content())
 	// The main file's own Port 22 would stay in force and cannot be closed from here.
 	assert.Contains(t, planOf(t, e, &pb.SystemChange{Kind: "ssh", SshAction: sshCloseOld, SshPort: "2222"}).Refused, "does not edit your own configuration")
 	writeFile(t, e.fs.root, "etc/ssh/sshd_config", strings.Replace(sshMain, "Port 22\n", "", 1))
@@ -297,10 +298,44 @@ func TestClosingTheOldPortKeepsOnlyTheOneChosenAndNeedsItToBeListening(t *testin
 }
 
 func TestAPortChangeKeepsWhatAnEarlierChangeSetInTheSameFile(t *testing.T) {
-	m := sshManaged{password: "no", ports: []int{22}}
+	m := sshManaged{pwLogin: "no", ports: []int{22}}
 	assert.Equal(t, sshMark+"\nPasswordAuthentication no\nPort 22\n", m.content())
 	e, _, _, _ := sshNode(t)
 	writeFile(t, e.fs.root, "etc/ssh/sshd_config.d/00-pi-controller.conf", m.content())
 	got := readManaged(e)
 	assert.Equal(t, m, got)
+}
+
+func TestClosingTheOldPortIsRefusedWhenNobodyHasShownTheKeptPortWorks(t *testing.T) {
+	e, cmds, _, _ := sshNode(t)
+	cmds["sshd -T"] = strings.Replace(sshEff, "port 22\n", "port 22\nport 2222\n", 1)
+	cmds["ss -H -tulnp"] += "tcp LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:((\"sshd\",pid=812,fd=4))\n"
+	writeFile(t, e.fs.root, "etc/ssh/sshd_config", strings.Replace(sshMain, "Port 22\n", "", 1))
+	writeFile(t, e.fs.root, "etc/ssh/sshd_config.d/00-pi-controller.conf", sshManaged{ports: []int{22, 2222}}.content())
+	closeCh := &pb.SystemChange{Kind: "ssh", SshAction: sshCloseOld, SshPort: "2222"}
+
+	// Every open session is on port 22, which would be closed.
+	cmds["ss -H -tnp"] = "ESTAB 0 0 192.168.4.20:22 192.168.4.5:50122 users:((\"sshd\",pid=1200,fd=4))\n"
+	p := planOf(t, e, closeCh)
+	assert.Contains(t, p.Refused, "every open SSH session is on a port that would be closed")
+	assert.Contains(t, p.Refused, "Log in on port 2222")
+
+	// One of them is on the kept port: fine.
+	cmds["ss -H -tnp"] += "ESTAB 0 0 192.168.4.20:2222 192.168.4.5:50123 users:((\"sshd\",pid=1201,fd=4))\n"
+	assert.Empty(t, planOf(t, e, closeCh).Refused)
+
+	// None open at all: fine.
+	cmds["ss -H -tnp"] = ""
+	assert.Empty(t, planOf(t, e, closeCh).Refused)
+
+	// The list of sessions cannot be read: refused.
+	delete(cmds, "ss -H -tnp")
+	assert.Contains(t, planOf(t, e, closeCh).Refused, "could not be listed")
+}
+
+func TestAFirewallThatCannotBeReadCountsAgainstTheKeptPort(t *testing.T) {
+	fw := &pb.GetFirewallResponse{Families: []*pb.FirewallFamily{{Family: "ipv4", State: "protected"}, {Family: "ipv6", State: stUnknown}}}
+	assert.Contains(t, sshFirewallUnknown(fw, 2222), "could not be read completely")
+	fw.Families[1].State = "protected"
+	assert.Empty(t, sshFirewallUnknown(fw, 2222))
 }

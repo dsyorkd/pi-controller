@@ -587,12 +587,14 @@ func collectSSH(ctx context.Context, e sysEnv) *pb.GetSSHResponse {
 	sort.Slice(resp.Ports, func(i, j int) bool { return resp.Ports[i] < resp.Ports[j] })
 	resp.ListenAddresses = eff["listenaddress"]
 	if out, err := fwRun(ctx, e, "ss", "-H", "-tnp"); err == nil {
+		resp.SessionsKnown = true
 		for _, l := range lines(out) {
 			f := strings.Fields(l)
 			if len(f) > 3 && strings.HasPrefix(f[0], "ESTAB") && strings.Contains(l, `"sshd"`) {
 				_, port := splitHostPort(f[3])
 				if seenPort[toInt32(port)] {
 					resp.Sessions++
+					resp.SessionPorts = append(resp.SessionPorts, toInt32(port))
 				}
 			}
 		}
