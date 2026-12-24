@@ -186,8 +186,16 @@ func (s *ClusterService) Update(id uint, req UpdateClusterRequest) (*models.Clus
 	if req.Description != nil {
 		cluster.Description = *req.Description
 	}
-	if req.Status != nil {
-		cluster.Status = *req.Status
+	if req.Status != nil && *req.Status != cluster.Status {
+		// Lifecycle states belong to the K3s service and the monitor; a client
+		// may only move a running cluster in and out of maintenance.
+		from, to := cluster.Status, *req.Status
+		okMove := (from == models.ClusterStatusActive && to == models.ClusterStatusMaintenance) ||
+			(from == models.ClusterStatusMaintenance && to == models.ClusterStatusActive)
+		if !okMove {
+			return nil, errors.Wrapf(ErrInvalidInput, "cluster status cannot be changed from %q to %q", from, to)
+		}
+		cluster.Status = to
 	}
 
 	if s.repl != nil {

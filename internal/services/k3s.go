@@ -103,7 +103,13 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string, ha bool) 
 	switch cluster.Status {
 	case models.ClusterStatusProvisioning:
 		return nil, fmt.Errorf("%w: cluster %q is already being bootstrapped", ErrConflict, cluster.Name)
-	case models.ClusterStatusActive:
+	case models.ClusterStatusPending, models.ClusterStatusFailed:
+		// Only a cluster that never ran, or whose install failed, may be
+		// bootstrapped, and not one that still holds a running install's credentials.
+		if cluster.IsBootstrapped() {
+			return nil, fmt.Errorf("%w: cluster %q is already bootstrapped", ErrConflict, cluster.Name)
+		}
+	default:
 		return nil, fmt.Errorf("%w: cluster %q is already bootstrapped", ErrConflict, cluster.Name)
 	}
 	if node.ClusterID != nil && *node.ClusterID != clusterID {
@@ -154,7 +160,7 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string, ha bool) 
 // multi-server cluster allows. The node must already be assigned to the
 // cluster in the database.
 func (s *K3sService) Join(node *models.Node, cluster *models.Cluster, role models.NodeRole) error {
-	if !cluster.IsActive() || cluster.NodeToken == "" || cluster.MasterEndpoint == "" {
+	if !cluster.IsBootstrapped() || cluster.NodeToken == "" || cluster.MasterEndpoint == "" {
 		return fmt.Errorf("%w: cluster %q has no running K3s server to join", ErrConflict, cluster.Name)
 	}
 	if role == models.NodeRoleMaster && !cluster.HA {
@@ -325,7 +331,10 @@ func (s *K3sService) Decommission(ctx context.Context, nodeID uint, o Decommissi
 	}
 	if clusterID != 0 {
 		var c models.Cluster
-		if err := s.db.DB().First(&c, clusterID).Error; err == nil && node.IsMaster() && c.IsActive() {
+		// Fail closed: a lookup error other than "no such cluster" stops the removal.
+		if err := s.db.DB().First(&c, clusterID).Error; err != nil && !IsNotFound(notFoundOr(err, "cluster")) {
+			return notFoundOr(err, "cluster")
+		} else if err == nil && node.IsMaster() && c.MayHaveServer() {
 			return fmt.Errorf("%w: node %q is a server of active cluster %q; removing control plane servers is not supported yet", ErrConflict, node.Name, c.Name)
 		}
 		if err := s.leaveKubernetes(ctx, &node, clusterID); err != nil {

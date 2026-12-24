@@ -2,6 +2,7 @@ package replicated
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -110,4 +111,32 @@ func TestSnapshotsAreStampedAndOlderOnesStillRestore(t *testing.T) {
 	var got map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(b, &got))
 	assert.JSONEq(t, `1`, string(got["_version"]))
+}
+
+func TestAnUnknownOutcomeIsNeverForwardedOrRetried(t *testing.T) {
+	var nl ErrNotLeader
+	assert.False(t, errors.As(ErrOutcomeUnknown, &nl), "it is not a not-leader error, so ApplyOrForward does not forward it")
+	assert.ErrorIs(t, encodeError(ErrOutcomeUnknown).err(), ErrOutcomeUnknown, "it survives the trip over the forward port")
+}
+
+// A leader that loses its majority while a write is in flight cannot say
+// whether the write committed, and says so instead of reporting not-leader.
+func TestALeaderThatLosesLeadershipMidWriteReportsAnUnknownOutcome(t *testing.T) {
+	a := newMember(t, "pi-03", addr(19030), true)
+	waitLeader(t, a)
+	b := newMember(t, "pi-04", addr(19032), false)
+	c := newMember(t, "pi-05", addr(19034), false)
+	require.NoError(t, a.node.AddVoter(b.id, b.addr))
+	require.NoError(t, a.node.AddVoter(c.id, c.addr))
+
+	require.NoError(t, b.node.Close())
+	require.NoError(t, c.node.Close())
+	done := make(chan error, 1)
+	go func() { done <- a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 20*time.Second) }()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, ErrOutcomeUnknown)
+	case <-time.After(25 * time.Second):
+		t.Fatal("the write never returned")
+	}
 }

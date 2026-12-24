@@ -165,6 +165,14 @@ checks logins without the fleet's records could accept sessions that were ended 
 another node. To get the UI back, fix the problem or set
 `fleet.replication.enabled: false` (the node then runs on its own records).
 
+### When a write's outcome is unknown
+
+If the leader changes while a write is being committed, the write may or may not
+have been applied. The node says so ("the fleet could not confirm whether the
+change was made") instead of sending it to the new leader, because applying a
+join or a token use twice would be wrong. Look at the current state (is the node
+there, is the token used) before trying again.
+
 ### Upgrade every node before turning replication on
 
 Replicated commands can change between versions. Upgrade every node to the same
@@ -188,7 +196,7 @@ each time.
 
 The version must never be raised until the leader waits for every member to report
 that it supports the new version. Otherwise the first upgraded leader stops all
-the older nodes. That check is tracked as B-027 in the master plan and has to land
+the older nodes. That check is tracked as F-027 in the master plan and has to land
 before the version is ever raised.
 
 ### The fleet secret

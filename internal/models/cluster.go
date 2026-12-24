@@ -63,6 +63,26 @@ func (c *Cluster) IsActive() bool {
 	return c.Status == ClusterStatusActive
 }
 
+// IsBootstrapped reports whether K3s is (or may be) running on the cluster's
+// servers: it is active, degraded or in maintenance, or it still holds the
+// endpoint and join token of an earlier install. "Degraded" only means a
+// health check failed, so it must not lift the guards that protect a live
+// cluster (removing its only server, bootstrapping over it).
+func (c *Cluster) IsBootstrapped() bool {
+	switch c.Status {
+	case ClusterStatusActive, ClusterStatusDegraded, ClusterStatusMaintenance:
+		return true
+	}
+	return c.MasterEndpoint != "" && c.NodeToken != ""
+}
+
+// MayHaveServer reports whether a K3s server may be running or being installed,
+// which is IsBootstrapped plus a bootstrap in progress. Removing a server is
+// refused in either case; joining workers still needs IsBootstrapped.
+func (c *Cluster) MayHaveServer() bool {
+	return c.Status == ClusterStatusProvisioning || c.IsBootstrapped()
+}
+
 // IsHealthy returns true if the cluster is in a healthy state
 func (c *Cluster) IsHealthy() bool {
 	return c.Status == ClusterStatusActive || c.Status == ClusterStatusMaintenance
