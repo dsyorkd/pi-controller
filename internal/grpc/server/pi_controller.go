@@ -222,12 +222,9 @@ func (s *PiControllerServer) ReadGPIO(ctx context.Context, req *pb.ReadGPIOReque
 	// For now, return the stored value
 
 	// Record the reading
-	reading := models.GPIOReading{
-		DeviceID:  device.ID,
-		Value:     float64(device.Value),
-		Timestamp: time.Now(),
+	if _, err := s.database.RecordGPIOReading(device.ID, float64(device.Value), true); err != nil {
+		s.logger.WithError(err).Warn("Failed to record GPIO reading")
 	}
-	s.database.DB().Create(&reading)
 
 	// Audit log the GPIO read operation
 	s.logger.WithFields(map[string]interface{}{
@@ -242,7 +239,7 @@ func (s *PiControllerServer) ReadGPIO(ctx context.Context, req *pb.ReadGPIOReque
 		DeviceId:  uint32(device.ID),
 		Pin:       int32(device.PinNumber),
 		Value:     float64(device.Value),
-		Timestamp: timestamppb.New(reading.Timestamp),
+		Timestamp: timestamppb.Now(),
 	}, nil
 }
 

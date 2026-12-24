@@ -50,7 +50,7 @@ gpio:
   enabled: true
   mock_mode: false          # Use mock GPIO for testing
   sample_interval: "1s"     # GPIO sampling rate
-  retention_period: "24h"   # How long to keep GPIO readings
+  retention_period: "24h"   # GPIO history holds changes only; older rows are deleted hourly (each device keeps its newest). "0" keeps everything
   allowed_pins:             # Pins allowed for GPIO control
     - 2
     - 3

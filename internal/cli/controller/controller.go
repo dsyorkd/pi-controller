@@ -146,6 +146,15 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	log.Info("Database initialized successfully")
 
+	// Old GPIO readings are deleted on a schedule (gpio.retention_period).
+	retention, err := cfg.GPIO.Retention()
+	if err != nil {
+		return err
+	}
+	retentionCtx, stopRetention := context.WithCancel(context.Background())
+	defer stopRetention()
+	services.NewGPIOService(db, log).RunRetention(retentionCtx, retention)
+
 	// Shared fleet state, when it is on: records then go through the Raft group.
 	raftNode, err := startReplication(cfg, db, log)
 	if err != nil {

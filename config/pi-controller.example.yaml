@@ -34,6 +34,9 @@ log:
 gpio:
   enabled: true
   mock_mode: false
+  # GPIO history holds changes only (a read of an unchanged pin stores nothing), and rows older than
+  # this are deleted hourly; each device always keeps its newest reading. "0" keeps everything.
+  retention_period: "24h"
 
 discovery:
   enabled: true
