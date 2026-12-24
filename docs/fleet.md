@@ -302,3 +302,19 @@ removes any node, and upgrade mode is also written to a shared setting so a node
 being upgraded is kept whichever node the person asked. A removal that still
 needs K3s cleaned off the machine is remembered only on the leader that made it;
 if the lead changes before the node comes back, the cleanup is not retried.
+
+## What is shared about a node's upkeep
+
+Two more records follow a node across the serving nodes. When a node is taken
+out of its cluster while its agent is away, the note that K3s is still to be
+removed from it is a shared setting, so a new leader finishes the cleanup when
+the node returns. The note carries the time it was written and counts for 30
+days; it is dropped when the node is removed from the fleet, and ignored if the
+machine has been enrolled again since, so it can never remove a K3s that its
+owner installed later. The audit record of a change made to a node (a service
+restarted, a package installed, a setting changed) is written first on the node
+that served the request, as before, and is not held up by the fleet. Once it has
+finished it is also shared, keyed by the node's MAC address, kept for 90 days,
+and the node page lists the local and shared records together. The leader
+removes expired records, scanning once an hour. A change that
+never finished is only on the node that made it.
