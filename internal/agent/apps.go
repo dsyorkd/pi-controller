@@ -178,8 +178,12 @@ func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []strin
 	if out, err := m.runner.Run(ctx, env, "docker", runArgs...); err != nil {
 		// A failed run can leave a created container behind, which would block a
 		// retry. But if the name was already taken the container is not ours: leave it.
-		if !strings.Contains(string(out), "already in use") {
-			_, _ = m.runner.Run(context.Background(), nil, "docker", "rm", "-f", spec.container)
+		// A port that is taken ("bind: address already in use") is a different
+		// error: the container was created then, and must go.
+		if !strings.Contains(string(out), "is already in use by container") {
+			rmCtx, rmCancel := context.WithTimeout(context.Background(), existsTimeout)
+			_, _ = m.runner.Run(rmCtx, nil, "docker", "rm", "-f", spec.container)
+			rmCancel()
 		}
 		return fmt.Errorf("docker run failed: %w: %s", err, tail(string(out)))
 	}

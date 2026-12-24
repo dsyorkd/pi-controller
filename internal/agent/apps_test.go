@@ -555,7 +555,7 @@ func TestAppDeployDoesNotRemoveAContainerItDidNotCreate(t *testing.T) {
 	d := &dockerState{hasDocker: true, runErr: errors.New("exit 125")}
 	r := &fakeRunner{hook: func(c runCall) ([]byte, error) {
 		if c.name == "docker" && c.args[0] == "run" {
-			return []byte("Conflict. The container name \"/pihole\" is already in use"), errors.New("exit 125")
+			return []byte("Conflict. The container name \"/pihole\" is already in use by container \"abc123\". You have to remove it"), errors.New("exit 125")
 		}
 		return d.hook(c)
 	}}
@@ -565,4 +565,25 @@ func TestAppDeployDoesNotRemoveAContainerItDidNotCreate(t *testing.T) {
 	for _, c := range r.calls {
 		assert.NotEqual(t, "rm", c.args[0], "someone else's container is left alone")
 	}
+}
+
+func TestAppDeployRemovesItsContainerAfterAPortError(t *testing.T) {
+	d := &dockerState{hasDocker: true}
+	r := &fakeRunner{hook: func(c runCall) ([]byte, error) {
+		if c.name == "docker" && c.args[0] == "run" {
+			return []byte("Error response from daemon: driver failed: Bind for 0.0.0.0:80 failed: listen tcp4 0.0.0.0:80: bind: address already in use"), errors.New("exit 125")
+		}
+		return d.hook(c)
+	}}
+	m := newTestApps(t, r)
+	require.NoError(t, m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass"})))
+	m.Wait()
+	removed := false
+	for _, c := range r.calls {
+		if c.name == "docker" && c.args[0] == "rm" {
+			removed = true
+			assert.Contains(t, c.args, "-f")
+		}
+	}
+	assert.True(t, removed, "the half-created container is removed so a retry can work")
 }
