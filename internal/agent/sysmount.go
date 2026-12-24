@@ -121,15 +121,19 @@ func protectedTarget(target string) string {
 	return ""
 }
 
-// devBase is the whole disk's name for a partition (sda1 -> sda, nvme0n1p2 -> nvme0n1).
-var partSuffix = regexp.MustCompile(`^(.*[a-z])\d+$|^(.*\d)p\d+$`)
+// Partitions are named sda1 (sd, vd, hd, xvd disks) or nvme0n1p2 and mmcblk0p1 (a "p" before the number).
+var (
+	letterPart = regexp.MustCompile(`^(/dev/(?:sd|vd|hd|xvd)[a-z]+)\d+$`)
+	pPart      = regexp.MustCompile(`^(.*\d)p\d+$`)
+)
 
+// wholeDisk is the whole disk's path for a partition's (sda1 -> sda, nvme0n1p2 -> nvme0n1).
 func wholeDisk(dev string) string {
-	if m := partSuffix.FindStringSubmatch(dev); m != nil {
-		if m[1] != "" {
-			return m[1]
-		}
-		return m[2]
+	if m := letterPart.FindStringSubmatch(dev); m != nil {
+		return m[1]
+	}
+	if m := pPart.FindStringSubmatch(dev); m != nil {
+		return m[1]
 	}
 	return dev
 }
@@ -269,6 +273,9 @@ func checkFstabLine(ctx context.Context, e sysEnv, line string) error {
 	out, _ := e.run(ctx, "findmnt", "--verify", "--tab-file", f.Name())
 	m := findmntSummary.FindStringSubmatch(string(out))
 	if m == nil {
+		if strings.Contains(string(out), "Success") { // a clean file prints "Success, no errors or warnings."
+			return nil
+		}
 		return fmt.Errorf("findmnt printed nothing that could be read")
 	}
 	parse, _ := strconv.Atoi(m[1])

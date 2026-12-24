@@ -488,3 +488,27 @@ func TestANetworkChangeIsAppliedAndAuditedWithItsInterface(t *testing.T) {
 	assert.Equal(t, "eth1 static 10.1.0.50/24", act.Target)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"network","interface":"`+strings.Repeat("e", 300)+`"}`).Code)
 }
+
+func TestAMountChangeIsAppliedAndAuditedWithItsDevice(t *testing.T) {
+	agent := &fakeSystemAgent{inv: &pb.GetSystemInventoryResponse{Hostname: "pi-04", Mounts: []*pb.MountInfo{{Source: "/dev/sda1", Target: "/mnt/data", Fstype: "ext4"}}}}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"mount","storage_action":"mount","device":"/dev/sda1","mountpoint":"/mnt/data","persist":true,"read_only":true}`
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"apply mount 120", "confirm 1-a"}, agent.calls)
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "mount", act.Action)
+	assert.Equal(t, "mount /dev/sda1 at /mnt/data", act.Target)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"mount","storage_action":"mount","device":"`+strings.Repeat("d", 300)+`"}`).Code)
+}
+
+func TestAMountThatTheNodeDoesNotListIsNotConfirmed(t *testing.T) {
+	agent := &fakeSystemAgent{inv: &pb.GetSystemInventoryResponse{Hostname: "pi-04"}}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"mount","storage_action":"mount","device":"/dev/sda1","mountpoint":"/mnt/data"}`)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.NotContains(t, strings.Join(agent.calls, ","), "confirm")
+}

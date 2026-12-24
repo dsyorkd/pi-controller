@@ -25,6 +25,12 @@ type SystemChangeRequest struct {
 	IPv4Address string `json:"ipv4_address,omitempty"`
 	IPv4Gateway string `json:"ipv4_gateway,omitempty"`
 	AllowPath   bool   `json:"allow_path,omitempty"` // the person accepted that the node could lose its connection
+	// mount
+	StorageAction string `json:"storage_action,omitempty"` // mount or unmount
+	Device        string `json:"device,omitempty"`
+	Mountpoint    string `json:"mountpoint,omitempty"`
+	Persist       bool   `json:"persist,omitempty"`   // keep the mount across restarts (an fstab line)
+	ReadOnly      bool   `json:"read_only,omitempty"` // mount it read-only
 }
 
 // SystemChangePlanView is what a change would do, from the node's own check.
@@ -55,7 +61,7 @@ const (
 	changeConfirm  = 120 // seconds the node waits for a confirmation before rolling back
 )
 
-var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true}
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true}
 
 // toPB checks a request's shape (the node checks its meaning) so the audit
 // trail and the agent only ever see short, plain values.
@@ -63,7 +69,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 	if !changeKinds[r.Kind] {
 		return nil, fmt.Errorf("%w: unknown change %q", ErrInvalidInput, r.Kind)
 	}
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway}} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint}} {
 		if len(list) > maxChangeList {
 			return nil, fmt.Errorf("%w: too many values", ErrInvalidInput)
 		}
@@ -75,7 +81,8 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 	}
 	return &pb.SystemChange{Kind: r.Kind, Hostname: r.Hostname, Timezone: r.Timezone, NtpServers: r.NTPServers,
 		DnsServers: r.DNSServers, DnsSearch: r.DNSSearch, AllowNetboot: r.AllowNetboot,
-		Interface: r.Interface, Ipv4Method: r.IPv4Method, Ipv4Address: r.IPv4Address, Ipv4Gateway: r.IPv4Gateway, AllowPath: r.AllowPath}, nil
+		Interface: r.Interface, Ipv4Method: r.IPv4Method, Ipv4Address: r.IPv4Address, Ipv4Gateway: r.IPv4Gateway, AllowPath: r.AllowPath,
+		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly}, nil
 }
 
 // target is a short description for the audit trail.
@@ -87,6 +94,11 @@ func (r SystemChangeRequest) target() string {
 		return r.Timezone
 	case "ntp":
 		return strings.Join(r.NTPServers, " ")
+	case "mount":
+		if r.StorageAction == "unmount" {
+			return "unmount " + r.Mountpoint
+		}
+		return "mount " + r.Device + " at " + r.Mountpoint
 	case "network":
 		t := r.Interface + " " + r.IPv4Method
 		if r.IPv4Address != "" {
@@ -196,6 +208,19 @@ func (s *NodeSystemService) verifyChange(ctx context.Context, node *models.Node,
 	case "ntp":
 		if inv.GetTime().GetService() == "systemd-timesyncd" && strings.Join(inv.GetTime().GetServers(), " ") != strings.Join(trimAll(req.NTPServers), " ") {
 			return fmt.Errorf("the node reports other time servers")
+		}
+	case "mount":
+		var at *pb.MountInfo
+		for _, m := range inv.GetMounts() {
+			if m.GetTarget() == strings.TrimSpace(req.Mountpoint) {
+				at = m
+			}
+		}
+		if req.StorageAction == "unmount" && at != nil {
+			return fmt.Errorf("the node still has %s mounted", req.Mountpoint)
+		}
+		if req.StorageAction == "mount" && (at == nil || at.GetSource() != strings.TrimSpace(req.Device)) {
+			return fmt.Errorf("the node does not list %s mounted at %s", req.Device, req.Mountpoint)
 		}
 	case "dns":
 		// systemd-resolved lists its local stub here, so only a plain resolv.conf can be compared.
