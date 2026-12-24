@@ -27,6 +27,8 @@ The signing secret must be at least 32 bytes (`openssl rand -hex 32`). Changing 
 
 > **Rolling upgrades:** a node that has not been upgraded does not know about session revocation. While older and newer nodes run together, a session ended on a new node can still be accepted by an old one until its token expires, and an old node's account writes can drop the revocation. Finish the upgrade before relying on logout.
 
+> **Catching up:** with replication on, a node that has just restarted or installed a snapshot has not yet replayed everything the fleet has committed, so it could accept a session that was ended elsewhere. Until it has caught up, sign-in, token refresh and every authenticated request answer `503` with `Retry-After: 5` (gRPC: `UNAVAILABLE`). A node that cannot see a leader waits 30 seconds after it starts and then answers anyway, so a lone node is never locked out; the cost is that a node cut off from the fleet can miss a session that was ended elsewhere. Without replication this never applies.
+
 ## API Versioning
 
 The current stable API version is `v1`, prefixed under `/api/v1/`.

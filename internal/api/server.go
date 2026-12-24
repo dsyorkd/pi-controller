@@ -353,8 +353,8 @@ func (s *Server) setupRoutes() {
 		authHandler = handlers.NewAuthHandler(authService, s.logger)
 		authGroup := v1.Group("/auth")
 		// Passwords and refresh tokens never travel over plain HTTP when HTTPS is required
-		authGroup.POST("/login", s.authManager.RequireSecureTransport(), authHandler.Login)
-		authGroup.POST("/refresh", s.authManager.RequireSecureTransport(), authHandler.Refresh)
+		authGroup.POST("/login", s.authManager.RequireSecureTransport(), s.authManager.RequireReady(), authHandler.Login)
+		authGroup.POST("/refresh", s.authManager.RequireSecureTransport(), s.authManager.RequireReady(), authHandler.Refresh)
 	}
 
 	// The CA certificate is public so a person can check its fingerprint and trust it
