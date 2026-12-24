@@ -14,7 +14,7 @@ type sudoRule struct {
 	commands         string // as written, with the PASSWD and SETENV tags taken out
 	file             string
 	line             int
-	nopasswd         bool // the tag in force at the end of the rule is NOPASSWD (what is shown)
+	nopasswd         bool // some command in the rule skips the password (what is shown)
 	allNoPasswd      bool // the tag in force for ALL is NOPASSWD
 	all              bool // ALL is among the commands
 	negated          bool // the commands or hosts hold a "!", so what the rule allows is not simply what it lists
@@ -122,7 +122,7 @@ func readSudoers(e sysEnv) sudoersRead {
 			cmds := strings.TrimSpace(m[4])
 			r.negated = strings.Contains(cmds, "!") || strings.Contains(m[2], "!")
 			// Each command carries the tag written last before it ("NOPASSWD: /bin/ls, PASSWD: ALL" asks a password for ALL).
-			tag := false
+			tag, anyNoPasswd := false, false
 			var kept []string
 			for _, item := range strings.Split(cmds, ",") {
 				item = strings.TrimSpace(item)
@@ -143,9 +143,10 @@ func readSudoers(e sysEnv) sudoersRead {
 				if item == "ALL" {
 					r.all, r.allNoPasswd = true, tag
 				}
+				anyNoPasswd = anyNoPasswd || tag
 				kept = append(kept, item)
 			}
-			r.nopasswd = tag
+			r.nopasswd = anyNoPasswd
 			r.commands = strings.Join(kept, ", ")
 			out.rules = append(out.rules, r)
 		}

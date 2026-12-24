@@ -393,8 +393,10 @@ func securityAccounts(e sysEnv, sd sudoersRead, r *pb.GetSecurityResponse) {
 		}
 		a := &pb.SecurityAccount{Name: clip(u.name, 40), Uid: u.uid, Shell: clip(u.shell, 60), CanLogin: login, State: "unknown"}
 		groups := groupsOf(e, u)
-		a.Sudo = sudoGroup(groups)
-		if !a.Sudo && sd.complete() {
+		// A finding from a rule that was read stays shown even when the whole of sudoers could not be read (the
+		// list is marked incomplete); only the lockout check ignores the rules then.
+		a.Sudo = sudoGroup(groups) || u.name == "root"
+		if !a.Sudo {
 			a.Sudo, _ = sudoFullFor(e, sd.rules, u.name, groups)
 		}
 		if !a.Sudo && sudoLimitedFor(e, sd.rules, u.name, groups) {
