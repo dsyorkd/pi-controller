@@ -140,6 +140,10 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	log.WithField("config", cfg.App.DataDir).Info("Configuration loaded")
 
+	if err := ensureServingCert(cfg, log); err != nil {
+		return errors.Wrapf(err, "failed to set up TLS")
+	}
+
 	// Initialize database
 	db, err := storage.New(&cfg.Database, log)
 	if err != nil {

@@ -84,6 +84,25 @@ type AppConfig struct {
 	Debug       bool   `yaml:"debug"`
 }
 
+// The certificate paths a production config has when nobody set any. Nothing
+// installs files there, so a node that still has these paths and no files makes
+// its own certificate (see the controller's serving certificate step); a node whose
+// files are there (a playbook put them) keeps using them.
+const (
+	DefaultTLSCertFile = "/etc/pi-controller/tls/server.crt"
+	DefaultTLSKeyFile  = "/etc/pi-controller/tls/server.key"
+)
+
+// UsesDefaultTLS reports whether the API's certificate paths are the defaults.
+func (c *APIConfig) UsesDefaultTLS() bool {
+	return c.TLSCertFile == DefaultTLSCertFile && c.TLSKeyFile == DefaultTLSKeyFile
+}
+
+// UsesDefaultTLS reports whether the gRPC server's certificate paths are the defaults.
+func (c *GRPCConfig) UsesDefaultTLS() bool {
+	return c.TLSCertFile == DefaultTLSCertFile && c.TLSKeyFile == DefaultTLSKeyFile
+}
+
 // APIConfig contains REST API server settings
 type APIConfig struct {
 	Host         string `yaml:"host"`
@@ -482,16 +501,16 @@ func getProductionDefaults() Config {
 			Port:         8080,
 			ReadTimeout:  "30s",
 			WriteTimeout: "30s",
-			TLSCertFile:  "/etc/pi-controller/tls/server.crt", // Default TLS cert path for production
-			TLSKeyFile:   "/etc/pi-controller/tls/server.key", // Default TLS key path for production
+			TLSCertFile:  DefaultTLSCertFile,
+			TLSKeyFile:   DefaultTLSKeyFile,
 			CORSEnabled:  true,
 			AuthEnabled:  true, // Enable authentication by default for security
 		},
 		GRPC: GRPCConfig{
 			Host:        "0.0.0.0",
 			Port:        9090,
-			TLSCertFile: "/etc/pi-controller/tls/server.crt", // Default TLS cert path for production
-			TLSKeyFile:  "/etc/pi-controller/tls/server.key", // Default TLS key path for production
+			TLSCertFile: DefaultTLSCertFile,
+			TLSKeyFile:  DefaultTLSKeyFile,
 		},
 		Log: LogConfig{
 			Level:      "info",
