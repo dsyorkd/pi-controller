@@ -308,7 +308,7 @@ func TestAJobRunningWhenTheAgentStoppedIsMarkedInterrupted(t *testing.T) {
 func TestSystemdJobSurvivesAgentRestart(t *testing.T) {
 	pollEvery = 10 * time.Millisecond
 	defer func() { pollEvery = 2 * time.Second }()
-	e := fakeEnv(t, []string{"apt-get", "systemd-run", "systemctl"}, nil)
+	e := fakeEnv(t, []string{"apt-get", "systemd-run", "systemctl", "awk", "sort"}, nil)
 	writeFile(t, e.fs.root, "run/systemd/system/.keep", "")
 	var started []string
 	active := true
@@ -356,7 +356,7 @@ func TestSystemdJobSurvivesAgentRestart(t *testing.T) {
 	assert.Equal(t, jobSucceeded, waitState(t, restarted, e, id))
 
 	// A job whose unit vanished without an exit code was lost, not failed or succeeded.
-	e2 := fakeEnv(t, []string{"apt-get", "systemd-run", "systemctl"}, nil)
+	e2 := fakeEnv(t, []string{"apt-get", "systemd-run", "systemctl", "awk", "sort"}, nil)
 	writeFile(t, e2.fs.root, "run/systemd/system/.keep", "")
 	e2.run = e.run
 	j2 := newJobs(t, nil)
@@ -771,4 +771,106 @@ func TestPreviewListsEverythingTheChangeWouldRemove(t *testing.T) {
 	p, err = j.preview(context.Background(), pe, "install", []string{"htop"})
 	require.NoError(t, err)
 	assert.False(t, p.Simulated)
+}
+
+const dnf4Wrapped = `Dependencies resolved.
+================================================================================
+ Package                    Arch        Version             Repository     Size
+================================================================================
+Removing:
+ libfoo                     x86_64      1.0-1.fc40          @fedora       1.0 M
+Removing dependent packages:
+ openssh-server-with-a-really-long-package-name-that-wraps
+                            x86_64      9.6-1.fc40          @fedora       2.0 M
+ htop                       x86_64      3.3-1.fc40          @fedora       1.0 M
+
+Transaction Summary
+================================================================================
+Remove  3 Packages
+
+Operation aborted.
+`
+
+func TestDnf4WrappedNamesDoNotShowTheArchitectureAsAPackage(t *testing.T) {
+	rems, ok := parseRemovals("dnf", []byte(dnf4Wrapped), errors.New("exit 1"))
+	require.True(t, ok)
+	var names []string
+	for _, r := range rems {
+		names = append(names, r.name)
+	}
+	assert.Equal(t, []string{"libfoo", "openssh-server-with-a-really-long-package-name-that-wraps", "htop"}, names)
+	assert.Equal(t, "9.6-1.fc40", rems[1].version)
+	assert.Equal(t, planNames("dnf", dnf4Wrapped), "htop\nlibfoo\nopenssh-server-with-a-really-long-package-name-that-wraps\n")
+
+	// The long, protected name is still caught.
+	e := simEnv(t, dnf4Wrapped, errors.New("exit 1"))
+	err := simulate(context.Background(), e, "dnf", []string{"dnf", "--assumeno", "remove", "libfoo"}, protectCtx{})
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "openssh-server-with-a-really-long")
+
+	// The script's awk reads it the same way.
+	if _, err := exec.LookPath("awk"); err == nil {
+		cmd := exec.Command("sh", "-c", "awk "+shQuote(planAwk["dnf"])+" | sort -u")
+		cmd.Stdin = strings.NewReader(dnf4Wrapped)
+		out, err := cmd.Output()
+		require.NoError(t, err)
+		assert.Equal(t, planNames("dnf", dnf4Wrapped), string(out))
+	}
+}
+
+func TestScriptWithoutAwkRunsNothing(t *testing.T) {
+	j := newJobs(t, nil)
+	bin := t.TempDir() // a PATH with nothing in it: no awk, no sort
+	ran := filepath.Join(t.TempDir(), "ran")
+	job := &pkgJob{ID: "7-7"}
+	argv, sim, err := pkgCommand("apk", "remove", []string{"htop"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(j.scriptPath(job.ID), []byte(j.jobScript(job, "apk", []string{"touch", ran}, sim)), 0o700))
+	_ = argv
+	cmd := exec.Command("/bin/sh", j.scriptPath(job.ID))
+	cmd.Env = []string{"PATH=" + bin}
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "awk and sort are needed")
+	assert.NoFileExists(t, ran)
+	b, _ := os.ReadFile(j.exitPath(job.ID))
+	assert.Equal(t, "76", strings.TrimSpace(string(b)))
+
+	// A start on such a node is refused the same way, before anything is created.
+	e := fakeEnv(t, []string{"apk", "systemd-run", "systemctl"}, nil)
+	writeFile(t, e.fs.root, "run/systemd/system/.keep", "")
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("(1/1) Purging htop (1)\n"), nil
+	}
+	_, err = j.start(context.Background(), e, "remove", []string{"htop"}, false)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "awk and sort")
+}
+
+func TestAnEmptyExitCodeFileCountsAsAFailure(t *testing.T) {
+	j := newJobs(t, nil)
+	bin := t.TempDir()
+	job := &pkgJob{ID: "6-6"}
+	// A manager that leaves no exit code behind: the shell is killed before it can write it.
+	script := j.jobScript(job, "pacman", []string{"sh", "-c", "exit 0"}, nil)
+	script = strings.Replace(script, `echo "$?" >`, `: >`, 1) // writes an empty code file
+	require.NoError(t, os.WriteFile(j.scriptPath(job.ID), []byte(script), 0o700))
+	cmd := exec.Command("/bin/sh", j.scriptPath(job.ID))
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH") + ":" + bin}
+	_, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	b, _ := os.ReadFile(j.exitPath(job.ID))
+	assert.Equal(t, "1", strings.TrimSpace(string(b)))
+}
+
+func TestPreviewAnswersAtOnceWhileAnotherPackageManagerHoldsTheLock(t *testing.T) {
+	e := fakeEnv(t, []string{"pacman"}, nil)
+	writeFile(t, e.fs.root, "var/lib/pacman/db.lck", "")
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		t.Fatal("the dry run must not wait for the lock")
+		return nil, nil
+	}
+	_, err := newJobs(t, nil).preview(context.Background(), e, "remove", []string{"htop"})
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "another package manager")
 }

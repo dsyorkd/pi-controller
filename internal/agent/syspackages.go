@@ -228,8 +228,8 @@ var planAwk = map[string]string{
 	"apk":    `{for(i=1;i<NF;i++) if($i=="Purging") print $(i+1)}`,
 	"pacman": `NF>0 && $0 !~ /^(error|warning|::)/{print $1}`,
 	"zypper": `/going to be REMOVED/{s=1;next} NF==0{s=0} s{for(i=1;i<=NF;i++) print $i}`,
-	"dnf": `/^ *Removing[^:]*:$/{s=1;next} /^ *(Installing|Upgrading|Downgrading|Replacing|Reinstalling)[^:]*:$/ || /^ *Transaction Summary/ || NF==0{s=0} ` +
-		`s && $1!="Package" && $1!="Arch" && $1 !~ /^=/{print $1}`,
+	"dnf": `/^ *Removing[^:]*:$/{s=1;w=0;next} /^ *(Installing|Upgrading|Downgrading|Replacing|Reinstalling)[^:]*:$/ || /^ *Transaction Summary/ || NF==0{s=0;w=0} ` +
+		`s && w{w=0;next} s && $1!="Package" && $1!="Arch" && $1 !~ /^=/{print $1; if (NF==1) w=1}`,
 }
 
 // planNames is the sorted, de-duplicated list of package names a dry run would
@@ -330,24 +330,34 @@ func parseRemovals(mgr string, out []byte, runErr error) ([]removal, bool) {
 		if !strings.Contains(text, "Transaction Summary") && !strings.Contains(text, "Nothing to do") {
 			return nil, false
 		}
-		section := false
+		section, wrapped := false, false
 		for _, l := range strings.Split(text, "\n") {
 			t := strings.TrimSpace(l)
 			switch {
 			case strings.HasPrefix(t, "Removing"), strings.HasPrefix(t, "Removing dependent"), strings.HasPrefix(t, "Removing unused"):
-				section = strings.HasSuffix(t, ":")
+				section, wrapped = strings.HasSuffix(t, ":"), false
 				continue
 			case t == "" || strings.HasPrefix(t, "Transaction Summary") || strings.HasPrefix(t, "Installing") || strings.HasPrefix(t, "Upgrading") || strings.HasPrefix(t, "Downgrading") || strings.HasPrefix(t, "Replacing"):
-				section = false
+				section, wrapped = false, false
 			}
 			if !section || strings.HasPrefix(t, "=") || strings.HasPrefix(t, "Package ") || strings.HasPrefix(t, "Arch") {
 				continue
 			}
 			f := strings.Fields(t)
+			if wrapped { // the rest of a row whose long name had a line to itself
+				wrapped = false
+				if len(rems) > 0 && len(f) >= 2 {
+					rems[len(rems)-1].version = f[1]
+				}
+				continue
+			}
 			switch {
 			case len(f) >= 3:
 				rems = append(rems, removal{f[0], f[2]})
-			case len(f) >= 1: // a long name sits alone on its line
+			case len(f) == 1: // dnf4 puts a long name alone on its line and the rest on the next
+				rems = append(rems, removal{f[0], ""})
+				wrapped = true
+			case len(f) >= 1:
 				rems = append(rems, removal{f[0], ""})
 			}
 		}

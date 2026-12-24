@@ -300,6 +300,10 @@ func lockReason(tail string) string {
 	return ""
 }
 
+const busyMessage = "another package manager is running on this node; wait for it to finish and try again"
+
+const missingToolLine = "pi-controller: awk and sort are needed to check the plan, and one of them is missing, so nothing was run"
+
 const planChangedLine = "pi-controller: the plan changed since it was checked, so nothing was run"
 
 // changedReason explains the two ways a job stops before changing anything
@@ -435,7 +439,7 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 		return "", status.Errorf(codes.FailedPrecondition, "this node boots from the network (%s); upgrading everything can replace a kernel the boot server does not know about. Confirm to continue", why)
 	}
 	if packageManagerBusy(e, mgr) {
-		return "", status.Error(codes.FailedPrecondition, "another package manager is running on this node; wait for it to finish and try again")
+		return "", status.Error(codes.FailedPrecondition, busyMessage)
 	}
 	j.recoverLatest(e)
 	j.mu.Lock()
@@ -467,6 +471,10 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 	job := &pkgJob{ID: fmt.Sprintf("%d-%d", time.Now().Unix(), j.seq), Action: action, Pkgs: pkgs, State: jobRunning, Started: time.Now(), Mode: "direct"}
 	if e.has("systemd-run") && pathExists(e.fs.path("/run/systemd/system")) {
 		job.Mode, job.Unit = "systemd", "pi-pkg-"+job.ID
+	}
+	if job.Mode == "systemd" && sim != nil && (!e.has("awk") || !e.has("sort")) {
+		j.mu.Unlock()
+		return "", status.Error(codes.FailedPrecondition, "awk and sort are needed to check the plan before the change runs, and one of them is missing on this node, so nothing was run")
 	}
 	j.cur = job
 	j.save(job)
@@ -516,6 +524,9 @@ func (j *packageJobs) jobScript(job *pkgJob, mgr string, argv, sim []string) str
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString("finish() { echo \"$1\" > " + exit + "; exit \"$1\"; }\n")
 	if sim != nil {
+		// The plan check needs awk and sort. Without them nothing runs, and the
+		// package manager is never started with a pipe to a tool that is missing.
+		b.WriteString("if ! command -v awk >/dev/null 2>&1 || ! command -v sort >/dev/null 2>&1; then echo " + shQuote(missingToolLine) + "; finish 76; fi\n")
 		raw, now := shQuote(j.planPath(job.ID)+".raw"), shQuote(j.planPath(job.ID)+".now")
 		b.WriteString(shJoin(sim) + " > " + raw + " 2>&1; rc=$?\n")
 		if mgr == "dnf" {
@@ -525,12 +536,17 @@ func (j *packageJobs) jobScript(job *pkgJob, mgr string, argv, sim []string) str
 		b.WriteString("awk " + shQuote(planAwk[mgr]) + " " + raw + " | sort -u > " + now + "\n")
 		b.WriteString("if [ \"$rc\" -ne 0 ] || [ \"$(cat " + shQuote(j.planPath(job.ID)) + ")\" != \"$(cat " + now + ")\" ]; then echo " + shQuote(planChangedLine) + "; finish 75; fi\n")
 	}
-	// The package manager's output goes through a counter that stops writing
-	// to the log past maxLogWrite but keeps reading, so the manager is never
-	// stopped by a full pipe or a closed one.
-	b.WriteString("{ " + shJoin(argv) + "; echo \"$?\" > " + code + "; } 2>&1 | awk -v max=" + strconv.FormatInt(maxLogWrite, 10) +
-		` '{ n += length($0) + 1; if (n <= max) { print; fflush() } else if (!cut) { cut = 1; print "[output cut here: the log is limited to " max " bytes; the job is still running]"; fflush() } }'` + "\n")
-	b.WriteString("finish \"$(cat " + code + " 2>/dev/null || echo 1)\"\n")
+	// The package manager's output goes through a loop in this shell that stops
+	// writing to the log past maxLogWrite but keeps reading. The loop is the
+	// shell itself, not another program that could be missing or die, so the
+	// manager's pipe is never closed under it.
+	b.WriteString("{ " + shJoin(argv) + "; echo \"$?\" > " + code + "; } 2>&1 | { n=0; cut=0; while IFS= read -r line || [ -n \"$line\" ]; do n=$((n + ${#line} + 1)); " +
+		"if [ \"$n\" -le " + strconv.FormatInt(maxLogWrite, 10) + " ]; then printf '%s\\n' \"$line\"; elif [ \"$cut\" = 0 ]; then cut=1; printf '%s\\n' " +
+		shQuote("[output cut here: the log is limited; the job is still running]") + "; fi; done; }\n")
+	// An empty or missing exit code counts as a failure.
+	b.WriteString("c=1; [ -s " + code + " ] && read -r c < " + code + "\n")
+	b.WriteString("case \"$c\" in ''|*[!0-9]*) c=1;; esac\n")
+	b.WriteString("finish \"$c\"\n")
 	return b.String()
 }
 
@@ -701,6 +717,9 @@ func (j *packageJobs) preview(ctx context.Context, e sysEnv, action string, pkgs
 	}
 	if sim == nil {
 		return &pb.PackagePreview{Simulated: false}, nil
+	}
+	if packageManagerBusy(e, mgr) { // the same answer as a start, at once, instead of waiting for the lock
+		return nil, status.Error(codes.FailedPrecondition, busyMessage)
 	}
 	out, runErr := e.run(ctx, sim[0], sim[1:]...)
 	res := &pb.PackagePreview{Simulated: true}
