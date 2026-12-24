@@ -114,6 +114,8 @@ func TestInstallScript(t *testing.T) {
 	unit, err := os.ReadFile(filepath.Join(root, "etc/systemd/system/pi-client.service"))
 	require.NoError(t, err)
 	assert.Contains(t, string(unit), "ExecStart="+root+"/usr/local/bin/pi --config "+root+"/etc/pi/pi.yaml")
+	assert.Contains(t, string(unit), "KillMode=mixed", "stopping the service must not kill an installer partway")
+	assert.Contains(t, string(unit), "TimeoutStopSec=1800")
 	assert.FileExists(t, filepath.Join(root, "usr/local/bin/pi"))
 }
 

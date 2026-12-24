@@ -85,6 +85,17 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	if err != nil {
 		return invalidAppError{err.Error()}
 	}
+	// A deploy can install Docker, so it counts as an installer from here on.
+	endInstaller, err := beginInstaller()
+	if err != nil {
+		return err
+	}
+	started := false
+	defer func() {
+		if !started {
+			endInstaller()
+		}
+	}()
 
 	// Reserve the app first, then check with the lock released: a hung Docker
 	// daemon must not block every other call on the manager.
@@ -106,7 +117,8 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	defer m.mu.Unlock()
 	delete(m.failure, spec.name)
 	m.done = make(chan struct{})
-	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done)
+	started = true
+	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done, endInstaller)
 	return nil
 }
 
@@ -146,8 +158,9 @@ func (m *AppManager) exists(spec *appSpec) (bool, error) {
 	return false, fmt.Errorf("could not check whether %s is deployed: %w", spec.name, err)
 }
 
-func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}) {
+func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}, endInstaller func()) {
 	defer close(done)
+	defer endInstaller()
 	err := m.deploy(spec, appDir, args, env, cmd, web)
 
 	m.mu.Lock()

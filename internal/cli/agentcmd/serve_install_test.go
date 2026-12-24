@@ -46,6 +46,9 @@ func TestInstallServerRunsAsRootAndReplacesTheClientService(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(unit), "User=", "the service must run as root")
 	assert.Contains(t, string(unit), "--serve")
+	// Stopping the service must not kill an installer in the middle of a package.
+	assert.Contains(t, string(unit), "KillMode=mixed")
+	assert.Contains(t, string(unit), "TimeoutStopSec=1800")
 
 	conf, err := os.ReadFile(filepath.Join(root, "etc/pi/pi.yaml"))
 	require.NoError(t, err)

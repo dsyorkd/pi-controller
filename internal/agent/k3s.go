@@ -157,6 +157,17 @@ func (m *K3sManager) Install(req *pb.InstallK3SRequest) error {
 		return err
 	}
 
+	endInstaller, err := beginInstaller()
+	if err != nil {
+		return err
+	}
+	started := false
+	defer func() {
+		if !started {
+			endInstaller()
+		}
+	}()
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.busy != pb.K3SPhase_K3S_PHASE_UNSPECIFIED {
@@ -170,7 +181,8 @@ func (m *K3sManager) Install(req *pb.InstallK3SRequest) error {
 	m.role = req.Role
 	m.failure = ""
 	m.done = make(chan struct{})
-	go m.runInstall(req, m.done)
+	started = true
+	go m.runInstall(req, m.done, endInstaller)
 	return nil
 }
 
@@ -263,8 +275,9 @@ func networkArgs(req *pb.InstallK3SRequest) []string {
 	return a
 }
 
-func (m *K3sManager) runInstall(req *pb.InstallK3SRequest, done chan struct{}) {
+func (m *K3sManager) runInstall(req *pb.InstallK3SRequest, done chan struct{}, endInstaller func()) {
 	defer close(done)
+	defer endInstaller()
 	err := m.install(req)
 
 	m.mu.Lock()
@@ -333,6 +346,17 @@ func (m *K3sManager) install(req *pb.InstallK3SRequest) error {
 
 // Uninstall removes K3s in the background.
 func (m *K3sManager) Uninstall() error {
+	endInstaller, err := beginInstaller()
+	if err != nil {
+		return err
+	}
+	started := false
+	defer func() {
+		if !started {
+			endInstaller()
+		}
+	}()
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.busy != pb.K3SPhase_K3S_PHASE_UNSPECIFIED {
@@ -350,8 +374,10 @@ func (m *K3sManager) Uninstall() error {
 	m.busy = pb.K3SPhase_K3S_PHASE_UNINSTALLING
 	m.failure = ""
 	m.done = make(chan struct{})
+	started = true
 	go func(done chan struct{}) {
 		defer close(done)
+		defer endInstaller()
 		ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 		defer cancel()
 		out, err := m.runner.Run(withStopGrace(ctx, killGraceDefault), nil, "sh", script)

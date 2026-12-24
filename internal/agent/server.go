@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -19,7 +20,11 @@ type Server struct {
 	logger       logger.Interface
 	server       *grpc.Server
 	agentService *AgentService
+	serveErr     chan error // receives the error if Serve stops on its own
 }
+
+// stopGrace is how long Stop waits for in-flight calls before cutting them off.
+const stopGrace = 15 * time.Second
 
 // Config contains server configuration
 type Config struct {
@@ -100,6 +105,7 @@ func NewServer(config *Config, logger logger.Interface) (*Server, error) {
 		address:      config.GetAddress(),
 		logger:       logger.WithField("component", "agent-server"),
 		server:       grpcServer,
+		serveErr:     make(chan error, 1),
 		agentService: agentService,
 	}
 
@@ -135,18 +141,42 @@ func (s *Server) Start(ctx context.Context) error {
 	go func() {
 		if err := s.server.Serve(listener); err != nil {
 			s.logger.WithError(err).Error("gRPC server error")
+			s.serveErr <- err // buffered; read by whoever runs the agent
 		}
 	}()
 
 	return nil
 }
 
+// Errors delivers the error if the server stops serving by itself, so the agent
+// can exit and be restarted instead of running on with nothing listening.
+func (s *Server) Errors() <-chan error { return s.serveErr }
+
 // Stop gracefully stops the server
 func (s *Server) Stop() error {
 	s.logger.Info("Shutting down Pi Agent server")
 
+	// From here on a request to install something is refused, not started and cut off.
+	refuseNewInstallers()
+
 	// Stop gRPC server
-	s.server.GracefulStop()
+	// A client that never finishes a call must not stop the agent from exiting.
+	// Installs (K3s, apps, packages) do not run inside a call: the call starts a
+	// job and returns, so cutting calls off here does not interrupt one.
+	done := make(chan struct{})
+	go func() {
+		s.server.GracefulStop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(stopGrace):
+		s.logger.Warn("Calls still running after the grace period; closing them")
+		s.server.Stop()
+		<-done
+	}
+
+	s.drainInstallers()
 
 	// Close agent service
 	if err := s.agentService.Close(); err != nil {
@@ -206,5 +236,19 @@ func streamLoggingInterceptor(logger logger.Interface) grpc.StreamServerIntercep
 		}
 
 		return err
+	}
+}
+
+// drainInstallers waits for installs that are running (apt, dpkg, the K3s
+// installer) instead of exiting under them, up to the same wait the installers
+// themselves get. The service unit has KillMode=mixed, so systemd does not touch
+// them first. It runs on every way out: a signal, and a gRPC server that died.
+func (s *Server) drainInstallers() {
+	refuseNewInstallers()
+	if n := installersRunning(); n > 0 {
+		s.logger.WithField("installers", n).Info("Waiting for running installers to finish before exiting")
+		if !WaitForInstallers(killGraceDefault) {
+			s.logger.Warn("Installers still running after the wait; exiting anyway")
+		}
 	}
 }
