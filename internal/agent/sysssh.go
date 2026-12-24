@@ -4,16 +4,17 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -41,7 +42,7 @@ var sshShown = []string{
 	"port", "listenaddress", "permitrootlogin", "passwordauthentication", "pubkeyauthentication",
 	"kbdinteractiveauthentication", "authenticationmethods", "permitemptypasswords", "usepam",
 	"allowusers", "allowgroups", "denyusers", "denygroups", "maxauthtries", "logingracetime",
-	"x11forwarding", "allowtcpforwarding", "authorizedkeysfile", "strictmodes", "clientaliveinterval", "clientalivecountmax",
+	"x11forwarding", "allowtcpforwarding", "authorizedkeysfile", "authorizedkeyscommand", "authorizedkeyscommanduser", "authorizedprincipalsfile", "authorizedprincipalscommand", "trustedusercakeys", "revokedkeys", "strictmodes", "clientaliveinterval", "clientalivecountmax",
 }
 
 // multiValued settings add up: every line counts, not only the first.
@@ -332,7 +333,7 @@ func sshKeyFiles(setting string, u passwdEntry) []string {
 		if strings.EqualFold(f, "none") {
 			return nil
 		}
-		f = strings.NewReplacer("%h", u.home, "%u", u.name, "%U", strconv.Itoa(int(u.uid)), "%%", "%").Replace(f)
+		f = strings.NewReplacer("%h", u.home, "%u", u.name, "%U", strconv.FormatUint(uint64(u.uid), 10), "%%", "%").Replace(f)
 		if !filepath.IsAbs(f) {
 			f = filepath.Join(u.home, f)
 		}
@@ -343,71 +344,118 @@ func sshKeyFiles(setting string, u passwdEntry) []string {
 
 var errUnsafe = fmt.Errorf("unsafe")
 
-// safeKeyFile reads a key file without following a link and says when its owner or permissions are wrong.
-// Below the user's home, no part of the path may be a symlink and every folder must belong to the user or
-// root and not be writable by anyone else; a file outside the home must belong to root.
+const (
+	sshOpenDir  = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
+	sshOpenFile = unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
+	sshUserWait = 3 * time.Second
+)
+
+// onNetworkFS says which filesystem a path is on when that is a network or FUSE one.
+func onNetworkFS(e sysEnv, path string) string {
+	b, err := os.ReadFile(e.fs.path("/proc/self/mountinfo"))
+	if err != nil {
+		return ""
+	}
+	best, bestType := "", ""
+	for _, l := range strings.Split(string(b), "\n") {
+		pre, post, ok := strings.Cut(l, " - ")
+		f := strings.Fields(pre)
+		g := strings.Fields(post)
+		if !ok || len(f) < 5 || len(g) < 1 {
+			continue
+		}
+		mp := f[4]
+		if (path == mp || strings.HasPrefix(path, strings.TrimRight(mp, "/")+"/") || mp == "/") && len(mp) >= len(best) {
+			best, bestType = mp, g[0]
+		}
+	}
+	if networkFS[bestType] || strings.HasPrefix(bestType, "fuse") {
+		return bestType
+	}
+	return ""
+}
+
+// safeKeyFile reads a key file for a user without being led astray. Below the user's home each part of the
+// path is opened from the one before it with O_NOFOLLOW, so a folder swapped for a symlink after a check
+// cannot redirect the read, and what is checked is the open descriptor, not the path. A file that is not a
+// regular file (a FIFO would block for good) is never read. Folders must belong to the user or root and not
+// be writable by others, or sshd's StrictModes would refuse them; that is said, not hidden.
 func safeKeyFile(e sysEnv, u passwdEntry, path string) (data []byte, warn string, err error) {
-	inHome := u.home != "" && (path == u.home || strings.HasPrefix(path, strings.TrimRight(u.home, "/")+"/"))
-	owner := func(fi os.FileInfo) (uint32, bool) {
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !ok {
-			return 0, false
-		}
-		return st.Uid, true
-	}
+	home := strings.TrimRight(u.home, "/")
+	inHome := home != "" && strings.HasPrefix(path, home+"/")
+	self := os.Getuid()
 	okOwner := func(uid uint32) bool {
-		return uid == 0 || inHome && uid == u.uid || uid == uint32(os.Getuid()) && e.fs.root != "/"
+		return uid == 0 || inHome && uid == u.uid || int(uid) == self && e.fs.root != "/"
 	}
+	var dirs []string
+	dirPath := e.fs.path(filepath.Dir(path))
+	label := filepath.Dir(path)
 	if inHome {
-		rel, _ := filepath.Rel(u.home, path)
-		cur := u.home
-		for _, part := range strings.Split(filepath.Dir(rel), "/") {
-			if part == "." || part == "" {
-				continue
-			}
-			cur = filepath.Join(cur, part)
-			fi, err := os.Lstat(e.fs.path(cur))
-			if err != nil {
-				return nil, "", err
-			}
-			if fi.Mode()&os.ModeSymlink != 0 {
-				return nil, cur + " is a symbolic link, so its keys are not read (sshd would not trust it either)", errUnsafe
-			}
-			if uid, ok := owner(fi); ok && !okOwner(uid) {
-				return nil, cur + " belongs to someone else, so sshd ignores the keys in it", errUnsafe
-			}
-			if fi.Mode().Perm()&0o022 != 0 {
-				warn = cur + " can be written by others, so sshd refuses the keys in it while StrictModes is on"
-			}
+		rel, _ := filepath.Rel(home, filepath.Dir(path))
+		dirPath, label = e.fs.path(home), home
+		if rel != "." {
+			dirs = strings.Split(rel, "/")
 		}
 	}
-	fi, err := os.Lstat(e.fs.path(path))
+	fd, err := unix.Open(dirPath, sshOpenDir&^unix.O_NOFOLLOW, 0) // the home or the folder itself may be a link an administrator made
 	if err != nil {
 		return nil, "", err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return nil, path + " is a symbolic link, so its keys are not read", errUnsafe
+	for _, part := range dirs {
+		next, err := unix.Openat(fd, part, sshOpenDir, 0)
+		_ = unix.Close(fd)
+		label = filepath.Join(label, part)
+		if err != nil {
+			if err == unix.ELOOP || err == unix.ENOTDIR {
+				return nil, label + " is a symbolic link or not a folder, so its keys are not read (sshd would not trust it either)", errUnsafe
+			}
+			return nil, "", err
+		}
+		fd = next
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			_ = unix.Close(fd)
+			return nil, "", err
+		}
+		if !okOwner(st.Uid) {
+			_ = unix.Close(fd)
+			return nil, label + " belongs to someone else, so sshd ignores the keys in it", errUnsafe
+		}
+		if st.Mode&0o022 != 0 {
+			warn = label + " can be written by others, so sshd refuses the keys in it while StrictModes is on"
+		}
 	}
-	if !fi.Mode().IsRegular() {
-		return nil, "", errUnsafe
+	defer unix.Close(fd)
+	ffd, err := unix.Openat(fd, filepath.Base(path), sshOpenFile, 0)
+	if err != nil {
+		if err == unix.ELOOP {
+			return nil, path + " is a symbolic link, so its keys are not read", errUnsafe
+		}
+		return nil, "", err
 	}
-	if uid, ok := owner(fi); ok && !okOwner(uid) {
+	f := os.NewFile(uintptr(ffd), path)
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(ffd, &st); err != nil {
+		return nil, "", err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil, path + " is not a regular file, so it is not read", errUnsafe
+	}
+	if !okOwner(st.Uid) {
 		return nil, path + " belongs to someone else, so sshd ignores it", errUnsafe
 	}
-	if fi.Mode().Perm()&0o022 != 0 {
+	if st.Mode&0o022 != 0 {
 		warn = path + " can be written by others, so sshd refuses it while StrictModes is on"
 	}
-	f, err := os.OpenFile(e.fs.path(path), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	buf, err := io.ReadAll(io.LimitReader(f, maxSSHKeyFile+1))
 	if err != nil {
-		return nil, "", err
+		return nil, warn, err
 	}
-	defer f.Close()
-	buf := make([]byte, maxSSHKeyFile+1)
-	n, _ := f.Read(buf)
-	if n > maxSSHKeyFile {
+	if len(buf) > maxSSHKeyFile {
 		return buf[:maxSSHKeyFile], warn + " (more than can be read here; the list is cut short)", nil
 	}
-	return buf[:n], warn, nil
+	return buf, warn, nil
 }
 
 var sshOptName = regexp.MustCompile(`^([A-Za-z0-9-]+)(?:=(.*))?$`)
@@ -431,6 +479,17 @@ func sshRestrictions(opts []string) string {
 		}
 	}
 	return clip(strings.Join(out, ", "), 200)
+}
+
+// toInt32 keeps a count or a port inside int32.
+func toInt32(n int) int32 {
+	if n > 1<<31-1 {
+		return 1<<31 - 1
+	}
+	if n < 0 {
+		return 0
+	}
+	return int32(n)
 }
 
 func clip(s string, n int) string {
@@ -462,7 +521,7 @@ func parseKeyFile(file string, data []byte) (keys []*pb.SSHKey, warns []string) 
 			warns = append(warns, "more keys than can be shown here")
 			break
 		}
-		keys = append(keys, &pb.SSHKey{Type: pub.Type(), Fingerprint: ssh.FingerprintSHA256(pub), Comment: clip(comment, 80), Restrictions: sshRestrictions(opts), File: file, Line: int32(i + 1)})
+		keys = append(keys, &pb.SSHKey{Type: pub.Type(), Fingerprint: ssh.FingerprintSHA256(pub), Comment: clip(comment, 80), Restrictions: sshRestrictions(opts), File: file, Line: toInt32(i + 1)})
 	}
 	if bad > 0 {
 		warns = append(warns, fmt.Sprintf("%s has %d lines that are not public keys", file, bad))
@@ -499,6 +558,11 @@ func collectSSH(ctx context.Context, e sysEnv) *pb.GetSSHResponse {
 		warn("sshd would not say what it does (%v); it needs root and a readable configuration, so the settings below come from the files only", clip(err.Error(), 100))
 	}
 	sshSettings(resp, cfg, eff)
+	for _, k := range []string{"authorizedkeyscommand", "authorizedprincipalsfile", "authorizedprincipalscommand", "trustedusercakeys"} {
+		if v := strings.Join(eff[k], " "); v != "" && v != "none" {
+			resp.OtherLoginSources = append(resp.OtherLoginSources, k+" "+clip(v, 100))
+		}
+	}
 	sshService(ctx, e, resp)
 	var listen []*pb.ListeningPort
 	if out, err := fwRun(ctx, e, "ss", "-H", "-tulnp"); err == nil && e.has("ss") {
@@ -526,13 +590,13 @@ func collectSSH(ctx context.Context, e sysEnv) *pb.GetSSHResponse {
 			f := strings.Fields(l)
 			if len(f) > 3 && strings.HasPrefix(f[0], "ESTAB") && strings.Contains(l, `"sshd"`) {
 				_, port := splitHostPort(f[3])
-				if seenPort[int32(port)] {
+				if seenPort[toInt32(port)] {
 					resp.Sessions++
 				}
 			}
 		}
 	}
-	sshUsers(ctx, e, bin, resp, eff)
+	sshUsers(ctx, e, bin, resp, eff, cfg.hasMatch)
 	sshHostKeys(e, resp, eff)
 	if b, err := os.ReadFile(e.fs.path("/sys/fs/selinux/enforce")); err == nil {
 		resp.Selinux = map[string]string{"1": "enforcing", "0": "permissive"}[strings.TrimSpace(string(b))]
@@ -635,16 +699,36 @@ func sshSocketPorts(ctx context.Context, e sysEnv) []int32 {
 		}
 		for _, m := range socketListen.FindAllStringSubmatch(string(out), -1) {
 			if p, err := strconv.ParseUint(m[1], 10, 16); err == nil {
-				ports = append(ports, int32(p))
+				ports = append(ports, toInt32(int(p)))
 			}
 		}
 	}
 	return ports
 }
 
-func sshUsers(ctx context.Context, e sysEnv, bin string, resp *pb.GetSSHResponse, eff map[string][]string) {
+// sshUserName is what sshd's -C option can safely carry: a comma or an equals sign would change the other fields.
+var sshUserName = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]*\$?$`)
+
+// sshOtherAddress is a documentation address (RFC 5737): a stand-in for "someone on the network".
+const sshOtherAddress = "user=%s,host=remote.example.net,addr=192.0.2.1"
+
+// sshDiffers lists the settings that decide whether a person gets in and that differ between two answers.
+func sshDiffers(a, b map[string][]string) bool {
+	for _, k := range []string{"passwordauthentication", "pubkeyauthentication", "permitrootlogin", "authenticationmethods", "allowusers", "denyusers", "allowgroups", "denygroups", "kbdinteractiveauthentication", "authorizedkeysfile"} {
+		if strings.Join(a[k], "|") != strings.Join(b[k], "|") {
+			return true
+		}
+	}
+	return false
+}
+
+func sshUsers(ctx context.Context, e sysEnv, bin string, resp *pb.GetSSHResponse, eff map[string][]string, matchBlocks bool) {
 	for _, u := range readPasswd(e) {
 		if (u.uid != 0 && (u.uid < 1000 || u.uid >= 60000)) || !loginShell(u.shell) {
+			continue
+		}
+		if !sshUserName.MatchString(u.name) {
+			resp.Warnings = append(resp.Warnings, fmt.Sprintf("an account with an unusual name (%q) is not shown", clip(u.name, 40)))
 			continue
 		}
 		if len(resp.Users) >= maxSSHUsers {
@@ -656,13 +740,24 @@ func sshUsers(ctx context.Context, e sysEnv, bin string, resp *pb.GetSSHResponse
 		ueff := eff
 		if resp.SettingsKnown {
 			if out, err := fwRun(ctx, e, bin, "-T", "-C", "user="+u.name+",host=localhost,addr=127.0.0.1"); err == nil {
-				ueff = sshEffective(out)
+				ueff, su.Answered = sshEffective(out), true
 			} else {
 				su.Warnings = append(su.Warnings, "sshd would not say what it does for this user")
 			}
+			if su.Answered && matchBlocks {
+				if out, err := fwRun(ctx, e, bin, "-T", "-C", fmt.Sprintf(sshOtherAddress, u.name)); err == nil {
+					if remote := sshEffective(out); sshDiffers(ueff, remote) {
+						su.AddressDependent = true
+						su.Warnings = append(su.Warnings, "sshd treats connections from other addresses differently (password login there: "+first(remote, "passwordauthentication")+")")
+					}
+				} else {
+					su.AddressDependent = true // not knowing is not "the same"
+					su.Warnings = append(su.Warnings, "sshd would not say what it does for connections from other addresses")
+				}
+			}
 		}
 		su.PasswordAuth, su.PubkeyAuth = first(ueff, "passwordauthentication"), first(ueff, "pubkeyauthentication")
-		su.Allowed = sshAllowed(ueff, u.name, groups)
+		su.Allowed = su.Answered && sshAllowed(ueff, u.name, groups)
 		if u.uid == 0 {
 			su.RootLogin = first(ueff, "permitrootlogin")
 			if su.RootLogin == "no" {
@@ -673,19 +768,45 @@ func sshUsers(ctx context.Context, e sysEnv, bin string, resp *pb.GetSSHResponse
 		if files == "" {
 			files = ".ssh/authorized_keys .ssh/authorized_keys2"
 		}
+		sshReadUserKeys(ctx, e, u, files, su)
+		resp.Users = append(resp.Users, su)
+	}
+}
+
+// sshReadUserKeys reads one user's key files, giving up on a home that does not answer so one stuck
+// home (a dead network mount) does not hold up the others.
+func sshReadUserKeys(ctx context.Context, e sysEnv, u passwdEntry, files string, su *pb.SSHUser) {
+	if fsType := onNetworkFS(e, u.home); fsType != "" {
+		su.Warnings = append(su.Warnings, "the home folder is on a network or FUSE filesystem ("+fsType+"), so its keys were not read")
+		return
+	}
+	type result struct {
+		keys  []*pb.SSHKey
+		warns []string
+	}
+	done := make(chan result, 1)
+	go func() {
+		var r result
 		for _, f := range sshKeyFiles(files, u) {
 			data, w, err := safeKeyFile(e, u, f)
 			if w != "" {
-				su.Warnings = append(su.Warnings, w)
+				r.warns = append(r.warns, w)
 			}
 			if err != nil {
 				continue
 			}
 			ks, ws := parseKeyFile(f, data)
-			su.Keys = append(su.Keys, ks...)
-			su.Warnings = append(su.Warnings, ws...)
+			r.keys = append(r.keys, ks...)
+			r.warns = append(r.warns, ws...)
 		}
-		resp.Users = append(resp.Users, su)
+		done <- r
+	}()
+	select {
+	case r := <-done:
+		su.Keys, su.Warnings = append(su.Keys, r.keys...), append(su.Warnings, r.warns...)
+	case <-time.After(sshUserWait):
+		su.Warnings = append(su.Warnings, "the keys could not be read in time (the home folder did not answer)")
+	case <-ctx.Done():
 	}
 }
 
@@ -734,8 +855,13 @@ func sshWarnings(resp *pb.GetSSHResponse, cfg *sshConfig, eff map[string][]strin
 	for _, u := range resp.Users {
 		keyed = keyed || len(u.Keys) > 0
 	}
-	if len(resp.Users) > 0 && !keyed && first(eff, "passwordauthentication") == "no" {
+	if len(resp.OtherLoginSources) > 0 {
+		add("keys or certificates may also come from %s, so the key list is not everything that lets people in", strings.Join(resp.OtherLoginSources, "; "))
+	} else if resp.SettingsKnown && len(resp.Users) > 0 && !keyed && first(eff, "passwordauthentication") == "no" {
 		add("passwords are off and no user has an authorized key: nobody can log in over SSH")
+	}
+	if cfg.hasMatch {
+		add("the configuration has Match blocks; what is shown for each account is for a connection from the node itself, and a rule for some addresses can change it")
 	}
 	if resp.SocketActivated {
 		add("ssh.socket owns the port: changing Port in the configuration has no effect until the socket is changed too")

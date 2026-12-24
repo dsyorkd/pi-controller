@@ -9,11 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
+
+	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
 func newPubKey(t *testing.T, comment string) (line, fp string) {
@@ -34,9 +38,10 @@ func sshNode(t *testing.T) (sysEnv, map[string]string, string, string) {
 	uid := os.Getuid()
 	cmds := map[string]string{
 		"sshd -t": "", "sshd -T": sshEff,
-		"sshd -T -C user=pi,host=localhost,addr=127.0.0.1":                                                 sshEff,
-		"sshd -T -C user=deploy,host=localhost,addr=127.0.0.1":                                             strings.Replace(sshEff, "passwordauthentication no", "passwordauthentication no", 1),
-		"sshd -T -C user=root,host=localhost,addr=127.0.0.1":                                               sshEff,
+		"sshd -T -C user=pi,host=localhost,addr=127.0.0.1":          sshEff,
+		"sshd -T -C user=deploy,host=localhost,addr=127.0.0.1":      strings.Replace(sshEff, "passwordauthentication no", "passwordauthentication no", 1),
+		"sshd -T -C user=root,host=localhost,addr=127.0.0.1":        sshEff,
+		"sshd -T -C user=pi,host=remote.example.net,addr=192.0.2.1": sshEff, "sshd -T -C user=deploy,host=remote.example.net,addr=192.0.2.1": sshEff, "sshd -T -C user=root,host=remote.example.net,addr=192.0.2.1": sshEff,
 		"systemctl list-unit-files --no-legend --no-pager ssh.service sshd.service ssh.socket sshd.socket": "ssh.service enabled enabled\nssh.socket disabled enabled\n",
 		"systemctl is-active ssh.service ssh.socket":                                                       "active\ninactive\n",
 		"ss -H -tulnp": "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=812,fd=3))\n",
@@ -210,4 +215,113 @@ func TestNothingInstalledIsSaidPlainly(t *testing.T) {
 	r := collectSSH(context.Background(), e)
 	assert.False(t, r.Installed)
 	assert.Empty(t, r.Users)
+}
+
+func userNamed(r *pb.GetSSHResponse, name string) *pb.SSHUser {
+	for _, u := range r.Users {
+		if u.Name == name {
+			return u
+		}
+	}
+	return nil
+}
+
+func TestKeysFromACommandOrACertificateAuthorityAreSaidNotDenied(t *testing.T) {
+	e, cmds, _, _ := sshNode(t)
+	cmds["sshd -T"] = sshEff + "authorizedkeyscommand /usr/local/bin/keys %u\ntrustedusercakeys /etc/ssh/ca.pub\nauthorizedprincipalsfile none\n"
+	r := collectSSH(context.Background(), e)
+	assert.Len(t, r.OtherLoginSources, 2)
+	w := strings.Join(r.Warnings, "|")
+	assert.Contains(t, w, "may also come from")
+	assert.NotContains(t, w, "nobody can log in")
+	names := ""
+	for _, s := range r.Settings {
+		names += s.Name + " "
+	}
+	assert.Contains(t, names, "authorizedkeyscommand")
+	assert.Contains(t, names, "trustedusercakeys")
+}
+
+func TestWhenSshdDoesNotAnswerNoUserRowLooksLikeAnAnswer(t *testing.T) {
+	e, cmds, _, _ := sshNode(t)
+	delete(cmds, "sshd -T")
+	r := collectSSH(context.Background(), e)
+	require.NotEmpty(t, r.Users)
+	for _, u := range r.Users {
+		assert.False(t, u.Answered, u.Name)
+		assert.False(t, u.Allowed, "not allowed is not claimed either way: the row says could not tell")
+		assert.Empty(t, u.PasswordAuth)
+	}
+	assert.NotContains(t, strings.Join(r.Warnings, "|"), "nobody can log in")
+}
+
+func TestAMatchRuleForOtherAddressesIsNoticed(t *testing.T) {
+	e, cmds, _, _ := sshNode(t)
+	cmds["sshd -T -C user=pi,host=remote.example.net,addr=192.0.2.1"] = strings.Replace(sshEff, "passwordauthentication no", "passwordauthentication yes", 1)
+	r := collectSSH(context.Background(), e)
+	pi := userNamed(r, "pi")
+	require.NotNil(t, pi)
+	assert.True(t, pi.AddressDependent)
+	assert.Contains(t, strings.Join(pi.Warnings, "|"), "other addresses differently")
+	assert.False(t, userNamed(r, "deploy").AddressDependent)
+	assert.Contains(t, strings.Join(r.Warnings, "|"), "for a connection from the node itself")
+}
+
+func TestAFifoInPlaceOfTheKeyFileIsNotOpenedForGood(t *testing.T) {
+	e, _, _, _ := sshNode(t)
+	fifo := filepath.Join(e.fs.root, "home/pi/.ssh/authorized_keys")
+	require.NoError(t, os.Remove(fifo))
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	done := make(chan *pb.GetSSHResponse, 1)
+	go func() { done <- collectSSH(context.Background(), e) }()
+	select {
+	case r := <-done:
+		pi := userNamed(r, "pi")
+		assert.Empty(t, pi.Keys)
+		assert.Contains(t, strings.Join(pi.Warnings, "|"), "not a regular file")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the view hung on a FIFO")
+	}
+}
+
+func TestAFolderThatIsALinkInTheMiddleIsNotFollowed(t *testing.T) {
+	e, _, _, _ := sshNode(t)
+	elsewhere := t.TempDir()
+	line, _ := newPubKey(t, "elsewhere")
+	require.NoError(t, os.WriteFile(filepath.Join(elsewhere, "authorized_keys"), []byte(line+"\n"), 0o600))
+	require.NoError(t, os.RemoveAll(filepath.Join(e.fs.root, "home/pi/.ssh")))
+	require.NoError(t, os.Symlink(elsewhere, filepath.Join(e.fs.root, "home/pi/.ssh")))
+	r := collectSSH(context.Background(), e)
+	pi := userNamed(r, "pi")
+	assert.Empty(t, pi.Keys)
+	assert.Contains(t, strings.Join(pi.Warnings, "|"), "symbolic link")
+}
+
+func TestAHomeOnANetworkFilesystemIsNotTouched(t *testing.T) {
+	e, _, _, _ := sshNode(t)
+	writeFile(t, e.fs.root, "proc/self/mountinfo", "30 1 0:40 / /home rw - nfs4 server:/home rw\n25 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
+	r := collectSSH(context.Background(), e)
+	for _, u := range r.Users {
+		if strings.HasPrefix(u.Home, "/home/") {
+			assert.Empty(t, u.Keys, u.Name)
+			assert.Contains(t, strings.Join(u.Warnings, "|"), "network or FUSE filesystem (nfs4)")
+		}
+	}
+}
+
+func TestAUserNameThatCouldChangeTheOtherFieldsIsNeverPassedToSshd(t *testing.T) {
+	e, cmds, _, _ := sshNode(t)
+	writeFile(t, e.fs.root, "etc/passwd", fmt.Sprintf("root:x:0:0:root:/root:/bin/bash\nevil,host=x:x:%d:1000::/home/evil:/bin/bash\npi:x:%d:1000::/home/pi:/bin/bash\n", os.Getuid(), os.Getuid()))
+	inner := e.run
+	e.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		for _, a := range args {
+			assert.NotContains(t, a, "evil", "the name never reaches sshd")
+		}
+		return inner(ctx, name, args...)
+	}
+	_ = cmds
+	r := collectSSH(context.Background(), e)
+	assert.Nil(t, userNamed(r, "evil,host=x"))
+	assert.NotNil(t, userNamed(r, "pi"))
+	assert.Contains(t, strings.Join(r.Warnings, "|"), "unusual name")
 }

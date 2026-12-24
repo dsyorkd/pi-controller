@@ -754,6 +754,8 @@ message SSHUser {
   string root_login = 9;       // only for root
   bool allowed = 10;           // AllowUsers, DenyUsers and the group lists let this user in
   repeated string warnings = 11;
+  bool answered = 12;           // sshd said what it does for this user; false means "could not tell"
+  bool address_dependent = 13;  // sshd treats connections from other addresses differently (a Match Address rule)
 }
 
 message SSHHostKey {
@@ -784,4 +786,5 @@ message GetSSHResponse {
   repeated string warnings = 19;
   bool truncated = 20;
   bool settings_known = 21;     // sshd -T answered
+  repeated string other_login_sources = 22; // keys or certificates may also come from these (AuthorizedKeysCommand, a certificate authority, principals)
 }
