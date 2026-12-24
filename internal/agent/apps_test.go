@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -119,7 +120,7 @@ func TestAppDeployPihole(t *testing.T) {
 	st, err := m.Status(context.Background(), "pihole")
 	require.NoError(t, err)
 	assert.Equal(t, pb.AppPhase_APP_PHASE_RUNNING, st.Phase)
-	assert.Equal(t, "pihole/pihole:latest", st.Image)
+	assert.True(t, strings.HasPrefix(st.Image, "pihole/pihole:latest@sha256:"), st.Image)
 	require.NotEmpty(t, st.Endpoints)
 	assert.Equal(t, "web", st.Endpoints[0].Name)
 
@@ -291,16 +292,17 @@ func TestDeployLoadBalancerSpreadsOverTheBackends(t *testing.T) {
 	assert.Contains(t, joined, "proxy_set_header Host $http_host;")
 	assert.NotContains(t, joined, "Host $host;")
 	// The image comes before the command that writes the config and starts nginx.
-	image := indexOf(run.args, "nginx:alpine")
+	image := indexOf(run.args, "nginx:alpine@sha256:") // the readable tag stays beside the digest
 	require.GreaterOrEqual(t, image, 0)
 	assert.Equal(t, "-c", run.args[image+1])
 	assert.Contains(t, run.args[image+2], "exec nginx")
 	assert.Empty(t, run.env)
 }
 
+// indexOf finds the first element that starts with want.
 func indexOf(list []string, want string) int {
 	for i, v := range list {
-		if v == want {
+		if strings.HasPrefix(v, want) {
 			return i
 		}
 	}
@@ -669,4 +671,14 @@ func TestStatusSaysWhereAnAppListens(t *testing.T) {
 	st, err := newTestApps(t, &fakeRunner{hook: d.hook}).Status(context.Background(), "prometheus")
 	require.NoError(t, err)
 	assert.Empty(t, st.Message, "a stopped app is not described as listening")
+}
+
+// Every app image is pinned to the multi-arch index digest, with the readable
+// tag kept beside it, so a node pulls exactly what was tested whatever its CPU
+// (the index lists arm and x86), and a moved tag cannot change what is run.
+func TestEveryAppImageIsPinnedToAnIndexDigest(t *testing.T) {
+	pinned := regexp.MustCompile(`^[a-z0-9./_-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$`)
+	for name, spec := range appCatalog {
+		assert.Regexp(t, pinned, spec.image, name)
+	}
 }

@@ -339,7 +339,7 @@ var webPortSetting = func(def string) setting {
 
 var appCatalog = map[string]*appSpec{
 	"pihole": {
-		name: "pihole", container: "pihole", image: "pihole/pihole:latest", port: "web_port",
+		name: "pihole", container: "pihole", image: "pihole/pihole:latest@sha256:dfc42061ef48df869b8ac128ff7a5d4af021d113419ac1458995f100f870d026", port: "web_port",
 		settings: []setting{
 			{name: "password", required: true, secretEnv: "FTLCONF_webserver_api_password", check: passwordCheck},
 			{name: "timezone", def: "UTC", check: timezoneCheck},
@@ -362,7 +362,7 @@ var appCatalog = map[string]*appSpec{
 		},
 	},
 	"mariadb": {
-		name: "mariadb", container: "mariadb", image: "mariadb:11", port: "db_port",
+		name: "mariadb", container: "mariadb", image: "mariadb:11@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8", port: "db_port",
 		settings: []setting{
 			{name: "password", required: true, secretEnv: "MARIADB_PASSWORD", check: passwordCheck},
 			{name: "database", def: "app", check: identCheck},
@@ -406,7 +406,7 @@ var appCatalog = map[string]*appSpec{
 		},
 	},
 	"nodeexporter": {
-		name: "nodeexporter", container: "nodeexporter", image: "prom/node-exporter:v1.8.2", port: "web_port",
+		name: "nodeexporter", container: "nodeexporter", image: "prom/node-exporter:v1.8.2@sha256:4032c6d5bfd752342c3e631c2f1de93ba6b86c41db6b167b9a35372c139e7706", port: "web_port",
 		settings: []setting{webPortSetting("19100"), bindSetting()}, // 9100 is often taken, so this stays clear of it
 		run: func(v map[string]string, dir string) []string {
 			// On the host's network and process list, so it reports the node and not the container.
@@ -420,7 +420,7 @@ var appCatalog = map[string]*appSpec{
 		},
 	},
 	"prometheus": {
-		name: "prometheus", container: "prometheus", image: "prom/prometheus:v2.55.1", port: "web_port",
+		name: "prometheus", container: "prometheus", image: "prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3", port: "web_port",
 		settings: []setting{{name: "targets", required: true, check: checkTargets}, webPortSetting("9090"), bindSetting()},
 		uid:      65534, // nobody, as the image runs it
 		run: func(v map[string]string, dir string) []string {
@@ -439,7 +439,7 @@ var appCatalog = map[string]*appSpec{
 		},
 	},
 	"grafana": {
-		name: "grafana", container: "grafana", image: "grafana/grafana:11.3.0", port: "web_port",
+		name: "grafana", container: "grafana", image: "grafana/grafana:11.3.0@sha256:a0f881232a6fb71a0554a47d0fe2203b6888fe77f4cefb7ea62bed7eb54e13c3", port: "web_port",
 		settings: []setting{
 			{name: "prometheus_url", required: true, check: checkBaseURL},
 			{name: "password", required: true, secretEnv: "GF_SECURITY_ADMIN_PASSWORD", check: passwordCheck},
@@ -465,7 +465,7 @@ var appCatalog = map[string]*appSpec{
 		},
 	},
 	"loadbalancer": {
-		name: "loadbalancer", container: "loadbalancer", image: "nginx:alpine", port: "web_port",
+		name: "loadbalancer", container: "loadbalancer", image: "nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8", port: "web_port",
 		settings: []setting{
 			{name: "backends", required: true, check: checkBackends},
 			webPortSetting("8085"),
@@ -486,7 +486,7 @@ var appCatalog = map[string]*appSpec{
 		},
 	},
 	"wordpress": {
-		name: "wordpress", container: "wordpress", image: "wordpress:latest", port: "web_port",
+		name: "wordpress", container: "wordpress", image: "wordpress:latest@sha256:02ef7e6591ddaf2d34d17412c4b2119a49097a125739e59ff4cac4c7866e47e8", port: "web_port",
 		settings: []setting{
 			{name: "db_host", required: true, check: hostCheck},
 			{name: "db_port", def: "3306", check: checkPort},
