@@ -157,6 +157,14 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		"cpu_cores":    nodeInfo.CPUCores,
 	}).Info("Node information collected")
 
+	// Show up in the fleet's membership list when it is on.
+	leaveFleet, err := startAgentGossip(cfg, structuredLogger)
+	if err != nil {
+		structuredLogger.WithError(err).Warn("Could not join the fleet's membership list; the agent runs without it")
+		leaveFleet = func() {}
+	}
+	defer leaveFleet()
+
 	// Create context for graceful shutdown
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
