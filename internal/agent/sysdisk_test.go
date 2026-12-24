@@ -146,9 +146,15 @@ func fastLimits(t *testing.T, total time.Duration) {
 	t.Cleanup(func() { diskReadWorkers, diskReadTotal, diskCacheTTL = ow, ot, oc })
 }
 
+// The reads block until four of them have started, so the test does not depend
+// on how fast the machine is: the fifth read is given time to start (it must
+// not), then all are released.
 func TestAtMostFourDisksAreReadAtOnce(t *testing.T) {
-	fastLimits(t, 5*time.Second)
+	fastLimits(t, 30*time.Second)
 	var now, peak atomic.Int32
+	fourStarted := make(chan struct{})
+	var once sync.Once
+	release := make(chan struct{})
 	e := diskEnv(t, func(string) ([]byte, error) {
 		n := now.Add(1)
 		for {
@@ -157,17 +163,31 @@ func TestAtMostFourDisksAreReadAtOnce(t *testing.T) {
 				break
 			}
 		}
-		time.Sleep(30 * time.Millisecond)
+		if n >= 4 {
+			once.Do(func() { close(fourStarted) })
+		}
+		<-release
 		now.Add(-1)
 		return []byte(smartOK), nil
 	})
-	res := collectDiskHealth(context.Background(), e)
+	done := make(chan *pb.GetDiskHealthResponse, 1)
+	go func() { done <- collectDiskHealth(context.Background(), e) }()
+
+	select {
+	case <-fourStarted: // they are read together, not one after another
+	case <-time.After(20 * time.Second):
+		t.Fatal("four reads never ran at the same time")
+	}
+	time.Sleep(200 * time.Millisecond) // a fifth, if it were going to start, has had its chance
+	assert.Equal(t, int32(4), now.Load(), "only four reads run while the other two wait")
+	close(release)
+
+	res := <-done
 	require.Len(t, res.Disks, 6)
 	for _, d := range res.Disks {
 		assert.Equal(t, "ok", d.Verdict)
 	}
-	assert.LessOrEqual(t, peak.Load(), int32(4))
-	assert.GreaterOrEqual(t, peak.Load(), int32(2), "they are read together, not one after another")
+	assert.Equal(t, int32(4), peak.Load(), "never more than four at once, and four did run together")
 }
 
 func TestOneHungDiskDoesNotTakeTheOthersDownAndIsNotStartedTwice(t *testing.T) {
@@ -226,7 +246,7 @@ func TestTheReadingIsCachedSharedAndRefreshedAtMostOncePerMinute(t *testing.T) {
 		wg.Add(1)
 		go func(i int) { defer wg.Done(); got[i] = c.get(context.Background(), e, false) }(i)
 	}
-	time.Sleep(50 * time.Millisecond)
+	require.Eventually(t, func() bool { return reads.Load() == 1 }, 5*time.Second, time.Millisecond, "one read is running")
 	close(gate)
 	wg.Wait()
 	assert.EqualValues(t, 1, reads.Load())
