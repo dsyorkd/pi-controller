@@ -180,6 +180,9 @@ type ReplicationConfig struct {
 	// (default <data_dir>/raft-tls). The first node makes them; others are
 	// given them by an admin (POST /api/v1/fleet/invite).
 	TLSDir string `yaml:"tls_dir"`
+	// JoinVia is the id of the node that will admit this one (a node that is not
+	// the first). Until it has been admitted, only that node may talk to it.
+	JoinVia string `yaml:"join_via"`
 }
 
 // DiscoveryConfig contains node discovery settings

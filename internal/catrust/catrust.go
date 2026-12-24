@@ -86,6 +86,18 @@ func parseOne(certPEM []byte) (*x509.Certificate, error) {
 	return cert, nil
 }
 
+// UnverifiedClient is the one place in the program that talks to a controller
+// without checking its TLS certificate. A controller's own certificate is often
+// self-signed, so it cannot be checked; callers must authenticate what comes back
+// by other means (the CA fingerprint for Fetch, the pinned CA and the node's own
+// key for an enrolment) and must never send a secret over it.
+func UnverifiedClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}}, //nolint:gosec // the single documented exception; see above
+	}
+}
+
 // Fetch downloads the CA certificate from a controller and checks it against
 // the fingerprint you were given. The connection itself is not verified, since
 // the controller's own certificate may be self-signed: the fingerprint is what
@@ -94,10 +106,7 @@ func Fetch(controller, wantFingerprint string) ([]byte, error) {
 	if wantFingerprint == "" {
 		return nil, errors.New("a fingerprint is required: copy it from the Certificates page")
 	}
-	client := &http.Client{
-		Timeout:   15 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}}, //nolint:gosec // authenticated by the CA fingerprint below
-	}
+	client := UnverifiedClient(15 * time.Second)
 	resp, err := client.Get(strings.TrimRight(controller, "/") + "/api/v1/ca/certificate")
 	if err != nil {
 		return nil, err

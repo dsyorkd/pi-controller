@@ -67,6 +67,9 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 			return nil, err
 		}
 	}
+	if !rc.Bootstrap && !hasRaftState(dir) && rc.JoinVia == "" {
+		return nil, fmt.Errorf("fleet.replication.join_via is required for a node that is joining: it is the id of the node that will admit this one")
+	}
 	tc, err := fleetTLS(cfg, id, addr)
 	if err != nil {
 		return nil, err
