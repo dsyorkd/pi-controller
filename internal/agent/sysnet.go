@@ -24,13 +24,15 @@ func notNMReason(e sysEnv) string {
 		what = "netplan"
 	case pathExists(e.fs.path("/etc/systemd/network")) || pathExists(e.fs.path("/run/systemd/netif")):
 		what = "systemd-networkd"
+	case pathExists(e.fs.path(dhcpcdFile)) && e.has("dhcpcd"):
+		what = "dhcpcd (/etc/dhcpcd.conf)"
 	case pathExists(e.fs.path("/etc/network/interfaces")):
 		what = "ifupdown (/etc/network/interfaces)"
 	}
 	if what == "" {
-		return "this node's network is not managed by NetworkManager, netplan, systemd-networkd or ifupdown, and only those are supported for network changes so far"
+		return "this node's network is not managed by NetworkManager, netplan, systemd-networkd, dhcpcd or ifupdown, and only those are supported for network changes so far"
 	}
-	return "this node's network is set up with " + what + ". " + what + " could not be used for a change here (its tool is missing or not running); NetworkManager, netplan, systemd-networkd and ifupdown are supported"
+	return "this node's network is set up with " + what + ". " + what + " could not be used for a change here (its tool is missing or not running); NetworkManager, netplan, systemd-networkd, dhcpcd and ifupdown are supported"
 }
 
 // nmTarget finds the NetworkManager connection a change is about and reads it.
