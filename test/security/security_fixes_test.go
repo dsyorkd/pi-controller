@@ -32,7 +32,6 @@ type SecurityFixesTestSuite struct {
 	authManager    *middleware.AuthManager
 	validator      *middleware.Validator
 	rateLimiter    *middleware.RateLimiter
-	encryptedStore *storage.EncryptedStorage
 }
 
 // SetupSuite sets up the secured test environment
