@@ -372,6 +372,9 @@ func (s *Server) setupRoutes() {
 	installOpts := handlers.InstallOptions{PublicURL: s.config.PublicURL}
 	if s.config.IsTLSEnabled() {
 		installOpts.TLSCertFile = s.config.TLSCertFile
+		if s.uiCert != nil {
+			installOpts.ServedPin = s.uiCert.ServedPin
+		}
 	}
 	joinHandler := handlers.NewJoinHandler(joinService, installOpts, s.logger)
 	v1.POST("/join", joinHandler.Join)

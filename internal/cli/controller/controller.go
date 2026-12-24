@@ -261,7 +261,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 		apiOpts = append(apiOpts, api.WithFleetIdentity(certStatus))
 		startCertRenewal(renewCtx, cfg, raftNode, certStatus, log)
 	}
-	apiOpts = append(apiOpts, api.WithDNSSD(dnssdSvc), api.WithCA(caSvc), api.WithUICert(services.NewUICertService(caSvc, dnssdSvc, cfg.App.DataDir)))
+	apiOpts = append(apiOpts, api.WithDNSSD(dnssdSvc), api.WithCA(caSvc), api.WithUICert(newUICert(caSvc, dnssdSvc, cfg)))
 	fl, ferr := startFleet(cfg, db, log)
 	if ferr != nil {
 		log.WithError(ferr).Warn("Could not start fleet gossip")
@@ -562,4 +562,13 @@ func setupAuth(cfg *config.Config, db *storage.Database, log *logger.Logger, rep
 	}
 
 	return am, nil
+}
+
+// newUICert builds the UI certificate service. It reuses the key of the
+// configured certificate, so the key that nodes pin does not change when the
+// CA certificate takes over.
+func newUICert(caSvc *services.CAService, dns *services.DNSSDService, cfg *config.Config) *services.UICertService {
+	u := services.NewUICertService(caSvc, dns, cfg.App.DataDir)
+	u.SetServingKey(cfg.API.TLSKeyFile)
+	return u
 }
