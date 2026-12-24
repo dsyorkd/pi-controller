@@ -98,11 +98,14 @@ func (s *AuthService) accountFor(claims *middleware.JWTClaims) (*models.User, er
 // TokenPair is the result of a successful login or refresh.
 type TokenPair struct {
 	AccessToken  string      `json:"access_token"`
-	RefreshToken string      `json:"refresh_token"`
+	RefreshToken string      `json:"refresh_token,omitempty"`
 	TokenType    string      `json:"token_type"`
 	ExpiresIn    int         `json:"expires_in"`
 	User         models.User `json:"user"`
 }
+
+// RefreshTTL is how long a refresh token, and so a sign-in, lasts at most.
+func (s *AuthService) RefreshTTL() time.Duration { return s.tokens.RefreshTokenTTL() }
 
 // Login verifies credentials and issues a token pair.
 func (s *AuthService) Login(username, password string) (*TokenPair, error) {
