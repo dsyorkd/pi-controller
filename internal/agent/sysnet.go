@@ -28,9 +28,9 @@ func notNMReason(e sysEnv) string {
 		what = "ifupdown (/etc/network/interfaces)"
 	}
 	if what == "" {
-		return "this node's network is not managed by NetworkManager, and only NetworkManager is supported for network changes so far"
+		return "this node's network is not managed by NetworkManager, netplan or systemd-networkd, and only those are supported for network changes so far"
 	}
-	return "this node's network is set up with " + what + ". Only NetworkManager is supported for network changes so far; support for " + what + " is planned"
+	return "this node's network is set up with " + what + ". " + what + " could not be used for a change here (its tool is missing or not running); NetworkManager, netplan and systemd-networkd are supported, ifupdown is planned"
 }
 
 // nmTarget finds the NetworkManager connection a change is about and reads it.
@@ -110,6 +110,9 @@ func describeIPv4(v nmIPv4) string {
 	if v.Method == "auto" {
 		return "DHCP"
 	}
+	if len(v.Addresses) == 0 {
+		return "no IPv4 address"
+	}
 	s := "static " + strings.Join(v.Addresses, ", ")
 	if v.Gateway != "" {
 		s += " via " + v.Gateway
@@ -149,11 +152,11 @@ func (w netWanted) keepsAddress(cur nmIPv4) bool {
 
 // pinsLiveAddress is true for "make the address DHCP gave me fixed": the same
 // address, and the same default gateway.
-func (w netWanted) pinsLiveAddress(ctx context.Context, e sysEnv, cur nmIPv4) bool {
+func (w netWanted) pinsLiveAddress(ctx context.Context, e sysEnv, be netBackend, cur nmIPv4) bool {
 	if w.Method != "manual" || cur.Method != "auto" {
 		return false
 	}
-	live, _, err := nmLive(ctx, e, w.Dev)
+	live, err := be.live(ctx, e, w.Dev)
 	if err != nil || !containsStr(live, w.Address.String()) {
 		return false
 	}
@@ -167,7 +170,7 @@ func (networkChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*p
 		return nil, err
 	}
 	p := &pb.SystemChangePlan{Summary: "Change the network settings of " + w.Dev, After: w.describe()}
-	_, cur, why := nmTarget(ctx, e, w.Dev)
+	be, cur, why := netTarget(ctx, e, w.Dev)
 	if why != "" {
 		p.Refused = why
 		return p, nil
@@ -194,7 +197,7 @@ func (networkChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*p
 		// would cut it off from the one thing that could confirm the change, so
 		// only what keeps today's address is allowed: pinning the DHCP address
 		// it has now, or changing nothing about the address.
-		if !w.keepsAddress(cur) && !w.pinsLiveAddress(ctx, e, cur) {
+		if !w.keepsAddress(cur) && !w.pinsLiveAddress(ctx, e, be, cur) {
 			p.Refused = w.Dev + " " + reason + ". Changing its address, gateway or method would cut this node off, so it is refused; only today's address can be kept as it is"
 			return p, nil
 		}
@@ -204,11 +207,7 @@ func (networkChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*p
 		}
 		p.Warnings = append(p.Warnings, w.Dev+" "+reason+". If the controller cannot reach the node after this, the change is rolled back by itself.")
 	}
-	p.Steps = []string{
-		"change the connection profile on " + w.Dev + " (NetworkManager)",
-		"apply it to the running device without taking the link down",
-		"check the node still has the address, and that the controller can reach it to confirm",
-	}
+	p.Steps = be.steps(w.Dev)
 	p.Warnings = append(p.Warnings, "A change to the address of a node that other nodes or DNS names point at breaks those until they are updated.")
 	return p, nil
 }
@@ -224,7 +223,7 @@ func containsStr(l []string, s string) bool {
 
 func (networkChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *stepper) error {
 	w, _ := cleanNetwork(c)
-	conn, cur, why := nmTarget(ctx, e, w.Dev)
+	be, cur, why := netTarget(ctx, e, w.Dev)
 	if why != "" {
 		return fmt.Errorf("%s", why)
 	}
@@ -239,16 +238,16 @@ func (networkChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s 
 	} else {
 		next.Addresses, next.Gateway = nil, ""
 	}
-	return nmSet(ctx, s, conn, cur, next)
+	return be.set(ctx, e, s, w.Dev, cur, next)
 }
 
 func (networkChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error {
 	w, _ := cleanNetwork(c)
-	conn, err := nmFor(ctx, e, w.Dev)
-	if err != nil {
-		return err
+	be := netBackendFor(ctx, e)
+	if be == nil {
+		return fmt.Errorf("no tool that manages this node's network was found")
 	}
-	now, err := nmReadIPv4(ctx, e, conn.UUID)
+	now, err := be.saved(ctx, e, w.Dev)
 	if err != nil {
 		return err
 	}
@@ -259,7 +258,7 @@ func (networkChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) e
 	// real one: empty for about a second), so wait for it before judging.
 	deadline := time.Now().Add(verifyWait)
 	for {
-		live, _, err := nmLive(ctx, e, w.Dev)
+		live, err := be.live(ctx, e, w.Dev)
 		if err != nil {
 			return err
 		}
