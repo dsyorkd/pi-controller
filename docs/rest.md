@@ -235,6 +235,8 @@ suggested in the message ("web_port 80 is already used by the K3s ingress
 2380, 6443 and 10250 are taken. A second deploy while
 the app exists answers 409. Without an app agent the endpoints answer 501.
 
+**Who can reach the monitoring apps.** `nodeexporter`, `prometheus` and `grafana` take a `bind_address` setting: `auto` (the default) listens on the node's own address only, not on every interface such as a VPN or a second network card; `all` listens everywhere, as these apps did before; or give an IP address, such as `127.0.0.1` to keep an app on the node. Node-exporter and Prometheus have no login, so anyone on a network the chosen address reaches can read their metrics; Grafana asks for its `admin` password. Prometheus and Grafana now run as ordinary users (`nobody` and `grafana`) and the agent hands them their data directory. Apps deployed by an earlier build keep running as they were, listening on every interface: to narrow one, remove it (keeping its data is fine) and deploy it again.
+
 ## GPIO Resources
 
 Endpoints for interacting with GPIO resources. These are abstractions over the `GPIOPin` Kubernetes CRDs.
