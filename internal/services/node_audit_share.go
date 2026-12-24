@@ -165,7 +165,7 @@ func (s *NodeSystemService) withSharedActions(node *models.Node, local []models.
 			continue
 		}
 		out = append(out, models.NodeAction{
-			ID: 1<<32 + uint(crc32.ChecksumIEEE([]byte(r.Key))), CreatedAt: a.CreatedAt, Actor: a.Actor, NodeID: node.ID, NodeName: a.NodeName,
+			ID: 1<<31 | uint(crc32.ChecksumIEEE([]byte(r.Key))&0x7fffffff), CreatedAt: a.CreatedAt, Actor: a.Actor, NodeID: node.ID, NodeName: a.NodeName,
 			Area: a.Area, Action: a.Action, Target: a.Target, Result: a.Result, Detail: a.Detail,
 		})
 	}
