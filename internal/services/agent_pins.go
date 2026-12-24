@@ -21,8 +21,16 @@ import (
 // them. It satisfies agentclient.PinStore.
 type AgentPins struct {
 	replication
-	db *storage.Database
+	db     *storage.Database
+	notify Notify
+	bg     stopper
 }
+
+// SetNotify sets where the retry of an unrecorded legacy cutoff reports.
+func (p *AgentPins) SetNotify(n Notify) { p.notify = n }
+
+// Close stops the background retry of the legacy cutoff.
+func (p *AgentPins) Close() { p.bg.Stop() }
 
 // NewAgentPins creates the pin store.
 func NewAgentPins(db *storage.Database) *AgentPins { return &AgentPins{db: db} }
@@ -144,6 +152,9 @@ func (p *AgentPins) MigrateKeys() error {
 	})
 }
 
+// legacyCutoffRetry is how often an unrecorded cutoff is tried again.
+var legacyCutoffRetry = 5 * time.Second
+
 // legacyCutoffKey holds the moment agents started serving TLS, as RFC 3339, or
 // "none" on an install that never had a node without it.
 const legacyCutoffKey = "agent.legacy_cutoff"
@@ -170,14 +181,31 @@ func (p *AgentPins) MarkLegacyCutoff() error {
 	}
 	err := putSetting(p.db.DB(), p.repl, legacyCutoffKey, value)
 	var nl replicated.ErrNotLeader
-	if errors.As(err, &nl) && nl.Leader == "" {
-		// A node that has joined the fleet's log but is not yet admitted has no
-		// leader to write through. The fleet already holds the cutoff and it
-		// arrives with the replicated state, so there is nothing to record here
-		// (and failing would stop the node before it could be admitted).
-		return nil
+	if !errors.As(err, &nl) || nl.Leader != "" {
+		return err
 	}
-	return err
+	// No leader to write through: a fleet that is starting together, or a node
+	// that joined and is not admitted yet. The cutoff is the moment of this
+	// start, kept in value, and it is tried again until it is recorded. Each try
+	// reads the local setting first, so a value that arrives through replication
+	// (a node joining an existing fleet) wins and is never overwritten. Until it
+	// is recorded IsLegacy says "not legacy", which keeps plaintext closed.
+	p.notify.say("warn", "The moment agents started requiring TLS is not recorded yet because the fleet has no leader; trying again until it is. Until then no node may be reached in plaintext.")
+	p.bg.retry(legacyCutoffRetry, 24*time.Hour, func() bool {
+		var cur models.Setting
+		if p.db.DB().Where(settingKeyIs, legacyCutoffKey).Limit(1).Find(&cur).Error == nil && cur.Key != "" {
+			return true
+		}
+		return putSetting(p.db.DB(), p.repl, legacyCutoffKey, value) == nil
+	}, func(outcome string) {
+		switch outcome {
+		case "done":
+			p.notify.say("info", "The moment agents started requiring TLS is now recorded")
+		case "gave up":
+			p.notify.say("error", "The moment agents started requiring TLS could not be recorded after a day without a leader; restart this node once the fleet has one")
+		}
+	})
+	return nil
 }
 
 // IsLegacy reports whether a node was registered before agents served TLS.

@@ -228,6 +228,8 @@ func runServer(cmd *cobra.Command, args []string) error {
 		if repl != nil {
 			pins.SetReplicator(repl)
 		}
+		pins.SetNotify(logNotify(log))
+		defer pins.Close()
 		if merr := pins.MarkLegacyCutoff(); merr != nil {
 			return errors.Wrap(merr, "record which nodes predate agent TLS")
 		}
@@ -268,6 +270,8 @@ func runServer(cmd *cobra.Command, args []string) error {
 		return rootLimits(cfg, domain)
 	})
 	caSvc.SetWarn(func(msg string, err error) { log.WithError(err).Warn(msg) })
+	caSvc.SetNotify(logNotify(log))
+	defer caSvc.Close()
 	if repl != nil {
 		if err := shareCAWhenLeaderKnown(cfg, caSvc, repl, shareCAWait); err != nil {
 			return errors.Wrapf(err, "failed to share the fleet CA")
@@ -607,6 +611,20 @@ func setupAuth(cfg *config.Config, db *storage.Database, log *logger.Logger, rep
 // newUICert builds the UI certificate service. It reuses the key of the
 // configured certificate, so the key that nodes pin does not change when the
 // CA certificate takes over.
+// logNotify sends what a background retry reports to the log.
+func logNotify(log logger.Interface) services.Notify {
+	return func(level, msg string) {
+		switch level {
+		case "error":
+			log.Error(msg)
+		case "warn":
+			log.Warn(msg)
+		default:
+			log.Info(msg)
+		}
+	}
+}
+
 func newUICert(caSvc *services.CAService, dns *services.DNSSDService, cfg *config.Config) *services.UICertService {
 	u := services.NewUICertService(caSvc, dns, cfg.App.DataDir)
 	u.SetServingKey(cfg.API.TLSKeyFile)

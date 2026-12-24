@@ -2,6 +2,7 @@ package services
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,16 +61,104 @@ type refusingReplicator struct{ err error }
 
 func (r refusingReplicator) Replicate(replicated.Command) error { return r.err }
 
-// A node that has joined the fleet's log but is not admitted yet has no leader.
-// Start-up must not stop on that: the cutoff arrives with the replicated state.
-func TestLegacyCutoffWaitsForAnUnadmittedNode(t *testing.T) {
-	f := newK3sFixture(t)
-	pins := NewAgentPins(f.db)
-	pins.SetReplicator(refusingReplicator{err: replicated.ErrNotLeader{}})
-	require.NoError(t, pins.MarkLegacyCutoff())
+type noteLog struct {
+	mu    sync.Mutex
+	lines []string
+}
 
-	pins.SetReplicator(refusingReplicator{err: replicated.ErrNotLeader{Leader: "10.0.0.1:7947"}})
-	assert.Error(t, pins.MarkLegacyCutoff(), "a follower with a known leader is a real failure")
+func (n *noteLog) add(level, msg string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.lines = append(n.lines, level+": "+msg)
+}
+
+func (n *noteLog) has(prefix string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, l := range n.lines {
+		if strings.HasPrefix(l, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// With no leader at start-up (a fleet starting together, or a node not admitted
+// yet) the cutoff is not lost: it is kept trying in the background until it is
+// recorded, and it is the moment of this start, so nodes registered in between
+// are not mistaken for old ones.
+func TestLegacyCutoffIsRecordedOnceThereIsALeader(t *testing.T) {
+	old := legacyCutoffRetry
+	legacyCutoffRetry = 10 * time.Millisecond
+	t.Cleanup(func() { legacyCutoffRetry = old })
+
+	t.Run("a fresh node records none", func(t *testing.T) {
+		f := newK3sFixture(t)
+		pins := NewAgentPins(f.db)
+		notes := &noteLog{}
+		pins.SetNotify(notes.add)
+		t.Cleanup(pins.Close)
+		leader := &toggleReplicator{err: replicated.ErrNotLeader{}}
+		pins.SetReplicator(leader)
+
+		require.NoError(t, pins.MarkLegacyCutoff())
+		assert.True(t, notes.has("warn:"), "it says the cutoff is not recorded")
+		_, recorded := settingValue(t, f.db, legacyCutoffKey)
+		assert.False(t, recorded)
+		assert.False(t, pins.IsLegacy(&models.Node{CreatedAt: time.Now().Add(-time.Hour)}), "plaintext stays closed meanwhile")
+
+		leader.allow(f.db)
+		require.Eventually(t, func() bool { v, ok := settingValue(t, f.db, legacyCutoffKey); return ok && v == "none" }, 5*time.Second, 10*time.Millisecond)
+		require.Eventually(t, func() bool { return notes.has("info:") }, 5*time.Second, 10*time.Millisecond)
+	})
+	t.Run("a node registered meanwhile is not legacy, an older one is", func(t *testing.T) {
+		f := newK3sFixture(t)
+		f.addNode(t, "existing", "10.0.0.5", "02:00:00:00:00:05")
+		pins := NewAgentPins(f.db)
+		t.Cleanup(pins.Close)
+		leader := &toggleReplicator{err: replicated.ErrNotLeader{}}
+		pins.SetReplicator(leader)
+		require.NoError(t, pins.MarkLegacyCutoff())
+
+		time.Sleep(50 * time.Millisecond)
+		later := models.Node{CreatedAt: time.Now()}
+		leader.allow(f.db)
+		require.Eventually(t, func() bool { _, ok := settingValue(t, f.db, legacyCutoffKey); return ok }, 5*time.Second, 10*time.Millisecond)
+		assert.True(t, pins.IsLegacy(&models.Node{CreatedAt: time.Now().Add(-time.Hour)}), "the node that was there is still legacy")
+		assert.False(t, pins.IsLegacy(&later), "a node registered after the start is not")
+	})
+	t.Run("a value that arrives through replication is not overwritten", func(t *testing.T) {
+		f := newK3sFixture(t)
+		f.addNode(t, "existing", "10.0.0.5", "02:00:00:00:00:05")
+		pins := NewAgentPins(f.db)
+		t.Cleanup(pins.Close)
+		leader := &toggleReplicator{err: replicated.ErrNotLeader{}}
+		pins.SetReplicator(leader)
+		require.NoError(t, pins.MarkLegacyCutoff())
+		require.NoError(t, putSetting(f.db.DB(), nil, legacyCutoffKey, "2020-01-01T00:00:00Z"))
+		leader.allow(f.db)
+		time.Sleep(100 * time.Millisecond)
+		v, _ := settingValue(t, f.db, legacyCutoffKey)
+		assert.Equal(t, "2020-01-01T00:00:00Z", v)
+	})
+	t.Run("close stops it", func(t *testing.T) {
+		f := newK3sFixture(t)
+		pins := NewAgentPins(f.db)
+		leader := &toggleReplicator{err: replicated.ErrNotLeader{}}
+		pins.SetReplicator(leader)
+		require.NoError(t, pins.MarkLegacyCutoff())
+		pins.Close()
+		leader.allow(f.db)
+		time.Sleep(100 * time.Millisecond)
+		_, recorded := settingValue(t, f.db, legacyCutoffKey)
+		assert.False(t, recorded, "a stopped retry writes nothing")
+	})
+	t.Run("a follower with a known leader is a real failure", func(t *testing.T) {
+		f := newK3sFixture(t)
+		pins := NewAgentPins(f.db)
+		pins.SetReplicator(refusingReplicator{err: replicated.ErrNotLeader{Leader: "10.0.0.1:7947"}})
+		assert.Error(t, pins.MarkLegacyCutoff())
+	})
 }
 
 func addPinNode(t *testing.T, f *k3sFixture, id uint, mac string) {

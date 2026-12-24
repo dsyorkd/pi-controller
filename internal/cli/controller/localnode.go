@@ -100,12 +100,29 @@ func startLocalNode(ctx context.Context, cfg *config.Config, db *storage.Databas
 // register itself again.
 var localNodeRetry = 5 * time.Second
 
-// startLocalNodeWhenReady runs this machine as a node. A node that has joined
+// startLocalNodeWhenReady runs this machine as a node. Without replication it
+// registers before it returns, exactly as it always has, so the node exists
+// before the API and the watchers start. With replication a node that has joined
 // the fleet's log but is not admitted yet has no leader to register through, so
-// instead of giving up for good it tries again until the fleet answers. Any
-// other failure is logged once; the API still works, this machine just is not
-// a node. The returned function stops the retry and the local agent.
+// instead of giving up for good it tries again in the background until the fleet
+// answers. The returned function stops the retry and the local agent.
 func startLocalNodeWhenReady(ctx context.Context, cfg *config.Config, db *storage.Database, log logger.Interface, repl services.Replicator) func() {
+	start := func() (func(), error) { return startLocalNode(ctx, cfg, db, log, repl) }
+	if repl == nil {
+		stop, err := start()
+		if err != nil {
+			// Not fatal: the API still works, this machine just is not a node.
+			log.WithError(err).Warn("Could not run this machine as a node")
+			return func() {}
+		}
+		return stop
+	}
+	return retryLocalNode(ctx, start, localNodeRetry, log)
+}
+
+// retryLocalNode calls start until it works, only while the failure is that the
+// fleet has no leader. Any other failure is logged once and ends the retry.
+func retryLocalNode(ctx context.Context, start func() (func(), error), every time.Duration, log logger.Interface) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	var stop func()
 	done := make(chan struct{})
@@ -113,13 +130,13 @@ func startLocalNodeWhenReady(ctx context.Context, cfg *config.Config, db *storag
 		defer close(done)
 		warned := false
 		for {
-			s, err := startLocalNode(ctx, cfg, db, log, repl)
+			s, err := start()
 			if err == nil {
 				stop = s
 				return
 			}
 			var nl replicated.ErrNotLeader
-			if repl == nil || !errors.As(err, &nl) || nl.Leader != "" {
+			if !errors.As(err, &nl) || nl.Leader != "" {
 				log.WithError(err).Warn("Could not run this machine as a node")
 				return
 			}
@@ -130,7 +147,7 @@ func startLocalNodeWhenReady(ctx context.Context, cfg *config.Config, db *storag
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(localNodeRetry):
+			case <-time.After(every):
 			}
 		}
 	}()

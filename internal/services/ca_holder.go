@@ -80,10 +80,16 @@ var (
 	holderPublishFor   = time.Hour
 )
 
+// SetNotify sets where the retry of an unpublished holder key reports.
+func (s *CAService) SetNotify(n Notify) { s.notify = n }
+
+// Close stops background retries.
+func (s *CAService) Close() { s.bg.Stop() }
+
 // publishHolderKey records this node's public holder key in the fleet. A key
 // already recorded is left alone, so a restart does not need a leader. When
 // there is no leader (the whole fleet is starting together) the node must not
-// stop: it tries again in the background until the fleet answers.
+// stop: it tries again in the background until the fleet answers, and says so.
 func (s *CAService) publishHolderKey(nodeID, pub string) error {
 	key := caHolderPrefix + nodeID
 	if v, ok := s.settingValue(key); ok && v == pub {
@@ -94,18 +100,20 @@ func (s *CAService) publishHolderKey(nodeID, pub string) error {
 	if !errors.As(err, &nl) || nl.Leader != "" {
 		return err
 	}
-	go func() {
-		deadline := time.Now().Add(holderPublishFor)
-		for time.Now().Before(deadline) {
-			time.Sleep(holderPublishRetry)
-			if v, ok := s.settingValue(key); ok && v == pub {
-				return
-			}
-			if putSetting(s.db.DB(), s.repl, key, pub) == nil {
-				return
-			}
+	s.notify.say("warn", "This node's holder key is not in the fleet yet because there is no leader; trying again until it is. Until then this node cannot be given the root key.")
+	s.bg.retry(holderPublishRetry, holderPublishFor, func() bool {
+		if v, ok := s.settingValue(key); ok && v == pub {
+			return true
 		}
-	}()
+		return putSetting(s.db.DB(), s.repl, key, pub) == nil
+	}, func(outcome string) {
+		switch outcome {
+		case "done":
+			s.notify.say("info", "This node's holder key is now in the fleet")
+		case "gave up":
+			s.notify.say("error", "This node's holder key could not be published after an hour without a leader; restart this node once the fleet has one")
+		}
+	})
 	return nil
 }
 

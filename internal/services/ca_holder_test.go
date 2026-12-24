@@ -308,6 +308,9 @@ func TestHolderKeyPublishWaitsForALeader(t *testing.T) {
 
 	svc := NewCAService(f.db, dir)
 	svc.SetReplicator(noLeader)
+	notes := &noteLog{}
+	svc.SetNotify(notes.add)
+	t.Cleanup(svc.Close)
 	old := holderPublishRetry
 	holderPublishRetry = 10 * time.Millisecond
 	t.Cleanup(func() { holderPublishRetry = old })
@@ -315,12 +318,25 @@ func TestHolderKeyPublishWaitsForALeader(t *testing.T) {
 	require.NoError(t, svc.EnableHolderKeys("pi-a", filepath.Join(dir, "holder"), true), "no leader is not a start-up failure")
 	_, published := settingValue(t, f.db, caHolderPrefix+"pi-a")
 	assert.False(t, published)
+	assert.True(t, notes.has("warn:"), "a deferred publish is said out loud")
 
 	noLeader.allow(f.db)
 	require.Eventually(t, func() bool {
 		_, ok := settingValue(t, f.db, caHolderPrefix+"pi-a")
 		return ok
 	}, 5*time.Second, 20*time.Millisecond, "the key is published once there is a leader")
+	require.Eventually(t, func() bool { return notes.has("info:") }, 5*time.Second, 20*time.Millisecond)
+
+	// Closing the service ends a retry that is still waiting.
+	stopped := NewCAService(f.db, t.TempDir())
+	blocked := &toggleReplicator{err: replicated.ErrNotLeader{}}
+	stopped.SetReplicator(blocked)
+	require.NoError(t, stopped.EnableHolderKeys("pi-q", filepath.Join(t.TempDir(), "holder"), true))
+	stopped.Close()
+	blocked.allow(f.db)
+	time.Sleep(100 * time.Millisecond)
+	_, late := settingValue(t, f.db, caHolderPrefix+"pi-q")
+	assert.False(t, late, "a stopped retry writes nothing")
 
 	// Restarted with the key already recorded: no write, so no leader needed.
 	again := NewCAService(f.db, dir)
