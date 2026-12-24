@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dsyorkd/pi-controller/internal/ca"
@@ -63,36 +64,9 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		dir = filepath.Join(cfg.App.DataDir, "raft")
 	}
 	first := !hasRaftState(dir)
-	// discard_local stays in the config after the join, so it only counts once:
-	// a restart, a recovery, or a lost Raft folder must not wipe local data again.
-	discard := rc.DiscardLocal && !discardAlreadyUsed(cfg)
-	if first && !rc.Bootstrap {
-		if err := refuseLocalData(cfg, db, discard); err != nil {
-			return nil, err
-		}
-	}
-	if !rc.Bootstrap && first && rc.JoinVia == "" {
-		return nil, fmt.Errorf("fleet.replication.join_via is required for a node that is joining: it is the id of the node that will admit this one")
-	}
 	if first {
-		// The way back if the fleet is not what the operator meant. Nothing has
-		// been changed yet, and nothing is if this fails.
-		backup, berr := backupBeforeFleet(db, cfg.App.DataDir, time.Now())
-		if berr != nil {
-			return nil, fmt.Errorf("replication was not started and nothing was changed: %w", berr)
-		}
-		log.WithField("backup", backup).Warn("Backed up the database before joining the fleet's shared state; to go back, restore this file (see docs/fleet.md)")
-		if !rc.Bootstrap && discard {
-			if err := setAsideLocalCA(cfg, time.Now()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if first && !rc.Bootstrap && discard {
-		// Recorded before the first start, so a failure after this point cannot
-		// leave the option armed for a second time.
-		if err := os.WriteFile(discardMarker(cfg), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
-			return nil, fmt.Errorf("record that discard_local was used: %w", err)
+		if err := prepareFirstStart(cfg, db, log); err != nil {
+			return nil, err
 		}
 	}
 	tc, err := fleetTLS(cfg, id, addr)
@@ -125,6 +99,43 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		log.Info(joinHint(id, addr))
 	}
 	return node, nil
+}
+
+// prepareFirstStart does what must happen before a node's first start with
+// replication: refuse a joiner that would lose data it did not agree to lose,
+// back the database up, and carry out discard_local when it was asked for. It
+// changes nothing until the backup has been made.
+func prepareFirstStart(cfg *config.Config, db *storage.Database, log logger.Interface) error {
+	rc := cfg.Fleet.Replication
+	// discard_local stays in the config after the join, so it only counts once:
+	// a restart, a recovery, or a lost Raft folder must not wipe local data again.
+	discard := rc.DiscardLocal && !discardAlreadyUsed(cfg)
+	joining := !rc.Bootstrap
+	if joining {
+		if err := refuseLocalData(cfg, db, discard); err != nil {
+			return err
+		}
+		if rc.JoinVia == "" {
+			return fmt.Errorf("fleet.replication.join_via is required for a node that is joining: it is the id of the node that will admit this one")
+		}
+	}
+	// The way back if the fleet is not what the operator meant.
+	backup, err := backupBeforeFleet(db, cfg.App.DataDir, time.Now())
+	if err != nil {
+		return fmt.Errorf("replication was not started and nothing was changed: %w", err)
+	}
+	log.WithField("backup", backup).Warn("Backed up the database before joining the fleet's shared state; to go back, restore this file (see docs/fleet.md)")
+	if joining && discard {
+		if err := setAsideLocalCA(cfg, time.Now()); err != nil {
+			return err
+		}
+		// Recorded before the first start, so a failure after this point cannot
+		// leave the option armed for a second time.
+		if err := os.WriteFile(discardMarker(cfg), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+			return fmt.Errorf("record that discard_local was used: %w", err)
+		}
+	}
+	return nil
 }
 
 // discardMarker is the file that records discard_local has been used here.
@@ -163,6 +174,13 @@ func refuseLocalData(cfg *config.Config, db *storage.Database, discard bool) err
 	if discard {
 		return nil
 	}
+	if used := discardUsedNote(cfg); used != "" {
+		// Asking again would do nothing, so say why instead of pointing at it.
+		if hasLocalData(cfg, db) {
+			return fmt.Errorf("this node already has nodes, clusters, users or a certificate authority of its own, and %s", used)
+		}
+		return nil
+	}
 	if ca.Exists(filepath.Join(cfg.App.DataDir, "ca")) {
 		return fmt.Errorf("this node already has a certificate authority of its own in %s; joining would leave the fleet with two roots. Move it aside first, or set fleet.replication.discard_local", filepath.Join(cfg.App.DataDir, "ca"))
 	}
@@ -178,6 +196,35 @@ func refuseLocalData(cfg *config.Config, db *storage.Database, discard bool) err
 		}
 	}
 	return nil
+}
+
+// discardUsedNote explains that discard_local has already been used, when it is
+// set and has been; otherwise it is empty.
+func discardUsedNote(cfg *config.Config) string {
+	if !cfg.Fleet.Replication.DiscardLocal || !discardAlreadyUsed(cfg) {
+		return ""
+	}
+	when := "an earlier start"
+	if b, err := os.ReadFile(discardMarker(cfg)); err == nil && len(b) > 0 {
+		when = strings.TrimSpace(string(b))
+	}
+	return fmt.Sprintf("discard_local was already used here (%s) and acts only once, which is why it did nothing this time. "+
+		"If the first join failed and you want to try again, delete %s (the database is backed up again first); "+
+		"otherwise start with a fresh database or make this the first node with fleet.replication.bootstrap", when, discardMarker(cfg))
+}
+
+// hasLocalData reports whether the node holds a CA, nodes, clusters or users.
+func hasLocalData(cfg *config.Config, db *storage.Database) bool {
+	if ca.Exists(filepath.Join(cfg.App.DataDir, "ca")) {
+		return true
+	}
+	for _, m := range []interface{}{&models.Node{}, &models.Cluster{}, &models.User{}} {
+		var n int64
+		if err := db.DB().Model(m).Count(&n).Error; err == nil && n > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 const seededSetting = "fleet.seeded"

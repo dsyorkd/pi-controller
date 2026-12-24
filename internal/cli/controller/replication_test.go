@@ -479,6 +479,8 @@ func TestDiscardLocalActsOnlyOnTheFirstJoin(t *testing.T) {
 	require.NoError(t, joinDB.DB().Create(&models.Node{Name: "new", IPAddress: "10.0.0.9", MACAddress: "aa:00:00:00:00:09"}).Error)
 	_, err = startReplication(joinCfg, joinDB, log)
 	assert.ErrorContains(t, err, "already has")
+	assert.ErrorContains(t, err, "discard_local was already used", "and says what to delete to use it again")
+	assert.ErrorContains(t, err, discardMarker(joinCfg))
 }
 
 func TestABackupIsNeverOverwritten(t *testing.T) {

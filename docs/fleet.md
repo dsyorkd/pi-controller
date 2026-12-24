@@ -77,6 +77,10 @@ signing key is yours to set the same on every node and is not shared.)
   nothing is changed. To go back: stop the service, put the backup in place of
   the database, delete `<data_dir>/raft` and `raft-tls`, and set
   `fleet.replication.enabled: false`.
+- **Trying `discard_local` again.** If the first join failed (a wrong address, for
+  example) the option is already spent, and the next start says so and names the
+  file. Fix the cause, delete `<data_dir>/discard-local.used`, and start again; the
+  database is backed up once more first.
 - **Enrol a node first.** Raft and forwarded writes run over mutual TLS, and a
   node is only accepted if its certificate was issued directly by the fleet's CA
   and carries a node identity, and the node is a member of the group. (A
