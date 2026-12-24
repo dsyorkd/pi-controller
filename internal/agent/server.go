@@ -188,12 +188,6 @@ func (s *Server) Stop() error {
 	return nil
 }
 
-// IsReady returns true if the server is ready to accept requests
-func (s *Server) IsReady() bool {
-	// Check if agent service is available
-	return s.agentService != nil && s.agentService.IsReady()
-}
-
 // GetAddress returns the server address
 func (s *Server) GetAddress() string {
 	return s.address
