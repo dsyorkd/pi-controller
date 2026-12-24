@@ -102,6 +102,30 @@ func TestRealFirewallChangeUFW(t *testing.T) {
 	_, err = c.confirmFrom(realCtx("192.0.2.5:42000"), e, st.ChangeId)
 	require.NoError(t, err)
 
+	// A rollback gives back the exact order: a deny for one address sits ahead of the allow for everyone.
+	require.NoError(t, exec.Command("ufw", "insert", "1", "deny", "from", "10.0.0.5", "to", "any", "port", "8090", "proto", "tcp").Run())
+	require.NoError(t, exec.Command("ufw", "allow", "8090/tcp").Run())
+	require.NoError(t, exec.Command("ufw", "allow", "8091/tcp", "comment", "web").Run())
+	beforeAdded, beforeNumbered := shell(t, "ufw show added"), shell(t, "ufw status numbered")
+	st, err = c.apply(ctx, e, fwChange("remove", "8090", "tcp", ""), 2)
+	require.NoError(t, err)
+	assert.NotContains(t, shell(t, "ufw status"), "8090/tcp                   ALLOW")
+	waitRealReverted(t, c, e, st.ChangeId)
+	assert.Equal(t, beforeAdded, shell(t, "ufw show added"), "the same rules in the same order")
+	assert.Equal(t, beforeNumbered, shell(t, "ufw status numbered"))
+	assert.Contains(t, shell(t, "iptables -S ufw-user-input"), "--dport 8090", "and in the kernel")
+
+	// A rule made by hand with a comment is the rule: allowing it again is refused, and it is not touched.
+	p, err = c.plan(ctx, e, fwChange("allow", "8091", "tcp", ""))
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "already there")
+	assert.Contains(t, shell(t, "ufw show added"), "ufw allow 8091/tcp comment 'web'")
+
+	// A change that fails part way is rolled back to the same rules, order and comments included.
+	_, err = c.apply(ctx, e, fwChange("allow", "8092", "tcp", "not-an-address"), 2)
+	require.Error(t, err)
+	assert.Equal(t, beforeAdded, shell(t, "ufw show added"))
+
 	// The view now says protected.
 	r := collectFirewall(ctx, e)
 	assert.Equal(t, "protected", r.Verdict, strings.Join(r.Warnings, "\n"))
@@ -180,6 +204,24 @@ nft add rule inet filter input tcp dport 22 accept; nft add rule inet filter inp
 	waitRealReverted(t, c, e, st.ChangeId)
 	assert.NotContains(t, shell(t, "nft list tables"), "pi_agent")
 	assert.Contains(t, shell(t, "nft list chain inet filter input"), "dport 23 drop", "what was there is untouched")
+
+	// Removing a rule made here is checked like any other change: it may not close SSH.
+	shell(t, `nft flush ruleset; nft add table inet filter; nft add chain inet filter input '{ type filter hook input priority 0; policy drop; }'; nft add rule inet filter input ct state established,related accept; nft add rule inet filter input iif lo accept; nft add rule inet filter input tcp dport 9091 accept`)
+	st, err = c.apply(ctx, e, nftChange("allow", "22", ""), 120)
+	require.NoError(t, err)
+	_, err = c.confirmFrom(realCtx("192.0.2.5:43000"), e, st.ChangeId)
+	require.NoError(t, err)
+	p, err = c.plan(ctx, e, nftChange("remove", "22", ""))
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "would no longer be reachable", "this rule is all that lets SSH in")
+	_, err = c.apply(ctx, e, nftChange("remove", "22", ""), 2)
+	require.Error(t, err)
+	assert.Contains(t, shell(t, "nft list chain inet filter input"), "dport 22 accept", "nothing was removed")
+	// Another rule that still lets SSH in makes the removal fine.
+	shell(t, "nft add rule inet filter input tcp dport 22 accept")
+	p, err = c.plan(ctx, e, nftChange("remove", "22", ""))
+	require.NoError(t, err)
+	assert.Empty(t, p.Refused, "another rule still lets SSH in")
 }
 
 func TestRealFirewallChangeFirewalld(t *testing.T) {
@@ -231,4 +273,27 @@ func TestRealFirewallChangeFirewalld(t *testing.T) {
 	assert.Contains(t, shell(t, "firewall-cmd --list-rich-rules"), `port port="8082" protocol="tcp" drop`)
 	_, err = c.confirmFrom(realCtx("192.0.2.5:42000"), e, st.ChangeId)
 	require.NoError(t, err)
+
+	// A rule that is already there is not undone as if this change had made it: a failed allow
+	// for a port that was open must leave it open.
+	shell(t, "firewall-cmd --add-port=8085/tcp; firewall-cmd --permanent --add-port=8085/tcp")
+	p, err = c.plan(ctx, e, fd("allow", "8085", ""))
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "already there")
+	_, err = c.apply(ctx, e, fd("allow", "8085", ""), 2)
+	require.Error(t, err)
+	assert.Contains(t, shell(t, "firewall-cmd --list-ports"), "8085/tcp")
+	assert.Contains(t, shell(t, "firewall-cmd --permanent --list-ports"), "8085/tcp")
+	// Open only now, not after a reload: only the saved side is added, and only that is rolled back.
+	shell(t, "firewall-cmd --permanent --remove-port=8085/tcp")
+	st, err = c.apply(ctx, e, fd("allow", "8085", ""), 2)
+	require.NoError(t, err)
+	assert.Contains(t, shell(t, "firewall-cmd --permanent --list-ports"), "8085/tcp")
+	waitRealReverted(t, c, e, st.ChangeId)
+	assert.NotContains(t, shell(t, "firewall-cmd --permanent --list-ports"), "8085/tcp")
+	assert.Contains(t, shell(t, "firewall-cmd --list-ports"), "8085/tcp", "the open port the node had is still open")
+	// Same for SSH itself: the port is open already, so asking again must never close it.
+	shell(t, "firewall-cmd --add-port=22/tcp; firewall-cmd --permanent --add-port=22/tcp")
+	p, _ = c.plan(ctx, e, fd("allow", "22", ""))
+	assert.Contains(t, p.Refused, "already there")
 }

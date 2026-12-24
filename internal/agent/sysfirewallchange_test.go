@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -23,9 +25,19 @@ type ufwSim struct {
 	active bool
 	rules  []simRule
 	ifaces []string
+	// commented marks rules made by hand with a comment ("port/proto"), which "show added" prints with it.
+	commented map[string]bool
 }
 
 type simRule struct{ action, port, proto, src string }
+
+// text and parseSimRule keep the sim's rules in the fake /etc/ufw/user.rules, as ufw keeps its own.
+func (r simRule) text() string { return strings.Join([]string{r.action, r.port, r.proto, r.src}, "|") }
+
+func parseSimRule(l string) simRule {
+	f := strings.Split(l, "|")
+	return simRule{f[0], f[1], f[2], f[3]}
+}
 
 func (u *ufwSim) status() string {
 	if !u.active {
@@ -69,10 +81,14 @@ func (u *ufwSim) run(args []string) ([]byte, bool) {
 		var b strings.Builder
 		b.WriteString("Added user rules (see 'ufw status' for running firewall):\n")
 		for _, r := range u.rules {
+			c := ""
+			if u.commented[r.port+"/"+r.proto] {
+				c = " comment 'web'"
+			}
 			if r.src == "" {
-				fmt.Fprintf(&b, "ufw %s %s/%s\n", r.action, r.port, r.proto)
+				fmt.Fprintf(&b, "ufw %s %s/%s%s\n", r.action, r.port, r.proto, c)
 			} else {
-				fmt.Fprintf(&b, "ufw %s from %s to any port %s proto %s\n", r.action, r.src, r.port, r.proto)
+				fmt.Fprintf(&b, "ufw %s from %s to any port %s proto %s%s\n", r.action, r.src, r.port, r.proto, c)
 			}
 		}
 		return []byte(b.String()), true
@@ -146,14 +162,16 @@ type fwEnvT struct {
 	ss  string
 	// a connection that fails to read: set to make the firewall unreadable
 	ufwBroken bool
+	t         *testing.T
 }
 
 func newFirewallEnv(t *testing.T, active bool) *fwEnvT {
 	t.Helper()
-	fe := &fwEnvT{changeEnv: newChangeEnv(t, "ufw", "ss"), ufw: &ufwSim{active: active}, ss: ssFirewallListen}
+	fe := &fwEnvT{changeEnv: newChangeEnv(t, "ufw", "ss"), ufw: &ufwSim{active: active}, ss: ssFirewallListen, t: t}
 	if active {
 		fe.ufw.rules = []simRule{{"allow", "22", "tcp", ""}, {"allow", "9091", "tcp", ""}}
 	}
+	defer fe.saveUFWFiles()
 	writeFile(t, fe.fs.root, "proc/net/ip_tables_names", "filter\n")
 	writeFile(t, fe.fs.root, "etc/default/ufw", "IPV6=yes\nDEFAULT_INPUT_POLICY=\"DROP\"\n")
 	writeFile(t, fe.fs.root, "etc/ufw/before.rules", before4)
@@ -167,11 +185,18 @@ func newFirewallEnv(t *testing.T, active bool) *fwEnvT {
 			if fe.ufwBroken {
 				return nil, errors.New("exit 1")
 			}
+			fe.saveUFWFiles() // what a test set up by hand is in the files too
 			out, _ := fe.ufw.run(args)
 			if strings.HasPrefix(string(out), "ERROR") {
 				return out, errors.New("exit 1")
 			}
+			fe.saveUFWFiles()
 			return out, nil
+		case "sh": // the roll back's reload: ufw loads what its files say
+			if len(args) == 2 && strings.Contains(args[1], "ufw.conf") {
+				fe.reloadUFWFiles()
+			}
+			return nil, nil
 		case "ss":
 			if len(args) > 1 && args[1] == "-tnp" {
 				return []byte(ssSessions), nil
@@ -181,6 +206,32 @@ func newFirewallEnv(t *testing.T, active bool) *fwEnvT {
 		return nil, nil
 	}
 	return fe
+}
+
+func (fe *fwEnvT) saveUFWFiles() {
+	fe.ufw.mu.Lock()
+	defer fe.ufw.mu.Unlock()
+	var b strings.Builder
+	for _, r := range fe.ufw.rules {
+		b.WriteString(r.text() + "\n")
+	}
+	writeFile(fe.t, fe.fs.root, "etc/ufw/user.rules", b.String())
+	writeFile(fe.t, fe.fs.root, "etc/ufw/user6.rules", "")
+	writeFile(fe.t, fe.fs.root, "etc/ufw/ufw.conf", "ENABLED="+map[bool]string{true: "yes", false: "no"}[fe.ufw.active]+"\n")
+}
+
+// reloadUFWFiles is what "ufw reload" does: the rules and the on or off state come from the files.
+func (fe *fwEnvT) reloadUFWFiles() {
+	fe.ufw.mu.Lock()
+	defer fe.ufw.mu.Unlock()
+	fe.ufw.rules = nil
+	if b, err := os.ReadFile(fe.fs.path("/etc/ufw/user.rules")); err == nil {
+		for _, l := range lines(b) {
+			fe.ufw.rules = append(fe.ufw.rules, parseSimRule(l))
+		}
+	}
+	c, _ := os.ReadFile(fe.fs.path("/etc/ufw/ufw.conf"))
+	fe.ufw.active = strings.Contains(string(c), "ENABLED=yes")
 }
 
 func waitReverted(t *testing.T, c *changes, fe *fwEnvT, id string) {
@@ -235,6 +286,9 @@ func TestTheUndoStepsAreSafeToRunTwice(t *testing.T) {
 	require.NotEmpty(t, undo)
 	for pass := 0; pass < 2; pass++ { // what is already undone is undone again without an error
 		for i := len(undo) - 1; i >= 0; i-- {
+			if undo[i].Op != "cmd" {
+				continue
+			}
 			out, err := fe.run(context.Background(), undo[i].Argv[0], undo[i].Argv[1:]...)
 			require.NoError(t, err, "%v %s", undo[i].Argv, out)
 		}
@@ -437,4 +491,153 @@ func TestRuleChangesAreOneAtATimeWithTheEngine(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.apply(context.Background(), fe.sysEnv, fwChange("allow", "8081", "tcp", ""), 30)
 	assert.Equal(t, codes.FailedPrecondition, code(err))
+}
+
+func TestARuleComesBackWhereItWasNotAtTheTop(t *testing.T) {
+	fe := newFirewallEnv(t, true)
+	// A deny for one address sits ahead of the allow for everyone: the order is what makes it work.
+	fe.ufw.rules = []simRule{{"deny", "8080", "tcp", "10.0.0.5"}, {"allow", "8080", "tcp", ""}, {"allow", "22", "tcp", ""}, {"allow", "9091", "tcp", ""}}
+	want := fe.rules()
+	c := newChanges(t)
+	st, err := c.apply(context.Background(), fe.sysEnv, fwChange("remove", "8080", "tcp", ""), 1)
+	require.NoError(t, err)
+	assert.NotContains(t, fe.rules(), simRule{"allow", "8080", "tcp", ""})
+	waitReverted(t, c, fe, st.ChangeId)
+	assert.Equal(t, want, fe.rules(), "the rules are back in the order they had")
+}
+
+func TestARollBackPutsBackWhatWasMadeByHandAndItsState(t *testing.T) {
+	fe := newFirewallEnv(t, false) // ufw is off
+	fe.ufw.rules = []simRule{{"allow", "22", "tcp", ""}, {"allow", "9091", "tcp", ""}}
+	c := newChanges(t)
+	st, err := c.apply(context.Background(), fe.sysEnv, fwChange("enable", "", "", ""), 1)
+	require.NoError(t, err)
+	assert.True(t, fe.ufw.active)
+	waitReverted(t, c, fe, st.ChangeId)
+	assert.False(t, fe.ufw.active, "ufw is off again, as it was")
+	assert.Len(t, fe.rules(), 2)
+}
+
+func TestAnAllowForARuleMadeByHandWithACommentIsNotUndoneOverIt(t *testing.T) {
+	fe := newFirewallEnv(t, true)
+	fe.ufw.rules = append(fe.ufw.rules, simRule{"allow", "8080", "tcp", ""})
+	fe.ufw.commented = map[string]bool{"8080/tcp": true}
+	c := newChanges(t)
+	p, err := c.plan(context.Background(), fe.sysEnv, fwChange("allow", "8080", "tcp", ""))
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "already there", "the rule with a comment is the rule")
+	_, err = c.apply(context.Background(), fe.sysEnv, fwChange("allow", "8080", "tcp", ""), 1)
+	require.Error(t, err)
+	assert.Contains(t, fe.rules(), simRule{"allow", "8080", "tcp", ""}, "the hand-made rule is still there")
+}
+
+func TestAFirewallRollBackThatFailsIsRetriedUntilItWorks(t *testing.T) {
+	fe := newFirewallEnv(t, true)
+	c := newChanges(t)
+	c.retryEvery = 20 * time.Millisecond
+	st, err := c.apply(context.Background(), fe.sysEnv, fwChange("allow", "8080", "tcp", ""), 60)
+	require.NoError(t, err)
+	c.mu.Lock()
+	if tm := c.timers[st.ChangeId]; tm != nil {
+		tm.Stop()
+	}
+	c.mu.Unlock()
+	var mu sync.Mutex
+	locked := true // ufw's lock is held by something else
+	inner := fe.run
+	broken := fe.sysEnv
+	broken.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		mu.Lock()
+		l := locked
+		mu.Unlock()
+		if l && name == "sh" {
+			return []byte("ERROR: could not get the lock"), errors.New("exit 1")
+		}
+		return inner(ctx, name, args...)
+	}
+	fe.sysEnv = broken
+	c.settleRevert(broken, c.find(st.ChangeId), "it was not confirmed in time, so it was rolled back", changeReverted)
+	g, _ := c.get(fe.sysEnv, st.ChangeId)
+	assert.Equal(t, changeReverting, g.State, "not given up on")
+	assert.Contains(t, fe.rules(), simRule{"allow", "8080", "tcp", ""}, "still on the new rules")
+	mu.Lock()
+	locked = false
+	mu.Unlock()
+	require.Eventually(t, func() bool { g, _ := c.get(fe.sysEnv, st.ChangeId); return g.State == changeReverted }, 5*time.Second, 10*time.Millisecond)
+	assert.NotContains(t, fe.rules(), simRule{"allow", "8080", "tcp", ""})
+}
+
+// fakeFirewalld answers firewall-cmd's queries from what each side (running, saved) holds.
+type fakeFirewalld struct{ runtime, saved map[string]bool }
+
+func (f *fakeFirewalld) run(_ context.Context, name string, args ...string) ([]byte, error) {
+	if name != "firewall-cmd" {
+		return nil, errors.New("unexpected " + name)
+	}
+	side := f.runtime
+	if args[0] == "--permanent" {
+		side, args = f.saved, args[1:]
+	}
+	if args[0] == "--get-default-zone" {
+		return []byte("public\n"), nil
+	}
+	q, ok := strings.CutPrefix(args[1], "--query-port=")
+	if !ok {
+		q, _ = strings.CutPrefix(args[1], "--query-rich-rule=")
+	}
+	if side[q] {
+		return []byte("yes\n"), nil
+	}
+	err := exec.Command("sh", "-c", "exit 1").Run() // a real exit status 1, as firewall-cmd gives for "no"
+	return []byte("no\n"), err
+}
+
+func firewalldCmds(t *testing.T, f *fakeFirewalld, w fwWanted, rules ...*pb.FirewallRule) ([]fwCmd, error) {
+	e := fakeEnv(t, []string{"firewall-cmd"}, nil)
+	e.run = f.run
+	return firewalldCommands(context.Background(), e, w, &pb.GetFirewallResponse{Rules: rules})
+}
+
+func TestAnAllowForAPortFirewalldAlreadyOpensIsRefusedAndNeverUndoneOverIt(t *testing.T) {
+	w := fwWanted{action: "allow", proto: "tcp", ports: portRange{22, 22}}
+	_, err := firewalldCmds(t, &fakeFirewalld{runtime: map[string]bool{"22/tcp": true}, saved: map[string]bool{"22/tcp": true}}, w)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already there")
+	// Open only while it runs: only the saved side is changed, and only that is undone.
+	cmds, err := firewalldCmds(t, &fakeFirewalld{runtime: map[string]bool{"22/tcp": true}, saved: map[string]bool{}}, w)
+	require.NoError(t, err)
+	require.Len(t, cmds, 1)
+	assert.Equal(t, []string{"firewall-cmd", "--permanent", "--zone=public", "--add-port=22/tcp"}, cmds[0].do)
+	assert.Equal(t, []string{"firewall-cmd", "--permanent", "--zone=public", "--remove-port=22/tcp"}, cmds[0].undo)
+	// Not there at all: both sides, each undone.
+	cmds, err = firewalldCmds(t, &fakeFirewalld{runtime: map[string]bool{}, saved: map[string]bool{}}, w)
+	require.NoError(t, err)
+	assert.Len(t, cmds, 2)
+}
+
+func TestARemoveOnlyTouchesTheSideThatHasTheRule(t *testing.T) {
+	w := fwWanted{action: "remove", proto: "tcp", ports: portRange{8080, 8080}}
+	rule := &pb.FirewallRule{Text: "port 8080/tcp", Action: "allow", Port: "8080", Protocol: "tcp", Zone: "public"}
+	cmds, err := firewalldCmds(t, &fakeFirewalld{runtime: map[string]bool{}, saved: map[string]bool{"8080/tcp": true}}, w, rule)
+	require.NoError(t, err)
+	require.Len(t, cmds, 1)
+	assert.Contains(t, cmds[0].do, "--remove-port=8080/tcp")
+	assert.Contains(t, cmds[0].undo, "--add-port=8080/tcp")
+	assert.Contains(t, cmds[0].undo, "--permanent")
+	_, err = firewalldCmds(t, &fakeFirewalld{runtime: map[string]bool{}, saved: map[string]bool{}}, w, rule)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already gone")
+}
+
+func TestAnAnswerFirewalldDoesNotGiveStopsTheChange(t *testing.T) {
+	e := fakeEnv(t, []string{"firewall-cmd"}, nil)
+	e.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] == "--get-default-zone" {
+			return []byte("public\n"), nil
+		}
+		return nil, errors.New("not authorized")
+	}
+	_, err := firewalldCommands(context.Background(), e, fwWanted{action: "allow", proto: "tcp", ports: portRange{80, 80}}, &pb.GetFirewallResponse{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "did not say")
 }

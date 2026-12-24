@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -178,7 +180,7 @@ func planFirewall(ctx context.Context, e sysEnv, w fwWanted, tag string) (*pb.Sy
 		p.Warnings = append(p.Warnings, "turning the firewall off exposes every port this node listens on")
 	}
 	// The rules the node would have afterwards, not only the one being added.
-	if w.backend != backendNftables {
+	if w.backend != backendNftables || w.action == "remove" {
 		after := simulateFirewall(e, fw, w, k)
 		v6 := ipv6Matters(ctx)
 		var bad []string
@@ -284,7 +286,9 @@ func simulateFirewall(e sysEnv, fw *pb.GetFirewallResponse, w fwWanted, k keepSe
 	case "remove":
 		var keep []*pb.FirewallRule
 		for _, r := range after.Rules {
-			if !(matches(r) && (r.Action == "allow" || r.Action == "deny")) {
+			// nftables: only a rule made here is removed, so only that one stops counting.
+			own := w.backend != backendNftables || strings.Contains(r.Text, `comment "pi-agent:`)
+			if !(own && matches(r) && (r.Action == "allow" || r.Action == "deny")) {
 				keep = append(keep, r)
 			}
 		}
@@ -349,8 +353,9 @@ func (w fwWanted) ufwSpec(ports string) []string {
 type ufwEntry struct{ action, port, proto, src string }
 
 var (
-	ufwAddedPlain = regexp.MustCompile(`^ufw (allow|deny|reject|limit)(?: in)? (\d+(?::\d+)?)/(tcp|udp)$`)
-	ufwAddedFrom  = regexp.MustCompile(`^ufw (allow|deny|reject|limit)(?: in)? from (\S+) to any port (\d+(?::\d+)?) proto (tcp|udp)$`)
+	// A rule may carry a comment ("ufw allow 80/tcp comment 'web'"); it is still the rule.
+	ufwAddedPlain = regexp.MustCompile(`^ufw (allow|deny|reject|limit)(?: in)? (\d+(?::\d+)?)/(tcp|udp)(?: comment .*)?$`)
+	ufwAddedFrom  = regexp.MustCompile(`^ufw (allow|deny|reject|limit)(?: in)? from (\S+) to any port (\d+(?::\d+)?) proto (tcp|udp)(?: comment .*)?$`)
 )
 
 func parseUFWAdded(out []byte) (rules []ufwEntry, total int) {
@@ -475,39 +480,78 @@ func firewalldCommands(ctx context.Context, e sysEnv, w fwWanted, fw *pb.GetFire
 	rich := func(verdict string) string {
 		return fmt.Sprintf(`rule %s%sport port="%s" protocol="%s" %s`, famAttr, src, port, w.proto, verdict)
 	}
-	// pair is the runtime change and the saved one; adding or removing, each undone by the opposite.
-	pair := func(label, spec string, rich, adding bool) []fwCmd {
+	// has asks firewalld whether one side (running or saved) already holds a rule. Exit 0 is yes, and
+	// exit 1 with "no" is no; anything else is not an answer.
+	has := func(permanent, isRich bool, spec string) (bool, error) {
+		args := []string{"--zone=" + zone}
+		if permanent {
+			args = append([]string{"--permanent"}, args...)
+		}
+		args = append(args, map[bool]string{true: "--query-rich-rule=", false: "--query-port="}[isRich]+spec)
+		out, err := fwRun(ctx, e, "firewall-cmd", args...)
+		var ee *exec.ExitError
+		switch {
+		case err == nil:
+			return true, nil
+		case errors.As(err, &ee) && ee.ExitCode() == 1 && strings.TrimSpace(string(out)) == "no":
+			return false, nil
+		}
+		return false, fmt.Errorf("firewalld did not say whether the rule exists (%v)", err)
+	}
+	// pair is the runtime change and the saved one, each only where it changes something. A rule that is
+	// already in one side is left alone there and is not undone: undoing it would remove what was there before.
+	pair := func(label, spec string, isRich, adding bool) ([]fwCmd, error) {
 		z := "--zone=" + zone
 		flag := func(verb string) string {
-			return map[bool]string{true: "--" + verb + "-rich-rule=", false: "--" + verb + "-port="}[rich]
+			return map[bool]string{true: "--" + verb + "-rich-rule=", false: "--" + verb + "-port="}[isRich]
 		}
 		do, undo := flag("add"), flag("remove")
 		if !adding {
 			do, undo = undo, do
 		}
-		return []fwCmd{
-			{label, []string{"firewall-cmd", z, do + spec}, []string{"firewall-cmd", z, undo + spec}},
-			{label + " (kept after a reload)", []string{"firewall-cmd", "--permanent", z, do + spec}, []string{"firewall-cmd", "--permanent", z, undo + spec}},
+		var cmds []fwCmd
+		for _, permanent := range []bool{false, true} {
+			present, err := has(permanent, isRich, spec)
+			if err != nil {
+				return nil, err
+			}
+			if present == adding {
+				continue // already as wanted on this side
+			}
+			pre := []string{"firewall-cmd"}
+			name := label
+			if permanent {
+				pre = append(pre, "--permanent")
+				name += " (kept after a reload)"
+			}
+			cmds = append(cmds, fwCmd{name, append(append([]string{}, pre...), z, do+spec), append(append([]string{}, pre...), z, undo+spec)})
 		}
+		if len(cmds) == 0 {
+			if adding {
+				return nil, fmt.Errorf("that rule is already there")
+			}
+			return nil, fmt.Errorf("that rule is already gone")
+		}
+		return cmds, nil
 	}
 	switch w.action {
 	case "allow":
 		if w.source == "" {
-			return pair("allow", port+"/"+w.proto, false, true), nil
+			return pair("allow", port+"/"+w.proto, false, true)
 		}
-		return pair("allow", rich("accept"), true, true), nil
+		return pair("allow", rich("accept"), true, true)
 	case "deny":
-		return pair("deny", rich("drop"), true, true), nil
+		return pair("deny", rich("drop"), true, true)
 	case "remove":
 		for _, r := range fw.Rules {
 			if r.Zone != zone || r.Action != "allow" && r.Action != "deny" {
 				continue
 			}
 			if strings.HasPrefix(r.Text, "port ") && w.source == "" && r.Port == w.ports.String() && r.Protocol == w.proto {
-				return pair("remove", port+"/"+w.proto, false, false), nil
+				return pair("remove", port+"/"+w.proto, false, false)
 			}
 			if strings.HasPrefix(r.Text, "rule ") && r.Port == w.ports.String() && r.Protocol == w.proto && r.Source == w.source {
-				return pair("remove", r.Text, true, false), nil
+				return pair("remove", r.Text, true, false)
 			}
 			if strings.HasPrefix(r.Text, "service ") && r.Port == w.ports.String() && r.Protocol == w.proto {
 				return nil, fmt.Errorf("%s/%s is opened by the firewalld %s, which belongs to firewalld itself", w.ports, w.proto, r.Text)
@@ -582,6 +626,8 @@ func nftCommands(ctx context.Context, e sysEnv, w fwWanted, tag string) ([]fwCmd
 		}
 		return cmds, nil
 	case "remove":
+		// The undo of a removal puts the rule back at the top of its chain, not where it was. Rules made here
+		// are allows and blocks for one port each, so their order among each other does not matter.
 		var cmds []fwCmd
 		for _, c := range chains {
 			if c.hook != "input" {
@@ -629,8 +675,17 @@ func (firewallChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s
 	fwStash.before, fwStash.keep, fwStash.tag = fw, k, tag
 	fwStash.Unlock()
 	// Every undo is on disk before its step, and the undo of the later steps runs first.
-	for _, cmd := range cmds {
-		s.record(cmd.undo)
+	if w.backend == backendUFW {
+		// ufw keeps its rules in files: they are saved whole and put back whole, so the rules come back
+		// in the order they had and the on or off state is what it was, whatever rules were made by hand.
+		s.record(ufwReloadCmd())
+		for _, f := range ufwStateFiles {
+			s.snapshot(f)
+		}
+	} else {
+		for _, cmd := range cmds {
+			s.record(cmd.undo)
+		}
 	}
 	for _, cmd := range cmds {
 		out, err := s.e.run(ctx, cmd.do[0], cmd.do[1:]...)
@@ -638,7 +693,18 @@ func (firewallChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s
 			return fmt.Errorf("%s: %w %s", strings.Join(cmd.do, " "), err, firstLine(string(out), nil))
 		}
 	}
+	if w.backend == backendUFW {
+		s.markWritten(ufwStateFiles...)
+	}
 	return nil
+}
+
+// ufwStateFiles are where ufw keeps its rules and whether it is on.
+var ufwStateFiles = []string{"/etc/ufw/user.rules", "/etc/ufw/user6.rules", "/etc/ufw/ufw.conf"}
+
+// ufwReloadCmd makes ufw load what the restored files say, on or off. It is safe to run any number of times.
+func ufwReloadCmd() []string {
+	return []string{"sh", "-c", `if grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null; then ufw --force reload || ufw --force enable; else ufw --force disable; fi`}
 }
 
 func (firewallChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error {

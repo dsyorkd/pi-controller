@@ -162,6 +162,39 @@ func (s *stepper) record(undo []string) {
 	s.save()
 }
 
+// snapshot saves what a file holds now, to be put back by the roll back, without changing it.
+// The file's tool changes it itself; markWritten then notes what it holds, so a hand edit made
+// after the change is kept as a copy beside the restored file instead of being lost.
+func (s *stepper) snapshot(p string) {
+	full := s.e.fs.path(p)
+	step := undoStep{Op: "file", Path: p}
+	if old, err := os.ReadFile(full); err == nil {
+		step.Content = old
+		if fi, err := os.Stat(full); err == nil {
+			step.Mode = uint32(fi.Mode().Perm())
+		}
+	} else {
+		step.Absent = true
+	}
+	s.rec.Undo = append(s.rec.Undo, step)
+	s.save()
+}
+
+// markWritten notes what the snapshotted files hold after the change.
+func (s *stepper) markWritten(paths ...string) {
+	for i := range s.rec.Undo {
+		u := &s.rec.Undo[i]
+		if u.Op != "file" || u.Wrote != "" || !containsStr(paths, u.Path) {
+			continue
+		}
+		if now, err := os.ReadFile(s.e.fs.path(u.Path)); err == nil {
+			sum := sha256.Sum256(now)
+			u.Wrote = hex.EncodeToString(sum[:])
+		}
+	}
+	s.save()
+}
+
 // atomicWrite writes a file by writing a new one beside it and renaming.
 func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -430,7 +463,13 @@ const revertGiveUp = 10 * time.Minute
 // retryRevert says whether a roll back that failed is tried again. For network
 // and DNS changes the usual cause is NetworkManager not being up yet (at boot),
 // and giving up would leave the node on a setting that was never confirmed.
-func retryRevert(kind string) bool { return kind == changeKindNetwork || kind == changeKindDNS }
+//
+// A firewall change is retried too: the usual cause of a failed undo is the
+// firewall's lock being held or the tool reloading, and giving up would leave the
+// node on rules that were never confirmed.
+func retryRevert(kind string) bool {
+	return kind == changeKindNetwork || kind == changeKindDNS || kind == changeKindFirewall
+}
 
 // settleRevert rolls a change back and records how that went. c.mu must not be held.
 func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalState string) {
