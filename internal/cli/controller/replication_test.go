@@ -452,3 +452,47 @@ func TestAJoinerWithDataOfItsOwnJoinsOnlyWhenToldToDiscardIt(t *testing.T) {
 	require.NoError(t, joinDB.DB().Model(&models.Node{}).Where("mac_address = ?", "aa:00:00:00:00:08").Count(&old).Error)
 	assert.Zero(t, old, "the joiner's own nodes are gone, as the fleet's replace them")
 }
+
+func TestDiscardLocalActsOnlyOnTheFirstJoin(t *testing.T) {
+	log := logger.Default()
+	seedDB := testDB(t)
+	require.NoError(t, seedDB.DB().Create(&models.User{Username: "admin", PasswordHash: "fleet", Role: "admin", TokenVersion: 4000}).Error)
+	seedCfg := replConfig(t, "pi-03", 18863, true)
+	seed, err := startReplication(seedCfg, seedDB, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = seed.Close() })
+
+	joinDB := testDB(t)
+	require.NoError(t, joinDB.DB().Create(&models.Node{Name: "old", IPAddress: "10.0.0.8", MACAddress: "aa:00:00:00:00:08"}).Error)
+	joinCfg := replConfig(t, "pi-04", 18873, false)
+	joinCfg.Fleet.Replication.DiscardLocal = true
+	enrol(t, seedCfg, joinCfg, "pi-04")
+	joiner, err := startReplication(joinCfg, joinDB, log)
+	require.NoError(t, err)
+	require.NoError(t, joiner.Close())
+	_, err = os.Stat(discardMarker(joinCfg))
+	require.NoError(t, err, "using discard_local is recorded")
+
+	// The Raft folder is lost, and the option is still in the config. Local data
+	// (here a node the operator added since) must not be wiped quietly.
+	require.NoError(t, os.RemoveAll(filepath.Join(joinCfg.App.DataDir, "raft")))
+	require.NoError(t, joinDB.DB().Create(&models.Node{Name: "new", IPAddress: "10.0.0.9", MACAddress: "aa:00:00:00:00:09"}).Error)
+	_, err = startReplication(joinCfg, joinDB, log)
+	assert.ErrorContains(t, err, "already has")
+}
+
+func TestABackupIsNeverOverwritten(t *testing.T) {
+	db := testDB(t)
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 24, 3, 0, 0, 0, time.UTC)
+	first, err := backupBeforeFleet(db, dir, now)
+	require.NoError(t, err)
+	before, err := os.ReadFile(first)
+	require.NoError(t, err)
+	second, err := backupBeforeFleet(db, dir, now) // the very same second
+	require.NoError(t, err)
+	assert.NotEqual(t, first, second)
+	after, err := os.ReadFile(first)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "the earlier backup is untouched")
+}

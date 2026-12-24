@@ -22,7 +22,15 @@ func backupBeforeFleet(db *storage.Database, dataDir string, now time.Time) (str
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create the backup folder: %w", err)
 	}
-	path := filepath.Join(dir, "pre-fleet-"+now.UTC().Format("20060102T150405Z")+".db")
+	// A name that is not taken: an earlier backup is never overwritten.
+	stamp := now.UTC().Format("20060102T150405Z")
+	path := filepath.Join(dir, "pre-fleet-"+stamp+".db")
+	for i := 1; ; i++ {
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			break
+		}
+		path = filepath.Join(dir, fmt.Sprintf("pre-fleet-%s-%d.db", stamp, i))
+	}
 	if err := db.DB().Exec("VACUUM INTO ?", path).Error; err != nil {
 		return "", fmt.Errorf("back up the database to %s: %w", path, err)
 	}

@@ -67,10 +67,12 @@ signing key is yours to set the same on every node and is not shared.)
   the node made for itself is moved aside next to the original
   (`ca.pre-fleet-<time>`), so the fleet keeps one root. Accounts take the fleet's
   version, so every session the old local account had ends and everyone signs in
-  once more.
+  once more. It acts only on the node's first join: that is recorded in
+  `<data_dir>/discard-local.used`, so a restart, `pi fleet recover` or a lost Raft
+  folder with the option still set will not wipe local data a second time.
 - **Backup.** The first time replication starts on a node, before anything is
   changed, the database is copied to `<data_dir>/backups/pre-fleet-<time>.db`
-  (SQLite's `VACUUM INTO`, mode 0600) and the copy is checked with
+  (SQLite's `VACUUM INTO`, mode 0600; an earlier backup is never overwritten, and its path is logged) and the copy is checked with
   `PRAGMA integrity_check`. If either step fails, replication does not start and
   nothing is changed. To go back: stop the service, put the backup in place of
   the database, delete `<data_dir>/raft` and `raft-tls`, and set

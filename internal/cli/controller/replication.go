@@ -63,8 +63,11 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		dir = filepath.Join(cfg.App.DataDir, "raft")
 	}
 	first := !hasRaftState(dir)
+	// discard_local stays in the config after the join, so it only counts once:
+	// a restart, a recovery, or a lost Raft folder must not wipe local data again.
+	discard := rc.DiscardLocal && !discardAlreadyUsed(cfg)
 	if first && !rc.Bootstrap {
-		if err := refuseLocalData(cfg, db, rc.DiscardLocal); err != nil {
+		if err := refuseLocalData(cfg, db, discard); err != nil {
 			return nil, err
 		}
 	}
@@ -78,11 +81,18 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		if berr != nil {
 			return nil, fmt.Errorf("replication was not started and nothing was changed: %w", berr)
 		}
-		log.WithField("backup", backup).Info("Backed up the database before joining the fleet's shared state")
-		if !rc.Bootstrap && rc.DiscardLocal {
+		log.WithField("backup", backup).Warn("Backed up the database before joining the fleet's shared state; to go back, restore this file (see docs/fleet.md)")
+		if !rc.Bootstrap && discard {
 			if err := setAsideLocalCA(cfg, time.Now()); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if first && !rc.Bootstrap && discard {
+		// Recorded before the first start, so a failure after this point cannot
+		// leave the option armed for a second time.
+		if err := os.WriteFile(discardMarker(cfg), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+			return nil, fmt.Errorf("record that discard_local was used: %w", err)
 		}
 	}
 	tc, err := fleetTLS(cfg, id, addr)
@@ -115,6 +125,16 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		log.Info(joinHint(id, addr))
 	}
 	return node, nil
+}
+
+// discardMarker is the file that records discard_local has been used here.
+func discardMarker(cfg *config.Config) string {
+	return filepath.Join(cfg.App.DataDir, "discard-local.used")
+}
+
+func discardAlreadyUsed(cfg *config.Config) bool {
+	_, err := os.Stat(discardMarker(cfg))
+	return err == nil
 }
 
 // setAsideLocalCA moves a certificate authority this node made for itself out of
