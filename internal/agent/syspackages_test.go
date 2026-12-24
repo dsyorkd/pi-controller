@@ -1,0 +1,584 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func code(err error) codes.Code { return status.Code(err) }
+
+func TestCheckPackageJob(t *testing.T) {
+	c := protectCtx{}
+	assert.NoError(t, checkPackageJob("install", []string{"nginx", "libssl3", "g++", "python3.11", "foo:amd64"}, c))
+	assert.NoError(t, checkPackageJob("refresh", nil, c))
+	assert.NoError(t, checkPackageJob("upgrade_all", nil, c))
+	for _, bad := range [][]string{nil, {"-y"}, {"--allow-remove-essential"}, {"a b"}, {"a;rm"}, {"$(id)"}, {"../x"}, {""}, {"a\nb"}} {
+		assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("install", bad, c)), bad)
+	}
+	assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("refresh", []string{"x"}, c)))
+	assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("purge", []string{"x"}, c)))
+	many := make([]string, 21)
+	for i := range many {
+		many[i] = "pkg"
+	}
+	assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("install", many, c)))
+}
+
+func TestProtectedPackages(t *testing.T) {
+	c := protectCtx{kernelRelease: "6.1.0-18-arm64"}
+	for _, p := range []string{
+		"openssh-server", "openssh-sftp-server", "network-manager", "NetworkManager", "systemd", "systemd-sysv", "libsystemd0", "libpam-modules", "libpam0g",
+		"dbus", "dbus-broker", "sudo", "apt", "dpkg", "dnf", "libc6", "initramfs-tools", "dracut", "grub-efi-arm64", "u-boot-rpi", "raspberrypi-bootloader",
+		"raspberrypi-kernel", "linux-image-arm64", "linux-image-amd64", "linux-image-rpi-v8", "k3s", "k3s-selinux", "linux-image-6.1.0-18-arm64", "linux-modules-6.1.0-18-arm64",
+	} {
+		assert.Equal(t, codes.FailedPrecondition, code(checkPackageJob("remove", []string{"htop", p}, c)), p)
+		assert.NoError(t, checkPackageJob("install", []string{p}, c), "installing "+p+" is fine")
+	}
+	// Old kernels may go, so upgrades and cleanups can drop them.
+	assert.Empty(t, c.protectedReason("linux-image-6.1.0-17-arm64", ""))
+	assert.Equal(t, "it is the running kernel", c.protectedReason("linux-image-6.1.0-18-arm64", ""))
+	// Fedora names the kernel without its release; the version says which one.
+	rpm := protectCtx{kernelRelease: "6.8.5-301.fc40.aarch64"}
+	assert.Equal(t, "it is the running kernel", rpm.protectedReason("kernel-core", "6.8.5-301.fc40"))
+	assert.Empty(t, rpm.protectedReason("kernel-core", "6.7.9-200.fc39"))
+	assert.Empty(t, c.protectedReason("htop", ""))
+
+	// A node that boots from the network also keeps its network storage tools.
+	nb := protectCtx{netboot: true}
+	for _, p := range []string{"open-iscsi", "iscsi-initiator-utils", "nfs-common", "nfs-utils", "multipath-tools", "rpcbind"} {
+		assert.NotEmpty(t, nb.protectedReason(p, ""), p)
+		assert.Empty(t, protectCtx{}.protectedReason(p, ""), p+" on an ordinary node")
+	}
+}
+
+func TestPkgCommandPerManager(t *testing.T) {
+	type want struct{ argv, sim []string }
+	cases := map[string]want{
+		"apt":    {[]string{"apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=60", "--no-remove", "htop"}, []string{"apt-get", "-s", "install", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=60", "htop"}},
+		"dnf":    {[]string{"dnf", "-y", "install", "htop"}, []string{"dnf", "--assumeno", "install", "htop"}},
+		"apk":    {[]string{"apk", "add", "htop"}, []string{"apk", "add", "--simulate", "htop"}},
+		"pacman": {[]string{"pacman", "-S", "--noconfirm", "--needed", "htop"}, nil},
+		"zypper": {[]string{"zypper", "--non-interactive", "install", "htop"}, []string{"zypper", "--non-interactive", "install", "--dry-run", "htop"}},
+	}
+	for mgr, w := range cases {
+		argv, sim, err := pkgCommand(mgr, "install", []string{"htop"})
+		require.NoError(t, err)
+		assert.Equal(t, w.argv, argv, mgr)
+		assert.Equal(t, w.sim, sim, mgr)
+	}
+	_, sim, _ := pkgCommand("pacman", "remove", []string{"htop"})
+	assert.Equal(t, []string{"pacman", "-Rp", "--print-format", "%n %v", "htop"}, sim)
+	argv, sim, _ := pkgCommand("apt", "upgrade_all", nil)
+	assert.Equal(t, "upgrade", argv[1])
+	assert.Equal(t, []string{"apt-get", "-s", "upgrade"}, sim[:3])
+	argv, sim, _ = pkgCommand("apt", "refresh", nil)
+	assert.Equal(t, []string{"apt-get", "update", "-o", "DPkg::Lock::Timeout=60"}, argv)
+	assert.Nil(t, sim)
+	_, _, err := pkgCommand("pacman", "refresh", nil)
+	assert.Equal(t, codes.FailedPrecondition, code(err), "never refresh pacman without upgrading")
+	_, _, err = pkgCommand("", "install", []string{"x"})
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+}
+
+func TestParseRemovals(t *testing.T) {
+	apt, ok := parseRemovals("apt", []byte("Reading package lists...\nRemv libfoo1 [1.2-3]\nRemv openssh-server [1:9.2]\nInst bar (1 stable)\n"), nil)
+	require.True(t, ok)
+	assert.Equal(t, []removal{{"libfoo1", "1.2-3"}, {"openssh-server", "1:9.2"}}, apt)
+	_, ok = parseRemovals("apt", nil, errors.New("exit 100"))
+	assert.False(t, ok, "a failed dry run is not a clean answer")
+
+	dnf, ok := parseRemovals("dnf", []byte("Dependencies resolved.\n================\n Package        Arch   Version        Repository  Size\n================\nRemoving:\n libfoo         aarch64 1.0-1.fc40    @fedora    1 M\nRemoving dependent packages:\n openssh-server aarch64 9.6-1.fc40  @fedora 2 M\nTransaction Summary\n================\nRemove  2 Packages\nOperation aborted.\n"), errors.New("exit 1"))
+	require.True(t, ok)
+	assert.Equal(t, []removal{{"libfoo", "1.0-1.fc40"}, {"openssh-server", "9.6-1.fc40"}}, dnf)
+	_, ok = parseRemovals("dnf", []byte("Error: Failed to download metadata"), errors.New("exit 1"))
+	assert.False(t, ok)
+	none, ok := parseRemovals("dnf", []byte("Nothing to do.\nComplete!\n"), nil)
+	assert.True(t, ok)
+	assert.Empty(t, none)
+
+	apk, ok := parseRemovals("apk", []byte("(1/2) Purging openssh-server-9.6_p1-r0\n(2/2) Purging libfoo-1.2-r1\n"), nil)
+	require.True(t, ok)
+	assert.Equal(t, []removal{{"openssh-server", "9.6_p1-r0"}, {"libfoo", "1.2-r1"}}, apk)
+
+	pac, ok := parseRemovals("pacman", []byte("htop 3.3.0-1\nlibfoo 1.0-2\n"), nil)
+	require.True(t, ok)
+	assert.Equal(t, []removal{{"htop", "3.3.0-1"}, {"libfoo", "1.0-2"}}, pac)
+
+	zy, ok := parseRemovals("zypper", []byte("Loading repository data...\nThe following 2 packages are going to be REMOVED:\n  libfoo openssh\n\n2 packages to remove.\n"), nil)
+	require.True(t, ok)
+	assert.Equal(t, []removal{{"libfoo", ""}, {"openssh", ""}}, zy)
+}
+
+func simEnv(t *testing.T, out string, runErr error, bins ...string) sysEnv {
+	e := fakeEnv(t, bins, nil)
+	e.run = func(context.Context, string, ...string) ([]byte, error) { return []byte(out), runErr }
+	return e
+}
+
+func TestSimulationRefusesWhatWouldRemoveProtectedPackages(t *testing.T) {
+	ctx := context.Background()
+	c := protectCtx{kernelRelease: "6.1.0-18-arm64"}
+	sim := []string{"apt-get", "-s", "remove", "libfoo1"}
+	// Removing a library takes the SSH server with it.
+	err := simulate(ctx, simEnv(t, "Remv libfoo1 [1]\nRemv openssh-server [1]\n", nil), "apt", sim, c)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "openssh-server")
+	// An upgrade that would drop the running kernel.
+	err = simulate(ctx, simEnv(t, "Remv linux-image-6.1.0-18-arm64 [x]\n", nil), "apt", sim, c)
+	assert.Contains(t, err.Error(), "running kernel")
+	// Dropping an old kernel is fine, as is a harmless change.
+	assert.NoError(t, simulate(ctx, simEnv(t, "Remv linux-image-6.1.0-17-arm64 [x]\nRemv libfoo1 [1]\n", nil), "apt", sim, c))
+	// If the dry run fails, the change does not run.
+	err = simulate(ctx, simEnv(t, "E: Unable to lock the administration directory", errors.New("exit 100")), "apt", sim, c)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "was not run")
+	// Netboot adds the network storage packages.
+	err = simulate(ctx, simEnv(t, "Remv open-iscsi [1]\n", nil), "apt", sim, protectCtx{netboot: true})
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.NoError(t, simulate(ctx, simEnv(t, "Remv open-iscsi [1]\n", nil), "apt", sim, protectCtx{}))
+	assert.NoError(t, simulate(ctx, simEnv(t, "", nil), "pacman", nil, c), "no simulation needed")
+}
+
+func newJobs(t *testing.T, exec jobExec) *packageJobs {
+	trustedUID = uint32(os.Getuid())
+	return &packageJobs{exec: exec, dir: t.TempDir()}
+}
+
+func waitState(t *testing.T, j *packageJobs, e sysEnv, id string) string {
+	t.Helper()
+	require.Eventually(t, func() bool { s, _ := j.get(e, id, 0); return s != nil && s.State != jobRunning }, 3*time.Second, 5*time.Millisecond)
+	s, _ := j.get(e, id, 0)
+	return s.State
+}
+
+// aptEnv is a Debian-like node whose dry run is clean.
+func aptEnv(t *testing.T) sysEnv {
+	e := fakeEnv(t, []string{"apt-get"}, nil)
+	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		return []byte("Inst htop\n"), nil
+	}
+	return e
+}
+
+func TestPackageJobRunsAndPagesItsOutput(t *testing.T) {
+	var got []string
+	j := newJobs(t, func(_ context.Context, argv []string, out io.Writer) (int, error) {
+		got = argv
+		_, _ = out.Write([]byte("Reading package lists...\r\nSetting up htop\npartial"))
+		return 0, nil
+	})
+	e := aptEnv(t)
+	id, err := j.start(context.Background(), e, "install", []string{"htop"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, jobSucceeded, waitState(t, j, e, id))
+	assert.Equal(t, "apt-get", got[0])
+	assert.Equal(t, "htop", got[len(got)-1])
+
+	s, err := j.get(e, "", 0)
+	require.NoError(t, err)
+	require.Len(t, s.Lines, 4)
+	assert.True(t, strings.HasPrefix(s.Lines[0], "$ apt-get install -y"))
+	assert.Equal(t, []string{"Reading package lists...", "Setting up htop", "partial"}, s.Lines[1:])
+	assert.Equal(t, int32(4), s.NextLine)
+	rest, _ := j.get(e, id, 2)
+	assert.Equal(t, []string{"Setting up htop", "partial"}, rest.Lines)
+	_, err = j.get(e, "nope", 0)
+	assert.Equal(t, codes.NotFound, code(err))
+}
+
+func TestPackageJobFailureOneAtATimeAndLockMessage(t *testing.T) {
+	release := make(chan struct{})
+	j := newJobs(t, func(_ context.Context, _ []string, out io.Writer) (int, error) {
+		<-release
+		_, _ = out.Write([]byte("E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 812 (unattended-upgr)\n"))
+		return 100, nil
+	})
+	e := aptEnv(t)
+	id, err := j.start(context.Background(), e, "install", []string{"nosuch"}, false)
+	require.NoError(t, err)
+	_, err = j.start(context.Background(), e, "refresh", nil, false)
+	assert.Equal(t, codes.FailedPrecondition, code(err), "a second job is refused while one runs")
+	close(release)
+	assert.Equal(t, jobFailed, waitState(t, j, e, id))
+	s, _ := j.get(e, id, 0)
+	assert.Equal(t, int32(100), s.ExitCode)
+	assert.Contains(t, s.Error, "another package manager is running", "not just 'exited with code 100'")
+}
+
+func TestStartRefusesWhenAnotherPackageManagerHoldsTheLock(t *testing.T) {
+	e := fakeEnv(t, []string{"pacman"}, nil)
+	writeFile(t, e.fs.root, "var/lib/pacman/db.lck", "")
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { return 0, nil })
+	_, err := j.start(context.Background(), e, "install", []string{"htop"}, false)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "another package manager")
+
+	// apt: a held flock on the dpkg lock.
+	e2 := aptEnv(t)
+	lock := filepath.Join(e2.fs.root, "var/lib/dpkg/lock-frontend")
+	require.NoError(t, os.MkdirAll(filepath.Dir(lock), 0o755))
+	f, err := os.Create(lock)
+	require.NoError(t, err)
+	defer f.Close()
+	require.NoError(t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX))
+	assert.True(t, packageManagerBusy(e2, "apt"))
+	_, err = newJobs(t, nil).start(context.Background(), e2, "refresh", nil, false)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	require.NoError(t, syscall.Flock(int(f.Fd()), syscall.LOCK_UN))
+	assert.False(t, packageManagerBusy(e2, "apt"))
+}
+
+func TestUpgradeAllNeedsConfirmationOnANetbootNode(t *testing.T) {
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { return 0, nil })
+	e := aptEnv(t)
+	writeFile(t, e.fs.root, "proc/self/mounts", "10.0.0.9:/pi / nfs rw 0 0\n")
+	_, err := j.start(context.Background(), e, "upgrade_all", nil, false)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "boots from the network")
+	id, err := j.start(context.Background(), e, "upgrade_all", nil, true)
+	require.NoError(t, err)
+	waitState(t, j, e, id)
+	id, err = j.start(context.Background(), e, "install", []string{"htop"}, false)
+	require.NoError(t, err)
+	waitState(t, j, e, id)
+}
+
+func TestJobRefusedByTheSimulationNeverStarts(t *testing.T) {
+	ran := false
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { ran = true; return 0, nil })
+	e := fakeEnv(t, []string{"apt-get"}, nil)
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("Remv libpam-modules [1]\n"), nil
+	}
+	_, err := j.start(context.Background(), e, "remove", []string{"libfoo"}, false)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.False(t, ran)
+	_, err = j.get(e, "", 0)
+	assert.Equal(t, codes.NotFound, code(err), "no job was created")
+}
+
+func TestJobOutputIsCapped(t *testing.T) {
+	j := newJobs(t, func(_ context.Context, _ []string, out io.Writer) (int, error) {
+		_, _ = out.Write([]byte(strings.Repeat("x\n", maxJobLines+50)))
+		_, _ = out.Write([]byte(strings.Repeat("y", maxLineLength*2) + "\n"))
+		return 0, nil
+	})
+	e := fakeEnv(t, []string{"apk"}, nil)
+	e.run = func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
+	id, err := j.start(context.Background(), e, "refresh", nil, false)
+	require.NoError(t, err)
+	waitState(t, j, e, id)
+	s, _ := j.get(e, id, 0)
+	assert.Len(t, s.Lines, maxJobLines)
+	assert.Greater(t, s.NextLine, int32(maxJobLines), "line numbers keep counting after old lines are dropped")
+	assert.LessOrEqual(t, len(s.Lines[len(s.Lines)-1]), maxLineLength+len("…"))
+}
+
+func TestAJobRunningWhenTheAgentStoppedIsMarkedInterrupted(t *testing.T) {
+	release := make(chan struct{})
+	j := newJobs(t, func(_ context.Context, _ []string, out io.Writer) (int, error) { <-release; return 0, nil })
+	e := aptEnv(t)
+	id, err := j.start(context.Background(), e, "install", []string{"htop"}, false)
+	require.NoError(t, err)
+	// The agent restarts: a new process reads the same directory.
+	restarted := &packageJobs{exec: nil, dir: j.dir}
+	s, err := restarted.get(e, "", 0)
+	require.NoError(t, err)
+	assert.Equal(t, id, s.JobId)
+	assert.Equal(t, jobInterrupted, s.State)
+	assert.Contains(t, s.Error, "lost")
+	close(release)
+	waitState(t, j, e, id) // let the goroutine finish before the temp dir goes
+}
+
+func TestSystemdJobSurvivesAgentRestart(t *testing.T) {
+	pollEvery = 10 * time.Millisecond
+	defer func() { pollEvery = 2 * time.Second }()
+	e := fakeEnv(t, []string{"apt-get", "systemd-run", "systemctl"}, nil)
+	writeFile(t, e.fs.root, "run/systemd/system/.keep", "")
+	var started []string
+	active := true
+	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch {
+		case name == "systemd-run":
+			started = append([]string{name}, args...)
+			return nil, nil
+		case name == "systemctl":
+			if active {
+				return []byte("active\n"), nil
+			}
+			return []byte("inactive\n"), nil
+		}
+		return []byte("Inst htop\n"), nil // the dry run
+	}
+	j := newJobs(t, nil)
+	id, err := j.start(context.Background(), e, "install", []string{"htop"}, false)
+	require.NoError(t, err)
+
+	// It runs as its own unit, away from the agent's process tree, with the safe settings.
+	joined := strings.Join(started, " ")
+	assert.Contains(t, joined, "--unit pi-pkg-"+id)
+	assert.Contains(t, joined, "NEEDRESTART_MODE=l")
+	assert.Contains(t, joined, "StandardOutput=append:"+j.logPath(id))
+	assert.Contains(t, joined, "RuntimeMaxSec=")
+	assert.NotContains(t, joined, "SIGKILL")
+	assert.Equal(t, j.scriptPath(id), started[len(started)-1], "the job is a script in the jobs folder, not a shell string")
+	assert.Contains(t, joined, "TimeoutStopSec=1800", "systemd waits as long as the direct mode does before SIGKILL")
+	script, err := os.ReadFile(j.scriptPath(id))
+	require.NoError(t, err)
+	assert.Contains(t, string(script), "'apt-get' '-s' 'install'", "the plan is checked again inside the job")
+	assert.Contains(t, string(script), "'--no-remove' 'htop'")
+
+	// The agent restarts while the unit is still active: the new agent follows it.
+	restarted := &packageJobs{dir: j.dir}
+	s, err := restarted.get(e, "", 0)
+	require.NoError(t, err)
+	assert.Equal(t, jobRunning, s.State)
+
+	// The unit finishes; the wrapper wrote the exit code.
+	require.NoError(t, os.WriteFile(restarted.logPath(id), []byte("$ apt-get install htop\nSetting up htop\n"), 0o600))
+	require.NoError(t, os.WriteFile(restarted.exitPath(id), []byte("0\n"), 0o600))
+	active = false
+	assert.Equal(t, jobSucceeded, waitState(t, restarted, e, id))
+
+	// A job whose unit vanished without an exit code was lost, not failed or succeeded.
+	e2 := fakeEnv(t, []string{"apt-get", "systemd-run", "systemctl"}, nil)
+	writeFile(t, e2.fs.root, "run/systemd/system/.keep", "")
+	e2.run = e.run
+	j2 := newJobs(t, nil)
+	id2, err := j2.start(context.Background(), e2, "refresh", nil, false)
+	require.NoError(t, err)
+	assert.Equal(t, jobInterrupted, waitState(t, j2, e2, id2))
+}
+
+func TestRealJobExecReportsExitCodesAndWaitsAfterSIGTERM(t *testing.T) {
+	var sb strings.Builder
+	code, err := realJobExec(context.Background(), []string{"sh", "-c", "echo out; echo err >&2; exit 3"}, &sb)
+	require.NoError(t, err)
+	assert.Equal(t, 3, code)
+	assert.Contains(t, sb.String(), "out")
+	assert.Contains(t, sb.String(), "err")
+	_, err = realJobExec(context.Background(), []string{"/nonexistent-binary"}, io.Discard)
+	assert.Error(t, err)
+
+	// On a timeout the job gets SIGTERM and is left to finish its step: no SIGKILL.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	sb.Reset()
+	start := time.Now()
+	c, err := realJobExec(ctx, []string{"sh", "-c", `trap 'echo term-seen; sleep 1; echo finished-cleanly; exit 0' TERM; sleep 30 & wait`}, &sb)
+	require.NoError(t, err)
+	assert.Equal(t, 0, c)
+	assert.Contains(t, sb.String(), "term-seen")
+	assert.Contains(t, sb.String(), "finished-cleanly", "the job was allowed to finish its step after SIGTERM")
+	assert.Less(t, time.Since(start), 10*time.Second)
+}
+
+func TestLockReason(t *testing.T) {
+	assert.NotEmpty(t, lockReason("E: Could not get lock /var/lib/dpkg/lock-frontend"))
+	assert.NotEmpty(t, lockReason("error: failed to init transaction (unable to lock database)\nerror: could not lock database: File exists db.lck"))
+	assert.NotEmpty(t, lockReason("Another app is currently holding the yum lock; waiting for it to exit..."))
+	assert.NotEmpty(t, lockReason("System management is locked by the application with pid 1234"))
+	assert.Empty(t, lockReason("E: Unable to locate package nosuch"))
+}
+
+func TestJobScriptStopsWhenThePlanChangedAfterTheCheck(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	j := newJobs(t, nil)
+	bin := t.TempDir()
+	ran := filepath.Join(t.TempDir(), "ran")
+	extra := filepath.Join(t.TempDir(), "extra")
+	fake := "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = -s ]; then echo 'Inst htop'; [ -e " + extra + " ] && echo 'Remv openssh-server [1]'; exit 0; fi; done\necho real >> " + ran + "\nexit 0\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "apt-get"), []byte(fake), 0o755))
+	job := &pkgJob{ID: "9-1"}
+	argv, sim, err := pkgCommand("apt", "install", []string{"htop"})
+	require.NoError(t, err)
+	plan := planLines("apt", "Inst htop\n") // what the first dry run showed: nothing removed
+	require.NoError(t, os.WriteFile(j.planPath(job.ID), []byte(plan), 0o600))
+	require.NoError(t, os.WriteFile(j.scriptPath(job.ID), []byte(j.jobScript(job, "apt", argv, sim)), 0o700))
+	run := func() (string, error) {
+		cmd := exec.Command("sh", j.scriptPath(job.ID))
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	// Nothing changed: the command runs and its exit code is recorded.
+	_, err = run()
+	require.NoError(t, err)
+	assert.FileExists(t, ran)
+	b, _ := os.ReadFile(j.exitPath(job.ID))
+	assert.Equal(t, "0", strings.TrimSpace(string(b)))
+	require.NoError(t, os.Remove(ran))
+
+	// The lists changed in between: now it would also remove openssh-server.
+	require.NoError(t, os.WriteFile(extra, nil, 0o600))
+	out, err := run()
+	require.Error(t, err)
+	assert.Contains(t, out, planChangedLine)
+	assert.NoFileExists(t, ran, "the real command never ran")
+	b, _ = os.ReadFile(j.exitPath(job.ID))
+	assert.Equal(t, "75", strings.TrimSpace(string(b)))
+	assert.Contains(t, changedReason(out), "nothing was run")
+}
+
+func TestDirectJobStopsWhenThePlanChanged(t *testing.T) {
+	ran := false
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { ran = true; return 0, nil })
+	e := fakeEnv(t, []string{"apt-get"}, nil)
+	calls := 0
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return []byte("Inst htop\n"), nil
+		}
+		return []byte("Inst htop\nRemv libfoo1 [1]\n"), nil // changed after the first check
+	}
+	id, err := j.start(context.Background(), e, "install", []string{"htop"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, jobFailed, waitState(t, j, e, id))
+	assert.False(t, ran)
+	s, _ := j.get(e, id, 0)
+	assert.Contains(t, s.Error, "nothing was run")
+}
+
+func TestNoRemoveBlockIsExplained(t *testing.T) {
+	assert.Contains(t, changedReason("E: Packages need to be removed but remove is disabled."), "needs to remove other packages")
+}
+
+func TestDnfIsToldWhatItMayNeverRemove(t *testing.T) {
+	e := fakeEnv(t, []string{"dnf", "rpm"}, nil)
+	e.run = func(_ context.Context, name string, _ ...string) ([]byte, error) {
+		return []byte("openssh-server\nhtop\nsystemd\nsystemd\nk3s\n"), nil
+	}
+	names := installedProtected(context.Background(), e, protectCtx{})
+	assert.Equal(t, []string{"k3s", "openssh-server", "systemd"}, names)
+	argv := withDnfProtection([]string{"dnf", "-y", "install", "htop"}, names)
+	assert.Equal(t, []string{"dnf", "--setopt=protected_packages=k3s,openssh-server,systemd", "-y", "install", "htop"}, argv)
+	assert.Equal(t, []string{"dnf", "-y"}, withDnfProtection([]string{"dnf", "-y"}, nil))
+}
+
+func TestJobFolderMustBeAPlainPrivateFolderOwnedByTheAgent(t *testing.T) {
+	trustedUID = uint32(os.Getuid())
+	root := t.TempDir()
+	good := filepath.Join(root, "jobs")
+	require.NoError(t, ensureJobDir(good))
+	require.NoError(t, ensureJobDir(good), "an existing good folder is fine")
+
+	loose := filepath.Join(root, "loose")
+	require.NoError(t, os.Mkdir(loose, 0o755))
+	require.NoError(t, os.Chmod(loose, 0o777))
+	assert.ErrorContains(t, ensureJobDir(loose), "written by other users")
+	groupW := filepath.Join(root, "group")
+	require.NoError(t, os.Mkdir(groupW, 0o700))
+	require.NoError(t, os.Chmod(groupW, 0o770))
+	assert.Error(t, ensureJobDir(groupW))
+
+	link := filepath.Join(root, "link")
+	require.NoError(t, os.Symlink(good, link))
+	assert.ErrorContains(t, ensureJobDir(link), "not a plain folder")
+
+	trustedUID = uint32(os.Getuid()) + 1
+	assert.ErrorContains(t, ensureJobDir(good), "not owned")
+	trustedUID = uint32(os.Getuid())
+
+	// Job files are never created through a link planted in the folder.
+	target := filepath.Join(root, "victim")
+	require.NoError(t, os.Symlink(target, filepath.Join(good, "x.log")))
+	require.NoError(t, writeNew(filepath.Join(good, "x.log"), []byte("hi"), 0o600), "a planted link is replaced, not followed")
+	assert.NoFileExists(t, target)
+	require.NoError(t, os.Symlink(target, filepath.Join(good, "y.log")))
+	_, err := os.OpenFile(filepath.Join(good, "y.log"), os.O_WRONLY|syscall.O_NOFOLLOW, 0)
+	assert.Error(t, err)
+
+	// A start on a bad folder is refused and runs nothing.
+	e := aptEnv(t)
+	j := &packageJobs{exec: func(context.Context, []string, io.Writer) (int, error) { t.Fatal("ran"); return 0, nil }, dir: loose}
+	_, err = j.start(context.Background(), e, "refresh", nil, false)
+	assert.Equal(t, codes.Internal, code(err))
+}
+
+func TestAJobThatIgnoresSIGTERMIsKilledOnlyAfterTheGrace(t *testing.T) {
+	killGrace = 700 * time.Millisecond
+	defer func() { killGrace = killGraceDefault }()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	c, err := realJobExec(ctx, []string{"sh", "-c", `trap '' TERM; while :; do sleep 1; done`}, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, -1, c, "killed by a signal")
+	took := time.Since(start)
+	assert.GreaterOrEqual(t, took, 800*time.Millisecond, "not killed at the time limit")
+	assert.Less(t, took, 10*time.Second)
+}
+
+func TestStartWhileAJobRunsSaysWhenItStartedAndIfItWasAskedToStop(t *testing.T) {
+	release := make(chan struct{})
+	j := newJobs(t, func(_ context.Context, _ []string, _ io.Writer) (int, error) { <-release; return 0, nil })
+	e := aptEnv(t)
+	id, err := j.start(context.Background(), e, "install", []string{"htop"}, false)
+	require.NoError(t, err)
+	_, err = j.start(context.Background(), e, "refresh", nil, false)
+	assert.ErrorContains(t, err, "running since")
+	assert.NotContains(t, err.Error(), "asked to stop")
+
+	j.mu.Lock()
+	j.cur.Started = time.Now().Add(-jobMaxRuntime - time.Minute)
+	j.mu.Unlock()
+	_, err = j.start(context.Background(), e, "refresh", nil, false)
+	assert.ErrorContains(t, err, "asked to stop")
+	assert.ErrorContains(t, err, "killed")
+	close(release)
+	waitState(t, j, e, id)
+}
+
+func TestOldJobsArePrunedAndBigLogsAreReadFromTheEnd(t *testing.T) {
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { return 0, nil })
+	e := fakeEnv(t, []string{"apk"}, nil)
+	e.run = func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
+	var last string
+	for i := 0; i < keepJobs+5; i++ {
+		id, err := j.start(context.Background(), e, "refresh", nil, false)
+		require.NoError(t, err)
+		waitState(t, j, e, id)
+		j.mu.Lock()
+		j.cur.Started = time.Now().Add(time.Duration(i) * time.Second)
+		j.save(j.cur)
+		j.mu.Unlock()
+		last = id
+		time.Sleep(2 * time.Millisecond)
+	}
+	metas, _ := filepath.Glob(filepath.Join(j.dir, "*.json"))
+	assert.LessOrEqual(t, len(metas), keepJobs)
+	assert.FileExists(t, j.metaPath(last), "the newest job is kept")
+
+	// A log far past the tail window: the end is shown and the count stays right.
+	var big strings.Builder
+	n := (tailBytes / 20) * 3
+	for i := 0; i < n; i++ {
+		big.WriteString("line " + strings.Repeat("x", 12) + "\n")
+	}
+	require.NoError(t, os.WriteFile(j.logPath(last), []byte(big.String()), 0o600))
+	lines, total := j.readLines(last)
+	assert.Equal(t, n, total)
+	assert.LessOrEqual(t, len(lines), maxJobLines)
+	assert.Equal(t, "line "+strings.Repeat("x", 12), lines[len(lines)-1])
+	s, err := j.get(e, last, 0)
+	require.NoError(t, err)
+	assert.Equal(t, clampInt32(n), s.NextLine)
+	assert.LessOrEqual(t, len(s.Lines), maxJobLines)
+}

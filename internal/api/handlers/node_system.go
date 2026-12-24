@@ -12,7 +12,11 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
 
-const notImplemented = "Not Implemented"
+const (
+	notImplemented   = "Not Implemented"
+	validationFailed = "Validation Failed"
+	needsAgents      = "Node system view needs node agents"
+)
 
 // unavailable answers 501 and reports true when the controller has no agent
 // client, which the system routes need.
@@ -20,7 +24,7 @@ func (h *NodeSystemHandler) unavailable(c *gin.Context) bool {
 	if h.service != nil {
 		return false
 	}
-	c.JSON(http.StatusNotImplemented, gin.H{"error": notImplemented, "message": "Node system view needs node agents"})
+	c.JSON(http.StatusNotImplemented, gin.H{"error": notImplemented, "message": needsAgents})
 	return true
 }
 
@@ -93,7 +97,7 @@ func (h *NodeSystemHandler) ServiceLogs(c *gin.Context) {
 	}
 	lines, err := strconv.Atoi(c.DefaultQuery("lines", "200"))
 	if err != nil || lines < 1 || lines > 1000 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Validation Failed", "message": "lines must be a number from 1 to 1000"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "lines must be a number from 1 to 1000"})
 		return
 	}
 	out, err := h.service.ServiceLogs(c.Request.Context(), id, c.Param("unit"), lines)
@@ -117,4 +121,57 @@ func (h *NodeSystemHandler) Actions(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"actions": out})
+}
+
+// packageJobRequest is the body of a package action.
+type packageJobRequest struct {
+	Action       string   `json:"action"`
+	Packages     []string `json:"packages"`
+	AllowNetboot bool     `json:"allow_netboot"`
+}
+
+// StartPackageJob starts install, remove, refresh or upgrade_all. Admin only.
+func (h *NodeSystemHandler) StartPackageJob(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req packageJobRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action and, for install and remove, a list of packages"})
+		return
+	}
+	job, err := h.service.StartPackageJob(c.Request.Context(), id, req.Action, req.Packages, req.AllowNetboot, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to start the package job") {
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"job_id": job})
+}
+
+// PackageJob returns a package job's state and its output from ?from=N.
+func (h *NodeSystemHandler) PackageJob(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	from, err := strconv.Atoi(c.DefaultQuery("from", "0"))
+	if err != nil || from < 0 || from > 100_000_000 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "from must be a line number"})
+		return
+	}
+	job := c.Param("job")
+	if job == "latest" {
+		job = ""
+	}
+	out, err := h.service.PackageJob(c.Request.Context(), id, job, from)
+	if h.fail(c, err, "Failed to read the package job") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
 }
