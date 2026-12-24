@@ -338,7 +338,7 @@ message PackageRemoval {
 
 // SystemChange is one typed change to a node's time, name or DNS settings.
 message SystemChange {
-  string kind = 1;                 // hostname, timezone, ntp, dns or network
+  string kind = 1;                 // hostname, timezone, ntp, dns, network or mount
   string hostname = 2;
   string timezone = 3;
   repeated string ntp_servers = 4;
@@ -350,6 +350,11 @@ message SystemChange {
   string ipv4_address = 10;        // kind "network", static: address in CIDR notation
   string ipv4_gateway = 11;        // kind "network", static: default gateway, may be empty
   bool allow_path = 12;            // acknowledge a change on the interface the controller or the cluster uses
+  string storage_action = 13;      // kind "mount": "mount" or "unmount"
+  string device = 14;              // kind "mount", mount: the filesystem's device, for example /dev/sda1
+  string mountpoint = 15;          // kind "mount": where, under /mnt or /media to mount; any ordinary mount to unmount
+  bool persist = 16;               // kind "mount": also keep (or stop keeping) it in /etc/fstab
+  bool read_only = 17;             // kind "mount", mount: mount it read-only
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
