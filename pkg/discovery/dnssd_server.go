@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+	"golang.org/x/time/rate"
 )
 
 // Server is a small authoritative DNS server for one DNS-SD domain. It answers
@@ -27,6 +28,61 @@ type Server struct {
 	mu      sync.Mutex
 	addrs   []string
 	servers []*dns.Server
+
+	// Per-source limit on UDP queries, whose source address is easy to forge,
+	// so the server cannot be used to flood a victim or to burn the node's CPU.
+	limitMu sync.Mutex
+	sources map[string]*sourceLimit
+	now     func() time.Time // time.Now unless a test sets it
+}
+
+type sourceLimit struct {
+	lim  *rate.Limiter
+	seen time.Time
+}
+
+const (
+	udpQueriesPerSecond = 20
+	udpQueryBurst       = 40
+	maxTrackedSources   = 4096
+	// maxUDPAnswer caps the answer size whatever a query's EDNS option asks for
+	// (the size commonly used to avoid fragmentation); larger answers are
+	// truncated and the client retries over TCP.
+	maxUDPAnswer = 1232
+)
+
+// allow reports whether a UDP query from this address is within its rate.
+func (s *Server) allow(addr net.Addr) bool {
+	ip := addr.String()
+	if h, _, err := net.SplitHostPort(ip); err == nil {
+		ip = h
+	}
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	if s.sources == nil {
+		s.sources = map[string]*sourceLimit{}
+	}
+	e := s.sources[ip]
+	if e == nil {
+		if len(s.sources) >= maxTrackedSources {
+			for k, v := range s.sources { // drop the idle ones; all of them if need be
+				if now.Sub(v.seen) > time.Minute {
+					delete(s.sources, k)
+				}
+			}
+			if len(s.sources) >= maxTrackedSources {
+				s.sources = map[string]*sourceLimit{}
+			}
+		}
+		e = &sourceLimit{lim: rate.NewLimiter(udpQueriesPerSecond, udpQueryBurst)}
+		s.sources[ip] = e
+	}
+	e.seen = now
+	return e.lim.AllowN(now, 1)
 }
 
 // NewServer answers for domain with the instances list returns at query time.
@@ -120,6 +176,9 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) handle(w dns.ResponseWriter, r *dns.Msg) {
+	if _, tcp := w.RemoteAddr().(*net.TCPAddr); !tcp && !s.allow(w.RemoteAddr()) {
+		return // over its rate: no answer at all, so nothing to amplify
+	}
 	m := new(dns.Msg)
 	m.SetReply(r)
 	m.Authoritative = true
@@ -152,7 +211,13 @@ func dnsSize(r *dns.Msg, w dns.ResponseWriter) int {
 		return dns.MaxMsgSize
 	}
 	if o := r.IsEdns0(); o != nil {
-		return int(o.UDPSize())
+		if size := int(o.UDPSize()); size < maxUDPAnswer {
+			if size < dns.MinMsgSize {
+				return dns.MinMsgSize
+			}
+			return size
+		}
+		return maxUDPAnswer
 	}
 	return dns.MinMsgSize
 }
