@@ -60,7 +60,7 @@ func newBK(t *testing.T, bins ...string) *bkNode {
 			return []byte("ifup version 0.8.41\n"), nil
 		case key == "systemctl is-active systemd-networkd":
 			return []byte("active\n"), nil
-		case name == "netplan" || name == "ifup" || name == "ifdown" || name == "networkctl" && args[0] != "status":
+		case name == "netplan" || name == "ifup" || name == "ifdown" || name == "dhcpcd" || name == "networkctl" && args[0] != "status":
 			return nil, nil
 		}
 		return nil, os.ErrNotExist
