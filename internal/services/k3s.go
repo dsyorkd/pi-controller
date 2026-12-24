@@ -138,8 +138,15 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string, ha bool) 
 
 	s.publishCluster(clusterID)
 	s.publishNode(nodeID)
+	// Read the cluster before the watcher starts: it may finish at once and
+	// would otherwise make this reply say "active" for a bootstrap that has only
+	// just been accepted.
+	started, err := s.cluster(clusterID)
+	if err != nil {
+		return nil, err
+	}
 	s.watch(func(ctx context.Context) { s.finishBootstrap(ctx, clusterID, nodeID) })
-	return s.cluster(clusterID)
+	return started, nil
 }
 
 // Join adds the node to the cluster: as a K3s agent for the worker role, or as
