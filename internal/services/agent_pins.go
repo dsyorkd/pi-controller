@@ -21,12 +21,15 @@ type AgentPins struct {
 // NewAgentPins creates the pin store.
 func NewAgentPins(db *storage.Database) *AgentPins { return &AgentPins{db: db} }
 
+// settingKeyIs selects one setting by its key.
+const settingKeyIs = "key = ?"
+
 func pinKey(nodeID uint) string { return fmt.Sprintf("agent.pin.%d", nodeID) }
 
 // Pin returns the fingerprint pinned for a node.
 func (p *AgentPins) Pin(nodeID uint) (string, bool) {
 	var s models.Setting
-	if err := p.db.DB().Where("key = ?", pinKey(nodeID)).Limit(1).Find(&s).Error; err != nil || s.Key == "" {
+	if err := p.db.DB().Where(settingKeyIs, pinKey(nodeID)).Limit(1).Find(&s).Error; err != nil || s.Key == "" {
 		return "", false
 	}
 	return s.Value, true
@@ -56,7 +59,7 @@ const legacyCutoffKey = "agent.legacy_cutoff"
 // at start-up, before any node can join.
 func (p *AgentPins) MarkLegacyCutoff() error {
 	var s models.Setting
-	if err := p.db.DB().Where("key = ?", legacyCutoffKey).Limit(1).Find(&s).Error; err != nil {
+	if err := p.db.DB().Where(settingKeyIs, legacyCutoffKey).Limit(1).Find(&s).Error; err != nil {
 		return err
 	}
 	if s.Key != "" {
@@ -76,7 +79,7 @@ func (p *AgentPins) MarkLegacyCutoff() error {
 // IsLegacy reports whether a node was registered before agents served TLS.
 func (p *AgentPins) IsLegacy(n *models.Node) bool {
 	var s models.Setting
-	if err := p.db.DB().Where("key = ?", legacyCutoffKey).Limit(1).Find(&s).Error; err != nil || s.Key == "" || s.Value == "none" {
+	if err := p.db.DB().Where(settingKeyIs, legacyCutoffKey).Limit(1).Find(&s).Error; err != nil || s.Key == "" || s.Value == "none" {
 		return false
 	}
 	cutoff, err := time.Parse(time.RFC3339Nano, s.Value)

@@ -47,7 +47,7 @@ func New(port int, timeout time.Duration, opts ...Option) *Client {
 		timeout:    timeout,
 		conns:      make(map[string]*agentConn),
 		pins:       &MemPins{},
-		warn:       func(string, ...interface{}) {},
+		warn:       func(string, ...interface{}) { /* warnings are dropped unless WithWarn is given */ },
 		configured: make(map[string]pinSetup),
 	}
 	for _, o := range opts {
