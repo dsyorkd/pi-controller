@@ -1,0 +1,225 @@
+package services
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/dsyorkd/pi-controller/internal/models"
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+// SystemChangeRequest is one typed change to a node's name, time or DNS.
+type SystemChangeRequest struct {
+	Kind         string   `json:"kind"` // hostname, timezone, ntp or dns
+	Hostname     string   `json:"hostname,omitempty"`
+	Timezone     string   `json:"timezone,omitempty"`
+	NTPServers   []string `json:"ntp_servers,omitempty"`
+	DNSServers   []string `json:"dns_servers,omitempty"`
+	DNSSearch    []string `json:"dns_search,omitempty"`
+	AllowNetboot bool     `json:"allow_netboot,omitempty"`
+}
+
+// SystemChangePlanView is what a change would do, from the node's own check.
+type SystemChangePlanView struct {
+	Summary  string   `json:"summary"`
+	Before   string   `json:"before"`
+	After    string   `json:"after"`
+	Steps    []string `json:"steps"`
+	Warnings []string `json:"warnings"`
+	Refused  string   `json:"refused,omitempty"`
+}
+
+// SystemChangeView is a change's state on the node.
+type SystemChangeView struct {
+	ChangeID   string     `json:"change_id"`
+	Kind       string     `json:"kind"`
+	Summary    string     `json:"summary"`
+	State      string     `json:"state"` // applying, pending_confirm, confirmed, reverted or failed
+	Detail     string     `json:"detail,omitempty"`
+	StartedAt  time.Time  `json:"started_at"`
+	Deadline   *time.Time `json:"deadline,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+const (
+	maxChangeList  = 10
+	maxChangeValue = 253
+	changeConfirm  = 120 // seconds the node waits for a confirmation before rolling back
+)
+
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true}
+
+// toPB checks a request's shape (the node checks its meaning) so the audit
+// trail and the agent only ever see short, plain values.
+func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
+	if !changeKinds[r.Kind] {
+		return nil, fmt.Errorf("%w: unknown change %q", ErrInvalidInput, r.Kind)
+	}
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone}} {
+		if len(list) > maxChangeList {
+			return nil, fmt.Errorf("%w: too many values", ErrInvalidInput)
+		}
+		for _, v := range list {
+			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
+				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
+			}
+		}
+	}
+	return &pb.SystemChange{Kind: r.Kind, Hostname: r.Hostname, Timezone: r.Timezone, NtpServers: r.NTPServers,
+		DnsServers: r.DNSServers, DnsSearch: r.DNSSearch, AllowNetboot: r.AllowNetboot}, nil
+}
+
+// target is a short description for the audit trail.
+func (r SystemChangeRequest) target() string {
+	switch r.Kind {
+	case "hostname":
+		return r.Hostname
+	case "timezone":
+		return r.Timezone
+	case "ntp":
+		return strings.Join(r.NTPServers, " ")
+	}
+	return strings.Join(r.DNSServers, " ")
+}
+
+func changeView(st *pb.SystemChangeStatus) *SystemChangeView {
+	v := &SystemChangeView{ChangeID: st.ChangeId, Kind: st.Kind, Summary: st.Summary, State: st.State, Detail: st.Detail, StartedAt: st.StartedAt.AsTime()}
+	if st.Deadline != nil {
+		t := st.Deadline.AsTime()
+		v.Deadline = &t
+	}
+	if st.FinishedAt != nil {
+		t := st.FinishedAt.AsTime()
+		v.FinishedAt = &t
+	}
+	return v
+}
+
+// PlanSystemChange shows what a change would do on a node, without doing it.
+func (s *NodeSystemService) PlanSystemChange(ctx context.Context, nodeID uint, req SystemChangeRequest) (*SystemChangePlanView, error) {
+	ch, err := req.toPB()
+	if err != nil {
+		return nil, err
+	}
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := s.agent.PlanSystemChange(ctx, node, ch)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	v := &SystemChangePlanView{Summary: p.Summary, Before: p.Before, After: p.After, Steps: p.Steps, Warnings: p.Warnings, Refused: p.Refused}
+	if v.Steps == nil {
+		v.Steps = []string{}
+	}
+	if v.Warnings == nil {
+		v.Warnings = []string{}
+	}
+	return v, nil
+}
+
+// ApplySystemChange applies a change and confirms it once the node has been
+// read again with the new settings in effect. If that cannot be done the node
+// rolls the change back by itself at its deadline. Every attempt is audited,
+// record first.
+func (s *NodeSystemService) ApplySystemChange(ctx context.Context, nodeID uint, req SystemChangeRequest, actor string) (*SystemChangeView, error) {
+	ch, err := req.toPB()
+	if err != nil {
+		return nil, err
+	}
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	rec := &models.NodeAction{Actor: actor, NodeID: node.ID, NodeName: node.Name, Area: "system", Action: req.Kind, Target: req.target(), Result: models.NodeActionStarted}
+	if err := s.db.DB().Create(rec).Error; err != nil {
+		return nil, fmt.Errorf("record the action: %w", err)
+	}
+	settle := func(result, detail string) {
+		_ = s.db.DB().Model(rec).Updates(map[string]any{"result": result, "detail": detail}).Error
+	}
+	st, err := s.agent.ApplySystemChange(ctx, node, ch, changeConfirm)
+	if err != nil {
+		if timedOut(err) {
+			settle(models.NodeActionUnknown, "no answer in time; the change may have been applied and will roll back by itself unless it is confirmed")
+		} else {
+			settle(models.NodeActionFailed, systemAgentError(err).Error())
+		}
+		return nil, systemAgentError(err)
+	}
+	// The node answers over the same connection: read it again with the new settings, then keep the change.
+	if err := s.verifyChange(ctx, node, req); err != nil {
+		settle(models.NodeActionFailed, "applied but not confirmed, so it will be rolled back: "+err.Error())
+		return changeView(st), fmt.Errorf("%w: the change was applied but could not be checked afterwards (%v), so the node will roll it back at %s",
+			ErrConflict, err, st.Deadline.AsTime().UTC().Format("15:04:05 UTC"))
+	}
+	done, err := s.agent.ConfirmSystemChange(ctx, node, st.ChangeId)
+	if err != nil {
+		settle(models.NodeActionUnknown, "applied and checked, but confirming it failed; the node may roll it back: "+err.Error())
+		return changeView(st), systemAgentError(err)
+	}
+	settle(models.NodeActionOK, "change "+done.ChangeId)
+	return changeView(done), nil
+}
+
+// verifyChange reads the node's inventory and checks what can be checked.
+func (s *NodeSystemService) verifyChange(ctx context.Context, node *models.Node, req SystemChangeRequest) error {
+	inv, err := s.agent.SystemInventory(ctx, node)
+	if err != nil {
+		return fmt.Errorf("the node did not answer: %w", err)
+	}
+	switch req.Kind {
+	case "hostname":
+		if !strings.EqualFold(inv.Hostname, strings.TrimSpace(req.Hostname)) {
+			return fmt.Errorf("the node still reports the name %q", inv.Hostname)
+		}
+	case "timezone":
+		if inv.GetTime().GetTimezone() != strings.TrimSpace(req.Timezone) {
+			return fmt.Errorf("the node reports the time zone %q", inv.GetTime().GetTimezone())
+		}
+	case "ntp":
+		if inv.GetTime().GetService() == "systemd-timesyncd" && strings.Join(inv.GetTime().GetServers(), " ") != strings.Join(trimAll(req.NTPServers), " ") {
+			return fmt.Errorf("the node reports other time servers")
+		}
+	case "dns":
+		// systemd-resolved lists its local stub here, so only a plain resolv.conf can be compared.
+		if inv.GetDns().GetResolver() == "static" {
+			have := map[string]bool{}
+			for _, d := range inv.GetDns().GetServers() {
+				have[d] = true
+			}
+			for _, d := range trimAll(req.DNSServers) {
+				if !have[d] {
+					return fmt.Errorf("the node does not list the DNS server %s", d)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func trimAll(in []string) []string {
+	var out []string
+	for _, v := range in {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// LatestSystemChange reports the most recent change on a node.
+func (s *NodeSystemService) LatestSystemChange(ctx context.Context, nodeID uint) (*SystemChangeView, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	st, err := s.agent.SystemChange(ctx, node, "")
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return changeView(st), nil
+}
