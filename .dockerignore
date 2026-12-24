@@ -1,0 +1,17 @@
+# Keep local state, secrets and build output out of image build contexts.
+.git
+.github
+.taskmaster
+.claude
+data
+**/*.db
+**/*.key
+**/*.secret
+**/*.whl
+.env
+build
+node_modules
+desktop/node_modules
+coverage*.out
+/pi-controller
+/pi-agent
