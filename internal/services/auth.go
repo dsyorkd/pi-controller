@@ -70,6 +70,9 @@ func (s *AuthService) sessionAlive(claims *middleware.JWTClaims) (string, bool) 
 	if err != nil || user.Disabled || user.TokenVersion != claims.Version {
 		return "", false
 	}
+	if claims.SessionID != "" && s.sessionsEnabled() && !s.sessionStands(claims.SessionID, user.Username) {
+		return "", false
+	}
 	return user.Role, true
 }
 
@@ -145,10 +148,20 @@ func (s *AuthService) Refresh(refreshToken string) (*TokenPair, error) {
 		return nil, ErrUnauthorized
 	}
 
-	return s.issue(user)
+	if claims.SessionID != "" && s.sessionsEnabled() {
+		return s.rotate(user, claims)
+	}
+	return s.issue(user) // a token from before sessions, or a fleet: starts a session here when this node keeps them
 }
 
 func (s *AuthService) issue(user *models.User) (*TokenPair, error) {
+	if s.sessionsEnabled() {
+		sess, err := s.newSession(user)
+		if err != nil {
+			return nil, err
+		}
+		return s.tokensFor(user, sess)
+	}
 	uid := strconv.FormatUint(uint64(user.ID), 10)
 
 	access, err := s.tokens.GenerateSessionToken(uid, user.Username, user.Role, middleware.TokenTypeAccess, user.TokenVersion)
@@ -301,7 +314,11 @@ func (s *AuthService) Logout(username string, id uint) error {
 	if err != nil {
 		return err
 	}
-	return s.revise(user, map[string]interface{}{})
+	err = s.revise(user, map[string]interface{}{})
+	if err == nil {
+		s.endAllSessions(user.Username)
+	}
+	return err
 }
 
 // ChangePassword checks the current password, sets a new one and ends every
