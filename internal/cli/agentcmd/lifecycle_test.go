@@ -400,21 +400,26 @@ func TestUninstall_RemovesTheAgentJobLogs(t *testing.T) {
 	assert.NoDirExists(t, jobs)
 }
 
-func TestUninstall_RemoveServerFollowsASymlinkedDataDirectory(t *testing.T) {
+func TestUninstall_RemoveServerOnASymlinkedDataDirectoryKeepsUnrelatedFiles(t *testing.T) {
 	cp := newStubController(t)
 	n := newTestNode(t, cp)
 	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/systemd/system", serverServiceName), []byte("[Unit]"), 0o644))
 	require.NoError(t, os.RemoveAll(n.dataDir))
-	real := filepath.Join(n.root, "mnt/bigdisk/pi")
-	require.NoError(t, os.MkdirAll(real, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(real, "pi-controller.db"), []byte("data"), 0o600))
+	real := filepath.Join(n.root, "mnt/bigdisk")
+	for _, f := range []string{"pi-controller.db", "jwt.secret", "ca/ca.key", "raft/raft.db", "raft-tls/node.key", "photos/me.jpg"} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(real, f)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(real, f), []byte("x"), 0o600))
+	}
 	require.NoError(t, os.Symlink(real, n.dataDir))
 
 	require.NoError(t, removeServerData(n.sys))
 
-	assert.NoDirExists(t, real, "the data the link pointed at is gone, not just the link")
+	for _, f := range []string{"pi-controller.db", "jwt.secret", "ca/ca.key", "raft/raft.db", "raft-tls/node.key"} {
+		assert.NoFileExists(t, filepath.Join(real, f), f)
+	}
+	assert.FileExists(t, filepath.Join(real, "photos/me.jpg"), "an unrelated file on the disk survives")
 	_, err := os.Lstat(n.dataDir)
-	assert.True(t, os.IsNotExist(err))
+	assert.True(t, os.IsNotExist(err), "the link itself is gone")
 }
 
 func TestNothingInstalledSeesLeftoverData(t *testing.T) {

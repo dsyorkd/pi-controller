@@ -416,6 +416,69 @@ func within(path, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// ownTopLevelFiles are the files the server and agent keep at the top of their
+// data directory.
+var ownTopLevelFiles = []string{
+	"pi-controller.db", "pi-controller.db-wal", "pi-controller.db-shm", "pi-controller.db.before-wal",
+	"secrets.key", "jwt.secret", "initial-admin-password", "agent.token", linkFileName,
+}
+
+// ownSubdirs are directories pi creates in its data directory; everything in
+// them is pi's.
+var ownSubdirs = []string{"raft", "raft-tls", "ca", "tls", "agent"}
+
+// removeOwnServerFiles deletes pi's own files and directories inside dir, which
+// may be shared with other things (it came from resolving a symlink): never the
+// directory itself and nothing that is not named above.
+func removeOwnServerFiles(dir string, rm func(string), errs *[]error) {
+	for _, f := range ownTopLevelFiles {
+		rm(filepath.Join(dir, f))
+	}
+	for _, f := range serverSecretFiles {
+		rm(filepath.Join(dir, f))
+	}
+	for _, pat := range []string{"ca.pre-fleet-*", "backups/pre-fleet-*"} {
+		m, _ := filepath.Glob(filepath.Join(dir, pat))
+		for _, d := range m {
+			removeOwnTree(d, rm, errs)
+		}
+	}
+	for _, d := range ownSubdirs {
+		removeOwnTree(filepath.Join(dir, d), rm, errs)
+	}
+	_ = os.Remove(filepath.Join(dir, "backups"))
+}
+
+// removeOwnTree deletes the files under root one by one (links are removed, not
+// followed) and then its directories, bottom-up, so nothing is removed by a
+// recursive call on a path that came from a link.
+func removeOwnTree(root string, rm func(string), errs *[]error) {
+	fi, err := os.Lstat(root)
+	if err != nil {
+		return
+	}
+	if !fi.IsDir() {
+		rm(root)
+		return
+	}
+	var dirs []string
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			*errs = append(*errs, err)
+			return nil
+		}
+		if d.IsDir() {
+			dirs = append(dirs, path)
+			return nil
+		}
+		rm(path)
+		return nil
+	})
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i])
+	}
+}
+
 // removeServerData deletes the server's data: everything in the default data
 // directory, and the known secret, database and backup files wherever the
 // config puts them. It never deletes a certificate or key from a TLS directory
@@ -494,21 +557,29 @@ func removeServerData(s *system) error {
 	case !os.IsNotExist(err):
 		return fmt.Errorf("read the server config to find its data (nothing was deleted): %w", err)
 	}
-	// If the data directory is a symlink (data on another disk), RemoveAll would
-	// remove only the link and leave the data: delete what it points to as well.
+	// If the data directory is a symlink (data on another disk), it may point at
+	// the root of a disk shared with other things. Delete only pi's own files and
+	// directories inside the target, then the link, and list anything else.
 	if fi, err := os.Lstat(def); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		if target, err := filepath.EvalSymlinks(def); err == nil {
-			if err := os.RemoveAll(target); err != nil {
+		target, err := filepath.EvalSymlinks(def)
+		if err != nil {
+			errs = append(errs, err)
+		} else {
+			removeOwnServerFiles(target, rm, &errs)
+			if err := os.Remove(def); err != nil {
 				errs = append(errs, err)
 			} else {
-				removed = append(removed, target+" (where the data directory pointed)")
+				removed = append(removed, def+" (the link)")
 			}
+			left = append(left, target+" (anything that is not pi's own, and the folder itself)")
 		}
 	}
-	if err := os.RemoveAll(def); err != nil {
-		errs = append(errs, err)
-	} else {
-		removed = append(removed, def+" (the default data directory)")
+	if fi, err := os.Lstat(def); err == nil && fi.Mode()&os.ModeSymlink == 0 {
+		if err := os.RemoveAll(def); err != nil {
+			errs = append(errs, err)
+		} else {
+			removed = append(removed, def+" (the default data directory)")
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("could not remove all of the server's data; nothing else was removed, fix this and run again: %w", err)
