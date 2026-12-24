@@ -59,6 +59,10 @@ question.
 On a machine that also runs the pi-controller server, `pi uninstall` refuses,
 because the server shares `/var/lib/pi` and uninstalling would remove its
 database, CA and keys. `--remove-server` removes the server and its data too.
+If `/var/lib/pi-controller` is a link to another disk, or the config points the
+database, data or Raft folder into that disk, nothing inside the target is deleted
+(it may be shared): only the link is removed, and the command prints the target and
+every such path so you can delete pi's database, keys and Raft log by hand.
 
 A server of an active cluster is refused (`409`), as with deprovisioning: removing
 a control plane server needs more care than this does.

@@ -1,6 +1,7 @@
 package agentcmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -400,26 +401,34 @@ func TestUninstall_RemovesTheAgentJobLogs(t *testing.T) {
 	assert.NoDirExists(t, jobs)
 }
 
-func TestUninstall_RemoveServerOnASymlinkedDataDirectoryKeepsUnrelatedFiles(t *testing.T) {
+func TestUninstall_RemoveServerOnASymlinkedDataDirectoryDeletesNothingInTheTarget(t *testing.T) {
 	cp := newStubController(t)
 	n := newTestNode(t, cp)
 	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/systemd/system", serverServiceName), []byte("[Unit]"), 0o644))
 	require.NoError(t, os.RemoveAll(n.dataDir))
 	real := filepath.Join(n.root, "mnt/bigdisk")
-	for _, f := range []string{"pi-controller.db", "jwt.secret", "ca/ca.key", "raft/raft.db", "raft-tls/node.key", "agent-tls.key", "pi-controller.db.before-wal.tmp", "photos/me.jpg"} {
+	files := []string{"pi-controller.db", "jwt.secret", "ca/ca.key", "raft/raft.db", "tls/mine.pem", "pi/pi-controller.db", "pi/jwt.secret", "photos/me.jpg", "custom.db"}
+	for _, f := range files {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(real, f)), 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(real, f), []byte("x"), 0o600))
 	}
 	require.NoError(t, os.Symlink(real, n.dataDir))
+	cfg := "role: server\napp:\n  data_dir: " + filepath.Join(real, "pi") + "\ndatabase:\n  path: " + filepath.Join(real, "custom.db") +
+		"\nfleet:\n  replication:\n    data_dir: " + filepath.Join(real, "raft") + "\n    tls_dir: " + filepath.Join(real, "tls") + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/pi/pi.yaml"), []byte(cfg), 0o644))
+	var out bytes.Buffer
+	n.sys.stdout = &out
 
 	require.NoError(t, removeServerData(n.sys))
 
-	for _, f := range []string{"pi-controller.db", "jwt.secret", "ca/ca.key", "raft/raft.db", "raft-tls/node.key", "agent-tls.key", "pi-controller.db.before-wal.tmp"} {
-		assert.NoFileExists(t, filepath.Join(real, f), f)
+	for _, f := range files {
+		assert.FileExists(t, filepath.Join(real, f), "%s must survive: the target may be shared", f)
 	}
-	assert.FileExists(t, filepath.Join(real, "photos/me.jpg"), "an unrelated file on the disk survives")
 	_, err := os.Lstat(n.dataDir)
 	assert.True(t, os.IsNotExist(err), "the link itself is gone")
+	for _, want := range []string{real, filepath.Join(real, "pi"), filepath.Join(real, "custom.db"), filepath.Join(real, "raft")} {
+		assert.Contains(t, out.String(), "Left in place: "+want, "the output names "+want)
+	}
 }
 
 func TestNothingInstalledSeesLeftoverData(t *testing.T) {

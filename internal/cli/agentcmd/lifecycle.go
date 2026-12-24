@@ -416,70 +416,6 @@ func within(path, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// ownTopLevelFiles are the files the server and agent keep at the top of their
-// data directory.
-var ownTopLevelFiles = []string{
-	"pi-controller.db", "pi-controller.db-wal", "pi-controller.db-shm", "pi-controller.db.before-wal", "pi-controller.db.before-wal.tmp",
-	"secrets.key", "jwt.secret", "initial-admin-password", "agent.token", linkFileName,
-	"agent-tls.crt", "agent-tls.key", "ca.pem", "node.pem",
-}
-
-// ownSubdirs are directories pi creates in its data directory; everything in
-// them is pi's.
-var ownSubdirs = []string{"raft", "raft-tls", "ca", "tls", "agent"}
-
-// removeOwnServerFiles deletes pi's own files and directories inside dir, which
-// may be shared with other things (it came from resolving a symlink): never the
-// directory itself and nothing that is not named above.
-func removeOwnServerFiles(dir string, rm func(string), errs *[]error) {
-	for _, f := range ownTopLevelFiles {
-		rm(filepath.Join(dir, f))
-	}
-	for _, f := range serverSecretFiles {
-		rm(filepath.Join(dir, f))
-	}
-	for _, pat := range []string{"ca.pre-fleet-*", "backups/pre-fleet-*"} {
-		m, _ := filepath.Glob(filepath.Join(dir, pat))
-		for _, d := range m {
-			removeOwnTree(d, rm, errs)
-		}
-	}
-	for _, d := range ownSubdirs {
-		removeOwnTree(filepath.Join(dir, d), rm, errs)
-	}
-	_ = os.Remove(filepath.Join(dir, "backups"))
-}
-
-// removeOwnTree deletes the files under root one by one (links are removed, not
-// followed) and then its directories, bottom-up, so nothing is removed by a
-// recursive call on a path that came from a link.
-func removeOwnTree(root string, rm func(string), errs *[]error) {
-	fi, err := os.Lstat(root)
-	if err != nil {
-		return
-	}
-	if !fi.IsDir() {
-		rm(root)
-		return
-	}
-	var dirs []string
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			*errs = append(*errs, err)
-			return nil
-		}
-		if d.IsDir() {
-			dirs = append(dirs, path)
-			return nil
-		}
-		rm(path)
-		return nil
-	})
-	for i := len(dirs) - 1; i >= 0; i-- {
-		_ = os.Remove(dirs[i])
-	}
-}
-
 // removeServerData deletes the server's data: everything in the default data
 // directory, and the known secret, database and backup files wherever the
 // config puts them. It never deletes a certificate or key from a TLS directory
@@ -488,17 +424,25 @@ func removeOwnTree(root string, rm func(string), errs *[]error) {
 // not, and prints what was removed and what was left.
 func removeServerData(s *system) error {
 	def := s.path(serverDataDir)
-	defs := []string{def}
-	if r, err := filepath.EvalSymlinks(def); err == nil && r != def {
-		defs = append(defs, r) // data on another disk, reached through a link
-	}
-	inDefault := func(path string) bool {
-		for _, d := range defs {
-			if within(path, d) {
-				return true
-			}
+	// If the default data directory is a link (data on another disk) its target
+	// may be shared with other things, so nothing inside the target is deleted:
+	// only the link goes, and the target is listed for the user to clean up.
+	var target string
+	if fi, err := os.Lstat(def); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if r, err := filepath.EvalSymlinks(def); err == nil {
+			target = r
 		}
-		return false
+	}
+	inDefault := func(path string) bool { return within(path, def) }
+	// inTarget: a configured path that lies inside the link's target.
+	inTarget := func(path string) bool {
+		if target == "" || inDefault(path) {
+			return false // not configured, or reached through the link itself
+		}
+		if r, err := filepath.EvalSymlinks(path); err == nil {
+			path = r
+		}
+		return within(path, target)
 	}
 	var errs []error
 	var removed, left []string
@@ -519,7 +463,9 @@ func removeServerData(s *system) error {
 			return fmt.Errorf("read the server config %s to find its data (nothing was deleted): %w", s.path(installedConfig), err)
 		}
 		dataDir := sp.App.DataDir
-		if dataDir != "" && !inDefault(dataDir) {
+		if dataDir != "" && inTarget(dataDir) {
+			left = append(left, dataDir+" (inside the linked data folder: its database, keys and Raft log were not deleted)")
+		} else if dataDir != "" && !inDefault(dataDir) {
 			for _, f := range serverSecretFiles {
 				rm(filepath.Join(dataDir, f))
 			}
@@ -545,7 +491,7 @@ func removeServerData(s *system) error {
 			_ = os.Remove(filepath.Join(dataDir, "raft-tls"))
 			left = append(left, dataDir+" (anything else in it)")
 		}
-		if t := sp.Fleet.Replication.TLSDir; t != "" && !inDefault(t) {
+		if t := sp.Fleet.Replication.TLSDir; t != "" && !inDefault(t) && !inTarget(t) {
 			left = append(left, t+" (a TLS directory set in the config: certificates and keys there may be yours, so none were deleted)")
 		}
 		if p := sp.Database.Path; p != "" || dataDir != "" {
@@ -555,43 +501,32 @@ func removeServerData(s *system) error {
 			if !filepath.IsAbs(p) && dataDir != "" {
 				p = filepath.Join(dataDir, p)
 			}
-			if filepath.IsAbs(p) && !inDefault(p) {
+			if filepath.IsAbs(p) && inTarget(p) {
+				left = append(left, p+" (the database, inside the linked data folder: delete it yourself)")
+			} else if filepath.IsAbs(p) && !inDefault(p) {
 				for _, suffix := range []string{"", "-wal", "-shm", ".before-wal"} {
 					rm(p + suffix)
 				}
 				rm(filepath.Join(filepath.Dir(p), "secrets.key"))
 			}
 		}
-		if d := sp.Fleet.Replication.DataDir; d != "" && !inDefault(d) {
+		if d := sp.Fleet.Replication.DataDir; d != "" && !inDefault(d) && inTarget(d) {
+			left = append(left, d+" (the Raft log, inside the linked data folder: delete it yourself)")
+		} else if d != "" && !inDefault(d) {
 			left = append(left, d+" (the Raft log, which holds fleet secrets: delete it yourself)")
-		} else if d == "" && dataDir != "" && !inDefault(dataDir) {
+		} else if d == "" && dataDir != "" && !inDefault(dataDir) && !inTarget(dataDir) {
 			left = append(left, filepath.Join(dataDir, "raft")+" (the Raft log, if replication was on: delete it yourself)")
 		}
 	case !os.IsNotExist(err):
 		return fmt.Errorf("read the server config to find its data (nothing was deleted): %w", err)
 	}
-	// If the data directory is a symlink (data on another disk), it may point at
-	// the root of a disk shared with other things. Delete only pi's own files and
-	// directories inside the target, then the link, and list anything else.
-	if fi, err := os.Lstat(def); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		target, err := filepath.EvalSymlinks(def)
-		if err != nil {
+	if target != "" {
+		if err := os.Remove(def); err != nil {
 			errs = append(errs, err)
 		} else {
-			before := len(errs)
-			removeOwnServerFiles(target, rm, &errs)
-			if len(errs) == before {
-				if err := os.Remove(def); err != nil {
-					errs = append(errs, err)
-				} else {
-					removed = append(removed, def+" (the link)")
-				}
-				left = append(left, target+" (anything that is not pi's own, and the folder itself)")
-			} else {
-				// Keep the link so a retry finds the same target again.
-				errs = append(errs, fmt.Errorf("some of pi's files in %s could not be removed; the link %s was kept", target, def))
-			}
+			removed = append(removed, def+" (the link)")
 		}
+		left = append(left, target+" (the data folder behind the link. It still holds pi's database, keys and Raft log. Nothing in it was deleted because it may be shared: delete pi's files there by hand)")
 	}
 	if fi, err := os.Lstat(def); err == nil && fi.Mode()&os.ModeSymlink == 0 {
 		if err := os.RemoveAll(def); err != nil {
