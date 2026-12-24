@@ -310,12 +310,21 @@ func (s *Server) publicFleetRoutes(v1 *gin.RouterGroup) {
 	v1.POST("/fleet/enrol", handlers.NewEnrolHandler(s.enrol, s.logger).Enrol)
 }
 
+// certRevoker is what removing a node uses to revoke its certificates, or nil
+// when this node has no enrolment service.
+func (s *Server) certRevoker() handlers.CertRevoker {
+	if s.enrol == nil {
+		return nil
+	}
+	return s.enrol
+}
+
 // adminFleetRoutes registers the routes for a fleet that shares its state.
 func (s *Server) adminFleetRoutes(v1 *gin.RouterGroup) {
 	if s.raftNode == nil {
 		return
 	}
-	voters := handlers.NewVoterHandler(s.raftNode, s.logger)
+	voters := handlers.NewVoterHandler(s.raftNode, s.certRevoker(), s.logger)
 	v1.POST("/fleet/voters", s.requireRole("admin"), voters.Admit)
 	v1.DELETE("/fleet/voters/:id", s.requireRole("admin"), voters.Remove)
 	if s.certStatus != nil {

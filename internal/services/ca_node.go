@@ -103,8 +103,24 @@ func (s *CAService) SignRenewal(peer *x509.Certificate, csrPEM []byte) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	return root.Sign(csrPEM, ca.SignOptions{
+	if IsRevoked(s.db.DB(), SerialOf(peer)) {
+		return nil, fmt.Errorf("%w: this certificate has been revoked", ErrUnauthorized)
+	}
+	certPEM, err := root.Sign(csrPEM, ca.SignOptions{
 		Names: peer.DNSNames, IPs: peer.IPAddresses, URIs: []*url.URL{ca.NodeURI(id)},
 		TTL: NodeCertTTL, Usage: ca.UsageBoth,
 	})
+	if err != nil {
+		return nil, err
+	}
+	addr := ""
+	if len(peer.IPAddresses) > 0 {
+		addr = peer.IPAddresses[0].String()
+	} else if len(peer.DNSNames) > 0 {
+		addr = peer.DNSNames[0]
+	}
+	if err := recordIssued(s.db.DB(), s.repl, certPEM, id, addr, "renewal"); err != nil {
+		return nil, err
+	}
+	return certPEM, nil
 }

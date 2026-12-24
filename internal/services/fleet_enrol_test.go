@@ -32,7 +32,7 @@ func enrolService(t *testing.T) *FleetEnrolService {
 
 func TestATokenWorksForExactlyOneOfManyRacingRequests(t *testing.T) {
 	svc := enrolService(t)
-	tok, err := svc.CreateToken("pi-04", "10.0.0.4", time.Hour)
+	tok, err := svc.CreateToken("pi-04", "10.0.0.4", time.Hour, "tester", false)
 	require.NoError(t, err)
 
 	const racers = 20
@@ -76,7 +76,7 @@ func TestATokenWorksForExactlyOneOfManyRacingRequests(t *testing.T) {
 
 func TestATokenIsRefusedWhenExpiredOrForTheWrongProof(t *testing.T) {
 	svc := enrolService(t)
-	tok, err := svc.CreateToken("pi-04", "10.0.0.4", time.Hour)
+	tok, err := svc.CreateToken("pi-04", "10.0.0.4", time.Hour, "tester", false)
 	require.NoError(t, err)
 	key, _ := ca.NewKey()
 	csr, _ := ca.NewCSR(key, "pi-04")
@@ -96,7 +96,7 @@ func TestExpiredTokensArePurgedWhenANewOneIsMade(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, putSetting(svc.db.DB(), nil, enrolPrefix+"stale", sealed))
 
-	_, err = svc.CreateToken("pi-04", "10.0.0.4", time.Hour)
+	_, err = svc.CreateToken("pi-04", "10.0.0.4", time.Hour, "tester", false)
 	require.NoError(t, err)
 	var n int64
 	require.NoError(t, svc.db.DB().Model(&models.Setting{}).Where("key = ?", enrolPrefix+"stale").Count(&n).Error)

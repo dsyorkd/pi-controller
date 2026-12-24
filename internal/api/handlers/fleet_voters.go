@@ -18,15 +18,21 @@ type VoterAdmitter interface {
 	RemoveServer(id string) error
 }
 
-// VoterHandler lets an admin admit nodes to the fleet's shared state.
-type VoterHandler struct {
-	voters VoterAdmitter
-	log    logger.Interface
+// CertRevoker revokes the fleet certificates issued for a node id.
+type CertRevoker interface {
+	RevokeNode(id string) (int, error)
 }
 
-// NewVoterHandler returns the handler.
-func NewVoterHandler(v VoterAdmitter, log logger.Interface) *VoterHandler {
-	return &VoterHandler{voters: v, log: log}
+// VoterHandler lets an admin admit nodes to the fleet's shared state.
+type VoterHandler struct {
+	voters  VoterAdmitter
+	revoker CertRevoker
+	log     logger.Interface
+}
+
+// NewVoterHandler returns the handler. revoker may be nil.
+func NewVoterHandler(v VoterAdmitter, revoker CertRevoker, log logger.Interface) *VoterHandler {
+	return &VoterHandler{voters: v, revoker: revoker, log: log}
 }
 
 type admitRequest struct {
@@ -67,8 +73,9 @@ func notLeaderResponse(c *gin.Context, err error) bool {
 	return true
 }
 
-// Remove takes a node out of the fleet's shared state. It can no longer send
-// writes or take part in the group; its certificate is simply no longer enough.
+// Remove takes a node out of the fleet's shared state and revokes the
+// certificates issued for it. It can no longer send writes or take part in the
+// group, and enrolling the same id again needs a new token that says so.
 func (h *VoterHandler) Remove(c *gin.Context) {
 	id := c.Param("id")
 	if id == "" {
@@ -79,5 +86,15 @@ func (h *VoterHandler) Remove(c *gin.Context) {
 		respondServiceError(c, h.log, err, "fleet node", "Could not remove the node from the fleet")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"removed": id})
+	revoked := 0
+	if h.revoker != nil {
+		n, err := h.revoker.RevokeNode(id)
+		if err != nil {
+			respondServiceError(c, h.log, err, "fleet node", "The node was removed from the group but its certificates could not be revoked; remove it again")
+			return
+		}
+		revoked = n
+	}
+	h.log.WithField("node", id).WithField("revoked", revoked).Warn("Node removed from the fleet")
+	c.JSON(http.StatusOK, gin.H{"removed": id, "revoked_certificates": revoked})
 }
