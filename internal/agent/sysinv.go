@@ -481,63 +481,89 @@ func parseApkVersion(out []byte) []*pb.PackageUpdateInfo {
 func collectTime(ctx context.Context, e sysEnv) *pb.TimeInfo {
 	t := &pb.TimeInfo{}
 	if e.has("timedatectl") {
-		if out, err := e.run(ctx, "timedatectl", "show", "--property=Timezone", "--property=NTP", "--property=NTPSynchronized"); err == nil || len(out) > 0 {
-			for _, line := range strings.Split(string(out), "\n") {
-				k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
-				switch k {
-				case "Timezone":
-					t.Timezone = v
-				case "NTP":
-					t.NtpEnabled = v == "yes"
-				case "NTPSynchronized":
-					t.Synchronized = v == "yes"
-				}
-			}
-		}
+		out, _ := e.run(ctx, "timedatectl", "show", "--property=Timezone", "--property=NTP", "--property=NTPSynchronized")
+		parseTimedatectl(out, t)
 	}
 	if t.Timezone == "" {
-		if b, err := os.ReadFile(e.fs.path("/etc/timezone")); err == nil {
-			t.Timezone = strings.TrimSpace(string(b))
-		} else if link, err := os.Readlink(e.fs.path("/etc/localtime")); err == nil {
-			t.Timezone = link[strings.Index(link, "zoneinfo/")+len("zoneinfo/"):]
-			if !strings.Contains(link, "zoneinfo/") {
-				t.Timezone = ""
-			}
-		}
+		t.Timezone = fallbackTimezone(e.fs)
 	}
 	t.Service, t.Servers = timeServers(e.fs)
 	return t
+}
+
+func parseTimedatectl(out []byte, t *pb.TimeInfo) {
+	for _, line := range strings.Split(string(out), "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch k {
+		case "Timezone":
+			t.Timezone = v
+		case "NTP":
+			t.NtpEnabled = v == "yes"
+		case "NTPSynchronized":
+			t.Synchronized = v == "yes"
+		}
+	}
+}
+
+// fallbackTimezone reads the zone from /etc/timezone or the /etc/localtime
+// link when timedatectl is not there.
+func fallbackTimezone(fs netFS) string {
+	if b, err := os.ReadFile(fs.path("/etc/timezone")); err == nil {
+		return strings.TrimSpace(string(b))
+	}
+	link, err := os.Readlink(fs.path("/etc/localtime"))
+	if err != nil {
+		return ""
+	}
+	if _, zone, ok := strings.Cut(link, "zoneinfo/"); ok {
+		return zone
+	}
+	return ""
 }
 
 // timeServers finds which time daemon is configured and its servers.
 func timeServers(fs netFS) (string, []string) {
 	for _, p := range []string{"/etc/chrony/chrony.conf", "/etc/chrony.conf"} {
 		if b, err := os.ReadFile(fs.path(p)); err == nil {
-			var servers []string
-			for _, line := range strings.Split(string(b), "\n") {
-				f := strings.Fields(line)
-				if len(f) >= 2 && (f[0] == "server" || f[0] == "pool") {
-					servers = append(servers, f[1])
-				}
-			}
-			return "chrony", servers
+			return "chrony", chronyServers(string(b))
 		}
 	}
-	if pathExists(fs.path("/etc/systemd/timesyncd.conf")) || pathExists(fs.path("/lib/systemd/systemd-timesyncd")) || pathExists(fs.path("/usr/lib/systemd/systemd-timesyncd")) {
-		var servers []string
-		files, _ := filepath.Glob(fs.path("/etc/systemd/timesyncd.conf.d/*.conf"))
-		for _, p := range append([]string{fs.path("/etc/systemd/timesyncd.conf")}, files...) {
-			if b, err := os.ReadFile(p); err == nil {
-				for _, line := range strings.Split(string(b), "\n") {
-					if v, ok := strings.CutPrefix(strings.TrimSpace(line), "NTP="); ok {
-						servers = strings.Fields(v)
-					}
-				}
-			}
+	for _, p := range []string{"/etc/systemd/timesyncd.conf", "/lib/systemd/systemd-timesyncd", "/usr/lib/systemd/systemd-timesyncd"} {
+		if pathExists(fs.path(p)) {
+			return "systemd-timesyncd", timesyncdServers(fs)
 		}
-		return "systemd-timesyncd", servers
 	}
 	return "", nil
+}
+
+func chronyServers(conf string) []string {
+	var servers []string
+	for _, line := range strings.Split(conf, "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && (f[0] == "server" || f[0] == "pool") {
+			servers = append(servers, f[1])
+		}
+	}
+	return servers
+}
+
+// timesyncdServers reads NTP= from the main file and its drop-ins; the last
+// one wins, as systemd applies them.
+func timesyncdServers(fs netFS) []string {
+	var servers []string
+	files, _ := filepath.Glob(fs.path("/etc/systemd/timesyncd.conf.d/*.conf"))
+	for _, p := range append([]string{fs.path("/etc/systemd/timesyncd.conf")}, files...) {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "NTP="); ok {
+				servers = strings.Fields(v)
+			}
+		}
+	}
+	return servers
 }
 
 func collectDNS(e sysEnv) *pb.DNSInfo {

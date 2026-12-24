@@ -183,3 +183,15 @@ func TestCollectInventoryDegradesOnMinimalHost(t *testing.T) {
 	assert.Len(t, inv.Updates, 1)
 	assert.NotEmpty(t, inv.Warnings)
 }
+
+func TestFallbackTimezone(t *testing.T) {
+	root := t.TempDir()
+	assert.Empty(t, fallbackTimezone(netFS{root}))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc"), 0o755))
+	require.NoError(t, os.Symlink("/usr/share/zoneinfo/Europe/Berlin", filepath.Join(root, "etc/localtime")))
+	assert.Equal(t, "Europe/Berlin", fallbackTimezone(netFS{root}))
+	root2 := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root2, "etc"), 0o755))
+	require.NoError(t, os.Symlink("/somewhere/else", filepath.Join(root2, "etc/localtime")))
+	assert.Empty(t, fallbackTimezone(netFS{root2}), "a link that is not a zoneinfo path must not panic or guess")
+}
