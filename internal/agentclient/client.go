@@ -182,7 +182,9 @@ func (c *Client) agent(node *models.Node, nodeAddr string) (string, pb.PiAgentSe
 		prefix := fmt.Sprintf("%d@", nodeID)
 		for k, old := range c.conns {
 			if strings.HasPrefix(k, prefix) {
-				_ = old.conn.Close()
+				// Calls still running on it get time to finish.
+				oc := old.conn
+				time.AfterFunc(c.timeout, func() { _ = oc.Close() })
 				delete(c.conns, k)
 				oldAddr := strings.TrimPrefix(k, prefix)
 				c.dropPins(oldAddr)
@@ -285,9 +287,12 @@ func (c *Client) dropPins(addr string) {
 			delete(c.configured, k)
 		}
 	}
-	c.pinLocks.Range(func(k, _ any) bool {
-		if strings.HasPrefix(k.(string), prefix) {
+	c.pinLocks.Range(func(k, v any) bool {
+		// Only a lock nobody holds: deleting one in use would let a later
+		// caller take a second lock for the same pin.
+		if strings.HasPrefix(k.(string), prefix) && v.(*sync.Mutex).TryLock() {
 			c.pinLocks.Delete(k)
+			v.(*sync.Mutex).Unlock()
 		}
 		return true
 	})

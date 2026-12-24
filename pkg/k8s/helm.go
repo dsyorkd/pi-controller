@@ -145,11 +145,22 @@ func (c *Client) InstallHelmChart(ctx context.Context, s HelmChartSpec) error {
 		return err
 	}
 	// Never replace a chart pi did not install (K3s's own traefik, for example).
-	if dyn, derr := c.dynamicAccess(); derr == nil {
-		existing, gerr := dyn.client.Resource(helmChartGVR).Namespace(helmNamespace).Get(ctx, obj.GetName(), metav1.GetOptions{})
-		if gerr == nil && existing.GetLabels()[managedByLabel] != managedByValue {
+	// Carry on only when the chart is known not to exist; any other lookup
+	// error stops the install.
+	dyn, err := c.dynamicAccess()
+	if err != nil {
+		return err
+	}
+	existing, err := dyn.client.Resource(helmChartGVR).Namespace(helmNamespace).Get(ctx, obj.GetName(), metav1.GetOptions{})
+	switch {
+	case err == nil:
+		if existing.GetLabels()[managedByLabel] != managedByValue {
 			return fmt.Errorf("%w: a Helm chart named %q already exists and was not installed by pi", ErrHelmChartNotOurs, obj.GetName())
 		}
+	case apierrors.IsNotFound(err), meta.IsNoMatchError(err):
+		// nothing to protect (no Helm controller is reported by the apply below)
+	default:
+		return fmt.Errorf("could not check for an existing Helm chart %q: %w", obj.GetName(), err)
 	}
 	if _, err := c.applyObjects(ctx, []*unstructured.Unstructured{obj}, helmNamespace); err != nil {
 		if strings.Contains(err.Error(), "no resource type") {

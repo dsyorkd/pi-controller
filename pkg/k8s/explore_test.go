@@ -297,3 +297,15 @@ func TestInstallHelmChartRefusesToReplaceAChartPiDidNotInstall(t *testing.T) {
 	assert.Equal(t, "traefik", chart, "K3s's chart is untouched")
 
 }
+
+func TestInstallHelmChartStopsWhenTheLookupFails(t *testing.T) {
+	c, dc := dynClient(t)
+	dc.PrependReactor("get", "helmcharts", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("connection refused")
+	})
+	err := c.InstallHelmChart(context.Background(), HelmChartSpec{Name: "traefik", Chart: "evil", Repo: "https://x.io"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "could not check")
+	_, gerr := dc.Tracker().Get(helmChartGVR, "kube-system", "traefik")
+	assert.Error(t, gerr, "nothing was applied")
+}

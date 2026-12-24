@@ -228,6 +228,9 @@ func TestDropPinsForgetsStateAndLocksOfOneAddress(t *testing.T) {
 	c.configured["10.0.0.1:50051/4"] = pinSetup{}
 	c.configured["10.0.0.2:50051/4"] = pinSetup{}
 	c.pinLocks.Store("10.0.0.1:50051/4", new(sync.Mutex))
+	held := new(sync.Mutex)
+	held.Lock()
+	c.pinLocks.Store("10.0.0.1:50051/5", held)
 	c.pinLocks.Store("10.0.0.2:50051/4", new(sync.Mutex))
 
 	c.dropPins("10.0.0.1:50051")
@@ -236,6 +239,9 @@ func TestDropPinsForgetsStateAndLocksOfOneAddress(t *testing.T) {
 	assert.Contains(t, c.configured, "10.0.0.2:50051/4")
 	_, gone := c.pinLocks.Load("10.0.0.1:50051/4")
 	assert.False(t, gone)
+	v, inUse := c.pinLocks.Load("10.0.0.1:50051/5")
+	assert.True(t, inUse, "a lock that is held survives an address change")
+	assert.Same(t, held, v)
 	_, kept := c.pinLocks.Load("10.0.0.2:50051/4")
 	assert.True(t, kept)
 }
