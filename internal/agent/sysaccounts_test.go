@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -106,8 +107,20 @@ func (s *acctSim) run(name string, args ...string) ([]byte, error) {
 		if uid == "" {
 			uid = "1500"
 		}
-		if gid == "" { // -U
-			gid = uid
+		if gid == "" { // -U: the group gets the same number when it is free, as the real tool does
+			n, _ := strconv.Atoi(uid)
+			taken := func(n int) bool {
+				for _, l := range s.rd("etc/group") {
+					if strings.Split(l, ":")[2] == strconv.Itoa(n) {
+						return true
+					}
+				}
+				return false
+			}
+			for taken(n) {
+				n++
+			}
+			gid = strconv.Itoa(n)
 			s.wr("etc/group", append(s.rd("etc/group"), fmt.Sprintf("%s:x:%s:", user, gid)))
 		} else if !func() bool {
 			for _, l := range s.rd("etc/group") {
@@ -610,4 +623,58 @@ func TestSudoThatNeedsAGroupSaysSoWhenNoneGivesIt(t *testing.T) {
 func TestEveryAccountChangeKeepsItsOwnScope(t *testing.T) {
 	assert.Equal(t, "account:ana", scopeOf(acct(acCreateUser, "ana")))
 	assert.True(t, retryRevert("account"))
+}
+
+func TestRootIsNeverSwitchedOff(t *testing.T) {
+	e, _ := acctNode(t)
+	assert.Contains(t, acctRefused(t, e, acct(acDisableUser, "root")), "root is not switched off")
+}
+
+func TestANewAccountNeverGetsTheNumberOfAKeptHome(t *testing.T) {
+	e, _ := acctNode(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(e.fs.root, "home/old"), 0o755))
+	old := homeOwner
+	homeOwner = func(p string) (uint32, bool) {
+		if strings.HasSuffix(p, "/home/old") {
+			return 1005, true // an account that was removed
+		}
+		return 1000, true // pi
+	}
+	t.Cleanup(func() { homeOwner = old })
+	c := newChanges(t)
+	req := acct(acCreateUser, "ana")
+	p, err := c.plan(context.Background(), e, req)
+	require.NoError(t, err)
+	require.Empty(t, p.Refused)
+	assert.Contains(t, strings.Join(p.Warnings, "|"), "/home/old (owner number 1005)")
+	assert.Contains(t, strings.Join(p.Warnings, "|"), "gets the number 1006")
+	_, err = c.apply(context.Background(), e, req, 60)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1006, acctUserIn(collectAccounts(context.Background(), e), "ana").Uid)
+}
+
+func TestAPlanSaysWhenProgramsRunAsTheAccount(t *testing.T) {
+	e, _ := acctNode(t)
+	writeFile(t, e.fs.root, "proc/42/status", "Name:\tk3s-server\nUid:\t1001\t1001\t1001\t1001\n")
+	writeFile(t, e.fs.root, "proc/42/comm", "k3s-server\n")
+	writeFile(t, e.fs.root, "proc/43/status", "Name:\tbash\nUid:\t1000\t1000\t1000\t1000\n")
+	writeFile(t, e.fs.root, "proc/43/comm", "bash\n")
+	del := acct(acDeleteUser, "deploy")
+	del.AckRisk = true
+	p, err := newChanges(t).plan(context.Background(), e, del)
+	require.NoError(t, err)
+	require.Empty(t, p.Refused)
+	w := strings.Join(p.Warnings, "|")
+	assert.Contains(t, w, "running programs now (k3s-server)")
+	assert.Contains(t, w, "cluster or container software")
+	assert.NotContains(t, w, "bash", "another account's programs are not named")
+	dis, err := newChanges(t).plan(context.Background(), e, acct(acDisableUser, "deploy"))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(dis.Warnings, "|"), "k3s-server")
+	assert.Contains(t, acctRefused(t, e, func() *pb.SystemChange { c := acct(acAddGroup, "deploy"); c.AccountGroup = "docker"; return c }()), "amounts to root")
+}
+
+func TestVirtualisationGroupsNeedTheConfirmationToo(t *testing.T) {
+	assert.True(t, powerfulGroups["libvirt"])
+	assert.True(t, powerfulGroups["incus-admin"])
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -39,7 +40,7 @@ const (
 var accountName = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
 // powerfulGroups give what amounts to root: joining one needs the person to have read that.
-var powerfulGroups = map[string]bool{"root": true, "shadow": true, "disk": true, "docker": true, "lxd": true, "sudo": true, "wheel": true, "admin": true}
+var powerfulGroups = map[string]bool{"root": true, "shadow": true, "disk": true, "docker": true, "lxd": true, "libvirt": true, "incus-admin": true, "sudo": true, "wheel": true, "admin": true}
 
 type acctWanted struct {
 	action, name, group, shell, comment, sudo string
@@ -236,6 +237,104 @@ func planAccount(ctx context.Context, e sysEnv, w acctWanted) *acctPlanned {
 	return a
 }
 
+// runningWarning says when programs run as the account (a K3s or an app service, say): switching the account
+// off, removing it or taking its shell does not stop them, and removing it makes them fail at their next start.
+func (a *acctPlanned) runningWarning(e sysEnv, u passwdEntry) {
+	names := procNamesOf(e, u.uid)
+	if len(names) == 0 {
+		return
+	}
+	extra := ""
+	for _, n := range names {
+		if strings.HasPrefix(n, "k3s") || n == "containerd" || n == "dockerd" {
+			extra = " This account runs the cluster or container software of this node."
+		}
+	}
+	a.plan.Warnings = append(a.plan.Warnings, u.name+" is running programs now ("+strings.Join(names, ", ")+"), and a service that starts as it will fail once the account is gone or cannot be used."+extra)
+}
+
+// procNamesOf lists the names of the programs running as a user number, up to six, from /proc.
+func procNamesOf(e sysEnv, uid uint32) []string {
+	ents, err := os.ReadDir(e.fs.path("/proc"))
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, d := range ents {
+		if _, err := strconv.Atoi(d.Name()); err != nil {
+			continue
+		}
+		st, err := os.ReadFile(e.fs.path("/proc/" + d.Name() + "/status"))
+		if err != nil {
+			continue
+		}
+		real := ""
+		for _, l := range strings.Split(string(st), "\n") {
+			if strings.HasPrefix(l, "Uid:") {
+				if f := strings.Fields(l); len(f) > 1 {
+					real = f[1]
+				}
+				break
+			}
+		}
+		if real != strconv.FormatUint(uint64(uid), 10) {
+			continue
+		}
+		name := ""
+		if b, err := os.ReadFile(e.fs.path("/proc/" + d.Name() + "/comm")); err == nil {
+			name = clip(strings.TrimSpace(string(b)), 30)
+		}
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if len(out) == 6 {
+			out = append(out, "…")
+			break
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// homeOwner is the owner number of a folder; a variable so tests can stand in for chown.
+var homeOwner = func(path string) (uint32, bool) {
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		return 0, false
+	}
+	return st.Uid, true
+}
+
+// freeUID picks the user number for a new account: above every number in use and above the owner of every
+// folder under /home, so a kept home of a removed account is never inherited. orphans lists those folders.
+func freeUID(e sysEnv, users []passwdEntry) (uid uint32, orphans []string) {
+	used := map[uint32]bool{}
+	top := uint32(firstHumanUID - 1)
+	for _, u := range users {
+		used[u.uid] = true
+		if u.uid >= firstHumanUID && u.uid < endHumanUID && u.uid > top {
+			top = u.uid
+		}
+	}
+	ents, _ := os.ReadDir(e.fs.path("/home"))
+	for _, d := range ents {
+		if !d.IsDir() {
+			continue
+		}
+		o, ok := homeOwner(e.fs.path("/home/" + d.Name()))
+		if !ok || used[o] || o < firstHumanUID || o >= endHumanUID {
+			continue
+		}
+		orphans = append(orphans, fmt.Sprintf("/home/%s (owner number %d)", d.Name(), o))
+		if o > top {
+			top = o
+		}
+	}
+	return top + 1, orphans
+}
+
 func acctHasGroup(r *pb.GetAccountsResponse, name string, want bool) error {
 	for _, g := range r.Groups {
 		if g.Name == name {
@@ -347,7 +446,11 @@ func planCreateUser(e sysEnv, w acctWanted, a *acctPlanned, view *pb.GetAccounts
 			a.plan.Warnings = append(a.plan.Warnings, "the account has no password, and sudo asks for one unless sudoers says NOPASSWD, which it does not for this group. Set a password on the node, or a NOPASSWD rule, before relying on it")
 		}
 	}
-	argv := []string{"useradd", "-m", "-d", home, "-s", shell, "-U"}
+	uid, orphans := freeUID(e, users)
+	if len(orphans) > 0 {
+		a.plan.Warnings = append(a.plan.Warnings, fmt.Sprintf("folders of accounts that were removed are still in /home (%s). The new account gets the number %d, which none of them uses, so it does not own their files", strings.Join(orphans, ", "), uid))
+	}
+	argv := []string{"useradd", "-m", "-d", home, "-s", shell, "-u", strconv.FormatUint(uint64(uid), 10), "-U"}
 	if w.comment != "" {
 		argv = append(argv, "-c", w.comment)
 	}
@@ -433,6 +536,7 @@ func planDeleteUser(ctx context.Context, e sysEnv, w acctWanted, a *acctPlanned,
 		"the home folder "+u.home+" and every file in it stay, owned by user number "+uid+": an account made later could get the same number and own them",
 		"if this is rolled back the account comes back with its password locked (the password is not kept), so it needs a new one or a key",
 		"the node refuses when the account is logged in or still runs processes")
+	a.runningWarning(e, u)
 }
 
 func planDisable(ctx context.Context, e sysEnv, w acctWanted, a *acctPlanned, u passwdEntry, sh shadowEntry, found bool) {
@@ -448,6 +552,10 @@ func planDisable(ctx context.Context, e sysEnv, w acctWanted, a *acctPlanned, u 
 		prev = strconv.FormatInt(sh.expr, 10)
 	}
 	if w.action == acDisableUser {
+		if u.uid == 0 {
+			a.refuse("root is not switched off: its expiry date would stop every login that uses it, including the console and recovery. Lock its password or turn off its SSH login instead")
+			return
+		}
 		if disabled {
 			a.refuse("%s is already switched off", w.name)
 			return
@@ -471,6 +579,7 @@ func planDisable(ctx context.Context, e sysEnv, w acctWanted, a *acctPlanned, u 
 		a.ops = append(a.ops, acctOp{do: []string{"chage", "-E", "0", w.name}, undo: [][]string{{"chage", "-E", prev, w.name}}})
 		a.plan.Before, a.plan.After = "can log in", "cannot log in (account expired, password locked)"
 		a.plan.Warnings = append(a.plan.Warnings, "programs the account already runs keep running, and an open session stays open until it ends")
+		a.runningWarning(e, u)
 	} else {
 		if !disabled && !locked {
 			a.refuse("%s is not switched off", w.name)
@@ -508,6 +617,7 @@ func planShell(ctx context.Context, e sysEnv, w acctWanted, a *acctPlanned, u pa
 	a.plan.Before, a.plan.After = u.shell, w.shell
 	a.plan.Steps = []string{"usermod -s " + w.shell + " " + w.name}
 	if !loginShell(w.shell) {
+		a.runningWarning(e, u)
 		a.plan.Warnings = append(a.plan.Warnings, "with this shell the account cannot log in with a shell, though services that run as it keep working")
 	}
 }
