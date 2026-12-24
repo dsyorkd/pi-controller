@@ -38,19 +38,53 @@ function normalizeFingerprint(fp) {
 class ConnectionStore {
   constructor(file) {
     this.file = file;
+    /** Path the unreadable file was moved to, or null when it loaded fine. */
+    this.recoveredTo = null;
+    /** True when the unreadable file could not be kept, so saving is refused. */
+    this.saveBlocked = false;
     this.items = this.#load();
   }
 
   #load() {
+    let text;
     try {
-      const data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      return Array.isArray(data.connections) ? data.connections : [];
-    } catch {
-      return [];
+      text = fs.readFileSync(this.file, 'utf8');
+    } catch (err) {
+      if (err.code === 'ENOENT') return [];
+      return this.#setAside();
     }
+    try {
+      const data = JSON.parse(text);
+      if (Array.isArray(data?.connections)) return data.connections;
+    } catch {
+      // fall through to set the file aside
+    }
+    return this.#setAside();
+  }
+
+  // Keeps an unreadable file under a name that is not taken yet, so saved pins
+  // are not lost silently, and starts with an empty list. If the copy cannot be
+  // made, saving is refused so the unreadable file is never overwritten.
+  #setAside() {
+    for (let n = 0; n < 100; n++) {
+      const bad = `${this.file}.bad-${Date.now()}${n ? `-${n}` : ''}`;
+      try {
+        fs.copyFileSync(this.file, bad, fs.constants.COPYFILE_EXCL);
+        fs.unlinkSync(this.file);
+        this.recoveredTo = bad;
+        return [];
+      } catch (err) {
+        if (err.code !== 'EEXIST') break;
+      }
+    }
+    this.saveBlocked = true;
+    return [];
   }
 
   #save() {
+    if (this.saveBlocked) {
+      throw new Error('The saved connections file could not be read or set aside, so nothing was saved. Fix or remove it and restart.');
+    }
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ connections: this.items }, null, 2), { mode: 0o600 });
