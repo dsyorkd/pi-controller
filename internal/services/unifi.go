@@ -56,6 +56,9 @@ type UnifiStatus struct {
 	// AllowChanges is the switch for writes. Off by default: with it off Pi
 	// Controller only reads from the console.
 	AllowChanges bool `json:"allow_changes"`
+	// Fingerprint is the SHA-256 of the certificate saved for a self-signed
+	// console (public, not a secret): compare it with the one the console shows.
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// Pinned says a self-signed console's certificate is remembered and checked.
 	Pinned bool `json:"pinned"`
 	// Warning is something the person saving the connection should know.
@@ -110,6 +113,7 @@ type UnifiService struct {
 	db  *storage.Database
 	box *SecretBox
 
+	pinMu    sync.Mutex // serialises the first store of a pin
 	mu       sync.Mutex
 	cached   *UnifiInventory
 	cachedAt time.Time
@@ -165,12 +169,12 @@ func (s *UnifiService) Status() (UnifiStatus, error) {
 	if err != nil {
 		return UnifiStatus{}, err
 	}
-	st := UnifiStatus{URL: u, HasKey: k != "", InsecureTLS: ins == "true", Configured: u != "" && k != "", AllowChanges: chg == "true", Pinned: pin != ""}
+	st := UnifiStatus{URL: u, HasKey: k != "", InsecureTLS: ins == "true", Configured: u != "" && k != "", AllowChanges: chg == "true", Pinned: pin != "", Fingerprint: pin}
 	switch {
 	case strings.HasPrefix(u, "http://"):
 		st.Warning = "This address is plain http: the API key is sent unencrypted. Use https if the console offers it."
 	case st.InsecureTLS && pin == "":
-		st.Warning = "The console's certificate is not checked until the first connection, which remembers it; later connections must match it."
+		st.Warning = "The console's certificate is trusted on first use: the first connection remembers whatever certificate it sees, and later ones must match it. Compare the fingerprint shown after that connection with the one on the console's own certificate page."
 	}
 	return st, nil
 }
@@ -214,20 +218,28 @@ func (s *UnifiService) Save(in UnifiSettings) (UnifiStatus, error) {
 	if moved && in.APIKey == nil {
 		return UnifiStatus{}, fmt.Errorf("%w: the console address changed, so enter its API key again; the saved key is not sent to a different address", ErrInvalidInput)
 	}
-	if moved || in.ForgetPin || !in.InsecureTLS {
-		if err := deleteSettings(s.db.DB(), s.repl, settingUnifiPin); err != nil {
-			return UnifiStatus{}, err
-		}
-	}
+	// Check the whole request before anything is changed: a refused save must
+	// leave the pin as it was.
+	var sealed string
 	if in.APIKey != nil {
 		key := strings.TrimSpace(*in.APIKey)
 		if key == "" || len(key) > 512 || strings.ContainsAny(key, "\r\n") {
 			return UnifiStatus{}, fmt.Errorf("%w: API key is empty or invalid", ErrInvalidInput)
 		}
-		sealed, err := s.box.Seal(key)
+		sealed, err = s.box.Seal(key)
 		if err != nil {
 			return UnifiStatus{}, err
 		}
+	}
+	if moved || in.ForgetPin || !in.InsecureTLS {
+		s.pinMu.Lock()
+		err := deleteSettings(s.db.DB(), s.repl, settingUnifiPin)
+		s.pinMu.Unlock()
+		if err != nil {
+			return UnifiStatus{}, err
+		}
+	}
+	if in.APIKey != nil {
 		if err := s.put(settingUnifiKey, sealed); err != nil {
 			return UnifiStatus{}, err
 		}
@@ -280,8 +292,35 @@ func (s *UnifiService) client() (*unifiClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newUnifiClient(st.URL, key, st.InsecureTLS, pin, func(fp string) { _ = s.put(settingUnifiPin, fp) }), nil
+	return newUnifiClient(st.URL, key, st.InsecureTLS, pin, s.rememberPin), nil
 }
+
+// rememberPin stores the certificate seen at the first connection. Two
+// connections racing at first use must not each store a different pin, so the
+// first store wins and the other is checked against it. A pin that cannot be
+// stored fails the connection: trusting whatever certificate comes next would
+// be the hole pinning exists to close (for example on a replicated node that
+// is not the leader).
+func (s *UnifiService) rememberPin(fp string) error {
+	s.pinMu.Lock()
+	defer s.pinMu.Unlock()
+	cur, _, err := s.get(settingUnifiPin)
+	if err != nil {
+		return fmt.Errorf("could not read the saved certificate: %w", err)
+	}
+	if cur != "" {
+		if !strings.EqualFold(cur, fp) {
+			return errUnifiCertChanged
+		}
+		return nil
+	}
+	if err := s.put(settingUnifiPin, fp); err != nil {
+		return fmt.Errorf("could not save the console's certificate, so the connection was not made: %w", err)
+	}
+	return nil
+}
+
+var errUnifiCertChanged = errors.New("the console's certificate is not the one saved for it; if it was replaced on purpose, save the connection again with forget_pin")
 
 // Inventory reads devices and networks from the console, cached briefly so the
 // map doesn't hit the console on every refresh. force skips the cache.
@@ -318,7 +357,7 @@ type unifiClient struct {
 // console) the certificate chain is not checked, but the certificate itself is
 // pinned: the first one seen is handed to remember, and any later connection
 // must present the same one.
-func newUnifiClient(base, key string, insecure bool, pin string, remember func(string)) *unifiClient {
+func newUnifiClient(base, key string, insecure bool, pin string, remember func(string) error) *unifiClient {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if insecure {
 		cfg.InsecureSkipVerify = true //nolint:gosec // a self-signed console: its certificate is pinned below instead of chained
@@ -331,10 +370,10 @@ func newUnifiClient(base, key string, insecure bool, pin string, remember func(s
 			switch {
 			case pin == "":
 				if remember != nil {
-					remember(fp)
+					return remember(fp)
 				}
 			case !strings.EqualFold(pin, fp):
-				return errors.New("the console's certificate is not the one saved for it; if it was replaced on purpose, save the connection again with forget_pin")
+				return errUnifiCertChanged
 			}
 			return nil
 		}
