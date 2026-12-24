@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -139,4 +140,53 @@ func TestPiNode_CRDAndResourceAreAppliedAndDeleted(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, c.DeletePiNode(ctx, "pi4"))
 	assert.NoError(t, c.DeletePiNode(ctx, "pi4"), "already gone is fine")
+}
+
+func TestDrainNode_ListErrorIsNotSuccess(t *testing.T) {
+	drainPoll = time.Millisecond
+	cs := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "pi4"}}, pod("apps", "web", "pi4", "ReplicaSet"))
+	cs.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("apiserver down")
+	})
+	c := NewClientWithClientset(cs, nil, logrus.New())
+	c.SetDrainTimeout(20 * time.Millisecond)
+
+	err := c.DrainNode(context.Background(), "pi4")
+	require.Error(t, err, "pods that could not be listed are not 'drained'")
+	assert.Contains(t, err.Error(), "apiserver down")
+}
+
+func TestDrainNode_RetriesAfterATransientListError(t *testing.T) {
+	drainPoll = time.Millisecond
+	cs := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "pi4"}}, pod("apps", "web", "pi4", "ReplicaSet"))
+	fails := 2
+	cs.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if fails > 0 {
+			fails--
+			return true, nil, errors.New("blip")
+		}
+		return false, nil, nil
+	})
+	evicted := withEviction(cs)
+	c := NewClientWithClientset(cs, nil, logrus.New())
+	c.SetDrainTimeout(time.Second)
+
+	require.NoError(t, c.DrainNode(context.Background(), "pi4"))
+	assert.Equal(t, []string{"apps/web"}, *evicted)
+}
+
+func TestDrainNode_WaitsForTerminatingPodsWithoutEvictingThemAgain(t *testing.T) {
+	drainPoll = time.Millisecond
+	now := metav1.Now()
+	dying := pod("apps", "dying", "pi4", "ReplicaSet")
+	dying.DeletionTimestamp = &now
+	cs := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "pi4"}}, dying)
+	evicted := withEviction(cs)
+	c := NewClientWithClientset(cs, nil, logrus.New())
+	c.SetDrainTimeout(20 * time.Millisecond)
+
+	err := c.DrainNode(context.Background(), "pi4")
+	require.Error(t, err, "a pod that has not stopped yet means the node is not drained")
+	assert.Contains(t, err.Error(), "1 pods still on pi4")
+	assert.Empty(t, *evicted)
 }
