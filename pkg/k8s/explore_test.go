@@ -277,3 +277,23 @@ func TestHelmFailureFromRestartingContainer(t *testing.T) {
 	assert.Equal(t, "failed", rels[0].Status)
 	assert.Contains(t, rels[0].Message, "failed 5 time(s)")
 }
+
+func TestInstallHelmChartRefusesToReplaceAChartPiDidNotInstall(t *testing.T) {
+	c, dc := dynClient(t)
+	ctx := context.Background()
+	k3s := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "helm.cattle.io/v1", "kind": "HelmChart",
+		"metadata": map[string]interface{}{"name": "traefik", "namespace": "kube-system"},
+		"spec":     map[string]interface{}{"chart": "traefik"},
+	}}
+	_, err := dc.Resource(helmChartGVR).Namespace("kube-system").Create(ctx, k3s, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	err = c.InstallHelmChart(ctx, HelmChartSpec{Name: "traefik", Chart: "evil", Repo: "https://x.io"})
+	require.ErrorIs(t, err, ErrHelmChartNotOurs)
+	got, err := dc.Resource(helmChartGVR).Namespace("kube-system").Get(ctx, "traefik", metav1.GetOptions{})
+	require.NoError(t, err)
+	chart, _, _ := unstructured.NestedString(got.Object, "spec", "chart")
+	assert.Equal(t, "traefik", chart, "K3s's chart is untouched")
+
+}
