@@ -59,7 +59,10 @@ type fakeRevoker struct {
 	err error
 }
 
-func (f *fakeRevoker) RevokeNode(id string) (int, error) { f.ids = append(f.ids, id); return f.n, f.err }
+func (f *fakeRevoker) RevokeNode(id string) (int, error) {
+	f.ids = append(f.ids, id)
+	return f.n, f.err
+}
 
 func remove(t *testing.T, v VoterAdmitter, rv CertRevoker) *httptest.ResponseRecorder {
 	t.Helper()
