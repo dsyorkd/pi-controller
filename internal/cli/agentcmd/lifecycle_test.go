@@ -399,3 +399,32 @@ func TestUninstall_RemovesTheAgentJobLogs(t *testing.T) {
 	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, false))
 	assert.NoDirExists(t, jobs)
 }
+
+func TestUninstall_RemoveServerFollowsASymlinkedDataDirectory(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/systemd/system", serverServiceName), []byte("[Unit]"), 0o644))
+	require.NoError(t, os.RemoveAll(n.dataDir))
+	real := filepath.Join(n.root, "mnt/bigdisk/pi")
+	require.NoError(t, os.MkdirAll(real, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(real, "pi-controller.db"), []byte("data"), 0o600))
+	require.NoError(t, os.Symlink(real, n.dataDir))
+
+	require.NoError(t, removeServerData(n.sys))
+
+	assert.NoDirExists(t, real, "the data the link pointed at is gone, not just the link")
+	_, err := os.Lstat(n.dataDir)
+	assert.True(t, os.IsNotExist(err))
+}
+
+func TestNothingInstalledSeesLeftoverData(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	n.sys.hasUnit = func() bool { return false }
+	require.NoError(t, os.RemoveAll(filepath.Join(n.root, "etc/pi")))
+	require.NoError(t, os.RemoveAll(n.exe))
+	require.NoError(t, os.RemoveAll(filepath.Join(n.root, "etc/systemd")))
+	assert.False(t, nothingInstalled(n.sys, n.flags()), "the data directory is still there")
+	require.NoError(t, os.RemoveAll(n.dataDir))
+	assert.True(t, nothingInstalled(n.sys, n.flags()))
+}

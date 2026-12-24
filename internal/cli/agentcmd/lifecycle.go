@@ -331,17 +331,26 @@ func nothingInstalled(s *system, f *lifecycleFlags) bool {
 	if s.hasUnit() {
 		return false
 	}
-	for _, p := range []string{"/etc/systemd/system/" + serverServiceName, installedConfig, installedBinary} {
-		if _, err := os.Stat(s.path(p)); err == nil {
+	paths := []string{"/etc/systemd/system/" + serverServiceName, installedConfig, installedBinary, serverDataDir, agentJobsDir}
+	for _, p := range paths {
+		if !absent(s.path(p)) {
 			return false
 		}
 	}
-	if f.dataDir != "" {
-		if _, err := os.Stat(filepath.Join(f.dataDir, linkFileName)); err == nil {
+	// The agent's own data directory, wherever the config or flags put it.
+	if files, err := locateAgentFiles(f.config, f.dataDir); err == nil {
+		if !absent(filepath.Join(files.dir, linkFileName)) || !absent(files.tokenFile) || !absent(filepath.Join(files.dir, "raft-tls")) {
 			return false
 		}
 	}
 	return true
+}
+
+// absent is true only when the path is known not to exist; any other error
+// counts as "something may be there".
+func absent(path string) bool {
+	_, err := os.Lstat(path)
+	return os.IsNotExist(err)
 }
 
 func confirm(in io.Reader, out io.Writer) bool {
@@ -484,6 +493,17 @@ func removeServerData(s *system) error {
 		}
 	case !os.IsNotExist(err):
 		return fmt.Errorf("read the server config to find its data (nothing was deleted): %w", err)
+	}
+	// If the data directory is a symlink (data on another disk), RemoveAll would
+	// remove only the link and leave the data: delete what it points to as well.
+	if fi, err := os.Lstat(def); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if target, err := filepath.EvalSymlinks(def); err == nil {
+			if err := os.RemoveAll(target); err != nil {
+				errs = append(errs, err)
+			} else {
+				removed = append(removed, target+" (where the data directory pointed)")
+			}
+		}
 	}
 	if err := os.RemoveAll(def); err != nil {
 		errs = append(errs, err)
