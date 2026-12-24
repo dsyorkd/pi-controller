@@ -159,12 +159,24 @@ func (s *UICertService) RequestWithNote() (*ca.Request, string, error) {
 }
 
 func (s *UICertService) request() (*ca.Request, bool, error) {
-	if _, err := s.ca.Get(); err != nil {
+	root, err := s.ca.Get()
+	if err != nil {
 		return nil, false, err
 	}
 	names, ips, err := s.defaultNames()
 	if err != nil {
 		return nil, false, err
+	}
+	// A root made with name constraints cannot sign a bare host name or a public
+	// address. Ask only for what it can, and add the host's mDNS name, which Pis
+	// answer to, in place of the bare one.
+	if k := root.Constraints(); k.Limited() {
+		host := names[0]
+		names = append([]string{host + ".local"}, names...)
+		names, ips = k.Permitted(names, ips)
+		if len(names) == 0 {
+			return nil, false, errors.New("this machine has no name or address the fleet's root may sign")
+		}
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return nil, false, err

@@ -716,3 +716,36 @@ func TestARemovedNodeCannotRenewOrAskAHolderToEnrol(t *testing.T) {
 	_, err = follower.node.RenewCertificateFrom([]string{"pi-03"}, csr, 3*time.Second)
 	assert.Error(t, err, "and cannot renew, from the leader or from a holder")
 }
+
+// A peer dialled by a bare host name fails with a message that says what to use.
+func TestDialingByABareHostNameSaysWhatToUseInstead(t *testing.T) {
+	root, err := ca.NewConstrained(t.TempDir(), "", ca.DefaultConstraints())
+	require.NoError(t, err)
+	server := nodeTLS(t, root, root.CACertPEM(), "pi-03")
+	cert, err := server.Cert()
+	require.NoError(t, err)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS13})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = c.Read(make([]byte, 1)); _ = c.Close() }()
+		}
+	}()
+	pool := x509.NewCertPool()
+	require.True(t, pool.AppendCertsFromPEM(root.CACertPEM()))
+	client := nodeTLS(t, root, root.CACertPEM(), "pi-04")
+	addr := ln.Addr().String()
+
+	_, err = dialTLS(&net.Dialer{Timeout: 2 * time.Second}, addr, "pi-03", client.clientConfig(pool, "pi-03", addr))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "use the node's IP address or a name such as pi-03.local")
+
+	c, err := dialTLS(&net.Dialer{Timeout: 2 * time.Second}, addr, "127.0.0.1", client.clientConfig(pool, "127.0.0.1", addr))
+	require.NoError(t, err, "by IP address it connects")
+	_ = c.Close()
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
+	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/pkg/k8s"
 )
 
@@ -110,7 +111,7 @@ func TestClusterCADomains(t *testing.T) {
 	assert.True(t, IsInvalidInput(err), "single-label domains are refused")
 
 	svc.FleetDomain = func() string { return "fleet.home.arpa" }
-	d, err := svc.permittedDomains("Lab HA", nil)
+	d, err := svc.permittedDomains("Lab HA", nil, ca.Constraints{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"lab-ha.fleet.home.arpa"}, d, "default is a subdomain of the fleet domain, never the domain itself")
 }
@@ -121,19 +122,43 @@ func TestAClusterCannotGetTheFleetsOrANodesNames(t *testing.T) {
 	svc.NodeNames = func() []string { return []string{"pi-03", "k3s-01.local"} }
 
 	for _, d := range []string{"fleet.home.arpa", "home.arpa", "pi-03.fleet.home.arpa", "k3s-01.fleet.home.arpa", "a.pi-03.fleet.home.arpa"} {
-		_, err := svc.permittedDomains("lab", []string{d})
+		_, err := svc.permittedDomains("lab", []string{d}, ca.Constraints{})
 		assert.True(t, IsInvalidInput(err), "%s must be refused", d)
 	}
 	for _, d := range []string{"apps.fleet.home.arpa", "lab.fleet.home.arpa", "apps.other.lan"} {
-		got, err := svc.permittedDomains("lab", []string{d})
+		got, err := svc.permittedDomains("lab", []string{d}, ca.Constraints{})
 		require.NoError(t, err, d)
 		assert.Equal(t, []string{d}, got)
 	}
 
 	// the default domain is checked too: a cluster called like a node is refused
-	_, err := svc.permittedDomains("pi-03", nil)
+	_, err := svc.permittedDomains("pi-03", nil, ca.Constraints{})
 	assert.True(t, IsInvalidInput(err))
-	got, err := svc.permittedDomains("Lab HA", nil)
+	got, err := svc.permittedDomains("Lab HA", nil, ca.Constraints{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"lab-ha.fleet.home.arpa"}, got)
+}
+
+// A fleet domain set after the root was made may be outside what the root can
+// sign. The default falls back to a permitted name, and a name that is given says
+// what to do.
+func TestClusterDomainsOutsideTheRootsLimitsFallBackOrSayWhatToDo(t *testing.T) {
+	svc := NewClusterCAService(nil, &fakeWorker{})
+	limits := ca.DefaultConstraints()
+
+	svc.FleetDomain = func() string { return "fleet.example.com" }
+	got, err := svc.permittedDomains("Lab HA", nil, limits)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lab-ha.home.arpa"}, got, "the default falls back to a name the root allows")
+
+	_, err = svc.permittedDomains("lab", []string{"apps.example.com"}, limits)
+	require.Error(t, err)
+	assert.True(t, IsInvalidInput(err))
+	assert.Contains(t, err.Error(), "fleet.ca_extra_domains")
+	assert.Contains(t, err.Error(), "home.arpa")
+
+	svc.FleetDomain = func() string { return "fleet.home.arpa" }
+	got, err = svc.permittedDomains("lab", nil, limits)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lab.fleet.home.arpa"}, got, "a fleet domain inside the limits is used as before")
 }

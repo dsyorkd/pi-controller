@@ -72,7 +72,7 @@ func (s *ClusterCAService) Enable(ctx context.Context, clusterID uint, clusterNa
 	if name == "" {
 		name = fmt.Sprintf("cluster-%d", clusterID)
 	}
-	domains, err = s.permittedDomains(name, domains)
+	domains, err = s.permittedDomains(name, domains, root.Constraints())
 	if err != nil {
 		return ClusterCAStatus{}, err
 	}
@@ -94,7 +94,7 @@ func (s *ClusterCAService) Enable(ctx context.Context, clusterID uint, clusterNa
 	return s.Status(ctx, clusterID)
 }
 
-func (s *ClusterCAService) permittedDomains(clusterName string, given []string) ([]string, error) {
+func (s *ClusterCAService) permittedDomains(clusterName string, given []string, limits ca.Constraints) ([]string, error) {
 	var out []string
 	for _, d := range given {
 		d = strings.ToLower(strings.Trim(strings.TrimSpace(d), "."))
@@ -104,12 +104,23 @@ func (s *ClusterCAService) permittedDomains(clusterName string, given []string) 
 		if why := s.reservedDomain(d); why != "" {
 			return nil, fmt.Errorf("%w: %q %s", ErrInvalidInput, d, why)
 		}
+		if err := limits.CheckDomain(d); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
 		out = append(out, d)
 	}
 	if len(out) > 0 {
 		return out, nil
 	}
 	if d := s.defaultDomain(clusterName); d != "" {
+		// A fleet domain set after the root was made may be outside the root's
+		// limits. Fall back to a name the root does allow instead of failing.
+		if limits.CheckDomain(d) != nil {
+			if fb := limits.FallbackDomain(clusterName); fb != "" && s.reservedDomain(fb) == "" {
+				return []string{fb}, nil
+			}
+			return nil, fmt.Errorf("%w: the default domain %q is outside what this fleet's root may sign; choose a domain under %s, or set fleet.ca_extra_domains before the first node starts (limits are fixed when the root is made, so a root that exists needs a new one)", ErrInvalidInput, d, strings.Join(limits.DNS, ", "))
+		}
 		if why := s.reservedDomain(d); why != "" {
 			return nil, fmt.Errorf("%w: the default domain %q %s; name the cluster differently or choose a domain", ErrInvalidInput, d, why)
 		}

@@ -84,10 +84,14 @@ func makeFirstIdentity(cfg *config.Config, dir, id, advertise string) error {
 	caDir := filepath.Join(cfg.App.DataDir, "ca") // where CAService looks for it
 	var root *ca.CA
 	var err error
+	limits, err := rootLimits(cfg, "")
+	if err != nil {
+		return fmt.Errorf("set up the fleet CA: %w", err)
+	}
 	if ca.Exists(caDir) {
 		root, err = ca.Load(caDir)
 	} else {
-		root, err = ca.New(caDir, "Pi Controller fleet CA")
+		root, err = ca.NewConstrained(caDir, "Pi Controller fleet CA", limits)
 	}
 	if err != nil {
 		return fmt.Errorf("set up the fleet CA: %w", err)
@@ -263,4 +267,15 @@ func certExpiry(path string) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return cert.NotAfter, nil
+}
+
+// rootLimits is what a root made now may sign: the defaults, what the config adds
+// (fleet.ca_extra_domains, fleet.ca_extra_ranges), and the fleet's DNS domain when
+// one is set. It is read once, when the root is made.
+func rootLimits(cfg *config.Config, fleetDomain string) (ca.Constraints, error) {
+	domains := append([]string(nil), cfg.Fleet.CAExtraDomains...)
+	if fleetDomain != "" {
+		domains = append(domains, fleetDomain)
+	}
+	return ca.DefaultConstraints().Extend(domains, cfg.Fleet.CAExtraRanges)
 }

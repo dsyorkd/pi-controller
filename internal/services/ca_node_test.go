@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,4 +50,33 @@ func TestNodeIdsAndAddressesAreChecked(t *testing.T) {
 		_, err := IssueNodeBundle(root, ok[0], ok[1], NodeCertTTL)
 		assert.NoError(t, err, "%v", ok)
 	}
+}
+
+func TestNodeBundleFromAConstrainedRootDropsAHostNameItCannotSign(t *testing.T) {
+	root, err := ca.NewConstrained(t.TempDir(), "", ca.DefaultConstraints())
+	require.NoError(t, err)
+
+	b, err := IssueNodeBundle(root, "pi-03", "pi-03:9443", time.Hour)
+	require.NoError(t, err, "a bare host name must not stop a node from enrolling")
+	cert := parseCertPEM(t, b.CertPEM)
+	assert.Empty(t, cert.DNSNames)
+	id, ok := ca.NodeID(cert)
+	require.True(t, ok)
+	assert.Equal(t, "pi-03", id)
+
+	b, err = IssueNodeBundle(root, "pi-04", "pi-04.local:9443", time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pi-04.local"}, parseCertPEM(t, b.CertPEM).DNSNames)
+
+	_, err = IssueNodeBundle(root, "pi-05", "8.8.8.8:9443", time.Hour)
+	assert.ErrorIs(t, err, ErrInvalidInput, "a public address is outside the root's constraints")
+}
+
+func parseCertPEM(t *testing.T, p []byte) *x509.Certificate {
+	t.Helper()
+	blk, _ := pem.Decode(p)
+	require.NotNil(t, blk)
+	c, err := x509.ParseCertificate(blk.Bytes)
+	require.NoError(t, err)
+	return c
 }

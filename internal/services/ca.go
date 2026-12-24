@@ -28,15 +28,16 @@ type CAService struct {
 	db  *storage.Database
 	dir string
 
-	mu       sync.Mutex // guards ca, remote, and serialises Init
-	remote   RemoteCaller
-	health   func(id string) HolderHealth
-	ca       *ca.CA
-	secretMu sync.RWMutex
-	secret   []byte
-	legacy   [][]byte
-	warn     func(msg string, err error)
-	holder   *holderState // set when holder keys are on (see ca_holder.go)
+	mu         sync.Mutex // guards ca, remote, and serialises Init
+	remote     RemoteCaller
+	health     func(id string) HolderHealth
+	rootLimits func() (ca.Constraints, error)
+	ca         *ca.CA
+	secretMu   sync.RWMutex
+	secret     []byte
+	legacy     [][]byte
+	warn       func(msg string, err error)
+	holder     *holderState // set when holder keys are on (see ca_holder.go)
 	// joiner is set on a node that must never make a root of its own: with a
 	// shared fleet it takes the fleet's, and until that arrives it has none.
 	joiner bool
@@ -231,7 +232,11 @@ func (s *CAService) loadOrCreate(commonName string) (*ca.CA, error) {
 	if s.joiner {
 		return nil, ErrNotFound // the fleet's root has not reached this node yet
 	}
-	c, err := ca.New(s.dir, commonName)
+	limits, err := s.newRootConstraints()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	c, err := ca.NewConstrained(s.dir, commonName, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -374,4 +379,21 @@ func (c caStore) List() ([]*ca.Request, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// SetRootConstraints says what a root made by this service may sign. It is asked
+// when the root is made and not again: a root's limits cannot be changed.
+func (s *CAService) SetRootConstraints(f func() (ca.Constraints, error)) {
+	s.mu.Lock()
+	s.rootLimits = f
+	s.mu.Unlock()
+}
+
+// newRootConstraints is called by Init, which already holds s.mu. A bad setting
+// stops the root being made: it must not be made with limits nobody asked for.
+func (s *CAService) newRootConstraints() (ca.Constraints, error) {
+	if f := s.rootLimits; f != nil {
+		return f()
+	}
+	return ca.DefaultConstraints(), nil
 }

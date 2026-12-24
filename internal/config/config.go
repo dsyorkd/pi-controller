@@ -183,6 +183,13 @@ type FleetConfig struct {
 	// Replication shares settings, nodes, clusters, logins and join tokens
 	// between the fleet's serving nodes through a Raft group.
 	Replication ReplicationConfig `yaml:"replication"`
+	// CAExtraDomains and CAExtraRanges widen what a NEW fleet root may sign, beyond
+	// private addresses and local-only domains (for example "home.example.com" or
+	// "203.0.113.0/24"). They are read once, when the root is made, and written into
+	// it; changing them later needs a new root. The fleet's DNS domain is added
+	// automatically when one is set.
+	CAExtraDomains []string `yaml:"ca_extra_domains"`
+	CAExtraRanges  []string `yaml:"ca_extra_ranges"`
 }
 
 // ReplicationConfig controls the shared state of the fleet. It is off by

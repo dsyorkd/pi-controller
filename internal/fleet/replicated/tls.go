@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -230,7 +231,7 @@ func (l *tlsLayer) Dial(addr raft.ServerAddress, timeout time.Duration) (net.Con
 		return nil, err
 	}
 	d := &net.Dialer{Timeout: timeout}
-	return tls.DialWithDialer(d, "tcp", string(addr), l.tls.clientConfig(l.pool, host, string(addr)))
+	return dialTLS(d, string(addr), host, l.tls.clientConfig(l.pool, host, string(addr)))
 }
 
 // recheckEvery is how often connections that are already open are checked again
@@ -308,3 +309,15 @@ func (l *tlsLayer) watch() {
 
 // Addr is the address peers should use to reach this node.
 func (l *tlsLayer) Addr() net.Addr { return l.advertise }
+
+// dialTLS connects to a peer. A new root cannot sign a bare host name, so a peer
+// that is dialled by one is refused for its name; say what to use instead of
+// leaving the certificate error to be read.
+func dialTLS(d *net.Dialer, addr, host string, cfg *tls.Config) (*tls.Conn, error) {
+	c, err := tls.DialWithDialer(d, "tcp", addr, cfg)
+	var he x509.HostnameError
+	if err != nil && errors.As(err, &he) && net.ParseIP(host) == nil && !strings.Contains(host, ".") {
+		return nil, fmt.Errorf("replicated: the certificate of %s does not cover the bare host name %q, which the fleet's root cannot sign: use the node's IP address or a name such as %s.local as its address (%w)", addr, host, host, err)
+	}
+	return c, err
+}
