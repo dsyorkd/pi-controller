@@ -17,7 +17,7 @@ certificates you control, with no Let's Encrypt or DNS provider involved.
 ## Serving this node's UI with a CA certificate
 
 `POST /api/v1/ca/ui-cert` (admin) files a request, using the same key as `tls_key_file` when that is an
-ECDSA key (otherwise a new one), for for its host name, `localhost`, its fleet-domain name (if DNS-SD is on) and its
+ECDSA key (otherwise a new one), for its host name, `localhost`, its fleet-domain name (if DNS-SD is on) and its
 addresses. Approve it in the queue and the UI starts serving it within a few seconds,
 with no restart. Until then, and if the certificate expires, the configured
 `tls_cert_file` keeps being served. `GET /api/v1/ca/ui-cert` shows `none`, `pending`,
