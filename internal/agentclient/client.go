@@ -505,6 +505,21 @@ func (c *Client) DiskHealth(ctx context.Context, node *models.Node, refresh bool
 	return resp, nil
 }
 
+// Firewall reads the node's firewall and what is listening on it.
+func (c *Client) Firewall(ctx context.Context, node *models.Node) (*pb.GetFirewallResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 3*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetFirewall(ctx, &pb.GetFirewallRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s firewall: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // StartPackageJob starts a package action on the node and returns the job id.
 func (c *Client) StartPackageJob(ctx context.Context, node *models.Node, action string, pkgs []string, allowNetboot bool) (string, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

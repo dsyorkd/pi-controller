@@ -546,6 +546,7 @@ func (s *Server) setupRoutes() {
 			// Service logs often hold tokens and passwords: admins only.
 			nodes.GET("/:id/system/services/:unit/logs", s.requireRole("admin"), sysHandler.ServiceLogs)
 			nodes.GET("/:id/system/disks/health", s.requireRole("operator"), sysHandler.DiskHealth)
+			nodes.GET("/:id/system/firewall", s.requireRole("admin"), sysHandler.Firewall)
 			// Changes to a node's system run as root on it: admins only, and audited.
 			nodes.GET("/:id/system/actions", s.requireRole("admin"), sysHandler.Actions)
 			nodes.POST("/:id/system/services/:unit/:action", s.requireRole("admin"), sysHandler.ServiceAction)

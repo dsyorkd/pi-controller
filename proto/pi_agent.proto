@@ -30,6 +30,7 @@ service PiAgentService {
   rpc ServiceAction(ServiceActionRequest) returns (ServiceActionResponse);
   rpc GetServiceLogs(GetServiceLogsRequest) returns (GetServiceLogsResponse);
   rpc GetDiskHealth(GetDiskHealthRequest) returns (GetDiskHealthResponse);
+  rpc GetFirewall(GetFirewallRequest) returns (GetFirewallResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -292,6 +293,39 @@ message GetServiceLogsRequest {
 
 message GetServiceLogsResponse {
   repeated string lines = 1;
+}
+
+message GetFirewallRequest {}
+
+// FirewallRule is one rule a person wrote, in the plainest terms the node's firewall tool allows.
+message FirewallRule {
+  string text = 1;                 // the rule as the tool prints it
+  string action = 2;               // allow, deny, reject, limit or other
+  string port = 3;                 // 22, 8000:8100 or empty for any
+  string protocol = 4;             // tcp, udp or empty
+  string source = 5;               // an address, a network or empty for anywhere
+  string direction = 6;            // in, out or empty
+}
+
+// ListeningPort is something on the node that accepts connections.
+message ListeningPort {
+  string protocol = 1;             // tcp or udp
+  string address = 2;
+  int32 port = 3;
+  string process = 4;              // may be empty
+}
+
+message GetFirewallResponse {
+  string backend = 1;              // the tool that is in control: ufw, firewalld, nftables, iptables or none
+  bool active = 2;                 // it is filtering traffic
+  repeated string installed = 3;   // every firewall tool found on the node
+  string default_incoming = 4;     // allow, deny or empty when not known
+  string default_outgoing = 5;
+  repeated FirewallRule rules = 6;
+  repeated string raw = 7;         // the tool's own listing, capped
+  repeated ListeningPort listening = 8;
+  repeated string warnings = 9;
+  bool truncated = 10;
 }
 
 message GetDiskHealthRequest {

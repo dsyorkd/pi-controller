@@ -76,6 +76,15 @@ func (f *fakeSystemAgent) DiskHealth(_ context.Context, _ *models.Node, refresh 
 	return &pb.GetDiskHealthResponse{SmartctlInstalled: true, AgeSeconds: 42, Disks: []*pb.DiskHealth{{Device: "/dev/sda", Verdict: "warning", PercentUsed: -1}}}, f.err
 }
 
+func (f *fakeSystemAgent) Firewall(context.Context, *models.Node) (*pb.GetFirewallResponse, error) {
+	f.calls = append(f.calls, "firewall")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetFirewallResponse{Backend: "ufw", Active: true, DefaultIncoming: "deny", Rules: []*pb.FirewallRule{{Text: "22/tcp ALLOW IN Anywhere", Action: "allow", Port: "22", Protocol: "tcp", Direction: "in"}},
+		Listening: []*pb.ListeningPort{{Protocol: "tcp", Address: "0.0.0.0", Port: 22, Process: "sshd"}}}, nil
+}
+
 func (f *fakeSystemAgent) PlanSystemChange(_ context.Context, _ *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error) {
 	f.calls = append(f.calls, "plan "+ch.Kind)
 	if f.err != nil {
@@ -240,6 +249,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		method, path, role string
 		want               int
 	}{
+		{"GET", "/api/v1/nodes/1/system/firewall", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/firewall", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system", "operator", http.StatusOK},
 		{"GET", "/api/v1/nodes/1/system/services/nginx.service/logs", "viewer", http.StatusForbidden},
@@ -540,4 +551,17 @@ func TestAMountPlanSaysWhenTheMountIsInFstabOrTheDiskIsShared(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `"in_fstab":true`)
 	assert.Contains(t, rec.Body.String(), `"shared_kind":"iSCSI disk"`)
 	assert.Contains(t, rec.Body.String(), "allow_shared=true", "the confirmation reaches the node")
+}
+
+func TestTheFirewallViewIsReadOnlyForAdminsAndNotRecorded(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/firewall", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"backend":"ufw"`)
+	assert.Contains(t, rec.Body.String(), `"default_incoming":"deny"`)
+	assert.Contains(t, rec.Body.String(), `"process":"sshd"`)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n)
 }

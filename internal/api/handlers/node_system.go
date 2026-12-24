@@ -123,6 +123,27 @@ func (h *NodeSystemHandler) DiskHealth(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"disks": out.GetDisks(), "smartctl_installed": out.GetSmartctlInstalled(), "message": out.GetMessage(), "age_seconds": out.GetAgeSeconds()})
 }
 
+// Firewall returns the node's firewall and what is listening on it. Admin only (it shows what the node exposes); read only.
+func (h *NodeSystemHandler) Firewall(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Firewall(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's firewall") {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"backend": out.GetBackend(), "active": out.GetActive(), "installed": out.GetInstalled(),
+		"default_incoming": out.GetDefaultIncoming(), "default_outgoing": out.GetDefaultOutgoing(),
+		"rules": out.GetRules(), "raw": out.GetRaw(), "listening": out.GetListening(),
+		"warnings": out.GetWarnings(), "truncated": out.GetTruncated(),
+	})
+}
+
 // Actions lists what has been changed on the node, newest first.
 func (h *NodeSystemHandler) Actions(c *gin.Context) {
 	if h.unavailable(c) {
