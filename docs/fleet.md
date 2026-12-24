@@ -155,6 +155,13 @@ survivor. Its own records are backed up and replaced by the fleet's. If the
 controller is still running the command refuses, and with no Raft state it
 changes nothing.
 
+### Upgrade every node before turning replication on
+
+Replicated commands can change between versions. A node that does not know a
+command (or one that carries more than it used to, such as a join that also stores
+the node) cannot apply it correctly. Upgrade every node to the same version before
+replication is turned on, and keep them in step afterwards.
+
 ### Certificate problems are said out loud
 
 When replication starts, the node checks its fleet certificate and logs an error
