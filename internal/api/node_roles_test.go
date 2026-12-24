@@ -77,3 +77,25 @@ func TestAnOperatorKeepsTheClusterIDWhileEditingADescriptiveField(t *testing.T) 
 	// And so is renaming a node that is in a cluster.
 	assert.Equal(t, http.StatusForbidden, post(srv, "PUT", "/api/v1/nodes/1", operator, `{"name":"renamed"}`).Code)
 }
+
+// Taking a control plane server out of its cluster is an admin action; ordinary
+// deprovisioning stays with operators.
+func TestRemovingAServerIsAdminOnly(t *testing.T) {
+	srv, _ := plainAuthServer(t)
+	am := srv.authManager
+	for i, role := range []string{"admin", "viewer", "operator"} {
+		require.NoError(t, srv.database.DB().Create(&models.User{ID: uint(i + 1), Username: role, PasswordHash: "x", Role: role}).Error)
+	}
+	admin, err := am.GenerateSessionToken("1", "admin", "admin", "access", 0)
+	require.NoError(t, err)
+	operator, err := am.GenerateSessionToken("3", "operator", "operator", "access", 0)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, post(srv, "POST", "/api/v1/nodes", admin,
+		`{"name":"pi-1","ip_address":"192.0.2.10","mac_address":"aa:bb:cc:00:00:01","role":"worker"}`).Code)
+
+	path := "/api/v1/nodes/1/deprovision"
+	assert.Equal(t, http.StatusForbidden, post(srv, "POST", path+"?server=remove&confirm=pi-1", operator, "").Code, "an operator may not remove a server")
+	rec := post(srv, "POST", path+"?server=remove&confirm=pi-1", admin, "")
+	assert.NotEqual(t, http.StatusForbidden, rec.Code, "an admin gets past the role check (here K3s is not managed, so 409)")
+	assert.NotEqual(t, http.StatusForbidden, post(srv, "POST", path, operator, "").Code, "ordinary deprovision is still an operator's")
+}

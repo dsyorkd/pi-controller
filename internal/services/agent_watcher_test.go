@@ -75,6 +75,8 @@ type fakeKube struct {
 	drainErr error
 	ready    map[string]bool // nodes Kubernetes sees as Ready; others are NotReady
 	readyErr error
+	gone     map[string]bool  // nodes deleted from Kubernetes
+	servers  []k8s.ServerNode // what ListServerNodes reports; DeleteNode removes from it
 }
 
 func (f *fakeKube) rec(s string) { f.mu.Lock(); f.calls = append(f.calls, s); f.mu.Unlock() }
@@ -82,7 +84,32 @@ func (f *fakeKube) DrainNode(_ context.Context, n string) error {
 	f.rec("drain " + n)
 	return f.drainErr
 }
-func (f *fakeKube) DeleteNode(_ context.Context, n string) error { f.rec("delete " + n); return nil }
+func (f *fakeKube) DeleteNode(_ context.Context, n string) error {
+	f.rec("delete " + n)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.gone == nil {
+		f.gone = map[string]bool{}
+	}
+	f.gone[n] = true
+	for i, sn := range f.servers {
+		if sn.Name == n {
+			f.servers = append(f.servers[:i], f.servers[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+func (f *fakeKube) ListServerNodes(context.Context) ([]k8s.ServerNode, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]k8s.ServerNode(nil), f.servers...), f.readyErr
+}
+func (f *fakeKube) NodeExists(_ context.Context, n string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.gone[n], f.readyErr
+}
 func (f *fakeKube) NodeNotReady(_ context.Context, n string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -120,10 +120,39 @@ POST /api/v1/nodes/{id}/provision
 Run an odd number of servers (3 or 5) so etcd keeps a quorum when one fails.
 A cluster is either single-server or multi-server for good, because K3s cannot
 convert one in place; asking a single-server cluster for another server returns
-`409`. Removing a control plane server is not supported yet and returns `409`,
-since it would leave a dead etcd member behind. The cluster's `master_endpoint`
+`409`. A control plane server is removed with
+`POST /api/v1/nodes/{id}/deprovision?server=remove` (see below); without
+`server=remove` deprovisioning a server returns `409` and names the option. The cluster's `master_endpoint`
 is the first server; clients of a multi-server cluster should point at all
 servers or a load balancer in front of them.
+
+**Removing a dead server.** `POST /api/v1/nodes/{id}/deprovision?server=remove&confirm=<node name>`
+takes a server out of a multi-server cluster, which is the way out when a server
+is lost for good (before this, deleting the whole cluster was the only way). It is
+an admin action, the name must be confirmed, and each attempt is recorded (who,
+which server, forced or not, the result) with the node's other changes. K3s drops
+the etcd member when the server's Node is deleted, so the controller deletes the
+Node and its PiNode through a different, live server, waits until they are gone,
+and only then unlinks the node, so any failure leaves the node linked and the call
+safe to repeat (a marker, written before the delete, is what lets a retry accept
+that the Node is already gone).
+
+It returns `409`, changing nothing, when the cluster has a single server, would be
+left with fewer than two, has lost quorum without that server (K3s's cluster-reset
+procedure is needed instead), is already having a server removed, Kubernetes does
+not list that server at the node's name and address, Kubernetes lists a different
+number of control plane servers than pi has, or the server still looks alive. A
+server counts as dead only when its agent does not answer and Kubernetes has seen
+it not ready for at least 10 minutes; the refusal says how long is left. `&force=true`
+removes one anyway and also uninstalls K3s from it; a server that was still
+running can re-create its Node before K3s is gone, so check that it is.
+
+The reply carries `warnings`. With two servers left the cluster cannot lose
+another, so add a third. The removed machine must be wiped or reinstalled before
+it is used again: K3s and its data stay on it until its agent is reached (the node
+is flagged so K3s is removed as soon as the agent comes back, and etcd refuses a
+removed member in any case). **Removing an etcd member this way has not yet been
+run against a real cluster** unless a note in the pull request says so.
 
 Once a cluster is `active`, `POST /api/v1/nodes/{id}/provision` with
 `{"cluster_id": ...}` installs the K3s agent on that node and joins it as a
@@ -167,7 +196,7 @@ Endpoints for managing individual Raspberry Pi nodes discovered on the network.
 | `GET`  | `/api/v1/nodes/{id}`             | Get details for a specific node. |
 | `PUT`  | `/api/v1/nodes/{id}`             | Update a node's configuration. |
 | `POST` | `/api/v1/nodes/{id}/provision`   | Provision K3s on a node.     |
-| `POST` | `/api/v1/nodes/{id}/deprovision` | Deprovision a node: drain it, delete it from Kubernetes and uninstall K3s. |
+| `POST` | `/api/v1/nodes/{id}/deprovision` | Deprovision a node: drain it, delete it from Kubernetes and uninstall K3s. `?server=remove` (and `&force=true`) removes a control plane server of a multi-server cluster. |
 | `POST` | `/api/v1/nodes/{id}/maintenance` | Put a node in upgrade mode (`{"duration": "30m"}`, operator). |
 | `DELETE` | `/api/v1/nodes/{id}/maintenance` | Leave upgrade mode (operator). |
 
