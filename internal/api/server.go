@@ -345,11 +345,16 @@ func (s *Server) setupRoutes() {
 	v1 := s.router.Group("/api/v1")
 
 	// Login and refresh are public; they issue the tokens everything else needs
+	var authHandler *handlers.AuthHandler
 	if s.authManager != nil {
-		authHandler := handlers.NewAuthHandler(services.NewAuthService(s.database, s.authManager, s.logger), s.logger)
+		authService := services.NewAuthService(s.database, s.authManager, s.logger)
+		s.shared(authService)
+		authService.OnRevoked = func(username string) { s.hub.CloseUser(username) }
+		authHandler = handlers.NewAuthHandler(authService, s.logger)
 		authGroup := v1.Group("/auth")
-		authGroup.POST("/login", authHandler.Login)
-		authGroup.POST("/refresh", authHandler.Refresh)
+		// Passwords and refresh tokens never travel over plain HTTP when HTTPS is required
+		authGroup.POST("/login", s.authManager.RequireSecureTransport(), authHandler.Login)
+		authGroup.POST("/refresh", s.authManager.RequireSecureTransport(), authHandler.Refresh)
 	}
 
 	// The CA certificate is public so a person can check its fingerprint and trust it
@@ -386,6 +391,16 @@ func (s *Server) setupRoutes() {
 		// Authentication middleware for protected routes
 		if s.config.AuthEnabled && s.authManager != nil {
 			v1.Use(s.authManager.Auth())
+		}
+
+		// Sessions and accounts
+		if authHandler != nil && s.config.AuthEnabled {
+			v1.POST("/auth/logout", authHandler.Logout)
+			v1.POST("/auth/password", authHandler.ChangePassword)
+			v1.GET("/users", s.requireRole("admin"), authHandler.ListUsers)
+			v1.POST("/users", s.requireRole("admin"), authHandler.CreateUser)
+			v1.PUT("/users/:id", s.requireRole("admin"), authHandler.UpdateUser)
+			v1.DELETE("/users/:id", s.requireRole("admin"), authHandler.DeleteUser)
 		}
 
 		// Live updates: authenticated WebSocket on the API port

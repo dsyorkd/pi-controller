@@ -17,6 +17,16 @@ POST /api/v1/auth/refresh  {"refresh_token": "..."}
 
 Both return `access_token`, `refresh_token`, `token_type`, `expires_in` and `user`. Send the access token as `Authorization: Bearer <token>`. Refresh tokens are only accepted by the refresh endpoint. The JWT signing key is stored in `<data_dir>/jwt.secret` (or taken from `PI_CONTROLLER_JWT_SECRET`) so tokens survive restarts and are shared with the gRPC server.
 
+### Sessions, passwords and users
+
+`POST /api/v1/auth/logout` ends every session of the signed-in user. `POST /api/v1/auth/password` with `{"current_password", "new_password"}` (10 to 72 characters) sets a new password, ends every other session and returns a fresh token pair. Admins manage accounts with `GET/POST /api/v1/users` and `PUT/DELETE /api/v1/users/:id`; the last enabled admin cannot be demoted, disabled or deleted. Logout, password changes, disabling, role changes and admin password resets end all of that user's access and refresh tokens at once and close their open WebSockets on the node that handled the change; on other fleet nodes an open WebSocket closes when its access token expires (15 minutes at most).
+
+Login and refresh are refused over plain HTTP when HTTPS is required. Behind a TLS-terminating proxy, list the proxy under `api.trusted_proxies`; `X-Forwarded-Proto` is ignored from anyone else.
+
+The signing secret must be at least 32 bytes (`openssl rand -hex 32`). Changing it logs everyone out.
+
+> **Rolling upgrades:** a node that has not been upgraded does not know about session revocation. While older and newer nodes run together, a session ended on a new node can still be accepted by an old one until its token expires, and an old node's account writes can drop the revocation. Finish the upgrade before relying on logout.
+
 ## API Versioning
 
 The current stable API version is `v1`, prefixed under `/api/v1/`.

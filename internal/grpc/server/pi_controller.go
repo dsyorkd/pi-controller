@@ -392,6 +392,12 @@ func (s *PiControllerServer) validateAuthentication(ctx context.Context) (*middl
 		return nil, status.Error(codes.Unauthenticated, "Invalid or expired token")
 	}
 
+	role, alive := s.authManager.CheckSession(claims)
+	if !alive {
+		return nil, status.Error(codes.Unauthenticated, "Invalid or expired token")
+	}
+	claims.Role = role
+
 	return claims, nil
 }
 

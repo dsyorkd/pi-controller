@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
@@ -61,6 +63,134 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, pair)
+}
+
+// callerID is the numeric ID of the signed-in user.
+func callerID(c *gin.Context) (uint, bool) {
+	if middleware.GetUsername(c) != "" {
+		return 0, true // the account is found by name
+	}
+	id, err := strconv.ParseUint(middleware.GetUserID(c), 10, 32)
+	return uint(id), err == nil
+}
+
+// Logout ends every session of the signed-in user.
+func (h *AuthHandler) Logout(c *gin.Context) {
+	id, ok := callerID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized", "message": "Invalid credentials"})
+		return
+	}
+	if err := h.service.Logout(middleware.GetUsername(c), id); err != nil {
+		respondServiceError(c, h.logger, err, "User", "Logout failed")
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// ChangePasswordRequest is the body for POST /auth/password.
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"current_password" binding:"required"`
+	NewPassword     string `json:"new_password" binding:"required"`
+}
+
+// ChangePassword sets a new password, ends every other session and returns a
+// fresh token pair for this one.
+func (h *AuthHandler) ChangePassword(c *gin.Context) {
+	id, ok := callerID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized", "message": "Invalid credentials"})
+		return
+	}
+	var req ChangePasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
+		return
+	}
+	pair, err := h.service.ChangePassword(middleware.GetUsername(c), id, req.CurrentPassword, req.NewPassword)
+	if err != nil {
+		if services.IsUnauthorized(err) {
+			// A wrong current password is a 403, not a 401, so the UI does not log the user out.
+			c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden", "message": "Current password is incorrect"})
+			return
+		}
+		respondServiceError(c, h.logger, err, "User", "Password change failed")
+		return
+	}
+	c.JSON(http.StatusOK, pair)
+}
+
+// ListUsers returns every account (admin).
+func (h *AuthHandler) ListUsers(c *gin.Context) {
+	users, err := h.service.ListUsers()
+	if err != nil {
+		respondServiceError(c, h.logger, err, "User", "Failed to list users")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"users": users})
+}
+
+// CreateUserRequest is the body for POST /users.
+type CreateUserRequest struct {
+	Username string `json:"username" binding:"required"`
+	Password string `json:"password" binding:"required"`
+	Role     string `json:"role" binding:"required"`
+}
+
+// CreateUser adds an account (admin).
+func (h *AuthHandler) CreateUser(c *gin.Context) {
+	var req CreateUserRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
+		return
+	}
+	user, err := h.service.CreateUser(req.Username, req.Password, req.Role)
+	if err != nil {
+		respondServiceError(c, h.logger, err, "User", "Failed to create user")
+		return
+	}
+	c.JSON(http.StatusCreated, user)
+}
+
+// UpdateUserRequest is the body for PUT /users/:id.
+type UpdateUserRequest struct {
+	Role     *string `json:"role"`
+	Disabled *bool   `json:"disabled"`
+	Password *string `json:"password"`
+}
+
+// UpdateUser changes an account's role, enabled state or password (admin).
+func (h *AuthHandler) UpdateUser(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "invalid user id"})
+		return
+	}
+	var req UpdateUserRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
+		return
+	}
+	user, err := h.service.UpdateUser(uint(id), services.UserChanges{Role: req.Role, Disabled: req.Disabled, Password: req.Password})
+	if err != nil {
+		respondServiceError(c, h.logger, err, "User", "Failed to update user")
+		return
+	}
+	c.JSON(http.StatusOK, user)
+}
+
+// DeleteUser removes an account (admin).
+func (h *AuthHandler) DeleteUser(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "invalid user id"})
+		return
+	}
+	if err := h.service.DeleteUser(uint(id)); err != nil {
+		respondServiceError(c, h.logger, err, "User", "Failed to delete user")
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 func (h *AuthHandler) respond(c *gin.Context, err error, message string) {

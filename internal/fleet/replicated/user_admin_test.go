@@ -1,0 +1,63 @@
+package replicated
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/storage"
+)
+
+func userStoreForTest(t *testing.T) UserStore {
+	t.Helper()
+	cfg := storage.DefaultConfig()
+	cfg.Path = filepath.Join(t.TempDir(), "pi.db")
+	db, err := storage.New(cfg, logger.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	return UserStore{DB: db.DB()}
+}
+
+func upsert(s UserStore, name, role string, disabled bool, ver int) error {
+	return s.Apply(Command{Type: CmdUserUpsert, User: &UserRecord{Username: name, PasswordHash: "h", Role: role, Disabled: disabled, TokenVersion: ver}})
+}
+
+func TestTheLastEnabledAdminCannotBeRemovedByTheLog(t *testing.T) {
+	s := userStoreForTest(t)
+	require.NoError(t, upsert(s, "a", "admin", false, 0))
+	assert.ErrorIs(t, upsert(s, "a", "viewer", false, 1), ErrLastAdmin)
+	assert.ErrorIs(t, upsert(s, "a", "admin", true, 1), ErrLastAdmin)
+	assert.ErrorIs(t, s.Apply(Command{Type: CmdUserDelete, Key: "a"}), ErrLastAdmin)
+
+	require.NoError(t, upsert(s, "b", "admin", false, 0))
+	// Two demotions in the log: the first applies, the second is refused.
+	require.NoError(t, upsert(s, "a", "viewer", false, 1))
+	assert.ErrorIs(t, upsert(s, "b", "viewer", false, 1), ErrLastAdmin)
+	assert.ErrorIs(t, s.Apply(Command{Type: CmdUserDelete, Key: "b"}), ErrLastAdmin)
+	// Non-admins are free to change.
+	require.NoError(t, s.Apply(Command{Type: CmdUserDelete, Key: "a"}))
+}
+
+func TestAnOlderRecordCannotLowerTheTokenVersion(t *testing.T) {
+	s := userStoreForTest(t)
+	require.NoError(t, upsert(s, "a", "admin", false, 5))
+	require.NoError(t, upsert(s, "a", "admin", false, 2))
+	var u models.User
+	require.NoError(t, s.DB.Where("username = ?", "a").First(&u).Error)
+	assert.Equal(t, 5, u.TokenVersion)
+}
+
+func TestASnapshotSetsTheVersionExactly(t *testing.T) {
+	s := userStoreForTest(t)
+	require.NoError(t, upsert(s, "a", "admin", false, 900))
+	// A recreated account of the same name with a lower random version.
+	snap := []byte(`[{"username":"a","password_hash":"h","role":"admin","token_version":17}]`)
+	require.NoError(t, s.Restore(snap))
+	var u models.User
+	require.NoError(t, s.DB.Where("username = ?", "a").First(&u).Error)
+	assert.Equal(t, 17, u.TokenVersion)
+}

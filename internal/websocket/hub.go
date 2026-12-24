@@ -110,7 +110,7 @@ func (h *Hub) Handler() gin.HandlerFunc {
 			return
 		}
 
-		cl := &client{hub: h, conn: conn, send: make(chan []byte, sendBufferSize), done: make(chan struct{}), topics: map[string]bool{}}
+		cl := &client{username: c.GetString("username"), hub: h, conn: conn, send: make(chan []byte, sendBufferSize), done: make(chan struct{}), topics: map[string]bool{}}
 		h.mu.Lock()
 		if h.closed {
 			h.mu.Unlock()
@@ -119,6 +119,21 @@ func (h *Hub) Handler() gin.HandlerFunc {
 		}
 		h.clients[cl] = struct{}{}
 		h.mu.Unlock()
+
+		// The token that opened this connection expires; so does the connection.
+		if exp, ok := c.Get("token_expires_at"); ok {
+			if t, ok := exp.(time.Time); ok {
+				timer := time.AfterFunc(time.Until(t), cl.close)
+				defer timer.Stop()
+			}
+		}
+
+		// Revocation can happen on another node, so check back now and then.
+		if alive, ok := c.Get("session_alive"); ok {
+			if check, ok := alive.(func() bool); ok {
+				go cl.watchSession(check)
+			}
+		}
 
 		go cl.writePump()
 		cl.readPump() // returns when the connection ends
@@ -160,6 +175,26 @@ func (h *Hub) Publish(topic, event string, payload interface{}) {
 	}
 }
 
+// CloseUser disconnects every connection opened by the named account, for when
+// its sessions are revoked. It returns how many it closed.
+func (h *Hub) CloseUser(username string) int {
+	if username == "" {
+		return 0
+	}
+	h.mu.RLock()
+	var match []*client
+	for cl := range h.clients {
+		if cl.username == username {
+			match = append(match, cl)
+		}
+	}
+	h.mu.RUnlock()
+	for _, cl := range match {
+		cl.close()
+	}
+	return len(match)
+}
+
 // ClientCount returns the number of connected clients.
 func (h *Hub) ClientCount() int {
 	h.mu.RLock()
@@ -188,11 +223,12 @@ func (h *Hub) remove(cl *client) {
 }
 
 type client struct {
-	hub  *Hub
-	conn *websocket.Conn
-	send chan []byte
-	done chan struct{}
-	once sync.Once
+	username string
+	hub      *Hub
+	conn     *websocket.Conn
+	send     chan []byte
+	done     chan struct{}
+	once     sync.Once
 
 	mu     sync.RWMutex
 	topics map[string]bool
@@ -205,6 +241,28 @@ func (c *client) close() {
 		c.hub.remove(c)
 		_ = c.conn.Close()
 	})
+}
+
+// sessionCheckPeriod is how often an open connection re-checks its session.
+const sessionCheckPeriod = 30 * time.Second
+
+var sessionCheckEvery = sessionCheckPeriod
+
+// watchSession closes the connection once its session has been revoked.
+func (c *client) watchSession(alive func() bool) {
+	t := time.NewTicker(sessionCheckEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-t.C:
+			if !alive() {
+				c.close()
+				return
+			}
+		}
+	}
 }
 
 func (c *client) subscribedTo(topic string) bool {
