@@ -375,7 +375,7 @@ func TestANodeRenewsAnExpiringCertificate(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, node.WaitLeader(10*time.Second))
-	require.NoError(t, renewIfDue(tlsDir(cfg), node))
+	require.NoError(t, renewIfDue(tlsDir(cfg), node, svc.Holders))
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.NotEqual(t, string(before), string(after), "the certificate was replaced")

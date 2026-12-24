@@ -67,3 +67,30 @@ func (n *Node) RenewCertificate(csrPEM []byte, timeout time.Duration) ([]byte, e
 	}
 	return []byte(reply.Cert), nil
 }
+
+// RenewCertificateFrom asks the leader to sign csrPEM, and when the leader
+// cannot (it does not hold the fleet root key), asks each of the members named
+// in holders in turn. The first certificate wins; otherwise the errors are
+// joined.
+func (n *Node) RenewCertificateFrom(holders []string, csrPEM []byte, timeout time.Duration) ([]byte, error) {
+	cert, err := n.RenewCertificate(csrPEM, timeout)
+	if err == nil {
+		return cert, nil
+	}
+	errs := []error{err}
+	for _, id := range holders {
+		addr, ok := n.addrOf(id)
+		if !ok {
+			continue
+		}
+		reply, xerr := n.exchange(addr, forwardRequest{CSR: string(csrPEM)}, timeout)
+		if xerr == nil {
+			xerr = reply.err()
+		}
+		if xerr == nil {
+			return []byte(reply.Cert), nil
+		}
+		errs = append(errs, xerr)
+	}
+	return nil, errors.Join(errs...)
+}

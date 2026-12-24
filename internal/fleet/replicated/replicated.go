@@ -167,9 +167,10 @@ type Node struct {
 	forward atomic.Pointer[forwarder]
 	fsm     *fsm
 
-	signMu sync.Mutex
-	signer CertSigner
-	guard  ForwardGuard
+	signMu    sync.Mutex
+	signer    CertSigner
+	guard     ForwardGuard
+	opHandler OpHandler
 	// created is true when Start formed a brand new group.
 	created bool
 	started time.Time

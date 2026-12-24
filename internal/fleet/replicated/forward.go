@@ -28,6 +28,10 @@ type forwardRequest struct {
 	CSR string `json:"csr,omitempty"`
 	// Status asks how far this node has applied the log (answered in Index).
 	Status bool `json:"status,omitempty"`
+	// Op asks a node that holds the fleet root to do something only it can (see
+	// ops.go); Payload is the request.
+	Op      string `json:"op,omitempty"`
+	Payload []byte `json:"payload,omitempty"`
 }
 
 type forwardReply struct {
@@ -44,6 +48,9 @@ type forwardReply struct {
 	Commit uint64 `json:"commit,omitempty"`
 	// Cert answers a CSR.
 	Cert string `json:"cert,omitempty"`
+	// Payload answers an Op; Kind classifies the error of a failed one.
+	Payload []byte `json:"payload,omitempty"`
+	Kind    string `json:"kind,omitempty"`
 }
 
 const (
@@ -52,6 +59,7 @@ const (
 	codeNotLeader        = "not_leader"
 	codeSettingGone      = "setting_gone"
 	codeClaimed          = "claimed"
+	codeOp               = "op"
 	codeOther            = "error"
 	codeOutcomeUnknown   = "outcome_unknown"
 )
@@ -148,6 +156,10 @@ func (n *Node) handleForward(c net.Conn) {
 	}
 	if req.CSR != "" {
 		n.handleRenewal(c, req.CSR)
+		return
+	}
+	if req.Op != "" {
+		n.handleOp(c, req)
 		return
 	}
 	if req.Status {
