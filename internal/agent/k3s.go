@@ -41,10 +41,32 @@ type execRunner struct{}
 
 func (execRunner) Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(childEnv(os.Environ()), env...)
 	stop := processGroupKill(ctx, cmd)
 	defer stop()
 	return cmd.CombinedOutput()
+}
+
+// childEnvKeys are the only variables a downloaded installer or a container
+// tool inherits. The agent's own environment can hold its token, the JWT
+// secret or the admin password, which third-party scripts have no use for.
+var childEnvKeys = map[string]bool{
+	"PATH": true, "HOME": true, "LANG": true, "TZ": true, "TERM": true, "USER": true, "LOGNAME": true,
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "ALL_PROXY": true,
+	"http_proxy": true, "https_proxy": true, "no_proxy": true, "all_proxy": true,
+	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "XDG_RUNTIME_DIR": true,
+}
+
+// childEnv keeps the allowed variables (and any LC_*) from environ.
+func childEnv(environ []string) []string {
+	var out []string
+	for _, kv := range environ {
+		key, _, ok := strings.Cut(kv, "=")
+		if ok && (childEnvKeys[key] || strings.HasPrefix(key, "LC_")) {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // K3sPaths are the files the manager inspects. They are fields so tests can
@@ -116,7 +138,16 @@ func httpFetch(ctx context.Context, target string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fetch %s: HTTP %d", target, resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, maxInstallScript))
+	// One byte more than allowed, so a script that was cut short is noticed: a
+	// truncated script would otherwise still run, half of it.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxInstallScript+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > maxInstallScript {
+		return nil, fmt.Errorf("fetch %s: the script is longer than the %d bytes allowed, so it was not run", target, int64(maxInstallScript))
+	}
+	return body, nil
 }
 
 // Install starts installing K3s in the background. It returns an error for a

@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"os"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -78,10 +80,11 @@ func TestGetSystemInfo(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.NotNil(t, resp)
-	assert.Equal(t, "pi-agent", resp.Hostname)
-	assert.Equal(t, "linux", resp.Platform)
-	assert.Equal(t, "arm64", resp.Architecture)
-	assert.Equal(t, int32(4), resp.CpuCores)
+	host, _ := os.Hostname()
+	assert.Equal(t, host, resp.Hostname, "this machine's name, not a placeholder")
+	assert.Equal(t, runtime.GOOS, resp.Platform)
+	assert.Equal(t, runtime.GOARCH, resp.Architecture)
+	assert.Equal(t, int32(runtime.NumCPU()), resp.CpuCores)
 	assert.Greater(t, resp.MemoryTotal, int64(0))
 	assert.Greater(t, resp.MemoryAvailable, int64(0))
 	assert.NotEmpty(t, resp.KernelVersion)

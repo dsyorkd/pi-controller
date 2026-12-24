@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/dsyorkd/pi-controller/internal/ca"
@@ -17,14 +19,30 @@ const (
 	clusterCASecret    = "pi-controller-ca"
 )
 
-// CertManagerVersion pins the cert-manager chart. Empty installs the latest.
-var CertManagerVersion = ""
+// CertManagerVersion is the cert-manager chart a cluster gets when it has none,
+// so enabling a cluster CA does not take whatever the chart repository publishes
+// next. v1.22 supports Kubernetes 1.34 to 1.38 (cert-manager.io/docs/releases);
+// the chart's `crds.enabled` value, used below, needs v1.15 or later. A cluster
+// that already has cert-manager through this controller keeps the version it
+// has: enabling never upgrades or downgrades it. Keep certManagerOlder and the
+// range constants in step with it.
+var CertManagerVersion = "v1.22.0"
+
+// A cluster on Kubernetes 1.33 is below v1.22's range, so it gets the last
+// release that supports it. Anything older than that is refused.
+const (
+	certManagerOlder    = "v1.21.4" // supports Kubernetes 1.33 to 1.36
+	certManagerOlderMin = 33
+	certManagerMinMinor = 34 // CertManagerVersion's range
+	certManagerMaxMinor = 38
+)
 
 // ClusterWorker is the part of the cluster explorer that cluster certificates need.
 type ClusterWorker interface {
 	Apply(ctx context.Context, id uint, manifest, namespace string) ([]k8s.AppliedObject, error)
 	InstallChart(ctx context.Context, id uint, spec k8s.HelmChartSpec) error
 	Charts(ctx context.Context, id uint) ([]k8s.HelmRelease, error)
+	ServerVersion(ctx context.Context, id uint) (string, error)
 }
 
 // ClusterCAStatus says how far a cluster is toward getting certificates from the fleet CA.
@@ -80,18 +98,72 @@ func (s *ClusterCAService) Enable(ctx context.Context, clusterID uint, clusterNa
 	if err != nil {
 		return ClusterCAStatus{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
+	chartVersion, warning, err := s.planCertManager(ctx, clusterID)
+	if err != nil {
+		return ClusterCAStatus{}, err
+	}
 	if _, err := s.cluster.Apply(ctx, clusterID, intermediateSecretManifest(certPEM, keyPEM), ""); err != nil {
 		return ClusterCAStatus{}, err
 	}
 	err = s.cluster.InstallChart(ctx, clusterID, k8s.HelmChartSpec{
 		Name: certManagerRelease, Chart: certManagerName, Repo: "https://charts.jetstack.io",
-		Version: CertManagerVersion, Namespace: certManagerNS, CreateNamespace: true,
+		Version: chartVersion, Namespace: certManagerNS, CreateNamespace: true,
 		Values: "crds:\n  enabled: true\n",
 	})
 	if err != nil {
 		return ClusterCAStatus{}, err
 	}
-	return s.Status(ctx, clusterID)
+	st, err := s.Status(ctx, clusterID)
+	if err == nil && warning != "" && st.Message == "" {
+		st.Message = warning
+	}
+	return st, err
+}
+
+var kubeVersionPattern = regexp.MustCompile(`^v?(\d+)\.(\d+)`)
+
+// planCertManager picks the chart version to install and any warning to show.
+//
+//   - A cluster that already has cert-manager through this controller keeps
+//     its version, even an unpinned one (applying it again must not move it).
+//     If the list of releases cannot be read, enabling stops.
+//   - Kubernetes 1.33 gets certManagerOlder; 1.34 to 1.38 gets CertManagerVersion.
+//   - Older than 1.33 is refused with the K3s version needed, rather than
+//     installing something unsupported.
+//   - Newer than the range is allowed with a warning, so a new K3s release does
+//     not break the feature.
+func (s *ClusterCAService) planCertManager(ctx context.Context, clusterID uint) (version, warning string, err error) {
+	charts, cerr := s.cluster.Charts(ctx, clusterID)
+	if cerr != nil {
+		return "", "", fmt.Errorf("could not tell whether cert-manager is installed: %w", cerr)
+	}
+	for _, c := range charts {
+		if c.Name == certManagerRelease && c.Namespace == certManagerNS {
+			// Whatever it has, even no pinned version at all (how clusters
+			// from before the pin got it): enabling again must not move it.
+			return c.Version, "", nil
+		}
+	}
+	v, err := s.cluster.ServerVersion(ctx, clusterID)
+	if err != nil {
+		return "", "", fmt.Errorf("could not check the cluster's Kubernetes version before installing cert-manager: %w", err)
+	}
+	m := kubeVersionPattern.FindStringSubmatch(v)
+	if m == nil {
+		return "", "", fmt.Errorf("%w: the cluster reports an unrecognised Kubernetes version %q", ErrInvalidInput, v)
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	switch {
+	case major != 1 || minor < certManagerOlderMin:
+		return "", "", fmt.Errorf("%w: cert-manager supports Kubernetes 1.%d and newer (K3s v1.%d or later), but this cluster runs %s; upgrade or reinstall the cluster with a newer K3s",
+			ErrInvalidInput, certManagerOlderMin, certManagerOlderMin, v)
+	case minor < certManagerMinMinor:
+		return certManagerOlder, "", nil
+	case minor > certManagerMaxMinor:
+		return CertManagerVersion, fmt.Sprintf("cert-manager %s is tested on Kubernetes up to 1.%d and this cluster runs %s; it is installed anyway and may need a newer cert-manager", CertManagerVersion, certManagerMaxMinor, v), nil
+	}
+	return CertManagerVersion, "", nil
 }
 
 func (s *ClusterCAService) permittedDomains(clusterName string, given []string, limits ca.Constraints) ([]string, error) {

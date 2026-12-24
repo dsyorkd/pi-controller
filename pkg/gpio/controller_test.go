@@ -2,6 +2,7 @@ package gpio
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -790,4 +791,70 @@ func BenchmarkGPIOController_ReadPin(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// A controller that restarted asks again for what the pin already has. That must
+// not touch the hardware: reconfiguring releases the line and takes it as an
+// output driven low, which can drop a live relay.
+func TestConfiguringAPinTheSameWayAgainLeavesItAlone(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MockMode = true
+	c := NewController(cfg, nil, logrus.New())
+	require.NoError(t, c.Initialize(context.Background()))
+	defer c.Close()
+
+	pin := PinConfig{Pin: 17, Direction: DirectionOutput, PullMode: PullNone}
+	require.NoError(t, c.ConfigurePin(pin, "agent"))
+	require.NoError(t, c.WritePin(17, High, "agent"))
+
+	require.NoError(t, c.ConfigurePin(pin, "agent"), "asking again is fine")
+	m, ok := c.impl.(*MockGPIO)
+	require.True(t, ok)
+	assert.Equal(t, High, m.pins[17].value, "and the relay stays on")
+
+	// A different configuration still goes through.
+	require.NoError(t, c.ConfigurePin(PinConfig{Pin: 17, Direction: DirectionInput, PullMode: PullNone}, "agent"))
+	assert.Equal(t, DirectionInput, c.activePins[17].Direction)
+}
+
+// flakyGPIO fails ConfigurePin on demand and counts the calls that reach it.
+type flakyGPIO struct {
+	*MockGPIO
+	fail  bool
+	calls int
+}
+
+func (f *flakyGPIO) ConfigurePin(cfg PinConfig) error {
+	f.calls++
+	if f.fail {
+		return errors.New("line busy")
+	}
+	return f.MockGPIO.ConfigurePin(cfg)
+}
+
+// The backend releases the old line before it requests the new one, so a failed
+// reconfigure leaves the pin unconfigured. Asking for the old configuration again
+// must then reach the backend instead of being skipped as already done.
+func TestAFailedReconfigureForgetsTheRecordedConfiguration(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MockMode = true
+	c := NewController(cfg, nil, logrus.New())
+	require.NoError(t, c.Initialize(context.Background()))
+	defer c.Close()
+	f := &flakyGPIO{MockGPIO: c.impl.(*MockGPIO)}
+	c.impl = f
+
+	old := PinConfig{Pin: 17, Direction: DirectionOutput, PullMode: PullNone}
+	require.NoError(t, c.ConfigurePin(old, "agent"))
+
+	f.fail = true
+	require.Error(t, c.ConfigurePin(PinConfig{Pin: 17, Direction: DirectionInput, PullMode: PullNone}, "agent"))
+	_, tracked := c.activePins[17]
+	assert.False(t, tracked, "the released line is no longer active")
+
+	f.fail = false
+	before := f.calls
+	require.NoError(t, c.ConfigurePin(old, "agent"))
+	assert.Equal(t, before+1, f.calls, "the old configuration reaches the backend again")
+	assert.Contains(t, c.activePins, 17)
 }

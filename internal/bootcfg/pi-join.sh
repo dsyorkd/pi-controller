@@ -46,7 +46,8 @@ SCRIPT=$(mktemp) || exit 1
 trap 'rm -f "$SCRIPT"' EXIT
 
 # The install script's own arguments, then curl's.
-set -- --server "$SERVER" --token "$TOKEN"
+# The token goes in the environment, not the arguments, so it is not in `ps`.
+set -- --server "$SERVER"
 [ -z "$PIN" ] || set -- "$@" --pin "$PIN"
 [ -z "$NAME" ] || set -- "$@" --name "$NAME"
 [ "$INSECURE" != "true" ] || set -- "$@" --insecure
@@ -58,7 +59,7 @@ while [ "$attempt" -le "$ATTEMPTS" ]; do
 		curl -fsSL -k --pinnedpubkey "$PIN" -o "$SCRIPT" "$SERVER/install.sh"
 	else
 		curl -fsSL -o "$SCRIPT" "$SERVER/install.sh"
-	fi && sh "$SCRIPT" "$@" && {
+	fi && PI_JOIN_TOKEN="$TOKEN" sh "$SCRIPT" "$@" && {
 		echo "pi-join: joined $SERVER"
 		# The token is spent; do not leave it on the card.
 		rm -f "$CONF" "$DIR/pi-join.sh"

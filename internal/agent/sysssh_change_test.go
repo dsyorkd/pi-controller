@@ -20,9 +20,9 @@ func sshSet(pw, root, port string) *pb.SystemChange {
 
 func planOf(t *testing.T, e sysEnv, c *pb.SystemChange) *pb.SystemChangePlan {
 	t.Helper()
-	w, err := cleanSSH(c)
+	p, err := sshChange{}.plan(context.Background(), e, c)
 	require.NoError(t, err)
-	return planSSH(context.Background(), e, w).plan
+	return p
 }
 
 func TestSSHRequestsAreCheckedBeforeAnything(t *testing.T) {

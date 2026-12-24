@@ -15,10 +15,13 @@ import (
 )
 
 type fakeWorker struct {
-	applied   []string
-	charts    []k8s.HelmRelease
-	installed []k8s.HelmChartSpec
-	failApply bool
+	applied    []string
+	charts     []k8s.HelmRelease
+	installed  []k8s.HelmChartSpec
+	failApply  bool
+	version    string
+	versionErr error
+	chartsErr  error
 }
 
 func (f *fakeWorker) Apply(_ context.Context, _ uint, m, _ string) ([]k8s.AppliedObject, error) {
@@ -32,7 +35,15 @@ func (f *fakeWorker) InstallChart(_ context.Context, _ uint, s k8s.HelmChartSpec
 	f.installed = append(f.installed, s)
 	return nil
 }
-func (f *fakeWorker) Charts(context.Context, uint) ([]k8s.HelmRelease, error) { return f.charts, nil }
+func (f *fakeWorker) ServerVersion(context.Context, uint) (string, error) {
+	if f.version == "" {
+		return "v1.34.2+k3s1", f.versionErr
+	}
+	return f.version, f.versionErr
+}
+func (f *fakeWorker) Charts(context.Context, uint) ([]k8s.HelmRelease, error) {
+	return f.charts, f.chartsErr
+}
 
 func TestClusterCAEnableKeepsRootKeyOut(t *testing.T) {
 	_, db := newUnifiFixture(t)
@@ -161,4 +172,107 @@ func TestClusterDomainsOutsideTheRootsLimitsFallBackOrSayWhatToDo(t *testing.T) 
 	got, err = svc.permittedDomains("lab", nil, limits)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"lab.fleet.home.arpa"}, got, "a fleet domain inside the limits is used as before")
+}
+
+func TestCertManagerChartIsPinned(t *testing.T) {
+	assert.Regexp(t, `^v\d+\.\d+\.\d+$`, CertManagerVersion, "the chart must not float to whatever is newest")
+}
+
+func TestEnablingTwiceDoesNotMoveTheInstalledCertManager(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	caSvc := NewCAService(db, t.TempDir())
+	_, err := caSvc.Init("")
+	require.NoError(t, err)
+
+	fresh := &fakeWorker{}
+	require.NoError(t, func() error {
+		_, err := NewClusterCAService(caSvc, fresh).Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
+		return err
+	}())
+	assert.Equal(t, CertManagerVersion, fresh.installed[0].Version, "a cluster without it gets the pin")
+
+	has := &fakeWorker{charts: []k8s.HelmRelease{{Name: "cert-manager", Namespace: "cert-manager", Version: "v1.14.5", Status: "deployed"}}}
+	_, err = NewClusterCAService(caSvc, has).Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
+	require.NoError(t, err)
+	assert.Equal(t, "v1.14.5", has.installed[0].Version, "one that has it keeps its version, up or down")
+}
+
+func TestEnablePicksCertManagerByKubernetesVersion(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	caSvc := NewCAService(db, t.TempDir())
+	_, err := caSvc.Init("")
+	require.NoError(t, err)
+	enable := func(w *fakeWorker) (ClusterCAStatus, error) {
+		return NewClusterCAService(caSvc, w).Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
+	}
+
+	// The pin's own range gets the pin; 1.33 gets the older release.
+	for v, want := range map[string]string{
+		"v1.34.0+k3s1": CertManagerVersion, "v1.37.4+k3s1": CertManagerVersion, "v1.38.1+k3s2": CertManagerVersion,
+		"v1.33.7+k3s1": certManagerOlder,
+	} {
+		w := &fakeWorker{version: v}
+		st, err := enable(w)
+		require.NoError(t, err, v)
+		require.Len(t, w.installed, 1, v)
+		assert.Equal(t, want, w.installed[0].Version, v)
+		assert.Empty(t, st.Message, v)
+	}
+
+	// Newer than the range: installed, with a warning.
+	w := &fakeWorker{version: "v1.39.0+k3s1"}
+	st, err := enable(w)
+	require.NoError(t, err)
+	assert.Len(t, w.installed, 1)
+	assert.Contains(t, st.Message, "1.39.0")
+
+	// Older than anything supported: refused before anything reaches the cluster.
+	for _, v := range []string{"v1.31.4+k3s1", "v1.32.9+k3s1"} {
+		w := &fakeWorker{version: v}
+		_, err := enable(w)
+		require.ErrorIs(t, err, ErrInvalidInput, v)
+		assert.Contains(t, err.Error(), "K3s v1.33")
+		assert.Contains(t, err.Error(), v)
+		assert.Empty(t, w.installed)
+		assert.Empty(t, w.applied, "no secret is put there either")
+	}
+
+	// A version that cannot be read stops the install rather than guessing.
+	w = &fakeWorker{versionErr: errors.New("unreachable")}
+	_, err = enable(w)
+	require.Error(t, err)
+	assert.Empty(t, w.installed)
+
+	// A cluster that already has cert-manager is left alone, whatever its version.
+	w = &fakeWorker{version: "v1.31.4+k3s1", charts: []k8s.HelmRelease{{Name: "cert-manager", Namespace: "cert-manager", Version: "v1.14.5"}}}
+	_, err = enable(w)
+	require.NoError(t, err)
+	assert.Equal(t, "v1.14.5", w.installed[0].Version)
+}
+
+func TestAnUnpinnedInstalledCertManagerStaysUnpinned(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	caSvc := NewCAService(db, t.TempDir())
+	_, err := caSvc.Init("")
+	require.NoError(t, err)
+	// Installed before there was a pin: no version recorded, and a Kubernetes
+	// the pinned chart does not cover. Enabling again must touch neither.
+	w := &fakeWorker{version: "v1.31.4+k3s1", charts: []k8s.HelmRelease{{Name: "cert-manager", Namespace: "cert-manager", Status: "deployed"}}}
+	_, err = NewClusterCAService(caSvc, w).Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
+	require.NoError(t, err)
+	require.Len(t, w.installed, 1)
+	assert.Empty(t, w.installed[0].Version)
+}
+
+func TestEnableStopsWhenTheChartListCannotBeRead(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	caSvc := NewCAService(db, t.TempDir())
+	_, err := caSvc.Init("")
+	require.NoError(t, err)
+	w := &fakeWorker{chartsErr: errors.New("api timeout")}
+	_, err = NewClusterCAService(caSvc, w).Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "could not tell whether cert-manager is installed")
+	assert.Empty(t, w.installed)
+	assert.Empty(t, w.applied)
 }
