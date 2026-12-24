@@ -318,3 +318,30 @@ finished it is also shared, keyed by the node's MAC address, kept for 90 days,
 and the node page lists the local and shared records together. The leader
 removes expired records, scanning once an hour. A change that
 never finished is only on the node that made it.
+
+## Who holds the fleet's root key
+
+By default the fleet's root key is sealed with the fleet secret, so every node
+that has the secret can open it. With `fleet.replication.ca_holder_keys: true`
+the root is instead sealed to the key of each node that is meant to hold it.
+Every node makes its own holder key (`<data>/ca-holder`, mode 0600) and
+publishes only the public half. The first node always holds the root. A node
+that sets `fleet.replication.ca_holder: true` asks to hold it too, and an
+existing holder grants it by sealing the root to that node's key. A node that is
+not a holder can read the fleet's public root certificate, and so trust other
+nodes, but cannot sign. Holders can be added and removed in the service; the
+last holder cannot be removed.
+
+Things to know before turning this on:
+
+- Deleting the old fleet-secret copy of the root does not take the root away
+  from a node that already had it. Copies stay in the Raft log, in snapshots and
+  in backups, and the fleet secret opens them. A fleet that ran with the old
+  record and has nodes that are no longer trusted needs a new root.
+- Replacing the root is a manual procedure for now.
+- With a single holder, losing that node loses the ability to sign. Keep at
+  least two holders.
+- Every node must run a build that knows about holder keys before this is on.
+
+Signing requests from nodes that are not holders, and the commands to manage
+holders, follow in later changes.
