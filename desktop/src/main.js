@@ -211,11 +211,13 @@ app.whenReady().then(() => {
   registerIpc();
   buildMenu();
   createWindow();
-  if (store.recoveredTo) {
+  if (store.recoveredTo || store.saveBlocked) {
     dialog.showMessageBox(win, {
       type: 'warning',
       message: 'Your saved connections could not be read.',
-      detail: `The file was kept as ${store.recoveredTo} and the list starts empty. Certificate pins in it were not loaded.`,
+      detail: store.recoveredTo
+        ? `The file was kept as ${store.recoveredTo} and the list starts empty. Certificate pins in it were not loaded.`
+        : 'The file could not be kept aside, so changes will not be saved until it is fixed or removed.',
     });
   }
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

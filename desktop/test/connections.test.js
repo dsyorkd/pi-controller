@@ -194,3 +194,38 @@ test('a missing file is an empty list and an unreadable one is set aside, not ov
   broken.add('a', 'https://a.lab:8080');
   assert.equal(fs.readFileSync(broken.recoveredTo, 'utf8'), '{ not json');
 });
+
+test('an earlier set-aside copy is never overwritten', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-desktop-'));
+  const file = path.join(dir, 'c.json');
+  const realNow = Date.now;
+  Date.now = () => 1000;
+  try {
+    fs.writeFileSync(file, 'first bad');
+    const one = new ConnectionStore(file);
+    fs.writeFileSync(file, 'second bad');
+    const two = new ConnectionStore(file);
+    assert.notEqual(one.recoveredTo, two.recoveredTo);
+    assert.equal(fs.readFileSync(one.recoveredTo, 'utf8'), 'first bad');
+    assert.equal(fs.readFileSync(two.recoveredTo, 'utf8'), 'second bad');
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('saving is refused when the unreadable file cannot be set aside', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-desktop-'));
+  const file = path.join(dir, 'c.json');
+  fs.writeFileSync(file, '{ not json');
+  const realCopy = fs.copyFileSync;
+  fs.copyFileSync = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+  let store;
+  try {
+    store = new ConnectionStore(file);
+  } finally {
+    fs.copyFileSync = realCopy;
+  }
+  assert.equal(store.saveBlocked, true);
+  assert.throws(() => store.add('a', 'https://a.lab:8080'), /nothing was saved/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{ not json');
+});

@@ -40,6 +40,8 @@ class ConnectionStore {
     this.file = file;
     /** Path the unreadable file was moved to, or null when it loaded fine. */
     this.recoveredTo = null;
+    /** True when the unreadable file could not be kept, so saving is refused. */
+    this.saveBlocked = false;
     this.items = this.#load();
   }
 
@@ -60,20 +62,29 @@ class ConnectionStore {
     return this.#setAside();
   }
 
-  // Keeps an unreadable file (renamed, never overwritten) so saved pins are not
-  // lost silently at the next save, and starts with an empty list.
+  // Keeps an unreadable file under a name that is not taken yet, so saved pins
+  // are not lost silently, and starts with an empty list. If the copy cannot be
+  // made, saving is refused so the unreadable file is never overwritten.
   #setAside() {
-    const bad = `${this.file}.bad-${Date.now()}`;
-    try {
-      fs.renameSync(this.file, bad);
-      this.recoveredTo = bad;
-    } catch {
-      this.recoveredTo = this.file;
+    for (let n = 0; n < 100; n++) {
+      const bad = `${this.file}.bad-${Date.now()}${n ? `-${n}` : ''}`;
+      try {
+        fs.copyFileSync(this.file, bad, fs.constants.COPYFILE_EXCL);
+        fs.unlinkSync(this.file);
+        this.recoveredTo = bad;
+        return [];
+      } catch (err) {
+        if (err.code !== 'EEXIST') break;
+      }
     }
+    this.saveBlocked = true;
     return [];
   }
 
   #save() {
+    if (this.saveBlocked) {
+      throw new Error('The saved connections file could not be read or set aside, so nothing was saved. Fix or remove it and restart.');
+    }
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ connections: this.items }, null, 2), { mode: 0o600 });
