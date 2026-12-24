@@ -16,8 +16,14 @@ import (
 
 // Config holds the entire application configuration
 type Config struct {
-	// Role selects what the combined `pi` binary runs: "control-plane" or
-	// "client". It is empty unless set in the config file.
+	// Serve says whether this node serves the API and UI (true) or only runs
+	// the node agent (false). It is unset unless the config file says, and
+	// there is no default, so a machine never serves by accident.
+	Serve *bool `yaml:"serve"`
+
+	// Role is the older way to say the same thing: "control-plane" means
+	// serve, "client" means do not. It still works and is read only when
+	// Serve is not set.
 	Role string `yaml:"role"`
 
 	// Application settings
@@ -591,7 +597,8 @@ func (c *GRPCConfig) IsTLSEnabled() bool {
 	return c.TLSCertFile != "" && c.TLSKeyFile != ""
 }
 
-// Roles the combined `pi` binary can run as.
+// Roles the combined `pi` binary can run as. They are the older spelling of
+// the serve setting.
 const (
 	RoleControlPlane = "control-plane"
 	RoleClient       = "client"

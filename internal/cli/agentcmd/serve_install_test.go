@@ -45,11 +45,11 @@ func TestInstallServerRunsAsRootAndReplacesTheClientService(t *testing.T) {
 	unit, err := os.ReadFile(filepath.Join(root, "etc/systemd/system", serverServiceName))
 	require.NoError(t, err)
 	assert.NotContains(t, string(unit), "User=", "the service must run as root")
-	assert.Contains(t, string(unit), "--role control-plane")
+	assert.Contains(t, string(unit), "--serve")
 
 	conf, err := os.ReadFile(filepath.Join(root, "etc/pi/pi.yaml"))
 	require.NoError(t, err)
-	assert.Contains(t, string(conf), "role: control-plane")
+	assert.Contains(t, string(conf), "serve: true")
 
 	assert.NoFileExists(t, clientUnit, "the separate agent unit would clash on the agent port")
 	assert.Contains(t, ran, "systemctl disable --now "+serviceName)
