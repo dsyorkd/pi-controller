@@ -1,6 +1,7 @@
 package agentcmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -211,7 +212,7 @@ func TestUninstall_RemovesTheNodeThenThisMachine(t *testing.T) {
 	cp := newStubController(t)
 	n := newTestNode(t, cp)
 
-	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false))
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, false))
 
 	assert.True(t, cp.called("POST /api/v1/agent/uninstall"))
 	assert.NoFileExists(t, n.exe)
@@ -226,7 +227,7 @@ func TestUninstall_RefusedByControlPlaneChangesNothingLocally(t *testing.T) {
 	cp.uninstall = http.StatusConflict
 	n := newTestNode(t, cp)
 
-	err := runUninstall(n.sys, n.api(t), n.flags(), false)
+	err := runUninstall(n.sys, n.api(t), n.flags(), false, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "active cluster")
 	assert.Contains(t, err.Error(), "--offline")
@@ -242,7 +243,7 @@ func TestUninstall_OfflineSkipsTheControlPlaneAndRemovesK3sLocally(t *testing.T)
 	script := filepath.Join(n.root, "usr/local/bin/k3s-agent-uninstall.sh")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755))
 
-	require.NoError(t, runUninstall(n.sys, nil, n.flags(), true))
+	require.NoError(t, runUninstall(n.sys, nil, n.flags(), true, false))
 
 	assert.Empty(t, cp.calls)
 	assert.True(t, n.ranCall("sh "+script))
@@ -254,4 +255,190 @@ func TestConfirm(t *testing.T) {
 	for in, want := range map[string]bool{"y\n": true, "YES\n": true, "n\n": false, "\n": false, "": false} {
 		assert.Equal(t, want, confirm(strings.NewReader(in), io.Discard), in)
 	}
+}
+
+func TestUninstall_OnlyDeletesFilesPiCreated(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	other := filepath.Join(n.dataDir, "someone-elses.conf")
+	require.NoError(t, os.WriteFile(other, []byte("keep me"), 0o644))
+
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, false))
+
+	assert.FileExists(t, other, "a file pi did not create is not deleted")
+	assert.NoFileExists(t, filepath.Join(n.dataDir, "agent.token"))
+	assert.NoFileExists(t, filepath.Join(n.dataDir, linkFileName))
+}
+
+func TestUninstall_TokenFileInASharedDirectoryDoesNotTakeTheDirectory(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	// A token file path such as /etc/agent.token must not delete /etc.
+	shared := filepath.Join(n.root, "etc/shared")
+	require.NoError(t, os.MkdirAll(shared, 0o755))
+	precious := filepath.Join(shared, "precious")
+	require.NoError(t, os.WriteFile(precious, []byte("x"), 0o644))
+	files := agentFiles{dir: shared, tokenFile: filepath.Join(shared, "agent.token")}
+	require.NoError(t, removeAgentData(n.sys, files.dir, files.tokenFile))
+	assert.FileExists(t, precious)
+}
+
+func TestUninstall_RefusesWhenTheServerIsInstalled(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/systemd/system", serverServiceName), []byte("[Unit]"), 0o644))
+	db := filepath.Join(n.dataDir, "pi-controller.db")
+	require.NoError(t, os.WriteFile(db, []byte("data"), 0o600))
+
+	err := runUninstall(n.sys, n.api(t), n.flags(), false, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--remove-server")
+	assert.FileExists(t, db)
+	assert.FileExists(t, n.exe)
+	assert.False(t, cp.called("POST /api/v1/agent/uninstall"), "nothing was done before refusing")
+}
+
+func TestUninstall_RemoveServerFlagRemovesTheServerAndItsData(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	unit := filepath.Join(n.root, "etc/systemd/system", serverServiceName)
+	require.NoError(t, os.WriteFile(unit, []byte("[Unit]"), 0o644))
+	// The server's data lives where the agent's does; the test node's is under n.root.
+	require.NoError(t, os.MkdirAll(filepath.Join(n.root, serverDataDir), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, serverDataDir, "pi-controller.db"), []byte("data"), 0o600))
+
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, true))
+
+	assert.NoFileExists(t, unit)
+	assert.True(t, n.ranCall("systemctl disable --now "+serverServiceName))
+	assert.NoFileExists(t, filepath.Join(n.root, serverDataDir, "pi-controller.db"))
+}
+
+func TestUninstall_RemoveServerFollowsTheConfiguredLocations(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/systemd/system", serverServiceName), []byte("[Unit]"), 0o644))
+	elsewhere := filepath.Join(n.root, "srv/pi")
+	tls := filepath.Join(n.root, "srv/pi-tls")
+	require.NoError(t, os.MkdirAll(tls, 0o700))
+	require.NoError(t, os.MkdirAll(elsewhere, 0o700))
+	db := filepath.Join(elsewhere, "pi.db")
+	for _, f := range []string{db, db + "-wal", filepath.Join(tls, "ca.pem"), filepath.Join(tls, "node.pem"), filepath.Join(tls, "node.key")} {
+		require.NoError(t, os.WriteFile(f, []byte("secret"), 0o600))
+	}
+	cfg := "role: server\napp:\n  data_dir: " + elsewhere + "\ndatabase:\n  path: " + db + "\nfleet:\n  replication:\n    tls_dir: " + tls + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/pi/pi.yaml"), []byte(cfg), 0o644))
+
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, true))
+
+	assert.NoFileExists(t, db)
+	assert.NoFileExists(t, db+"-wal")
+	assert.FileExists(t, filepath.Join(tls, "node.key"), "a TLS directory set in the config may hold the user's own certificate")
+}
+
+func TestUninstall_RemoveServerWithUnreadableConfigDeletesNothing(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	unit := filepath.Join(n.root, "etc/systemd/system", serverServiceName)
+	require.NoError(t, os.WriteFile(unit, []byte("[Unit]"), 0o644))
+	db := filepath.Join(n.dataDir, "pi-controller.db")
+	require.NoError(t, os.WriteFile(db, []byte("data"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/pi/pi.yaml"), []byte("app: [not: valid"), 0o644))
+
+	err := runUninstall(n.sys, n.api(t), n.flags(), false, true)
+	require.Error(t, err)
+	assert.FileExists(t, db, "nothing is deleted when the server's data cannot be located")
+	assert.FileExists(t, unit, "the unit stays, so the command can be retried")
+	assert.FileExists(t, n.exe)
+}
+
+func TestWithin(t *testing.T) {
+	assert.True(t, within("/var/lib/pi", "/var/lib/pi"))
+	assert.True(t, within("/var/lib/pi/raft", "/var/lib/pi"))
+	assert.False(t, within("/var/lib/pi-other", "/var/lib/pi"), "a path that only shares a prefix is outside")
+	assert.False(t, within("/var/lib", "/var/lib/pi"))
+}
+
+func TestUninstall_RemoveServerDeletesKnownSecretsInTheConfiguredDataDir(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/systemd/system", serverServiceName), []byte("[Unit]"), 0o644))
+	data := filepath.Join(n.root, "srv/pi")
+	files := []string{"ca/ca.key", "ca/ca.crt", "jwt.secret", "initial-admin-password", "tls/ui.key", "tls/ui.pending.key",
+		"agent/agent-tls.key", "ca.pre-fleet-20261224T000000Z/ca.key", "backups/pre-fleet-x.db", "pi-controller.db", "pi-controller.db.before-wal", "raft-tls/node.key"}
+	for _, f := range files {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(data, f)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(data, f), []byte("secret"), 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(data, "mine.txt"), []byte("x"), 0o600))
+	cfg := "role: server\napp:\n  data_dir: " + data + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/pi/pi.yaml"), []byte(cfg), 0o644))
+
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, true))
+
+	for _, f := range files {
+		assert.NoFileExists(t, filepath.Join(data, f), f)
+	}
+	assert.FileExists(t, filepath.Join(data, "mine.txt"), "an unknown file is left")
+}
+
+func TestUninstall_SecondRunHasNothingToDo(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	assert.False(t, nothingInstalled(n.sys, n.flags()))
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, false))
+	n.sys.hasUnit = func() bool { return false }
+	assert.True(t, nothingInstalled(n.sys, n.flags()))
+}
+
+func TestUninstall_RemovesTheAgentJobLogs(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	jobs := filepath.Join(n.root, agentJobsDir)
+	require.NoError(t, os.MkdirAll(jobs, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(jobs, "j1.log"), []byte("log"), 0o600))
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, false))
+	assert.NoDirExists(t, jobs)
+}
+
+func TestUninstall_RemoveServerOnASymlinkedDataDirectoryDeletesNothingInTheTarget(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/systemd/system", serverServiceName), []byte("[Unit]"), 0o644))
+	require.NoError(t, os.RemoveAll(n.dataDir))
+	real := filepath.Join(n.root, "mnt/bigdisk")
+	files := []string{"pi-controller.db", "jwt.secret", "ca/ca.key", "raft/raft.db", "tls/mine.pem", "pi/pi-controller.db", "pi/jwt.secret", "photos/me.jpg", "custom.db"}
+	for _, f := range files {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(real, f)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(real, f), []byte("x"), 0o600))
+	}
+	require.NoError(t, os.Symlink(real, n.dataDir))
+	cfg := "role: server\napp:\n  data_dir: " + filepath.Join(real, "pi") + "\ndatabase:\n  path: " + filepath.Join(real, "custom.db") +
+		"\nfleet:\n  replication:\n    data_dir: " + filepath.Join(real, "raft") + "\n    tls_dir: " + filepath.Join(real, "tls") + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/pi/pi.yaml"), []byte(cfg), 0o644))
+	var out bytes.Buffer
+	n.sys.stdout = &out
+
+	require.NoError(t, removeServerData(n.sys))
+
+	for _, f := range files {
+		assert.FileExists(t, filepath.Join(real, f), "%s must survive: the target may be shared", f)
+	}
+	_, err := os.Lstat(n.dataDir)
+	assert.True(t, os.IsNotExist(err), "the link itself is gone")
+	for _, want := range []string{real, filepath.Join(real, "pi"), filepath.Join(real, "custom.db"), filepath.Join(real, "raft")} {
+		assert.Contains(t, out.String(), "Left in place: "+want, "the output names "+want)
+	}
+}
+
+func TestNothingInstalledSeesLeftoverData(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	n.sys.hasUnit = func() bool { return false }
+	require.NoError(t, os.RemoveAll(filepath.Join(n.root, "etc/pi")))
+	require.NoError(t, os.RemoveAll(n.exe))
+	require.NoError(t, os.RemoveAll(filepath.Join(n.root, "etc/systemd")))
+	assert.False(t, nothingInstalled(n.sys, n.flags()), "the data directory is still there")
+	require.NoError(t, os.RemoveAll(n.dataDir))
+	assert.True(t, nothingInstalled(n.sys, n.flags()))
 }
