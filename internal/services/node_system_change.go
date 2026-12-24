@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -55,6 +56,8 @@ type SystemChangeRequest struct {
 	// security
 	SecurityAction  string `json:"security_action,omitempty"`  // auto_updates
 	SecurityEnabled string `json:"security_enabled,omitempty"` // yes or no
+	SecurityJail    string `json:"security_jail,omitempty"`    // fail2ban_ban and fail2ban_unban: the jail
+	SecurityIP      string `json:"security_ip,omitempty"`      // and the one address
 	// kernel settings
 	SysctlAction string `json:"sysctl_action,omitempty"` // set or remove
 	SysctlKey    string `json:"sysctl_key,omitempty"`
@@ -109,7 +112,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		}
 	}
 	// Every value is limited in length and may not hold a line break.
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue}} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP}} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
@@ -125,7 +128,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly, AllowShared: r.AllowShared,
 		FirewallAction: r.FirewallAction, FirewallPort: r.FirewallPort, FirewallProtocol: r.FirewallProtocol, FirewallSource: r.FirewallSource, FirewallBackend: r.FirewallBackend,
 		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint, SecurityAction: r.SecurityAction, SecurityEnabled: r.SecurityEnabled,
-		SysctlAction: r.SysctlAction, SysctlKey: r.SysctlKey, SysctlValue: r.SysctlValue, AckRisk: r.AckRisk}, nil
+		SysctlAction: r.SysctlAction, SysctlKey: r.SysctlKey, SysctlValue: r.SysctlValue, AckRisk: r.AckRisk, SecurityJail: r.SecurityJail, SecurityIp: r.SecurityIP}, nil
 }
 
 // target is a short description for the audit trail.
@@ -157,6 +160,12 @@ func (r SystemChangeRequest) target() string {
 		}
 		return "set " + r.SysctlKey + " to " + r.SysctlValue
 	case "security":
+		switch r.SecurityAction {
+		case "fail2ban_ban":
+			return "ban " + r.SecurityIP + " in " + r.SecurityJail
+		case "fail2ban_unban":
+			return "let " + r.SecurityIP + " back in to " + r.SecurityJail
+		}
 		if r.SecurityEnabled == "yes" {
 			return "turn on automatic security updates"
 		}
@@ -489,6 +498,27 @@ func (s *NodeSystemService) verifySecurity(ctx context.Context, node *models.Nod
 	r, err := s.agent.Security(ctx, node)
 	if err != nil {
 		return fmt.Errorf("the node's security settings could not be read: %w", err)
+	}
+	if req.SecurityAction == "fail2ban_ban" || req.SecurityAction == "fail2ban_unban" {
+		for _, j := range r.GetFail2Ban().GetJails() {
+			if j.GetName() == req.SecurityJail {
+				want := strings.TrimSpace(req.SecurityIP)
+				if a, err := netip.ParseAddr(want); err == nil {
+					want = a.Unmap().String() // the node lists addresses the way Go writes them
+				}
+				banned := false
+				for _, ip := range j.GetBannedIps() {
+					banned = banned || ip == want
+				}
+				if banned != (req.SecurityAction == "fail2ban_ban") && !(j.GetBannedTruncated() && !banned) {
+					// A jail with more than 100 bans lists only the first 100, so an address missing from the list
+					// is not proof that it is not banned; the node has already checked it against its full list.
+					return fmt.Errorf("the node reports %s %s in %s", req.SecurityIP, map[bool]string{true: "banned", false: "not banned"}[banned], req.SecurityJail)
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("the node does not list the jail %s", req.SecurityJail)
 	}
 	au := r.GetAutoUpdates()
 	if !au.GetKnown() {
