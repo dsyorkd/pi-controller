@@ -53,7 +53,7 @@ type securityWanted struct{ on bool }
 
 func cleanSecurity(c *pb.SystemChange) (securityWanted, error) {
 	if strings.TrimSpace(c.GetSecurityAction()) != secAutoUpdates {
-		return securityWanted{}, status.Errorf(codes.InvalidArgument, "the security action must be %q", secAutoUpdates)
+		return securityWanted{}, status.Errorf(codes.InvalidArgument, "the security action must be %q, %q or %q", secAutoUpdates, secF2BBan, secF2BUnban)
 	}
 	switch strings.TrimSpace(c.GetSecurityEnabled()) {
 	case "yes":
@@ -65,6 +65,9 @@ func cleanSecurity(c *pb.SystemChange) (securityWanted, error) {
 }
 
 func (securityChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemChangePlan, error) {
+	if isFail2banAction(c) {
+		return f2bPlan(ctx, e, c)
+	}
 	w, err := cleanSecurity(c)
 	if err != nil {
 		return nil, err
@@ -111,6 +114,9 @@ func (securityChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*
 }
 
 func (securityChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *stepper) error {
+	if isFail2banAction(c) {
+		return f2bApply(ctx, e, c, s)
+	}
 	w, err := cleanSecurity(c)
 	if err != nil {
 		return err
@@ -164,6 +170,9 @@ func setTimers(ctx context.Context, e sysEnv, s *stepper, units []string, enable
 }
 
 func (securityChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error {
+	if isFail2banAction(c) {
+		return f2bVerify(ctx, e, c)
+	}
 	w, err := cleanSecurity(c)
 	if err != nil {
 		return err

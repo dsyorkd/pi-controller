@@ -224,6 +224,17 @@ func securityFail2ban(ctx context.Context, e sysEnv) *pb.SecurityFail2Ban {
 			j.CurrentlyBanned = toInt32(jailNum(string(js), "Currently banned"))
 			j.TotalBanned = toInt32(jailNum(string(js), "Total banned"))
 			j.CurrentlyFailed = toInt32(jailNum(string(js), "Currently failed"))
+			if m := reBannedList.FindStringSubmatch(string(js)); m != nil {
+				for _, f := range strings.Fields(m[1]) {
+					if len(j.BannedIps) >= maxBannedIPs {
+						j.BannedTruncated = true
+						break
+					}
+					if a, err := netip.ParseAddr(f); err == nil {
+						j.BannedIps = append(j.BannedIps, a.Unmap().String())
+					}
+				}
+			}
 		}
 		f.Jails = append(f.Jails, j)
 	}
