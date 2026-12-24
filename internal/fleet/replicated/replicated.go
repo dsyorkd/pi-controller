@@ -114,6 +114,10 @@ type Config struct {
 	Bootstrap bool
 	// Fast shortens election timeouts, for tests.
 	Fast bool
+	// Warn, when set, receives what Raft itself reports at warning level or above
+	// (failed handshakes, lost leaders, certificates that are refused), which is
+	// otherwise discarded and leaves a node that cannot connect without a reason.
+	Warn func(msg string)
 	// CompactEvery, for tests, makes Raft take a snapshot (and drop old log
 	// entries) every this many entries, so a node that was away has to install
 	// one. Zero leaves Raft's defaults.
@@ -153,6 +157,9 @@ func Start(cfg Config) (*Node, error) {
 	rc := raft.DefaultConfig()
 	rc.LocalID = raft.ServerID(cfg.ID)
 	rc.LogOutput = io.Discard
+	if cfg.Warn != nil {
+		rc.Logger = warnLogger(cfg.Warn)
+	}
 	if cfg.Fast {
 		rc.HeartbeatTimeout = 100 * time.Millisecond
 		rc.ElectionTimeout = 100 * time.Millisecond

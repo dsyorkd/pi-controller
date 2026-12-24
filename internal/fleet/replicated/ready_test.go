@@ -111,3 +111,13 @@ func TestAFollowerThatCannotAskTheLeaderIsNotCaughtUp(t *testing.T) {
 	assert.True(t, a.node.CaughtUp(), "the leader needs no one to ask")
 	assert.False(t, b.node.CaughtUp(), "a follower that cannot ask is held back")
 }
+
+func TestRaftWarningsReachTheLogger(t *testing.T) {
+	var got []string
+	l := warnLogger(func(m string) { got = append(got, m) })
+	l.Info("quiet")
+	l.Debug("quieter")
+	l.Warn("failed to accept connection", "error", "tls: bad certificate")
+	require.Len(t, got, 1)
+	assert.Contains(t, got[0], "bad certificate")
+}
