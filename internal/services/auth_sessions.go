@@ -160,6 +160,23 @@ func (s *AuthService) EndSession(username, sessionID string, id uint) error {
 		Update("revoked_at", now).Error
 }
 
+// EndSessionOfRefreshToken ends the session a refresh token belongs to, whether or not it is the newest one (ending
+// a session is always the safe direction). A token that is not valid, or is not a refresh token, is ErrUnauthorized.
+func (s *AuthService) EndSessionOfRefreshToken(token string) error {
+	claims, err := s.tokens.ValidateToken(token)
+	if err != nil || claims.TokenType != middleware.TokenTypeRefresh {
+		return ErrUnauthorized
+	}
+	user, err := s.accountFor(claims)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrUnauthorized) {
+			return ErrUnauthorized
+		}
+		return err
+	}
+	return s.EndSession(user.Username, claims.SessionID, user.ID)
+}
+
 // endAllSessions marks every session of an account ended (the token version bump already refuses their tokens).
 func (s *AuthService) endAllSessions(username string) {
 	if !s.sessionsEnabled() {

@@ -2,6 +2,7 @@
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
+const { forgetCertificate, forgetOrigin } = require('./cleanup');
 const { ConnectionStore, needsHttpWarning } = require('./connections');
 const { describeInstall, installKubeconfig } = require('./kubeconfig');
 const { discoverNodes } = require('./discovery');
@@ -26,6 +27,16 @@ function nodeSession() {
   return session.fromPartition(PARTITION);
 }
 
+// -3 means "use Chromium's verdict"; 0 accepts. Only a pinned fingerprint overrides it.
+function makeVerifyProc() {
+  return (req, cb) => {
+    if (req.verificationResult === 'OK') return cb(0);
+    const fp = req.certificate?.fingerprint?.replace('sha256/', '');
+    const hex = fp ? Buffer.from(fp, 'base64').toString('hex').toUpperCase().match(/.{2}/g)?.join(':') : '';
+    cb(pinnedDecision(store.list(), req.hostname, hex) ? 0 : -3);
+  };
+}
+
 function configureSession() {
   const ses = nodeSession();
   ses.webRequest.onBeforeSendHeaders((details, cb) => {
@@ -39,13 +50,7 @@ function configureSession() {
     s.setPermissionCheckHandler((_wc, permission) => permissionAllowed(permission));
     s.setDevicePermissionHandler(() => false);
   }
-  // -3 means "use Chromium's verdict"; 0 accepts. Only a pinned fingerprint overrides it.
-  ses.setCertificateVerifyProc((req, cb) => {
-    if (req.verificationResult === 'OK') return cb(0);
-    const fp = req.certificate?.fingerprint?.replace('sha256/', '');
-    const hex = fp ? Buffer.from(fp, 'base64').toString('hex').toUpperCase().match(/.{2}/g)?.join(':') : '';
-    cb(pinnedDecision(store.list(), req.hostname, hex) ? 0 : -3);
-  });
+  ses.setCertificateVerifyProc(makeVerifyProc());
 }
 
 function createWindow() {
@@ -219,8 +224,15 @@ function registerIpc() {
   ipcMain.handle('connections:list', local(() => store.list()));
   ipcMain.handle('connections:add', local((_e, name, address) => store.add(name, address)));
   ipcMain.handle('connections:rename', local((_e, id, name) => store.rename(id, name)));
-  ipcMain.handle('connections:remove', local((_e, id) => store.remove(id)));
-  ipcMain.handle('connections:forget-certificate', local((_e, id) => store.unpin(id)));
+  ipcMain.handle('connections:remove', local(async (_e, id) => {
+    const conn = store.get(id);
+    store.remove(id);
+    if (conn) await forgetOrigin(nodeSession(), conn.url);
+  }));
+  ipcMain.handle('connections:forget-certificate', local(async (_e, id) => {
+    store.unpin(id);
+    await forgetCertificate(nodeSession());
+  }));
   ipcMain.handle('nodes:discover', local(async () => {
     const saved = new Set(store.list().map((c) => c.url));
     // mDNS finds nodes on this network; DNS-SD finds them across routed networks.

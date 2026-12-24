@@ -479,7 +479,13 @@ func (am *AuthManager) Auth() gin.HandlerFunc {
 // secureTransport reports whether the request arrived over TLS, or whether TLS
 // is not required. X-Forwarded-Proto is believed only from a trusted proxy.
 func (am *AuthManager) secureTransport(c *gin.Context) bool {
-	if !am.config.RequireHTTPS || c.Request.TLS != nil {
+	return !am.config.RequireHTTPS || am.ViaHTTPS(c)
+}
+
+// ViaHTTPS reports whether the request arrived over TLS, directly or through a trusted proxy that says so. Anyone else
+// can send X-Forwarded-Proto with any value, so it is believed only from the configured proxies.
+func (am *AuthManager) ViaHTTPS(c *gin.Context) bool {
+	if c.Request.TLS != nil {
 		return true
 	}
 	if c.Request.Header.Get("X-Forwarded-Proto") != "https" {
