@@ -32,6 +32,7 @@ service PiAgentService {
   rpc GetDiskHealth(GetDiskHealthRequest) returns (GetDiskHealthResponse);
   rpc GetFirewall(GetFirewallRequest) returns (GetFirewallResponse);
   rpc GetSSH(GetSSHRequest) returns (GetSSHResponse);
+  rpc GetSecurity(GetSecurityRequest) returns (GetSecurityResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -795,4 +796,89 @@ message GetSSHResponse {
   repeated string other_login_sources = 22; // keys or certificates may also come from these (AuthorizedKeysCommand, a certificate authority, principals)
   repeated int32 session_ports = 23;        // the port of each open session, so one on the port being closed can be told from the others
   bool sessions_known = 24;                 // the list of open sessions could be read
+}
+
+// SYS-9a: the node's security posture, read only. Nothing here carries a password, a hash or a key.
+message GetSecurityRequest {}
+
+message SecurityAutoUpdates {
+  string tool = 1;        // unattended-upgrades, dnf-automatic, yum-cron or none
+  bool installed = 2;
+  bool enabled = 3;       // it runs by itself (timer or service on)
+  bool known = 4;         // false: could not tell
+  string detail = 5;
+}
+
+message SecurityJail {
+  string name = 1;
+  int32 currently_banned = 2;
+  int32 total_banned = 3;
+  int32 currently_failed = 4;
+}
+
+message SecurityFail2ban {
+  bool installed = 1;
+  bool active = 2;
+  bool known = 3;
+  repeated SecurityJail jails = 4;
+  string other_tool = 5;  // sshguard or crowdsec, when one is there instead
+  string detail = 6;
+}
+
+message SecurityMAC {
+  string system = 1;      // apparmor, selinux or none
+  string mode = 2;        // enforcing, permissive, disabled or enabled
+  int32 profiles_enforce = 3;
+  int32 profiles_complain = 4;
+  bool known = 5;
+  string detail = 6;
+}
+
+message SecurityFailedLogin {
+  string user = 1;
+  string source = 2;
+  int32 count = 3;
+  string last = 4;
+}
+
+message SecurityLogins {
+  bool known = 1;
+  int32 total = 2;        // failed attempts in the window
+  string window = 3;
+  repeated SecurityFailedLogin top = 4;
+  string detail = 5;
+}
+
+message SecuritySudoRule {
+  string who = 1;         // a user, %group or ALL
+  string run_as = 2;
+  string commands = 3;
+  bool nopasswd = 4;
+  bool all_commands = 5;
+  string file = 6;
+  int32 line = 7;
+}
+
+message SecurityAccount {
+  string name = 1;
+  uint32 uid = 2;
+  string shell = 3;
+  string state = 4;       // ok, empty_password, locked, expired, unknown
+  bool can_login = 5;     // a login shell
+  bool sudo = 6;          // in sudo, wheel or admin, or named in sudoers
+  bool never_expires = 7; // the password never expires
+  string note = 8;
+}
+
+message GetSecurityResponse {
+  SecurityAutoUpdates auto_updates = 1;
+  SecurityFail2ban fail2ban = 2;
+  SecurityMAC mac = 3;
+  SecurityLogins logins = 4;
+  repeated SecuritySudoRule sudo_rules = 5;
+  bool sudo_known = 6;
+  repeated SecurityAccount accounts = 7;
+  bool accounts_known = 8;
+  repeated string warnings = 9;
+  bool truncated = 10;
 }
