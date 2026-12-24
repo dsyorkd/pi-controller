@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/ca"
@@ -370,4 +371,130 @@ func TestANodeRenewsAnExpiringCertificate(t *testing.T) {
 	assert.False(t, due, "the new certificate is good for a long time")
 	_, err = tls.LoadX509KeyPair(path, path)
 	assert.NoError(t, err, "the new key matches the new certificate")
+}
+
+func TestTheDatabaseIsBackedUpBeforeReplicationFirstStarts(t *testing.T) {
+	db := testDB(t)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-03", IPAddress: "10.0.0.3", MACAddress: "aa:00:00:00:00:03"}).Error)
+	cfg := replConfig(t, "pi-03", 18860, true)
+	node, err := startReplication(cfg, db, logger.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = node.Close() })
+
+	files, err := filepath.Glob(filepath.Join(cfg.App.DataDir, "backups", "pre-fleet-*.db"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	info, err := os.Stat(files[0])
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	require.NoError(t, checkBackup(files[0]))
+
+	copyDB, err := gorm.Open(storage.SQLite(files[0]), &gorm.Config{})
+	require.NoError(t, err)
+	var n int64
+	require.NoError(t, copyDB.Model(&models.Node{}).Where("mac_address = ?", "aa:00:00:00:00:03").Count(&n).Error)
+	assert.EqualValues(t, 1, n, "the backup holds what the node had")
+}
+
+func TestReplicationDoesNotStartWhenTheBackupCannotBeMade(t *testing.T) {
+	cfg := replConfig(t, "pi-03", 18861, true)
+	// a file where the backup folder should be
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.App.DataDir, "backups"), []byte("x"), 0o600))
+	node, err := startReplication(cfg, testDB(t), logger.Default())
+	assert.ErrorContains(t, err, "nothing was changed")
+	assert.Nil(t, node)
+	_, statErr := os.Stat(filepath.Join(cfg.App.DataDir, "raft"))
+	assert.True(t, os.IsNotExist(statErr), "no Raft state was created")
+}
+
+func TestAJoinerWithDataOfItsOwnJoinsOnlyWhenToldToDiscardIt(t *testing.T) {
+	log := logger.Default()
+	seedDB := testDB(t)
+	require.NoError(t, seedDB.DB().Create(&models.User{Username: "admin", PasswordHash: "fleet", Role: "admin", TokenVersion: 4000}).Error)
+	seedCfg := replConfig(t, "pi-03", 18862, true)
+	seed, err := startReplication(seedCfg, seedDB, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = seed.Close() })
+
+	// the joiner is an old control plane with an account of the same name
+	joinDB := testDB(t)
+	require.NoError(t, joinDB.DB().Create(&models.User{Username: "admin", PasswordHash: "mine", Role: "admin", TokenVersion: 777}).Error)
+	require.NoError(t, joinDB.DB().Create(&models.Node{Name: "old", IPAddress: "10.0.0.8", MACAddress: "aa:00:00:00:00:08"}).Error)
+	joinCfg := replConfig(t, "pi-04", 18872, false)
+	enrol(t, seedCfg, joinCfg, "pi-04")
+
+	_, err = startReplication(joinCfg, joinDB, log)
+	require.ErrorContains(t, err, "discard_local")
+	_, statErr := os.Stat(filepath.Join(joinCfg.App.DataDir, "backups"))
+	assert.True(t, os.IsNotExist(statErr), "a refused join changes nothing, not even a backup")
+
+	joinCfg.Fleet.Replication.DiscardLocal = true
+	joiner, err := startReplication(joinCfg, joinDB, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = joiner.Close() })
+	require.NoError(t, seed.AddVoter("pi-04", "127.0.0.1:18872"))
+
+	backups, _ := filepath.Glob(filepath.Join(joinCfg.App.DataDir, "backups", "pre-fleet-*.db"))
+	require.Len(t, backups, 1, "the joiner's own data is kept in a backup")
+
+	require.Eventually(t, func() bool {
+		var u models.User
+		return joinDB.DB().Where("username = ?", "admin").First(&u).Error == nil && u.PasswordHash == "fleet"
+	}, 10*time.Second, 50*time.Millisecond, "the fleet's account replaces the local one")
+
+	var u models.User
+	require.NoError(t, joinDB.DB().Where("username = ?", "admin").First(&u).Error)
+	// A session check accepts a token only on the account's exact version, so a
+	// session issued by the old local account (777) is rejected from now on.
+	assert.Equal(t, 4000, u.TokenVersion)
+	assert.NotEqual(t, 777, u.TokenVersion)
+	var old int64
+	require.NoError(t, joinDB.DB().Model(&models.Node{}).Where("mac_address = ?", "aa:00:00:00:00:08").Count(&old).Error)
+	assert.Zero(t, old, "the joiner's own nodes are gone, as the fleet's replace them")
+}
+
+func TestDiscardLocalActsOnlyOnTheFirstJoin(t *testing.T) {
+	log := logger.Default()
+	seedDB := testDB(t)
+	require.NoError(t, seedDB.DB().Create(&models.User{Username: "admin", PasswordHash: "fleet", Role: "admin", TokenVersion: 4000}).Error)
+	seedCfg := replConfig(t, "pi-03", 18863, true)
+	seed, err := startReplication(seedCfg, seedDB, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = seed.Close() })
+
+	joinDB := testDB(t)
+	require.NoError(t, joinDB.DB().Create(&models.Node{Name: "old", IPAddress: "10.0.0.8", MACAddress: "aa:00:00:00:00:08"}).Error)
+	joinCfg := replConfig(t, "pi-04", 18873, false)
+	joinCfg.Fleet.Replication.DiscardLocal = true
+	enrol(t, seedCfg, joinCfg, "pi-04")
+	joiner, err := startReplication(joinCfg, joinDB, log)
+	require.NoError(t, err)
+	require.NoError(t, joiner.Close())
+	_, err = os.Stat(discardMarker(joinCfg))
+	require.NoError(t, err, "using discard_local is recorded")
+
+	// The Raft folder is lost, and the option is still in the config. Local data
+	// (here a node the operator added since) must not be wiped quietly.
+	require.NoError(t, os.RemoveAll(filepath.Join(joinCfg.App.DataDir, "raft")))
+	require.NoError(t, joinDB.DB().Create(&models.Node{Name: "new", IPAddress: "10.0.0.9", MACAddress: "aa:00:00:00:00:09"}).Error)
+	_, err = startReplication(joinCfg, joinDB, log)
+	assert.ErrorContains(t, err, "already has")
+	assert.ErrorContains(t, err, "discard_local was already used", "and says what to delete to use it again")
+	assert.ErrorContains(t, err, discardMarker(joinCfg))
+}
+
+func TestABackupIsNeverOverwritten(t *testing.T) {
+	db := testDB(t)
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 24, 3, 0, 0, 0, time.UTC)
+	first, err := backupBeforeFleet(db, dir, now)
+	require.NoError(t, err)
+	before, err := os.ReadFile(first)
+	require.NoError(t, err)
+	second, err := backupBeforeFleet(db, dir, now) // the very same second
+	require.NoError(t, err)
+	assert.NotEqual(t, first, second)
+	after, err := os.ReadFile(first)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "the earlier backup is untouched")
 }

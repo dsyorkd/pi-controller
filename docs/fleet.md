@@ -59,10 +59,28 @@ signing key is yours to set the same on every node and is not shared.)
 
 - **First node** (`bootstrap: true`): starts a new fleet and shares everything it
   already holds, so nothing is lost.
-- **Other nodes**: set `enabled: true` and leave `bootstrap` off. They must start
+- **Other nodes**: set `enabled: true` and leave `bootstrap` off. They should start
   with an **empty database**; a node that already has nodes, clusters or users
-  refuses to start rather than have them silently replaced. Move the old database
-  aside first.
+  refuses to start rather than have them silently replaced. To let the fleet's
+  records replace them (for example a machine that used to be a control plane
+  itself), set `fleet.replication.discard_local: true`. A certificate authority
+  the node made for itself is moved aside next to the original
+  (`ca.pre-fleet-<time>`), so the fleet keeps one root. Accounts take the fleet's
+  version, so every session the old local account had ends and everyone signs in
+  once more. It acts only on the node's first join: that is recorded in
+  `<data_dir>/discard-local.used`, so a restart, `pi fleet recover` or a lost Raft
+  folder with the option still set will not wipe local data a second time.
+- **Backup.** The first time replication starts on a node, before anything is
+  changed, the database is copied to `<data_dir>/backups/pre-fleet-<time>.db`
+  (SQLite's `VACUUM INTO`, mode 0600; an earlier backup is never overwritten, and its path is logged) and the copy is checked with
+  `PRAGMA integrity_check`. If either step fails, replication does not start and
+  nothing is changed. To go back: stop the service, put the backup in place of
+  the database, delete `<data_dir>/raft` and `raft-tls`, and set
+  `fleet.replication.enabled: false`.
+- **Trying `discard_local` again.** If the first join failed (a wrong address, for
+  example) the option is already spent, and the next start says so and names the
+  file. Fix the cause, delete `<data_dir>/discard-local.used`, and start again; the
+  database is backed up once more first.
 - **Enrol a node first.** Raft and forwarded writes run over mutual TLS, and a
   node is only accepted if its certificate was issued directly by the fleet's CA
   and carries a node identity, and the node is a member of the group. (A
