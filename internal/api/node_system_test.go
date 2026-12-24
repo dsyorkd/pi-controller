@@ -71,8 +71,9 @@ func (f *fakeSystemAgent) ServiceLogs(context.Context, *models.Node, string, int
 	return []string{"line one", "line two"}, f.err
 }
 
-func (f *fakeSystemAgent) DiskHealth(context.Context, *models.Node) (*pb.GetDiskHealthResponse, error) {
-	return &pb.GetDiskHealthResponse{SmartctlInstalled: true, Disks: []*pb.DiskHealth{{Device: "/dev/sda", Verdict: "warning", PercentUsed: -1}}}, f.err
+func (f *fakeSystemAgent) DiskHealth(_ context.Context, _ *models.Node, refresh bool) (*pb.GetDiskHealthResponse, error) {
+	f.calls = append(f.calls, fmt.Sprintf("disks refresh=%v", refresh))
+	return &pb.GetDiskHealthResponse{SmartctlInstalled: true, AgeSeconds: 42, Disks: []*pb.DiskHealth{{Device: "/dev/sda", Verdict: "warning", PercentUsed: -1}}}, f.err
 }
 
 func (f *fakeSystemAgent) PlanSystemChange(_ context.Context, _ *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error) {

@@ -116,11 +116,11 @@ func (h *NodeSystemHandler) DiskHealth(c *gin.Context) {
 	if !ok {
 		return
 	}
-	out, err := h.service.DiskHealth(c.Request.Context(), id)
+	out, err := h.service.DiskHealth(c.Request.Context(), id, c.Query("refresh") == "1")
 	if h.fail(c, err, "Failed to read the node's disk health") {
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"disks": out.GetDisks(), "smartctl_installed": out.GetSmartctlInstalled(), "message": out.GetMessage()})
+	c.JSON(http.StatusOK, gin.H{"disks": out.GetDisks(), "smartctl_installed": out.GetSmartctlInstalled(), "message": out.GetMessage(), "age_seconds": out.GetAgeSeconds()})
 }
 
 // Actions lists what has been changed on the node, newest first.

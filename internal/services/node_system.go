@@ -26,7 +26,7 @@ type SystemAgent interface {
 	SystemInventory(ctx context.Context, node *models.Node) (*pb.GetSystemInventoryResponse, error)
 	ServiceAction(ctx context.Context, node *models.Node, unit, action string) (*pb.ServiceInfo, error)
 	ServiceLogs(ctx context.Context, node *models.Node, unit string, lines int) ([]string, error)
-	DiskHealth(ctx context.Context, node *models.Node) (*pb.GetDiskHealthResponse, error)
+	DiskHealth(ctx context.Context, node *models.Node, refresh bool) (*pb.GetDiskHealthResponse, error)
 	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
 	PreviewPackageJob(ctx context.Context, node *models.Node, action string, packages []string) (*pb.PackagePreview, error)
@@ -172,12 +172,12 @@ func (s *NodeSystemService) ServiceLogs(ctx context.Context, nodeID uint, unit s
 }
 
 // DiskHealth reads the SMART health of a node's disks. It only reads, so it is not recorded.
-func (s *NodeSystemService) DiskHealth(ctx context.Context, nodeID uint) (*pb.GetDiskHealthResponse, error) {
+func (s *NodeSystemService) DiskHealth(ctx context.Context, nodeID uint, refresh bool) (*pb.GetDiskHealthResponse, error) {
 	node, err := s.loadNode(nodeID)
 	if err != nil {
 		return nil, err
 	}
-	out, err := s.agent.DiskHealth(ctx, node)
+	out, err := s.agent.DiskHealth(ctx, node, refresh)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}

@@ -294,7 +294,9 @@ message GetServiceLogsResponse {
   repeated string lines = 1;
 }
 
-message GetDiskHealthRequest {}
+message GetDiskHealthRequest {
+  bool refresh = 1;                // skip the cache (the node still reads at most once a minute)
+}
 
 // DiskHealth is what a disk's own SMART data says. A disk that cannot be read
 // says why instead of being left out.
@@ -317,6 +319,7 @@ message GetDiskHealthResponse {
   repeated DiskHealth disks = 1;
   bool smartctl_installed = 2;
   string message = 3;              // set when nothing could be read, with the reason
+  int64 age_seconds = 4;           // how old the reading is
 }
 
 message StartPackageJobRequest {
