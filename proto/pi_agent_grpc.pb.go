@@ -39,6 +39,7 @@ const (
 	PiAgentService_GetSensors_FullMethodName                = "/pi_agent.PiAgentService/GetSensors"
 	PiAgentService_GetWifi_FullMethodName                   = "/pi_agent.PiAgentService/GetWifi"
 	PiAgentService_GetSysctl_FullMethodName                 = "/pi_agent.PiAgentService/GetSysctl"
+	PiAgentService_GetAccounts_FullMethodName               = "/pi_agent.PiAgentService/GetAccounts"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
 	PiAgentService_GetPackageJob_FullMethodName             = "/pi_agent.PiAgentService/GetPackageJob"
 	PiAgentService_PreviewPackageJob_FullMethodName         = "/pi_agent.PiAgentService/PreviewPackageJob"
@@ -95,6 +96,7 @@ type PiAgentServiceClient interface {
 	GetSensors(ctx context.Context, in *GetSensorsRequest, opts ...grpc.CallOption) (*GetSensorsResponse, error)
 	GetWifi(ctx context.Context, in *GetWifiRequest, opts ...grpc.CallOption) (*WifiView, error)
 	GetSysctl(ctx context.Context, in *GetSysctlRequest, opts ...grpc.CallOption) (*GetSysctlResponse, error)
+	GetAccounts(ctx context.Context, in *GetAccountsRequest, opts ...grpc.CallOption) (*GetAccountsResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error)
@@ -330,6 +332,16 @@ func (c *piAgentServiceClient) GetSysctl(ctx context.Context, in *GetSysctlReque
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetSysctlResponse)
 	err := c.cc.Invoke(ctx, PiAgentService_GetSysctl_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetAccounts(ctx context.Context, in *GetAccountsRequest, opts ...grpc.CallOption) (*GetAccountsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAccountsResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetAccounts_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -597,6 +609,7 @@ type PiAgentServiceServer interface {
 	GetSensors(context.Context, *GetSensorsRequest) (*GetSensorsResponse, error)
 	GetWifi(context.Context, *GetWifiRequest) (*WifiView, error)
 	GetSysctl(context.Context, *GetSysctlRequest) (*GetSysctlResponse, error)
+	GetAccounts(context.Context, *GetAccountsRequest) (*GetAccountsResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error)
@@ -697,6 +710,9 @@ func (UnimplementedPiAgentServiceServer) GetWifi(context.Context, *GetWifiReques
 }
 func (UnimplementedPiAgentServiceServer) GetSysctl(context.Context, *GetSysctlRequest) (*GetSysctlResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSysctl not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetAccounts(context.Context, *GetAccountsRequest) (*GetAccountsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetAccounts not implemented")
 }
 func (UnimplementedPiAgentServiceServer) StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartPackageJob not implemented")
@@ -1141,6 +1157,24 @@ func _PiAgentService_GetSysctl_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PiAgentServiceServer).GetSysctl(ctx, req.(*GetSysctlRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetAccounts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAccountsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetAccounts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetAccounts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetAccounts(ctx, req.(*GetAccountsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1620,6 +1654,10 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSysctl",
 			Handler:    _PiAgentService_GetSysctl_Handler,
+		},
+		{
+			MethodName: "GetAccounts",
+			Handler:    _PiAgentService_GetAccounts_Handler,
 		},
 		{
 			MethodName: "StartPackageJob",

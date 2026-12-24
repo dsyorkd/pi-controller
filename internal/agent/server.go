@@ -136,6 +136,8 @@ func (s *Server) Start(ctx context.Context) error {
 		SetAgentPort(tcp.Port) // the firewall guard never lets this port be closed
 	}
 	s.logger.WithField("address", s.address).Info("Starting Pi Agent gRPC server")
+	// An installer that outlived the agent (it runs in a unit of its own) is still counted, so a second one is not started.
+	AdoptInstallers(execRunner{}, func(m string) { s.logger.Info(m) })
 
 	// Start server in a goroutine so it doesn't block
 	go func() {

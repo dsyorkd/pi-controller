@@ -192,6 +192,14 @@ func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlRe
 	return &pb.GetSysctlResponse{CanChange: true, Keys: keys}, nil
 }
 
+func (f *fakeSystemAgent) Accounts(context.Context, *models.Node) (*pb.GetAccountsResponse, error) {
+	f.calls = append(f.calls, "accounts")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetAccountsResponse{Known: true, CanChange: true, SudoGroup: "sudo", Users: []*pb.AccountUser{{Name: "pi", Uid: 1000, Password: "set"}}}, nil
+}
+
 func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecurityResponse, error) {
 	f.calls = append(f.calls, "security")
 	if f.err != nil {
@@ -441,6 +449,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/security", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sensors", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/accounts", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/accounts", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "operator", http.StatusForbidden},
@@ -1051,6 +1061,44 @@ func TestAKernelSettingChangeCarriesTheKeyTheValueAndTheConfirmedWarning(t *test
 	require.NoError(t, db.DB().First(&act).Error)
 	assert.Equal(t, "set net.ipv6.conf.all.disable_ipv6 to 1", act.Target)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"sysctl","sysctl_action":"set","sysctl_key":"vm.swappiness","sysctl_value":"1\n2"}`).Code)
+}
+
+func TestTheAccountsViewIsAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/accounts", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"name":"pi"`)
+	assert.Equal(t, []string{"accounts"}, agent.calls)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "reading is not an action")
+}
+
+func TestAnAccountChangeCarriesItsFieldsAndIsRecordedWithoutAnythingSecret(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"account","account_action":"create_user","account_name":"ana","account_comment":"Ana Lyst","account_groups":["devs"],"account_shell":"/bin/bash","account_sudo":"yes","ack_risk":true}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "create_user", c.AccountAction)
+	assert.Equal(t, "ana", c.AccountName)
+	assert.Equal(t, "Ana Lyst", c.AccountComment)
+	assert.Equal(t, []string{"devs"}, c.AccountGroups)
+	assert.Equal(t, "/bin/bash", c.AccountShell)
+	assert.Equal(t, "yes", c.AccountSudo)
+	assert.True(t, c.AckRisk)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "create_user ana", act.Target)
+	many := `{"kind":"account","account_action":"create_user","account_name":"ana","account_groups":["a","b","c","d","e","f","g","h","i","j","k"]}`
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", many).Code)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"account","account_action":"create_user","account_name":"a\nb"}`).Code)
 }
 
 func TestAKernelSettingTypedWithALeadingZeroOrSignIsStillSeenAsDone(t *testing.T) {

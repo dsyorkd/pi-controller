@@ -43,6 +43,9 @@ type Meta struct {
 	// APIPort is the port of its API, when it serves one.
 	APIPort int    `json:"api_port,omitempty"`
 	Version string `json:"version,omitempty"`
+	// CmdVersion is the newest replicated-log command format this node understands.
+	// The leader writes no format newer than every member has reported.
+	CmdVersion int `json:"cmd_version,omitempty"`
 }
 
 // Member is one node as seen through gossip.

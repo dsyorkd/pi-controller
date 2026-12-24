@@ -70,6 +70,14 @@ type SystemChangeRequest struct {
 	WifiSecurity   string `json:"wifi_security,omitempty"` // open, wpa-psk or sae
 	WifiHidden     bool   `json:"wifi_hidden,omitempty"`
 	WifiProfile    string `json:"wifi_profile,omitempty"` // use_saved: the saved network's uuid
+	// accounts (the node's own tools; no password is ever set from here)
+	AccountAction  string   `json:"account_action,omitempty"` // create_user, delete_user, disable_user, enable_user, set_shell, add_to_group, remove_from_group, set_sudo, create_group or delete_group
+	AccountName    string   `json:"account_name,omitempty"`   // the user, or the group for create_group and delete_group
+	AccountGroup   string   `json:"account_group,omitempty"`
+	AccountShell   string   `json:"account_shell,omitempty"`
+	AccountComment string   `json:"account_comment,omitempty"`
+	AccountGroups  []string `json:"account_groups,omitempty"`
+	AccountSudo    string   `json:"account_sudo,omitempty"` // yes or no
 }
 
 // String is what a log line or an error shows for a request: never the passphrase.
@@ -111,7 +119,7 @@ const (
 	changeConfirm  = 120  // seconds the node waits for a confirmation before rolling back
 )
 
-var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true, "sysctl": true, "wifi": true}
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true, "sysctl": true, "wifi": true, "account": true}
 
 // toPB checks a request's shape (the node checks its meaning) so the audit
 // trail and the agent only ever see short, plain values.
@@ -119,13 +127,13 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 	if !changeKinds[r.Kind] {
 		return nil, fmt.Errorf("%w: unknown change %q", ErrInvalidInput, r.Kind)
 	}
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, r.AccountGroups} {
 		if len(list) > maxChangeList {
 			return nil, fmt.Errorf("%w: too many values", ErrInvalidInput)
 		}
 	}
 	// Every value is limited in length and may not hold a line break.
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP, r.WifiAction, r.WifiSSID, r.WifiSecurity, r.WifiProfile}} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP, r.WifiAction, r.WifiSSID, r.WifiSecurity, r.WifiProfile, r.AccountAction, r.AccountName, r.AccountGroup, r.AccountShell, r.AccountComment, r.AccountSudo}, r.AccountGroups} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
@@ -145,7 +153,8 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		FirewallAction: r.FirewallAction, FirewallPort: r.FirewallPort, FirewallProtocol: r.FirewallProtocol, FirewallSource: r.FirewallSource, FirewallBackend: r.FirewallBackend,
 		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint, SecurityAction: r.SecurityAction, SecurityEnabled: r.SecurityEnabled,
 		SysctlAction: r.SysctlAction, SysctlKey: r.SysctlKey, SysctlValue: r.SysctlValue, AckRisk: r.AckRisk, SecurityJail: r.SecurityJail, SecurityIp: r.SecurityIP,
-		WifiAction: r.WifiAction, WifiSsid: r.WifiSSID, WifiPassphrase: r.WifiPassphrase, WifiSecurity: r.WifiSecurity, WifiHidden: r.WifiHidden, WifiProfile: r.WifiProfile}, nil
+		WifiAction: r.WifiAction, WifiSsid: r.WifiSSID, WifiPassphrase: r.WifiPassphrase, WifiSecurity: r.WifiSecurity, WifiHidden: r.WifiHidden, WifiProfile: r.WifiProfile,
+		AccountAction: r.AccountAction, AccountName: r.AccountName, AccountGroup: r.AccountGroup, AccountShell: r.AccountShell, AccountComment: r.AccountComment, AccountGroups: r.AccountGroups, AccountSudo: r.AccountSudo}, nil
 }
 
 // target is a short description for the audit trail.
@@ -169,6 +178,12 @@ func (r SystemChangeRequest) target() string {
 		}
 		if r.FirewallSource != "" {
 			t += " from " + r.FirewallSource
+		}
+		return t
+	case "account":
+		t := r.AccountAction + " " + r.AccountName
+		if r.AccountGroup != "" {
+			t += " " + r.AccountGroup
 		}
 		return t
 	case "sysctl":

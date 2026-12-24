@@ -207,7 +207,10 @@ func TestACertificateFromAClusterIntermediateIsNotANodeIdentity(t *testing.T) {
 	assert.False(t, ok, "a certificate minted by a cluster's CA is not accepted as a node")
 }
 
-func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
+// leaderAndFollower starts two members that forward writes over TLS and returns
+// them once the follower knows the leader. base is the first of the ports used.
+func leaderAndFollower(t *testing.T, base int) (leader, follower *member) {
+	t.Helper()
 	fleetCA, err := ca.New(t.TempDir(), "test fleet")
 	require.NoError(t, err)
 	root := fleetCA.CACertPEM()
@@ -215,7 +218,7 @@ func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
 	var members []*member
 	for i, boot := range []bool{true, false} {
 		tc := nodeTLS(t, fleetCA, root, "pi-0"+strconv.Itoa(i+3))
-		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(18720+i*10), boot, tc)
+		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(base+i*10), boot, tc)
 		fwd, ferr := ForwardAddr(m.addr)
 		require.NoError(t, ferr)
 		stop, ferr := m.node.ServeForward(fwd, tc)
@@ -228,8 +231,14 @@ func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
 		}
 		members = append(members, m)
 	}
-	leader, follower := members[0], members[1]
+	leader, follower = members[0], members[1]
 	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	return leader, follower
+}
+
+func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
+	leader, follower := leaderAndFollower(t, 18720)
+	var err error
 
 	require.NoError(t, follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "from", Value: "follower"}, 5*time.Second))
 	require.Eventually(t, func() bool { v, ok := leader.setting("from"); return ok && v == "follower" }, 5*time.Second, 50*time.Millisecond)

@@ -23,6 +23,7 @@ func newTestApps(t *testing.T, runner *fakeRunner) *AppManager {
 	t.Helper()
 	m := NewAppManager(logger.Default())
 	m.runner = runner
+	m.units = installUnits{} // tests do not start units
 	m.dataDir = t.TempDir()
 	m.k3sBinary = "" // tests choose whether K3s is installed
 	old := primaryAddress

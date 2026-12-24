@@ -34,6 +34,8 @@ type AppManager struct {
 	fetch   func(ctx context.Context, url string) ([]byte, error)
 	dataDir string // root for app data, one directory per app
 	timeout time.Duration
+	// units runs the Docker install script in a unit of its own, when this node has systemd.
+	units installUnits
 	// k3sBinary is where K3s would be installed; its presence reserves K3s's ports.
 	k3sBinary string
 
@@ -55,6 +57,7 @@ func NewAppManager(log logger.Interface) *AppManager {
 		fetch:     httpFetch,
 		dataDir:   "/var/lib/pi-agent/apps",
 		timeout:   appOperationTimeout,
+		units:     defaultInstallUnits,
 		k3sBinary: DefaultK3sPaths().Binary,
 		busy:      map[string]pb.AppPhase{},
 		failure:   map[string]string{},
@@ -270,7 +273,7 @@ func (m *AppManager) ensureDocker(ctx context.Context) error {
 		return fmt.Errorf("write Docker install script: %w", werr)
 	}
 	// The Docker installer runs package managers: see withStopGrace.
-	if out, err := m.runner.Run(withStopGrace(ctx, killGraceDefault), nil, "sh", f.Name()); err != nil {
+	if out, err := m.units.run(ctx, m.runner, "docker", nil, []string{f.Name()}); err != nil {
 		return fmt.Errorf("Docker install failed: %w: %s", err, tail(string(out)))
 	}
 	return nil

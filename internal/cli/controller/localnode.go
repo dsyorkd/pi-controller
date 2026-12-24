@@ -173,5 +173,5 @@ func startFleet(cfg *config.Config, db *storage.Database, log logger.Interface) 
 	}
 	var ips []string
 	_ = db.DB().Model(&models.Node{}).Where("ip_address <> ''").Pluck("ip_address", &ips).Error
-	return fleet.StartFromConfig(cfg, name, fleet.Meta{Serves: true, APIPort: cfg.API.Port}, ips, log)
+	return fleet.StartFromConfig(cfg, name, fleet.Meta{Serves: true, APIPort: cfg.API.Port, CmdVersion: replicated.CommandVersion}, ips, log)
 }
