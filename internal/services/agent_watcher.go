@@ -43,6 +43,7 @@ const (
 // been silent past the grace period and the node is not in upgrade mode.
 type AgentWatcher struct {
 	events
+	replication
 	db     *storage.Database
 	logger logger.Interface
 	agent  K3sAgent
@@ -171,6 +172,11 @@ func (w *AgentWatcher) CheckAll(ctx context.Context) {
 		return
 	}
 	for i := range nodes {
+		// A node taken out while its agent was away may have been removed by
+		// another leader: the shared record says K3s is still to be cleaned off it.
+		if !nodes[i].K3sCleanupPending && w.cleanupPendingShared(&nodes[i]) {
+			nodes[i].K3sCleanupPending = true
+		}
 		// Upgrade mode may have been set on another serving node.
 		if t := sharedMaintenance(w.db.DB(), nodes[i].MACAddress); t != nil &&
 			(nodes[i].MaintenanceUntil == nil || t.After(*nodes[i].MaintenanceUntil)) {
@@ -378,8 +384,7 @@ func (w *AgentWatcher) finishCleanup(ctx context.Context, n *models.Node, k3sGon
 	}
 	if n.ClusterID != nil {
 		// The node was added to a cluster again: the K3s on it is the new one.
-		w.db.DB().Model(&models.Node{}).Where("id = ?", n.ID).Update("k3s_cleanup_pending", false)
-		n.K3sCleanupPending = false
+		w.clearCleanup(n)
 		return
 	}
 	if !k3sGone {
@@ -392,9 +397,54 @@ func (w *AgentWatcher) finishCleanup(ctx context.Context, n *models.Node, k3sGon
 		w.logger.WithField("node", n.Name).Info("Removing K3s from a node that left its cluster while away")
 		return
 	}
+	w.clearCleanup(n)
+}
+
+// clearCleanup records that no K3s cleanup is pending on the node, here and in
+// the fleet.
+func (w *AgentWatcher) clearCleanup(n *models.Node) {
+	if err := deleteSettings(w.db.DB(), w.repl, cleanupKey(n.MACAddress)); err != nil {
+		w.logger.WithError(err).WithField("node", n.Name).Warn("Could not record that the K3s cleanup is done; it will be tried again")
+		return
+	}
 	if err := w.db.DB().Model(&models.Node{}).Where("id = ?", n.ID).Update("k3s_cleanup_pending", false).Error; err == nil {
 		n.K3sCleanupPending = false
 	}
+}
+
+// cleanupKeyPrefix starts the shared setting that says K3s must still be removed
+// from a node that left its cluster while its agent was away. The flag on the
+// node's row is local to the node that removed it; a new leader reads this.
+const cleanupKeyPrefix = "node.cleanup."
+
+func cleanupKey(mac string) string { return cleanupKeyPrefix + models.CanonicalMAC(mac) }
+
+// cleanupMaxAge is how long the shared note counts. A node that left the fleet
+// before its cleanup finished must not have K3s removed years later, from
+// whatever its owner installed since.
+const cleanupMaxAge = 30 * 24 * time.Hour
+
+// cleanupPendingShared says whether the fleet still wants K3s removed from n.
+// The note holds the time it was written. One that has expired, that cannot be
+// read, or that is older than this node's registration (the machine was removed
+// and enrolled again since) is deleted and ignored.
+func (w *AgentWatcher) cleanupPendingShared(n *models.Node) bool {
+	if n.MACAddress == "" {
+		return false
+	}
+	key := cleanupKey(n.MACAddress)
+	var row models.Setting
+	if err := w.db.DB().Where("key = ?", key).First(&row).Error; err != nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, row.Value)
+	if err == nil && time.Since(at) < cleanupMaxAge && !at.Before(n.CreatedAt.Truncate(time.Second)) {
+		return true
+	}
+	if derr := deleteSettings(w.db.DB(), w.repl, key); derr != nil {
+		w.logger.WithError(derr).WithField("node", n.Name).Warn("Could not remove an old K3s cleanup note")
+	}
+	return false
 }
 
 func (w *AgentWatcher) save(n *models.Node, cols map[string]interface{}) {
