@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -66,7 +67,7 @@ func TestProtectedPackages(t *testing.T) {
 func TestPkgCommandPerManager(t *testing.T) {
 	type want struct{ argv, sim []string }
 	cases := map[string]want{
-		"apt":    {[]string{"apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=60", "htop"}, []string{"apt-get", "-s", "install", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=60", "htop"}},
+		"apt":    {[]string{"apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=60", "--no-remove", "htop"}, []string{"apt-get", "-s", "install", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=60", "htop"}},
 		"dnf":    {[]string{"dnf", "-y", "install", "htop"}, []string{"dnf", "--assumeno", "install", "htop"}},
 		"apk":    {[]string{"apk", "add", "htop"}, []string{"apk", "add", "--simulate", "htop"}},
 		"pacman": {[]string{"pacman", "-S", "--noconfirm", "--needed", "htop"}, nil},
@@ -152,6 +153,7 @@ func TestSimulationRefusesWhatWouldRemoveProtectedPackages(t *testing.T) {
 }
 
 func newJobs(t *testing.T, exec jobExec) *packageJobs {
+	trustedUID = uint32(os.Getuid())
 	return &packageJobs{exec: exec, dir: t.TempDir()}
 }
 
@@ -333,7 +335,12 @@ func TestSystemdJobSurvivesAgentRestart(t *testing.T) {
 	assert.Contains(t, joined, "StandardOutput=append:"+j.logPath(id))
 	assert.Contains(t, joined, "RuntimeMaxSec=")
 	assert.NotContains(t, joined, "SIGKILL")
-	assert.Equal(t, "htop", started[len(started)-1])
+	assert.Equal(t, j.scriptPath(id), started[len(started)-1], "the job is a script in the jobs folder, not a shell string")
+	assert.Contains(t, joined, "TimeoutStopSec=1800", "systemd waits as long as the direct mode does before SIGKILL")
+	script, err := os.ReadFile(j.scriptPath(id))
+	require.NoError(t, err)
+	assert.Contains(t, string(script), "'apt-get' '-s' 'install'", "the plan is checked again inside the job")
+	assert.Contains(t, string(script), "'--no-remove' 'htop'")
 
 	// The agent restarts while the unit is still active: the new agent follows it.
 	restarted := &packageJobs{dir: j.dir}
@@ -386,4 +393,192 @@ func TestLockReason(t *testing.T) {
 	assert.NotEmpty(t, lockReason("Another app is currently holding the yum lock; waiting for it to exit..."))
 	assert.NotEmpty(t, lockReason("System management is locked by the application with pid 1234"))
 	assert.Empty(t, lockReason("E: Unable to locate package nosuch"))
+}
+
+func TestJobScriptStopsWhenThePlanChangedAfterTheCheck(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	j := newJobs(t, nil)
+	bin := t.TempDir()
+	ran := filepath.Join(t.TempDir(), "ran")
+	extra := filepath.Join(t.TempDir(), "extra")
+	fake := "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = -s ]; then echo 'Inst htop'; [ -e " + extra + " ] && echo 'Remv openssh-server [1]'; exit 0; fi; done\necho real >> " + ran + "\nexit 0\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "apt-get"), []byte(fake), 0o755))
+	job := &pkgJob{ID: "9-1"}
+	argv, sim, err := pkgCommand("apt", "install", []string{"htop"})
+	require.NoError(t, err)
+	plan := planLines("apt", "Inst htop\n") // what the first dry run showed: nothing removed
+	require.NoError(t, os.WriteFile(j.planPath(job.ID), []byte(plan), 0o600))
+	require.NoError(t, os.WriteFile(j.scriptPath(job.ID), []byte(j.jobScript(job, "apt", argv, sim)), 0o700))
+	run := func() (string, error) {
+		cmd := exec.Command("sh", j.scriptPath(job.ID))
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	// Nothing changed: the command runs and its exit code is recorded.
+	_, err = run()
+	require.NoError(t, err)
+	assert.FileExists(t, ran)
+	b, _ := os.ReadFile(j.exitPath(job.ID))
+	assert.Equal(t, "0", strings.TrimSpace(string(b)))
+	require.NoError(t, os.Remove(ran))
+
+	// The lists changed in between: now it would also remove openssh-server.
+	require.NoError(t, os.WriteFile(extra, nil, 0o600))
+	out, err := run()
+	require.Error(t, err)
+	assert.Contains(t, out, planChangedLine)
+	assert.NoFileExists(t, ran, "the real command never ran")
+	b, _ = os.ReadFile(j.exitPath(job.ID))
+	assert.Equal(t, "75", strings.TrimSpace(string(b)))
+	assert.Contains(t, changedReason(out), "nothing was run")
+}
+
+func TestDirectJobStopsWhenThePlanChanged(t *testing.T) {
+	ran := false
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { ran = true; return 0, nil })
+	e := fakeEnv(t, []string{"apt-get"}, nil)
+	calls := 0
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return []byte("Inst htop\n"), nil
+		}
+		return []byte("Inst htop\nRemv libfoo1 [1]\n"), nil // changed after the first check
+	}
+	id, err := j.start(context.Background(), e, "install", []string{"htop"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, jobFailed, waitState(t, j, e, id))
+	assert.False(t, ran)
+	s, _ := j.get(e, id, 0)
+	assert.Contains(t, s.Error, "nothing was run")
+}
+
+func TestNoRemoveBlockIsExplained(t *testing.T) {
+	assert.Contains(t, changedReason("E: Packages need to be removed but remove is disabled."), "needs to remove other packages")
+}
+
+func TestDnfIsToldWhatItMayNeverRemove(t *testing.T) {
+	e := fakeEnv(t, []string{"dnf", "rpm"}, nil)
+	e.run = func(_ context.Context, name string, _ ...string) ([]byte, error) {
+		return []byte("openssh-server\nhtop\nsystemd\nsystemd\nk3s\n"), nil
+	}
+	names := installedProtected(context.Background(), e, protectCtx{})
+	assert.Equal(t, []string{"k3s", "openssh-server", "systemd"}, names)
+	argv := withDnfProtection([]string{"dnf", "-y", "install", "htop"}, names)
+	assert.Equal(t, []string{"dnf", "--setopt=protected_packages=k3s,openssh-server,systemd", "-y", "install", "htop"}, argv)
+	assert.Equal(t, []string{"dnf", "-y"}, withDnfProtection([]string{"dnf", "-y"}, nil))
+}
+
+func TestJobFolderMustBeAPlainPrivateFolderOwnedByTheAgent(t *testing.T) {
+	trustedUID = uint32(os.Getuid())
+	root := t.TempDir()
+	good := filepath.Join(root, "jobs")
+	require.NoError(t, ensureJobDir(good))
+	require.NoError(t, ensureJobDir(good), "an existing good folder is fine")
+
+	loose := filepath.Join(root, "loose")
+	require.NoError(t, os.Mkdir(loose, 0o755))
+	require.NoError(t, os.Chmod(loose, 0o777))
+	assert.ErrorContains(t, ensureJobDir(loose), "written by other users")
+	groupW := filepath.Join(root, "group")
+	require.NoError(t, os.Mkdir(groupW, 0o700))
+	require.NoError(t, os.Chmod(groupW, 0o770))
+	assert.Error(t, ensureJobDir(groupW))
+
+	link := filepath.Join(root, "link")
+	require.NoError(t, os.Symlink(good, link))
+	assert.ErrorContains(t, ensureJobDir(link), "not a plain folder")
+
+	trustedUID = uint32(os.Getuid()) + 1
+	assert.ErrorContains(t, ensureJobDir(good), "not owned")
+	trustedUID = uint32(os.Getuid())
+
+	// Job files are never created through a link planted in the folder.
+	target := filepath.Join(root, "victim")
+	require.NoError(t, os.Symlink(target, filepath.Join(good, "x.log")))
+	require.NoError(t, writeNew(filepath.Join(good, "x.log"), []byte("hi"), 0o600), "a planted link is replaced, not followed")
+	assert.NoFileExists(t, target)
+	require.NoError(t, os.Symlink(target, filepath.Join(good, "y.log")))
+	_, err := os.OpenFile(filepath.Join(good, "y.log"), os.O_WRONLY|syscall.O_NOFOLLOW, 0)
+	assert.Error(t, err)
+
+	// A start on a bad folder is refused and runs nothing.
+	e := aptEnv(t)
+	j := &packageJobs{exec: func(context.Context, []string, io.Writer) (int, error) { t.Fatal("ran"); return 0, nil }, dir: loose}
+	_, err = j.start(context.Background(), e, "refresh", nil, false)
+	assert.Equal(t, codes.Internal, code(err))
+}
+
+func TestAJobThatIgnoresSIGTERMIsKilledOnlyAfterTheGrace(t *testing.T) {
+	killGrace = 700 * time.Millisecond
+	defer func() { killGrace = killGraceDefault }()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	c, err := realJobExec(ctx, []string{"sh", "-c", `trap '' TERM; while :; do sleep 1; done`}, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, -1, c, "killed by a signal")
+	took := time.Since(start)
+	assert.GreaterOrEqual(t, took, 800*time.Millisecond, "not killed at the time limit")
+	assert.Less(t, took, 10*time.Second)
+}
+
+func TestStartWhileAJobRunsSaysWhenItStartedAndIfItWasAskedToStop(t *testing.T) {
+	release := make(chan struct{})
+	j := newJobs(t, func(_ context.Context, _ []string, _ io.Writer) (int, error) { <-release; return 0, nil })
+	e := aptEnv(t)
+	id, err := j.start(context.Background(), e, "install", []string{"htop"}, false)
+	require.NoError(t, err)
+	_, err = j.start(context.Background(), e, "refresh", nil, false)
+	assert.ErrorContains(t, err, "running since")
+	assert.NotContains(t, err.Error(), "asked to stop")
+
+	j.mu.Lock()
+	j.cur.Started = time.Now().Add(-jobMaxRuntime - time.Minute)
+	j.mu.Unlock()
+	_, err = j.start(context.Background(), e, "refresh", nil, false)
+	assert.ErrorContains(t, err, "asked to stop")
+	assert.ErrorContains(t, err, "killed")
+	close(release)
+	waitState(t, j, e, id)
+}
+
+func TestOldJobsArePrunedAndBigLogsAreReadFromTheEnd(t *testing.T) {
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { return 0, nil })
+	e := fakeEnv(t, []string{"apk"}, nil)
+	e.run = func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
+	var last string
+	for i := 0; i < keepJobs+5; i++ {
+		id, err := j.start(context.Background(), e, "refresh", nil, false)
+		require.NoError(t, err)
+		waitState(t, j, e, id)
+		j.mu.Lock()
+		j.cur.Started = time.Now().Add(time.Duration(i) * time.Second)
+		j.save(j.cur)
+		j.mu.Unlock()
+		last = id
+		time.Sleep(2 * time.Millisecond)
+	}
+	metas, _ := filepath.Glob(filepath.Join(j.dir, "*.json"))
+	assert.LessOrEqual(t, len(metas), keepJobs)
+	assert.FileExists(t, j.metaPath(last), "the newest job is kept")
+
+	// A log far past the tail window: the end is shown and the count stays right.
+	var big strings.Builder
+	n := (tailBytes / 20) * 3
+	for i := 0; i < n; i++ {
+		big.WriteString("line " + strings.Repeat("x", 12) + "\n")
+	}
+	require.NoError(t, os.WriteFile(j.logPath(last), []byte(big.String()), 0o600))
+	lines, total := j.readLines(last)
+	assert.Equal(t, n, total)
+	assert.LessOrEqual(t, len(lines), maxJobLines)
+	assert.Equal(t, "line "+strings.Repeat("x", 12), lines[len(lines)-1])
+	s, err := j.get(e, last, 0)
+	require.NoError(t, err)
+	assert.Equal(t, clampInt32(n), s.NextLine)
+	assert.LessOrEqual(t, len(s.Lines), maxJobLines)
 }

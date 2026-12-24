@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -106,6 +107,10 @@ func pkgCommand(mgr, action string, pkgs []string) (argv, sim []string, err erro
 		if action != "refresh" {
 			simBase = append([]string{aptGet, "-s", base[1]}, base[3:]...)
 		}
+		// The dry run must show what would be removed, so only the real command refuses removals.
+		if action == "install" || action == "upgrade_all" {
+			base = append(base, "--no-remove")
+		}
 	case "dnf":
 		verb := map[string]string{"install": "install", "remove": "remove", "upgrade_all": "upgrade"}[action]
 		if action == "refresh" {
@@ -189,20 +194,99 @@ func checkPackageJob(action string, pkgs []string, c protectCtx) error {
 // would remove anything protected. If the dry run cannot be run or read, the
 // job does not run: an unknown effect is not a safe one.
 func simulate(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx) error {
+	_, err := simulatePlan(ctx, e, mgr, sim, c)
+	return err
+}
+
+// simulatePlan is simulate, and also returns the plan's fingerprint (see
+// planLines) so the job can check that the plan has not changed when it runs.
+func simulatePlan(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx) (string, error) {
 	if sim == nil {
-		return nil
+		return "", nil
 	}
 	out, err := e.run(ctx, sim[0], sim[1:]...)
 	rems, ok := parseRemovals(mgr, out, err)
 	if !ok {
-		return status.Errorf(codes.FailedPrecondition, "could not work out what this change would do (%s), so it was not run", firstLine(string(out), err))
+		return "", status.Errorf(codes.FailedPrecondition, "could not work out what this change would do (%s), so it was not run", firstLine(string(out), err))
 	}
 	for _, r := range rems {
 		if why := c.protectedReason(r.name, r.version); why != "" {
-			return status.Errorf(codes.FailedPrecondition, "this change would also remove %s, which is kept installed: %s", r.name, why)
+			return "", status.Errorf(codes.FailedPrecondition, "this change would also remove %s, which is kept installed: %s", r.name, why)
 		}
 	}
-	return nil
+	return planLines(mgr, string(out)), nil
+}
+
+// planKeep and planDrop pick the lines of a dry run that say what it would
+// do. The same expressions are used by grep inside the job's script, so the
+// plan checked at the start and the plan checked just before the command run
+// compare equal exactly when nothing changed.
+var (
+	planKeep = map[string]string{"apt": `^Remv `, "apk": `Purging`}
+	planDrop = map[string]string{"dnf": `^Last metadata`}
+)
+
+func planExprs(mgr string) (keep, drop string) {
+	keep, drop = planKeep[mgr], planDrop[mgr]
+	if keep == "" {
+		keep = "."
+	}
+	if drop == "" {
+		drop = "^$"
+	}
+	return keep, drop
+}
+
+// planLines is the dry run's plan: the lines that matter, one per line.
+func planLines(mgr, out string) string {
+	keep, drop := planExprs(mgr)
+	kr, dr := regexp.MustCompile(keep), regexp.MustCompile(drop)
+	var b strings.Builder
+	for _, l := range strings.Split(out, "\n") {
+		if kr.MatchString(l) && !dr.MatchString(l) {
+			b.WriteString(l + "\n")
+		}
+	}
+	return b.String()
+}
+
+// shQuote quotes one word for /bin/sh.
+func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func shJoin(argv []string) string {
+	q := make([]string, len(argv))
+	for i, a := range argv {
+		q[i] = shQuote(a)
+	}
+	return strings.Join(q, " ")
+}
+
+// installedProtected lists the installed rpm packages that must stay, so dnf
+// can be told (protected_packages) to refuse removing them whatever a later
+// dependency change says.
+func installedProtected(ctx context.Context, e sysEnv, c protectCtx) []string {
+	out, err := e.run(ctx, "rpm", "-qa", "--qf", "%{NAME}\\n")
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, n := range strings.Fields(string(out)) {
+		if !seen[n] && packageName.MatchString(n) && c.protectedReason(n, "") != "" {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// withDnfProtection tells dnf which packages it may never remove.
+func withDnfProtection(argv []string, names []string) []string {
+	if len(names) == 0 || len(argv) < 2 {
+		return argv
+	}
+	return append([]string{argv[0], "--setopt=protected_packages=" + strings.Join(names, ",")}, argv[1:]...)
 }
 
 func firstLine(out string, err error) string {

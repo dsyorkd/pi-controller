@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,15 +29,24 @@ import (
 const (
 	maxJobLines   = 5000
 	maxLineLength = 2000
-	maxLogBytes   = 8 << 20
+	tailBytes     = 1 << 20 // how much of a log is read back for display
+	keepJobs      = 10
 	// A package job on an SD card can take hours; it is never hard-killed,
 	// because stopping dpkg or rpm halfway breaks packages.
 	jobMaxRuntime = 3 * time.Hour
-	defaultJobDir = "/var/lib/pi-agent/jobs"
+	// killGrace is how long a job that ignores SIGTERM is left alone after its
+	// time limit before SIGKILL. Systemd's TimeoutStopSec uses the same wait.
+	killGraceDefault = 30 * time.Minute
+	defaultJobDir    = "/var/lib/pi-agent/jobs"
 )
 
 // pollEvery is how often a systemd-run job is checked; a variable for tests.
 var pollEvery = 2 * time.Second
+
+var killGrace = killGraceDefault
+
+// trustedUID owns the jobs folder; a variable for tests, which are not root.
+var trustedUID = uint32(0)
 
 // Job states.
 const (
@@ -66,14 +77,23 @@ type jobExec func(ctx context.Context, argv []string, out io.Writer) (int, error
 
 // realJobExec runs argv as a child. On a timeout or cancel it sends SIGTERM
 // to the group and then keeps waiting: dpkg and rpm must be allowed to finish
-// the step they are in.
+// the step they are in. Only a job that ignores SIGTERM for killGrace is killed.
 func realJobExec(ctx context.Context, argv []string, out io.Writer) (int, error) {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = jobEnv()
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	var killer *time.Timer
+	cmd.Cancel = func() error {
+		pid := cmd.Process.Pid
+		// A job that ignores SIGTERM is killed only after a long wait.
+		killer = time.AfterFunc(killGrace, func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+		return syscall.Kill(-pid, syscall.SIGTERM)
+	}
 	err := cmd.Run()
+	if killer != nil {
+		killer.Stop()
+	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		return ee.ExitCode(), nil
@@ -109,6 +129,10 @@ var agentJobs = &packageJobs{exec: realJobExec, dir: defaultJobDir}
 func (j *packageJobs) logPath(id string) string  { return filepath.Join(j.dir, id+".log") }
 func (j *packageJobs) metaPath(id string) string { return filepath.Join(j.dir, id+".json") }
 func (j *packageJobs) exitPath(id string) string { return filepath.Join(j.dir, id+".exit") }
+func (j *packageJobs) planPath(id string) string { return filepath.Join(j.dir, id+".plan") }
+func (j *packageJobs) scriptPath(id string) string {
+	return filepath.Join(j.dir, id+".sh")
+}
 
 func (j *packageJobs) save(job *pkgJob) {
 	b, err := json.Marshal(job)
@@ -116,8 +140,71 @@ func (j *packageJobs) save(job *pkgJob) {
 		return
 	}
 	tmp := j.metaPath(job.ID) + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
+	if writeNew(tmp, b, 0o600) == nil {
 		_ = os.Rename(tmp, j.metaPath(job.ID))
+	}
+}
+
+// writeNew creates a file that must not exist and is not followed through a
+// symlink; a leftover is removed first (Remove never follows links).
+func writeNew(p string, data []byte, perm os.FileMode) error {
+	_ = os.Remove(p)
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, perm)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// ensureJobDir makes sure the jobs folder is a real folder that only the
+// agent's user can write to. MkdirAll alone would accept an existing folder
+// with loose permissions or a symlink, and the job files follow what is there.
+func ensureJobDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a plain folder (a symlink or a file)", dir)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s can be written by other users (mode %o)", dir, fi.Mode().Perm())
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != trustedUID {
+		return fmt.Errorf("%s is not owned by the agent's user", dir)
+	}
+	return nil
+}
+
+// prune keeps the newest keepJobs jobs and removes the files of the rest.
+func (j *packageJobs) prune(keep int) {
+	type rec struct {
+		id      string
+		started time.Time
+	}
+	var all []rec
+	metas, _ := filepath.Glob(filepath.Join(j.dir, "*.json"))
+	for _, m := range metas {
+		var job pkgJob
+		if b, err := os.ReadFile(m); err == nil && json.Unmarshal(b, &job) == nil && job.ID != "" {
+			all = append(all, rec{job.ID, job.Started})
+		}
+	}
+	sort.Slice(all, func(a, b int) bool { return all[a].started.After(all[b].started) })
+	for i := keep; i < len(all); i++ {
+		if j.cur != nil && j.cur.ID == all[i].id && j.cur.State == jobRunning {
+			continue
+		}
+		for _, f := range []string{j.logPath(all[i].id), j.metaPath(all[i].id), j.exitPath(all[i].id), j.planPath(all[i].id), j.scriptPath(all[i].id)} {
+			_ = os.Remove(f)
+		}
 	}
 }
 
@@ -131,6 +218,10 @@ func (j *packageJobs) recoverLatest(e sysEnv) {
 		return
 	}
 	j.recovered = true
+	if ensureJobDir(j.dir) != nil {
+		j.mu.Unlock()
+		return
+	}
 	metas, _ := filepath.Glob(filepath.Join(j.dir, "*.json"))
 	var newest *pkgJob
 	for _, m := range metas {
@@ -178,7 +269,10 @@ func (j *packageJobs) settle(job *pkgJob, code int, runErr error) {
 		job.State, job.Error = jobFailed, runErr.Error()
 	case code != 0:
 		job.State, job.Error = jobFailed, fmt.Sprintf("exited with code %d", code)
-		if why := lockReason(j.logTail(job.ID)); why != "" {
+		tail := j.logTail(job.ID)
+		if why := lockReason(tail); why != "" {
+			job.Error = why
+		} else if why := changedReason(tail); why != "" {
 			job.Error = why
 		}
 	default:
@@ -202,6 +296,20 @@ func lockReason(tail string) string {
 	return ""
 }
 
+const planChangedLine = "pi-controller: the plan changed since it was checked, so nothing was run"
+
+// changedReason explains the two ways a job stops before changing anything
+// because the package lists moved under it.
+func changedReason(tail string) string {
+	switch {
+	case strings.Contains(tail, planChangedLine):
+		return "the packages available changed after the change was checked, so nothing was run; try again"
+	case strings.Contains(tail, "remove is disabled"), strings.Contains(tail, "Packages need to be removed"):
+		return "this change needs to remove other packages, which is not allowed from here; nothing was changed"
+	}
+	return ""
+}
+
 func (j *packageJobs) logTail(id string) string {
 	lines, _ := j.readLines(id)
 	if len(lines) > 60 {
@@ -210,19 +318,54 @@ func (j *packageJobs) logTail(id string) string {
 	return strings.Join(lines, "\n")
 }
 
-// readLines returns the log's lines, capped in length and number.
+// readLines returns the newest lines of the log, capped in length and number,
+// and the total number of lines in the file. Only the last tailBytes are read
+// into memory; the total is counted in chunks.
 func (j *packageJobs) readLines(id string) ([]string, int) {
-	f, err := os.Open(j.logPath(id))
+	f, err := os.OpenFile(j.logPath(id), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, 0
 	}
 	defer f.Close()
-	var lines []string
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, 0
+	}
+	size := fi.Size()
+	// Count newlines over the whole file without keeping it.
 	total := 0
-	sc := bufio.NewScanner(io.LimitReader(f, maxLogBytes))
+	buf := make([]byte, 64*1024)
+	last := byte('\n')
+	for off := int64(0); off < size; {
+		n, rerr := f.ReadAt(buf, off)
+		if n > 0 {
+			total += bytes.Count(buf[:n], []byte{'\n'})
+			last = buf[n-1]
+			off += int64(n)
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	if last != '\n' {
+		total++ // the last line has no newline yet
+	}
+	start := int64(0)
+	if size > tailBytes {
+		start = size - tailBytes
+	}
+	data := make([]byte, size-start)
+	n, _ := f.ReadAt(data, start)
+	data = data[:n]
+	if start > 0 { // drop the partial first line
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			data = data[i+1:]
+		}
+	}
+	var lines []string
+	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
 	for sc.Scan() {
-		total++
 		line := strings.TrimRight(sc.Text(), "\r")
 		if len(line) > maxLineLength {
 			line = line[:maxLineLength] + "…"
@@ -292,24 +435,30 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 	}
 	j.recoverLatest(e)
 	j.mu.Lock()
-	if j.cur != nil && j.cur.State == jobRunning {
+	if busy := j.runningMessage(); busy != "" {
 		j.mu.Unlock()
-		return "", status.Error(codes.FailedPrecondition, "a package job is already running on this node")
+		return "", status.Error(codes.FailedPrecondition, busy)
 	}
 	j.mu.Unlock()
+	if mgr == "dnf" {
+		prot := installedProtected(ctx, e, pc)
+		argv, sim = withDnfProtection(argv, prot), withDnfProtection(sim, prot)
+	}
 	// What the change would do, before it does it.
-	if err := simulate(ctx, e, mgr, sim, pc); err != nil {
+	plan, err := simulatePlan(ctx, e, mgr, sim, pc)
+	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(j.dir, 0o700); err != nil {
-		return "", status.Errorf(codes.Internal, "cannot keep job records: %v", err)
+	if err := ensureJobDir(j.dir); err != nil {
+		return "", status.Errorf(codes.Internal, "cannot keep job records safely: %v", err)
 	}
 
 	j.mu.Lock()
-	if j.cur != nil && j.cur.State == jobRunning { // lost a race with another start
+	if busy := j.runningMessage(); busy != "" { // lost a race with another start
 		j.mu.Unlock()
-		return "", status.Error(codes.FailedPrecondition, "a package job is already running on this node")
+		return "", status.Error(codes.FailedPrecondition, busy)
 	}
+	j.prune(keepJobs - 1)
 	j.seq++
 	job := &pkgJob{ID: fmt.Sprintf("%d-%d", time.Now().Unix(), j.seq), Action: action, Pkgs: pkgs, State: jobRunning, Started: time.Now(), Mode: "direct"}
 	if e.has("systemd-run") && pathExists(e.fs.path("/run/systemd/system")) {
@@ -318,10 +467,15 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 	j.cur = job
 	j.save(job)
 	j.mu.Unlock()
-	_ = os.WriteFile(j.logPath(job.ID), []byte("$ "+strings.Join(argv, " ")+"\n"), 0o600)
+	if err := writeNew(j.logPath(job.ID), []byte("$ "+strings.Join(argv, " ")+"\n"), 0o600); err != nil {
+		j.mu.Lock()
+		j.settle(job, -1, err)
+		j.mu.Unlock()
+		return "", status.Errorf(codes.Internal, "cannot create the job's log: %v", err)
+	}
 
 	if job.Mode == "systemd" {
-		if err := j.startUnit(ctx, e, job, argv); err != nil {
+		if err := j.startUnit(ctx, e, job, mgr, argv, sim, plan); err != nil {
 			j.mu.Lock()
 			j.settle(job, -1, err)
 			j.mu.Unlock()
@@ -330,25 +484,67 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 		go j.monitor(e, job)
 		return job.ID, nil
 	}
-	go j.runDirect(job, argv)
+	go j.runDirect(e, job, mgr, argv, sim, plan)
 	return job.ID, nil
 }
 
+// runningMessage says why a new job cannot start while one runs, with when it
+// started and whether it has passed its limit. j.mu must be held.
+func (j *packageJobs) runningMessage() string {
+	if j.cur == nil || j.cur.State != jobRunning {
+		return ""
+	}
+	since := j.cur.Started.Format(time.RFC1123)
+	msg := fmt.Sprintf("a package job (%s) has been running since %s", j.cur.Action, since)
+	if over := time.Since(j.cur.Started) - jobMaxRuntime; over > 0 {
+		msg += fmt.Sprintf("; it passed its %s limit and was asked to stop, but has not ended. It will be killed %s after that if it still ignores the request", jobMaxRuntime, killGrace)
+	}
+	return msg
+}
+
+// jobScript is what a systemd job runs. It checks the plan again just before
+// the command, because the package lists can change after the first check, and
+// stops without changing anything if the plan is different. It writes the exit
+// code to a file, because systemd forgets a finished unit.
+func (j *packageJobs) jobScript(job *pkgJob, mgr string, argv, sim []string) string {
+	var b strings.Builder
+	exit := shQuote(j.exitPath(job.ID))
+	b.WriteString("#!/bin/sh\n")
+	b.WriteString("finish() { echo \"$1\" > " + exit + "; exit \"$1\"; }\n")
+	if sim != nil {
+		keep, drop := planExprs(mgr)
+		raw, now := shQuote(j.planPath(job.ID)+".raw"), shQuote(j.planPath(job.ID)+".now")
+		b.WriteString(shJoin(sim) + " > " + raw + " 2>&1; rc=$?\n")
+		if mgr == "dnf" {
+			// --assumeno ends with exit 1 after a complete plan.
+			b.WriteString("if grep -q -E 'Transaction Summary|Nothing to do' " + raw + "; then rc=0; else rc=1; fi\n")
+		}
+		b.WriteString("grep -E -- " + shQuote(keep) + " " + raw + " | grep -E -v -- " + shQuote(drop) + " > " + now + "\n")
+		b.WriteString("if [ \"$rc\" -ne 0 ] || ! cmp -s " + shQuote(j.planPath(job.ID)) + " " + now + "; then echo " + shQuote(planChangedLine) + "; finish 75; fi\n")
+	}
+	b.WriteString(shJoin(argv) + "\n")
+	b.WriteString("finish \"$?\"\n")
+	return b.String()
+}
+
 // startUnit runs the job as a transient systemd service, so it belongs to
-// systemd and not to the agent: restarting the agent does not touch it. A small
-// wrapper writes the exit code to a file, because systemd forgets a finished
-// unit.
-func (j *packageJobs) startUnit(ctx context.Context, e sysEnv, job *pkgJob, argv []string) error {
-	log, exit := j.logPath(job.ID), j.exitPath(job.ID)
+// systemd and not to the agent: restarting the agent does not touch it.
+func (j *packageJobs) startUnit(ctx context.Context, e sysEnv, job *pkgJob, mgr string, argv, sim []string, plan string) error {
+	log := j.logPath(job.ID)
+	if err := writeNew(j.planPath(job.ID), []byte(plan), 0o600); err != nil {
+		return err
+	}
+	if err := writeNew(j.scriptPath(job.ID), []byte(j.jobScript(job, mgr, argv, sim)), 0o700); err != nil {
+		return err
+	}
 	args := []string{
 		"--unit", job.Unit, "--quiet", "--description", "pi-controller package job",
 		"--property", "StandardOutput=append:" + log, "--property", "StandardError=append:" + log,
-		"--property", fmt.Sprintf("RuntimeMaxSec=%d", int(jobMaxRuntime.Seconds())), "--property", "TimeoutStopSec=30min",
+		"--property", fmt.Sprintf("RuntimeMaxSec=%d", int(jobMaxRuntime.Seconds())), "--property", fmt.Sprintf("TimeoutStopSec=%d", int(killGraceDefault.Seconds())),
 		"--setenv", "DEBIAN_FRONTEND=noninteractive", "--setenv", "LC_ALL=C", "--setenv", "NEEDRESTART_MODE=l", "--setenv", "NEEDRESTART_SUSPEND=1",
-		"--setenv", "PI_JOB_EXIT=" + exit,
-		"--", "/bin/sh", "-c", `"$@"; code=$?; echo "$code" > "$PI_JOB_EXIT"; exit "$code"`, "pi-pkg",
+		"--", "/bin/sh", j.scriptPath(job.ID),
 	}
-	out, err := e.run(ctx, "systemd-run", append(args, argv...)...)
+	out, err := e.run(ctx, "systemd-run", args...)
 	if err != nil {
 		return fmt.Errorf("systemd-run: %w %s", err, strings.TrimSpace(string(out)))
 	}
@@ -373,10 +569,10 @@ func (j *packageJobs) monitor(e sysEnv, job *pkgJob) {
 	}
 }
 
-func (j *packageJobs) runDirect(job *pkgJob, argv []string) {
+func (j *packageJobs) runDirect(e sysEnv, job *pkgJob, mgr string, argv, sim []string, plan string) {
 	ctx, cancel := context.WithTimeout(context.Background(), jobMaxRuntime)
 	defer cancel()
-	f, err := os.OpenFile(j.logPath(job.ID), os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(j.logPath(job.ID), os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		j.mu.Lock()
 		j.settle(job, -1, err)
@@ -384,6 +580,16 @@ func (j *packageJobs) runDirect(job *pkgJob, argv []string) {
 		return
 	}
 	defer f.Close()
+	if sim != nil { // the same check the systemd script makes
+		out, serr := e.run(ctx, sim[0], sim[1:]...)
+		if _, ok := parseRemovals(mgr, out, serr); !ok || planLines(mgr, string(out)) != plan {
+			_, _ = f.WriteString(planChangedLine + "\n")
+			j.mu.Lock()
+			j.settle(job, 75, nil)
+			j.mu.Unlock()
+			return
+		}
+	}
 	code, runErr := j.exec(ctx, argv, f)
 	j.mu.Lock()
 	defer j.mu.Unlock()
