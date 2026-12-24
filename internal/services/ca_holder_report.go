@@ -85,11 +85,25 @@ func (s *CAService) HolderReport() HolderReport {
 	}
 	r.Holders = s.Holders()
 	r.Recent = s.CAAudit(20)
+	var working int
+	r.Status, working = s.holderStatuses(r.Holders)
+	r.Warnings = append(r.Warnings, holderWarnings(r.Status)...)
+	r.Candidates = s.holderCandidates(r.Holders)
+	r.Warnings = append(r.Warnings, holderCountWarning(len(r.Holders), working)...)
+	if h := s.holderMode(); h != nil {
+		r.ThisNode, r.ThisIsHolder, r.ThisFingerprint = h.nodeID, s.IsHolder(), h.key.Fingerprint()
+	}
+	return r
+}
+
+// holderStatuses says how each holder is doing and how many are working.
+func (s *CAService) holderStatuses(ids []string) ([]HolderStatus, int) {
 	s.mu.Lock()
 	health := s.health
 	s.mu.Unlock()
+	out := make([]HolderStatus, 0, len(ids))
 	working := 0
-	for _, id := range r.Holders {
+	for _, id := range ids {
 		st := HolderStatus{ID: id, Intact: s.sealedIntact(id), Member: true, Seen: true}
 		if health != nil {
 			h := health(id)
@@ -100,20 +114,50 @@ func (s *CAService) HolderReport() HolderReport {
 		if st.Working {
 			working++
 		}
-		r.Status = append(r.Status, st)
+		out = append(out, st)
+	}
+	return out, working
+}
+
+// holderWarnings gives one warning for each holder that is not working, naming
+// the first thing wrong with it.
+func holderWarnings(status []HolderStatus) []string {
+	var out []string
+	for _, st := range status {
 		switch {
 		case !st.Intact:
-			r.Warnings = append(r.Warnings, fmt.Sprintf("The sealed copy of the root for holder %s is missing or damaged.", id))
+			out = append(out, fmt.Sprintf("The sealed copy of the root for holder %s is missing or damaged.", st.ID))
 		case !st.Member:
-			r.Warnings = append(r.Warnings, fmt.Sprintf("Holder %s is not a current member of the fleet.", id))
+			out = append(out, fmt.Sprintf("Holder %s is not a current member of the fleet.", st.ID))
 		case !st.Seen:
-			r.Warnings = append(r.Warnings, fmt.Sprintf("Holder %s has not been seen recently.", id))
+			out = append(out, fmt.Sprintf("Holder %s has not been seen recently.", st.ID))
 		}
 	}
+	return out
+}
+
+// holderCountWarning warns when too few holders are working.
+func holderCountWarning(holders, working int) []string {
+	switch {
+	case holders == 0:
+		return []string{WarnNoHolder}
+	case holders == 1:
+		return []string{WarnOneHolder}
+	case working == 0:
+		return []string{WarnNoWorking}
+	case working == 1:
+		return []string{WarnOneWorking}
+	}
+	return nil
+}
+
+// holderCandidates are the nodes that published a holder key but are not holders.
+func (s *CAService) holderCandidates(holders []string) []HolderCandidate {
 	have := map[string]bool{}
-	for _, h := range r.Holders {
+	for _, h := range holders {
 		have[h] = true
 	}
+	out := []HolderCandidate{}
 	var rows []models.Setting
 	if err := s.db.DB().Where("key LIKE ?", caHolderPrefix+"%").Find(&rows).Error; err == nil {
 		for _, row := range rows {
@@ -122,24 +166,11 @@ func (s *CAService) HolderReport() HolderReport {
 			if have[id] || err != nil {
 				continue
 			}
-			r.Candidates = append(r.Candidates, HolderCandidate{ID: id, Fingerprint: ca.HolderFingerprint(pub)})
+			out = append(out, HolderCandidate{ID: id, Fingerprint: ca.HolderFingerprint(pub)})
 		}
 	}
-	sort.Slice(r.Candidates, func(i, j int) bool { return r.Candidates[i].ID < r.Candidates[j].ID })
-	switch {
-	case len(r.Holders) == 0:
-		r.Warnings = append(r.Warnings, WarnNoHolder)
-	case len(r.Holders) == 1:
-		r.Warnings = append(r.Warnings, WarnOneHolder)
-	case working == 0:
-		r.Warnings = append(r.Warnings, WarnNoWorking)
-	case working == 1:
-		r.Warnings = append(r.Warnings, WarnOneWorking)
-	}
-	if h := s.holderMode(); h != nil {
-		r.ThisNode, r.ThisIsHolder, r.ThisFingerprint = h.nodeID, s.IsHolder(), h.key.Fingerprint()
-	}
-	return r
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 // HolderReportFor is HolderReport for a command run beside a node that may be
