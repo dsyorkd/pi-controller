@@ -33,6 +33,12 @@ type SystemChangeRequest struct {
 	Persist       bool   `json:"persist,omitempty"`      // keep the mount across restarts (an fstab line)
 	ReadOnly      bool   `json:"read_only,omitempty"`    // mount it read-only
 	AllowShared   bool   `json:"allow_shared,omitempty"` // the person confirmed no other machine writes to a shared (iSCSI, FC, NBD) disk
+	// firewall (the node keeps its own tool: ufw, firewalld or nftables, and never switches it)
+	FirewallAction   string `json:"firewall_action,omitempty"` // allow, deny, remove, enable or disable
+	FirewallPort     string `json:"firewall_port,omitempty"`   // 8080 or 8000:8100
+	FirewallProtocol string `json:"firewall_protocol,omitempty"`
+	FirewallSource   string `json:"firewall_source,omitempty"`  // an address or network the rule is limited to
+	FirewallBackend  string `json:"firewall_backend,omitempty"` // the tool the person saw, so a change made against another is refused
 }
 
 // SystemChangePlanView is what a change would do, from the node's own check.
@@ -45,6 +51,7 @@ type SystemChangePlanView struct {
 	Refused    string   `json:"refused,omitempty"`
 	InFstab    bool     `json:"in_fstab,omitempty"`    // an unmount: the mount has a line in /etc/fstab
 	SharedKind string   `json:"shared_kind,omitempty"` // a mount: an iSCSI, Fibre Channel or NBD disk other machines may use
+	KeptOpen   []string `json:"kept_open"`             // a firewall change: what the node keeps reachable whatever the rule says, and why
 }
 
 // SystemChangeView is a change's state on the node.
@@ -66,7 +73,7 @@ const (
 	changeConfirm  = 120 // seconds the node waits for a confirmation before rolling back
 )
 
-var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true}
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true}
 
 // toPB checks a request's shape (the node checks its meaning) so the audit
 // trail and the agent only ever see short, plain values.
@@ -74,10 +81,13 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 	if !changeKinds[r.Kind] {
 		return nil, fmt.Errorf("%w: unknown change %q", ErrInvalidInput, r.Kind)
 	}
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint}} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch} {
 		if len(list) > maxChangeList {
 			return nil, fmt.Errorf("%w: too many values", ErrInvalidInput)
 		}
+	}
+	// Every value is limited in length and may not hold a line break.
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend}} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
@@ -87,7 +97,8 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 	return &pb.SystemChange{Kind: r.Kind, Hostname: r.Hostname, Timezone: r.Timezone, NtpServers: r.NTPServers,
 		DnsServers: r.DNSServers, DnsSearch: r.DNSSearch, AllowNetboot: r.AllowNetboot,
 		Interface: r.Interface, Ipv4Method: r.IPv4Method, Ipv4Address: r.IPv4Address, Ipv4Gateway: r.IPv4Gateway, AllowPath: r.AllowPath,
-		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly, AllowShared: r.AllowShared}, nil
+		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly, AllowShared: r.AllowShared,
+		FirewallAction: r.FirewallAction, FirewallPort: r.FirewallPort, FirewallProtocol: r.FirewallProtocol, FirewallSource: r.FirewallSource, FirewallBackend: r.FirewallBackend}, nil
 }
 
 // target is a short description for the audit trail.
@@ -104,6 +115,15 @@ func (r SystemChangeRequest) target() string {
 			return "unmount " + r.Mountpoint
 		}
 		return "mount " + r.Device + " at " + r.Mountpoint
+	case "firewall":
+		t := r.FirewallAction
+		if r.FirewallPort != "" {
+			t += " " + r.FirewallPort + "/" + r.FirewallProtocol
+		}
+		if r.FirewallSource != "" {
+			t += " from " + r.FirewallSource
+		}
+		return t
 	case "network":
 		t := r.Interface + " " + r.IPv4Method
 		if r.IPv4Address != "" {
@@ -141,7 +161,10 @@ func (s *NodeSystemService) PlanSystemChange(ctx context.Context, nodeID uint, r
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
-	v := &SystemChangePlanView{Summary: p.Summary, Before: p.Before, After: p.After, Steps: p.Steps, Warnings: p.Warnings, Refused: p.Refused, InFstab: p.InFstab, SharedKind: p.SharedKind}
+	v := &SystemChangePlanView{Summary: p.Summary, Before: p.Before, After: p.After, Steps: p.Steps, Warnings: p.Warnings, Refused: p.Refused, InFstab: p.InFstab, SharedKind: p.SharedKind, KeptOpen: p.KeptOpen}
+	if v.KeptOpen == nil {
+		v.KeptOpen = []string{}
+	}
 	if v.Steps == nil {
 		v.Steps = []string{}
 	}
@@ -186,7 +209,12 @@ func (s *NodeSystemService) ApplySystemChange(ctx context.Context, nodeID uint, 
 		return changeView(st), fmt.Errorf("%w: the change was applied but could not be checked afterwards (%v), so the node will roll it back at %s",
 			ErrConflict, err, st.Deadline.AsTime().UTC().Format("15:04:05 UTC"))
 	}
-	done, err := s.agent.ConfirmSystemChange(ctx, node, st.ChangeId)
+	confirm := s.agent.ConfirmSystemChange
+	if req.Kind == "firewall" {
+		// The connection that applied it may be one the new rules let through; confirm from a new one.
+		confirm = s.agent.ConfirmSystemChangeFresh
+	}
+	done, err := confirm(ctx, node, st.ChangeId)
 	if err != nil {
 		settle(models.NodeActionUnknown, "applied and checked, but confirming it failed; the node may roll it back: "+err.Error())
 		return changeView(st), systemAgentError(err)
@@ -226,6 +254,21 @@ func (s *NodeSystemService) verifyChange(ctx context.Context, node *models.Node,
 		}
 		if req.StorageAction == "mount" && (at == nil || at.GetSource() != strings.TrimSpace(req.Device)) {
 			return fmt.Errorf("the node does not list %s mounted at %s", req.Device, req.Mountpoint)
+		}
+	case "firewall":
+		fw, err := s.agent.Firewall(ctx, node)
+		if err != nil {
+			return fmt.Errorf("the node's firewall could not be read: %w", err)
+		}
+		switch req.FirewallAction {
+		case "enable":
+			if !fw.GetActive() {
+				return fmt.Errorf("the firewall is not on")
+			}
+		case "disable":
+			if fw.GetActive() {
+				return fmt.Errorf("the firewall is still on")
+			}
 		}
 	case "dns":
 		// systemd-resolved lists its local stub here, so only a plain resolv.conf can be compared.

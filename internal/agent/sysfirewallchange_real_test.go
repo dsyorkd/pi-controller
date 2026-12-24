@@ -171,10 +171,15 @@ nft add rule inet filter input tcp dport 22 accept; nft add rule inet filter inp
 		}
 	}
 
-	// With nothing dropping by default, a block gets a table of its own, and the rollback removes the table.
-	shell(t, "nft flush ruleset")
-	r := collectFirewall(ctx, e)
-	require.Equal(t, "none", r.Backend)
+	// With nothing dropping by default but some rule in use, a block gets a table of its own,
+	// and the rollback removes the table again.
+	shell(t, `nft flush ruleset; nft add table inet filter; nft add chain inet filter input '{ type filter hook input priority 0; policy accept; }'; nft add rule inet filter input tcp dport 23 drop`)
+	st, err = c.apply(ctx, e, nftChange("deny", "8083", ""), 2)
+	require.NoError(t, err)
+	assert.Contains(t, shell(t, "nft list table inet pi_agent"), "tcp dport 8083 drop")
+	waitRealReverted(t, c, e, st.ChangeId)
+	assert.NotContains(t, shell(t, "nft list tables"), "pi_agent")
+	assert.Contains(t, shell(t, "nft list chain inet filter input"), "dport 23 drop", "what was there is untouched")
 }
 
 func TestRealFirewallChangeFirewalld(t *testing.T) {

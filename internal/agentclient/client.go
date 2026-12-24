@@ -595,6 +595,34 @@ func (c *Client) ConfirmSystemChange(ctx context.Context, node *models.Node, id 
 	return resp, nil
 }
 
+// ConfirmSystemChangeFresh keeps an applied change from a connection made for the
+// purpose. A firewall change is kept only when the node can be reached anew: the
+// connection that applied it may be one the firewall lets through already. The new
+// connection reads the firewall first, so a node that does not answer on it is not
+// confirmed.
+func (c *Client) ConfirmSystemChangeFresh(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	if node.IPAddress == "" {
+		return nil, fmt.Errorf("node has no IP address")
+	}
+	addr := net.JoinHostPort(node.IPAddress, strconv.Itoa(c.port))
+	ac, err := c.dial(node, addr)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = ac.conn.Close() }()
+	stub := pb.NewPiAgentServiceClient(ac.conn)
+	if _, err := stub.GetFirewall(ctx, &pb.GetFirewallRequest{}); err != nil {
+		return nil, fmt.Errorf("agent %s on a new connection: %w", node.IPAddress, err)
+	}
+	resp, err := stub.ConfirmSystemChange(ctx, &pb.ConfirmSystemChangeRequest{ChangeId: id})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s confirm change: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // RetrySystemChangeRollback runs the roll back of a change again, when the last try did not finish.
 func (c *Client) RetrySystemChangeRollback(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
