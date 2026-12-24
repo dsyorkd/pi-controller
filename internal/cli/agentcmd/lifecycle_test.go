@@ -332,7 +332,7 @@ func TestUninstall_RemoveServerFollowsTheConfiguredLocations(t *testing.T) {
 
 	assert.NoFileExists(t, db)
 	assert.NoFileExists(t, db+"-wal")
-	assert.NoDirExists(t, tls, "the fleet identity in a configured directory is deleted")
+	assert.FileExists(t, filepath.Join(tls, "node.key"), "a TLS directory set in the config may hold the user's own certificate")
 }
 
 func TestUninstall_RemoveServerWithUnreadableConfigDeletesNothing(t *testing.T) {
@@ -356,4 +356,46 @@ func TestWithin(t *testing.T) {
 	assert.True(t, within("/var/lib/pi/raft", "/var/lib/pi"))
 	assert.False(t, within("/var/lib/pi-other", "/var/lib/pi"), "a path that only shares a prefix is outside")
 	assert.False(t, within("/var/lib", "/var/lib/pi"))
+}
+
+func TestUninstall_RemoveServerDeletesKnownSecretsInTheConfiguredDataDir(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/systemd/system", serverServiceName), []byte("[Unit]"), 0o644))
+	data := filepath.Join(n.root, "srv/pi")
+	files := []string{"ca/ca.key", "ca/ca.crt", "jwt.secret", "initial-admin-password", "tls/ui.key", "tls/ui.pending.key",
+		"agent/agent-tls.key", "ca.pre-fleet-20261224T000000Z/ca.key", "backups/pre-fleet-x.db", "pi-controller.db", "pi-controller.db.before-wal", "raft-tls/node.key"}
+	for _, f := range files {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(data, f)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(data, f), []byte("secret"), 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(data, "mine.txt"), []byte("x"), 0o600))
+	cfg := "role: server\napp:\n  data_dir: " + data + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/pi/pi.yaml"), []byte(cfg), 0o644))
+
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, true))
+
+	for _, f := range files {
+		assert.NoFileExists(t, filepath.Join(data, f), f)
+	}
+	assert.FileExists(t, filepath.Join(data, "mine.txt"), "an unknown file is left")
+}
+
+func TestUninstall_SecondRunHasNothingToDo(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	assert.False(t, nothingInstalled(n.sys, n.flags()))
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, false))
+	n.sys.hasUnit = func() bool { return false }
+	assert.True(t, nothingInstalled(n.sys, n.flags()))
+}
+
+func TestUninstall_RemovesTheAgentJobLogs(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	jobs := filepath.Join(n.root, agentJobsDir)
+	require.NoError(t, os.MkdirAll(jobs, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(jobs, "j1.log"), []byte("log"), 0o600))
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, false))
+	assert.NoDirExists(t, jobs)
 }

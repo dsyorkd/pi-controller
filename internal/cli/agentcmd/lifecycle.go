@@ -286,6 +286,14 @@ With --offline the control plane is not asked. K3s is removed from this machine
 and the files are deleted, and the control plane removes the node from the
 cluster after the grace period.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			sys := realSystem()
+			if err := checkServerFlag(sys, removeServer); err != nil {
+				return err
+			}
+			if nothingInstalled(sys, &f) {
+				fmt.Fprintln(cmd.OutOrStdout(), "Nothing to uninstall: no pi service, config or data was found on this machine.")
+				return nil
+			}
 			if !yes && !confirm(cmd.InOrStdin(), cmd.OutOrStdout()) {
 				return fmt.Errorf("cancelled")
 			}
@@ -296,7 +304,7 @@ cluster after the grace period.`,
 					return err
 				}
 			}
-			return runUninstall(realSystem(), api, &f, keepData, removeServer)
+			return runUninstall(sys, api, &f, keepData, removeServer)
 		},
 	}
 	f.bind(cmd)
@@ -305,6 +313,35 @@ cluster after the grace period.`,
 	cmd.Flags().BoolVar(&keepData, "keep-data", false, "keep /var/lib/pi (the agent token and control plane link)")
 	cmd.Flags().BoolVar(&removeServer, "remove-server", false, "also remove the pi-controller server on this machine, with its database, CA and keys")
 	return cmd
+}
+
+// checkServerFlag refuses to go on when the pi-controller server is installed
+// here and --remove-server was not given.
+func checkServerFlag(s *system, removeServer bool) error {
+	if _, err := os.Stat(s.path("/etc/systemd/system/" + serverServiceName)); err == nil && !removeServer {
+		return fmt.Errorf("this machine also runs the pi-controller server (%s), which shares the node's data directory; "+
+			"uninstalling would remove its database, CA and keys. Pass --remove-server if you want the server removed too", serverServiceName)
+	}
+	return nil
+}
+
+// nothingInstalled reports whether no part of pi is left to remove, so that a
+// second uninstall says so instead of failing.
+func nothingInstalled(s *system, f *lifecycleFlags) bool {
+	if s.hasUnit() {
+		return false
+	}
+	for _, p := range []string{"/etc/systemd/system/" + serverServiceName, installedConfig, installedBinary} {
+		if _, err := os.Stat(s.path(p)); err == nil {
+			return false
+		}
+	}
+	if f.dataDir != "" {
+		if _, err := os.Stat(filepath.Join(f.dataDir, linkFileName)); err == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func confirm(in io.Reader, out io.Writer) bool {
@@ -317,6 +354,9 @@ func confirm(in io.Reader, out io.Writer) bool {
 // agentOwnFiles are the files pi itself writes into the agent's data directory.
 // Uninstall deletes these and nothing else, so a mistaken data directory (a
 // token file path such as /etc/agent.token) cannot take a whole directory with it.
+// agentJobsDir is where the agent keeps its package job logs.
+const agentJobsDir = "/var/lib/pi-agent/jobs"
+
 var agentOwnFiles = []string{linkFileName, "agent.token", "agent-tls.crt", "agent-tls.key", "ca.pem", "node.pem"}
 
 // fleetIdentityFiles are the fleet identity files (CA certificate, node
@@ -356,7 +396,9 @@ type serverPaths struct {
 // serverSecretFiles are the files the server keeps in its data directory that
 // hold keys, passwords or data.
 var serverSecretFiles = []string{
-	"ca/ca.key", "ca/ca.crt", "jwt.secret", "initial-admin-password", "ui.key", "ui.pending.key",
+	"ca/ca.key", "ca/ca.crt", "jwt.secret", "initial-admin-password",
+	"tls/ui.key", "tls/ui.crt", "tls/ui.pending.key", "tls/ui.pending.id",
+	"agent/agent-tls.key", "agent/agent-tls.crt",
 }
 
 // within reports whether path is dir or inside it, on a path boundary.
@@ -366,16 +408,21 @@ func within(path, dir string) bool {
 }
 
 // removeServerData deletes the server's data: everything in the default data
-// directory, and the known secret, database and fleet identity files wherever
-// the config puts them. It returns every failure, so that nothing is reported as
-// removed that was not, and lists configured locations outside the default that
-// may hold more.
+// directory, and the known secret, database and backup files wherever the
+// config puts them. It never deletes a certificate or key from a TLS directory
+// the config points elsewhere (the user may have supplied it): that is listed
+// as left. It returns every failure, so nothing is reported as removed that was
+// not, and prints what was removed and what was left.
 func removeServerData(s *system) error {
 	def := s.path(serverDataDir)
 	var errs []error
-	var elsewhere []string
+	var removed, left []string
 	rm := func(path string) {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		err := os.Remove(path)
+		switch {
+		case err == nil:
+			removed = append(removed, path)
+		case !os.IsNotExist(err):
 			errs = append(errs, err)
 		}
 	}
@@ -391,50 +438,66 @@ func removeServerData(s *system) error {
 			for _, f := range serverSecretFiles {
 				rm(filepath.Join(dataDir, f))
 			}
+			// A CA set aside when this node joined a fleet keeps its key.
+			aside, _ := filepath.Glob(filepath.Join(dataDir, "ca.pre-fleet-*"))
+			for _, d := range aside {
+				rm(filepath.Join(d, "ca.key"))
+				rm(filepath.Join(d, "ca.crt"))
+				_ = os.Remove(d)
+			}
 			if m, _ := filepath.Glob(filepath.Join(dataDir, "backups", "pre-fleet-*.db")); len(m) > 0 {
 				for _, f := range m {
 					rm(f)
 				}
 			}
-			if err := removeIdentityDir(filepath.Join(dataDir, "raft-tls")); err != nil {
-				errs = append(errs, err)
+			for _, d := range []string{"ca", "tls", "agent", "backups"} {
+				_ = os.Remove(filepath.Join(dataDir, d)) // only when emptied above
 			}
-			elsewhere = append(elsewhere, dataDir)
+			// The default identity directory is pi's own.
+			for _, name := range fleetIdentityFiles {
+				rm(filepath.Join(dataDir, "raft-tls", name))
+			}
+			_ = os.Remove(filepath.Join(dataDir, "raft-tls"))
+			left = append(left, dataDir+" (anything else in it)")
 		}
 		if t := sp.Fleet.Replication.TLSDir; t != "" && !within(t, def) {
-			if err := removeIdentityDir(t); err != nil {
-				errs = append(errs, err)
-			}
+			left = append(left, t+" (a TLS directory set in the config: certificates and keys there may be yours, so none were deleted)")
 		}
-		if p := sp.Database.Path; p != "" {
+		if p := sp.Database.Path; p != "" || dataDir != "" {
+			if p == "" {
+				p = "pi-controller.db" // the server's default name
+			}
 			if !filepath.IsAbs(p) && dataDir != "" {
 				p = filepath.Join(dataDir, p)
 			}
 			if filepath.IsAbs(p) && !within(p, def) {
-				for _, suffix := range []string{"", "-wal", "-shm"} {
+				for _, suffix := range []string{"", "-wal", "-shm", ".before-wal"} {
 					rm(p + suffix)
 				}
 				rm(filepath.Join(filepath.Dir(p), "secrets.key"))
-				elsewhere = append(elsewhere, filepath.Dir(p))
 			}
 		}
 		if d := sp.Fleet.Replication.DataDir; d != "" && !within(d, def) {
-			elsewhere = append(elsewhere, d) // the Raft log: listed, not deleted
+			left = append(left, d+" (the Raft log, which holds fleet secrets: delete it yourself)")
+		} else if d == "" && dataDir != "" && !within(dataDir, def) {
+			left = append(left, filepath.Join(dataDir, "raft")+" (the Raft log, if replication was on: delete it yourself)")
 		}
 	case !os.IsNotExist(err):
 		return fmt.Errorf("read the server config to find its data (nothing was deleted): %w", err)
 	}
-	if err := removeIdentityDir(filepath.Join(def, "raft-tls")); err != nil {
-		errs = append(errs, err)
-	}
 	if err := os.RemoveAll(def); err != nil {
 		errs = append(errs, err)
+	} else {
+		removed = append(removed, def+" (the default data directory)")
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("could not remove all of the server's data; nothing else was removed, fix this and run again: %w", err)
 	}
-	for _, p := range elsewhere {
-		s.say("The server config also keeps data in %s: its known secret and database files were deleted; check that nothing else you need removed is left there.", p)
+	for _, p := range removed {
+		s.say("Removed %s", p)
+	}
+	for _, p := range left {
+		s.say("Left in place: %s", p)
 	}
 	return nil
 }
@@ -446,6 +509,12 @@ func removeAgentData(s *system, dir, tokenFile string) error {
 	if err := removeIdentityDir(filepath.Join(dir, "raft-tls")); err != nil {
 		return err
 	}
+	// Package job logs and records the agent keeps (not the apps' data).
+	jobs := s.path(agentJobsDir)
+	if err := os.RemoveAll(jobs); err != nil {
+		return fmt.Errorf("remove %s: %w", jobs, err)
+	}
+	_ = os.Remove(filepath.Dir(jobs)) // only if nothing else, such as app data, is in it
 	for _, name := range append([]string{filepath.Base(tokenFile)}, agentOwnFiles...) {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove %s: %w", filepath.Join(dir, name), err)
@@ -463,13 +532,12 @@ func runUninstall(s *system, api *controllerAPI, f *lifecycleFlags, keepData, re
 	if err != nil {
 		return err
 	}
+	if err := checkServerFlag(s, removeServer); err != nil {
+		return err
+	}
 	serverUnit := s.path("/etc/systemd/system/" + serverServiceName)
 	_, serverErr := os.Stat(serverUnit)
 	hasServer := serverErr == nil
-	if hasServer && !removeServer {
-		return fmt.Errorf("this machine also runs the pi-controller server (%s), which shares the node's data directory; "+
-			"uninstalling would remove its database, CA and keys. Pass --remove-server if you want the server removed too", serverServiceName)
-	}
 	if api != nil {
 		s.say("Asking the control plane to remove this node (this can take a few minutes)")
 		if err := api.uninstall(); err != nil {
