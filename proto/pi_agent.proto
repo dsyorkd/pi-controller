@@ -35,6 +35,10 @@ service PiAgentService {
   rpc StartPackageJob(StartPackageJobRequest) returns (StartPackageJobResponse);
   rpc GetPackageJob(GetPackageJobRequest) returns (PackageJobStatus);
   rpc PreviewPackageJob(StartPackageJobRequest) returns (PackagePreview);
+  rpc PlanSystemChange(SystemChange) returns (SystemChangePlan);
+  rpc ApplySystemChange(ApplySystemChangeRequest) returns (SystemChangeStatus);
+  rpc ConfirmSystemChange(ConfirmSystemChangeRequest) returns (SystemChangeStatus);
+  rpc GetSystemChange(GetSystemChangeRequest) returns (SystemChangeStatus);
   
   // System metrics
   rpc GetSystemMetrics(GetSystemMetricsRequest) returns (GetSystemMetricsResponse);
@@ -330,6 +334,53 @@ message PackageRemoval {
   string name = 1;
   string version = 2;
   string kept_reason = 3;                    // set when this package is protected and the job would be refused
+}
+
+// SystemChange is one typed change to a node's time, name or DNS settings.
+message SystemChange {
+  string kind = 1;                 // hostname, timezone, ntp or dns
+  string hostname = 2;
+  string timezone = 3;
+  repeated string ntp_servers = 4;
+  repeated string dns_servers = 5;
+  repeated string dns_search = 6;
+  bool allow_netboot = 7;          // acknowledge a change on a node that boots from the network
+}
+
+// SystemChangePlan is what a change would do, worked out without doing it.
+message SystemChangePlan {
+  string summary = 1;
+  string before = 2;
+  string after = 3;
+  repeated string steps = 4;       // files and commands the change would touch, for a person to read
+  repeated string warnings = 5;
+  string refused = 6;              // why it would not be applied, empty when it can be
+}
+
+message ApplySystemChangeRequest {
+  SystemChange change = 1;
+  int32 confirm_seconds = 2;       // roll back on its own unless confirmed in this time (30 to 600, default 120)
+}
+
+message ConfirmSystemChangeRequest {
+  string change_id = 1;
+}
+
+message GetSystemChangeRequest {
+  string change_id = 1;            // empty means the latest change
+}
+
+// SystemChangeStatus is a change's state. pending_confirm means it is applied and
+// will be rolled back at deadline unless it is confirmed.
+message SystemChangeStatus {
+  string change_id = 1;
+  string kind = 2;
+  string summary = 3;
+  string state = 4;                // applying, pending_confirm, confirmed, reverted or failed
+  string detail = 5;
+  google.protobuf.Timestamp started_at = 6;
+  google.protobuf.Timestamp deadline = 7;
+  google.protobuf.Timestamp finished_at = 8;
 }
 
 // System metrics requests and responses
