@@ -166,3 +166,22 @@ func TestClusterDomainsOutsideTheRootsLimitsFallBackOrSayWhatToDo(t *testing.T) 
 func TestCertManagerChartIsPinned(t *testing.T) {
 	assert.Regexp(t, `^v\d+\.\d+\.\d+$`, CertManagerVersion, "the chart must not float to whatever is newest")
 }
+
+func TestEnablingTwiceDoesNotMoveTheInstalledCertManager(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	caSvc := NewCAService(db, t.TempDir())
+	_, err := caSvc.Init("")
+	require.NoError(t, err)
+
+	fresh := &fakeWorker{}
+	require.NoError(t, func() error {
+		_, err := NewClusterCAService(caSvc, fresh).Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
+		return err
+	}())
+	assert.Equal(t, CertManagerVersion, fresh.installed[0].Version, "a cluster without it gets the pin")
+
+	has := &fakeWorker{charts: []k8s.HelmRelease{{Name: "cert-manager", Namespace: "cert-manager", Version: "v1.14.5", Status: "deployed"}}}
+	_, err = NewClusterCAService(caSvc, has).Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
+	require.NoError(t, err)
+	assert.Equal(t, "v1.14.5", has.installed[0].Version, "one that has it keeps its version, up or down")
+}

@@ -17,11 +17,15 @@ const (
 	clusterCASecret    = "pi-controller-ca"
 )
 
-// CertManagerVersion pins the cert-manager chart, so installing a cluster CA
-// does not take whatever the chart repository publishes next. It is a variable
-// so a test or a deliberate upgrade can change it; Renovate-style bumps belong in
-// a reviewed change. The chart's own `crds.enabled` value needs v1.15 or later.
-var CertManagerVersion = "v1.16.2"
+// CertManagerVersion is the cert-manager chart a cluster gets when it has none,
+// so enabling a cluster CA does not take whatever the chart repository publishes
+// next. v1.21 supports Kubernetes 1.33 to 1.36 (cert-manager.io/docs/releases),
+// which covers the K3s the stable channel installs; the chart's `crds.enabled`
+// value, used below, needs v1.15 or later. It is a variable so a test or a
+// deliberate change can set it. A cluster that already has cert-manager through
+// this controller keeps the version it has: enabling never upgrades or
+// downgrades it.
+var CertManagerVersion = "v1.21.4"
 
 // ClusterWorker is the part of the cluster explorer that cluster certificates need.
 type ClusterWorker interface {
@@ -88,13 +92,26 @@ func (s *ClusterCAService) Enable(ctx context.Context, clusterID uint, clusterNa
 	}
 	err = s.cluster.InstallChart(ctx, clusterID, k8s.HelmChartSpec{
 		Name: certManagerRelease, Chart: certManagerName, Repo: "https://charts.jetstack.io",
-		Version: CertManagerVersion, Namespace: certManagerNS, CreateNamespace: true,
+		Version: s.certManagerVersion(ctx, clusterID), Namespace: certManagerNS, CreateNamespace: true,
 		Values: "crds:\n  enabled: true\n",
 	})
 	if err != nil {
 		return ClusterCAStatus{}, err
 	}
 	return s.Status(ctx, clusterID)
+}
+
+// certManagerVersion is the version to ask for: the one already installed when
+// there is one (the same release applied again must not move it), else the pin.
+func (s *ClusterCAService) certManagerVersion(ctx context.Context, clusterID uint) string {
+	if charts, err := s.cluster.Charts(ctx, clusterID); err == nil {
+		for _, c := range charts {
+			if c.Name == certManagerRelease && c.Namespace == certManagerNS && c.Version != "" {
+				return c.Version
+			}
+		}
+	}
+	return CertManagerVersion
 }
 
 func (s *ClusterCAService) permittedDomains(clusterName string, given []string, limits ca.Constraints) ([]string, error) {
