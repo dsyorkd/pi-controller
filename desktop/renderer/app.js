@@ -45,6 +45,12 @@ function row(c) {
   info.append(name, url);
   info.addEventListener('click', () => connect(c.id));
   li.append(info);
+  if (c.url.startsWith('http:')) {
+    const warn = document.createElement('span');
+    warn.className = 'badge warn';
+    warn.textContent = 'not encrypted';
+    li.append(warn);
+  }
   if (c.pinnedFingerprint) {
     const badge = document.createElement('span');
     badge.className = 'badge';
@@ -78,7 +84,7 @@ function foundRow(n) {
   name.textContent = n.name;
   const url = document.createElement('div');
   url.className = 'url';
-  url.textContent = n.version ? `${n.url} · ${n.version}` : n.url;
+  url.textContent = (n.version ? `${n.url} · ${n.version}` : n.url) + ' · unverified, announced on the network';
   info.append(name, url);
   li.append(info, button('Add', async () => {
     if (await run(() => window.piDesktop.add(n.name, n.url))) {
