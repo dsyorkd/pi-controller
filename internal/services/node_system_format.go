@@ -17,6 +17,7 @@ type FormatRequest struct {
 	Label       string `json:"label,omitempty"`
 	ConfirmName string `json:"confirm_name,omitempty"`
 	Serial      string `json:"serial,omitempty"`
+	WWN         string `json:"wwn,omitempty"`
 	PlanDigest  string `json:"plan_digest,omitempty"`
 }
 
@@ -32,6 +33,7 @@ type FormatPlanView struct {
 	Transport        string   `json:"transport,omitempty"`
 	Removable        bool     `json:"removable"`
 	Contents         []string `json:"contents"`
+	Ids              []string `json:"ids"`
 	Refusals         []string `json:"refusals"`
 	Fstype           string   `json:"fstype"`
 	Label            string   `json:"label"`
@@ -50,12 +52,12 @@ type FormatResultView struct {
 }
 
 func (r FormatRequest) pb() *pb.FormatRequest {
-	return &pb.FormatRequest{Device: r.Device, Fstype: r.Fstype, Label: r.Label, ConfirmName: r.ConfirmName, Serial: r.Serial, PlanDigest: r.PlanDigest}
+	return &pb.FormatRequest{Device: r.Device, Fstype: r.Fstype, Label: r.Label, ConfirmName: r.ConfirmName, Serial: r.Serial, Wwn: r.WWN, PlanDigest: r.PlanDigest}
 }
 
 func formatPlanView(p *pb.FormatPlan) *FormatPlanView {
 	v := &FormatPlanView{Device: p.Device, Name: p.Name, Type: p.Type, SizeBytes: p.SizeBytes, Model: p.Model, Serial: p.Serial, WWN: p.Wwn,
-		Transport: p.Transport, Removable: p.Removable, Contents: append([]string{}, p.Contents...), Refusals: append([]string{}, p.Refusals...),
+		Transport: p.Transport, Removable: p.Removable, Contents: append([]string{}, p.Contents...), Ids: append([]string{}, p.Ids...), Refusals: append([]string{}, p.Refusals...),
 		Fstype: p.Fstype, Label: p.Label, AvailableFstypes: append([]string{}, p.AvailableFstypes...), IdentityNote: p.IdentityNote, Digest: p.Digest}
 	return v
 }
@@ -87,8 +89,8 @@ func (s *NodeSystemService) ApplyFormat(ctx context.Context, nodeID uint, req Fo
 	if req.ConfirmName != plan.Name {
 		return nil, fmt.Errorf("%w: type the disk's name (%s) to confirm", ErrInvalidInput, plan.Name)
 	}
-	if req.Serial != plan.Serial {
-		return nil, fmt.Errorf("%w: the disk's serial number is not the one you were shown, so it may be a different disk; read the plan again", ErrConflict)
+	if req.Serial != plan.Serial || req.WWN != plan.WWN {
+		return nil, fmt.Errorf("%w: the disk's serial number or world-wide name is not the one you were shown, so it may be a different disk; read the plan again", ErrConflict)
 	}
 	if req.PlanDigest != plan.Digest {
 		return nil, fmt.Errorf("%w: the disk or the node changed since you looked, read the plan again", ErrConflict)

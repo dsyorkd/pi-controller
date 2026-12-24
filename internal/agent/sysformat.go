@@ -5,11 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -98,6 +102,8 @@ type fmtNode struct {
 	RM         flexBool  `json:"rm"`
 	Tran       string    `json:"tran"`
 	PtType     string    `json:"-"` // the kind of partition table, from blkid
+	PtUUID     string    `json:"-"` // the partition table's own id, from blkid
+	ProbeErr   string    `json:"-"` // why blkid could not read this device, where it could not
 	Children   []fmtNode `json:"children"`
 }
 
@@ -134,7 +140,10 @@ func probeFmt(ctx context.Context, e sysEnv, d *fmtNode) {
 		if n.Path == "" {
 			return
 		}
-		out, _ := e.run(ctx, "blkid", "-p", "-o", "export", n.Path)
+		out, err := e.run(ctx, "blkid", "-p", "-o", "export", n.Path)
+		if err != nil && !blkidFoundNothing(err) {
+			n.ProbeErr = fmt.Sprintf("blkid could not read %s (%v)", n.Path, err)
+		}
 		kv := map[string]string{}
 		for _, l := range strings.Split(string(out), "\n") {
 			if k, v, ok := strings.Cut(strings.TrimSpace(l), "="); ok {
@@ -155,7 +164,28 @@ func probeFmt(ctx context.Context, e sysEnv, d *fmtNode) {
 		if n == d && n.PtType == "" {
 			n.PtType = kv["PTTYPE"]
 		}
+		if n == d {
+			n.PtUUID = kv["PTUUID"]
+		}
 	})
+}
+
+// blkidFoundNothing is blkid's exit status 2: it looked and the device holds no signature. Any other failure
+// means it did not look.
+func blkidFoundNothing(err error) bool { return exitCode(err) == 2 }
+
+// exitCode is the exit status a command ended with, or -1 where it did not run to an end.
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	if n, ok := strings.CutPrefix(err.Error(), "exit status "); ok {
+		if c, perr := strconv.Atoi(n); perr == nil {
+			return c
+		}
+	}
+	return -1
 }
 
 // walkFmt visits n and everything below it.
@@ -200,6 +230,30 @@ func describeFmt(n *fmtNode) string {
 		parts = append(parts, "mounted at "+n.Mountpoint)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// identityIDs are the ids that tell one disk from another that looks the same: the partition table's id, and every
+// partition's and filesystem's. They are sorted so the same disk always gives the same list.
+func identityIDs(d *fmtNode) []string {
+	var ids []string
+	walkFmt(d, func(n *fmtNode) {
+		if n.PtUUID != "" {
+			ids = append(ids, "partition table id "+n.PtUUID)
+		}
+		if n.PartUUID != "" {
+			ids = append(ids, n.Name+" partition id "+n.PartUUID)
+		}
+		if n.UUID != "" {
+			ids = append(ids, n.Name+" filesystem id "+n.UUID)
+		}
+	})
+	sort.Strings(ids)
+	return ids
+}
+
+// sameDisk says whether d is the disk the plan described: the same serial, world-wide name, size and ids.
+func sameDisk(p *pb.FormatPlan, d *fmtNode) bool {
+	return d.Serial == p.Serial && d.Wwn == p.Wwn && int64(d.Size) == p.SizeBytes && strings.Join(identityIDs(d), "\n") == strings.Join(p.Ids, "\n")
 }
 
 // diskIdentifiers are the ways /etc/fstab or /proc/mounts can name a device on the disk.
@@ -283,15 +337,18 @@ func formatRefusals(ctx context.Context, e sysEnv, d *fmtNode, self string) []st
 		}
 		add(why)
 	})
-	if ms, err := parseMounts(e.fs); err == nil {
+	if ms, err := parseMounts(e.fs); err != nil {
+		add(fmt.Sprintf("could not read /proc/self/mounts (%v), so whether anything is mounted from this disk was not checked", err))
+	} else {
 		for _, m := range ms {
 			if who := whichDevice(e, ids, m.source); who != "" && !said[who] {
 				add(fmt.Sprintf("%s is mounted at %s", who, m.target))
 			}
 		}
 	}
-	swaps := readLines(e.fs.path("/proc/swaps"))
-	if len(swaps) > 1 {
+	if b, err := os.ReadFile(e.fs.path("/proc/swaps")); err != nil {
+		add(fmt.Sprintf("could not read /proc/swaps (%v), so whether this disk is used as swap was not checked", err))
+	} else if swaps := strings.Split(strings.TrimRight(string(b), "\n"), "\n"); len(swaps) > 1 {
 		for _, l := range swaps[1:] {
 			if f := strings.Fields(l); len(f) > 0 {
 				if who := whichDevice(e, ids, unescapeMount(f[0])); who != "" {
@@ -323,16 +380,40 @@ func formatRefusals(ctx context.Context, e sysEnv, d *fmtNode, self string) []st
 				add(fmt.Sprintf("%s is part of a RAID array", n.Name))
 			}
 		}
-		if h := holders(e, n.Path); h != "" && n != d {
+		if n.ProbeErr != "" {
+			add(n.ProbeErr + ", so what is on it was not checked")
+		}
+		if procs, why := openOnDevice(ctx, e, n.Path); why != "" {
+			add(why)
+		} else if len(procs) > 0 {
+			add(fmt.Sprintf("%s is open in %s", n.Name, strings.Join(procs, ", ")))
+		}
+		h, herr := holdersChecked(e, n.Path)
+		switch {
+		case herr != nil:
+			add(fmt.Sprintf("could not read what holds %s (%v), so whether another device is built on it was not checked", n.Name, herr))
+		case h != "" && n != d:
 			add(fmt.Sprintf("%s is in use by %s", n.Name, h))
-		} else if n == d && h != "" {
+		case h != "":
 			add(fmt.Sprintf("the disk is in use by %s", h))
 		}
 	})
 
 	// Listed in /etc/fstab: erasing it would leave a line that stops the node from starting cleanly.
-	for _, f := range fstabFiles(e) {
-		for _, l := range readLines(f) {
+	files, ferr := fstabFiles(e)
+	if ferr != nil {
+		add(fmt.Sprintf("could not read /etc/fstab.d (%v), so whether this disk is listed there was not checked", ferr))
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // no fstab at all is normal
+		}
+		if err != nil {
+			add(fmt.Sprintf("could not read %s (%v), so whether this disk is listed there was not checked", strings.TrimPrefix(f, strings.TrimSuffix(e.fs.root, "/")), err))
+			continue
+		}
+		for _, l := range strings.Split(string(b), "\n") {
 			fl := strings.Fields(strings.SplitN(l, "#", 2)[0])
 			if len(fl) < 2 {
 				continue
@@ -340,6 +421,13 @@ func formatRefusals(ctx context.Context, e sysEnv, d *fmtNode, self string) []st
 			if who := whichDevice(e, ids, fl[0]); who != "" {
 				add(fmt.Sprintf("%s is listed in %s (%s); remove that line first", who, strings.TrimPrefix(f, strings.TrimSuffix(e.fs.root, "/")), fl[1]))
 			}
+		}
+	}
+
+	// A disk with no serial, no world-wide name and no ids cannot be told from a twin of itself.
+	if d.Serial == "" && d.Wwn == "" && len(identityIDs(d)) == 0 {
+		if why := lookAlikeRefusal(ctx, e, d); why != "" {
+			add(why)
 		}
 	}
 
@@ -356,12 +444,88 @@ func formatRefusals(ctx context.Context, e sysEnv, d *fmtNode, self string) []st
 	return dedupe(r)
 }
 
-func fstabFiles(e sysEnv) []string {
-	out := []string{e.fs.path("/etc/fstab")}
-	if m, _ := filepath.Glob(e.fs.path("/etc/fstab.d/*")); m != nil {
-		out = append(out, m...)
+// fstabFiles lists /etc/fstab and what is in /etc/fstab.d. A folder that is there but cannot be read is an error;
+// one that is not there is normal.
+// lookAlikeRefusal is the reason a disk that cannot be recognised is refused, or "" when it is the only one like
+// it that is attached.
+func lookAlikeRefusal(ctx context.Context, e sysEnv, d *fmtNode) string {
+	out, err := e.run(ctx, "lsblk", "--json", "--bytes", "--nodeps", "--output", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,WWN")
+	if err != nil && len(out) == 0 {
+		return fmt.Sprintf("the disk has no serial number or other id, and the list of disks could not be read (%v) to see whether another one looks the same", err)
 	}
-	return out
+	var doc struct {
+		Blockdevices []fmtNode `json:"blockdevices"`
+	}
+	if jerr := json.Unmarshal(out, &doc); jerr != nil {
+		return fmt.Sprintf("the disk has no serial number or other id, and the list of disks could not be understood (%v) to see whether another one looks the same", jerr)
+	}
+	for _, o := range doc.Blockdevices {
+		if o.Path != d.Path && o.Type == d.Type && o.Size == d.Size && strings.TrimSpace(o.Model) == d.Model && strings.TrimSpace(o.Serial) == "" && strings.TrimSpace(o.Wwn) == "" {
+			return fmt.Sprintf("the disk has no serial number or other id, and %s looks exactly the same (same model and size), so the two cannot be told apart; unplug one first", o.Path)
+		}
+	}
+	return ""
+}
+
+func fstabFiles(e sysEnv) ([]string, error) {
+	out := []string{e.fs.path("/etc/fstab")}
+	ents, err := os.ReadDir(e.fs.path("/etc/fstab.d"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return out, err
+	}
+	for _, ent := range ents {
+		out = append(out, e.fs.path("/etc/fstab.d/"+ent.Name()))
+	}
+	return out, nil
+}
+
+// holdersChecked is holders, but says when it could not look: a device that something is built on must not
+// look free just because its sysfs folder could not be read.
+func holdersChecked(e sysEnv, dev string) (string, error) {
+	name := path.Base(dev)
+	if real, err := filepath.EvalSymlinks(e.fs.path(dev)); err == nil && strings.HasPrefix(path.Base(real), "dm-") {
+		name = path.Base(real)
+	}
+	ents, err := os.ReadDir(e.fs.path("/sys/class/block/" + name + "/holders"))
+	if err != nil {
+		return "", err
+	}
+	var names []string
+	for _, ent := range ents {
+		names = append(names, ent.Name())
+	}
+	return strings.Join(names, ", "), nil
+}
+
+// openOnDevice names the processes that have a device itself open (a virtual machine or a container using the
+// raw disk, a dd, a database on a raw partition), which neither the mount table nor holders show. The second
+// result says why it could not be checked.
+func openOnDevice(ctx context.Context, e sysEnv, dev string) (procs []string, unchecked string) {
+	if !e.has("fuser") {
+		return nil, "fuser (the psmisc package) is not installed, so whether a program has the disk open was not checked"
+	}
+	cctx, cancel := context.WithTimeout(ctx, fuserWait)
+	defer cancel()
+	out, err := e.run(cctx, "fuser", dev)
+	if cctx.Err() != nil {
+		return nil, "fuser did not answer in time, so whether a program has the disk open was not checked"
+	}
+	if err != nil && len(strings.TrimSpace(string(out))) == 0 {
+		if exitCode(err) != 1 {
+			return nil, fmt.Sprintf("fuser failed (%v), so whether a program has the disk open was not checked", err)
+		}
+		return nil, "" // exit 1: nothing has it open
+	}
+	for _, f := range strings.Fields(string(out)) {
+		if pid, err := strconv.Atoi(strings.TrimRight(f, "cefFrmk")); err == nil {
+			name := "a process"
+			if b, err := os.ReadFile(e.fs.path("/proc/" + strconv.Itoa(pid) + "/comm")); err == nil {
+				name = strings.TrimSpace(string(b))
+			}
+			procs = append(procs, fmt.Sprintf("%s (pid %d)", name, pid))
+		}
+	}
+	return procs, ""
 }
 
 func dedupe(in []string) []string {
@@ -394,6 +558,9 @@ func formatDigest(p *pb.FormatPlan) string {
 	}
 	for _, s := range p.Contents {
 		field("c:" + s)
+	}
+	for _, s := range p.Ids {
+		field("i:" + s)
 	}
 	for _, s := range p.Refusals {
 		field("r:" + s)
@@ -443,6 +610,7 @@ func planFormatFor(ctx context.Context, e sysEnv, req *pb.FormatRequest, self st
 			p.IdentityNote = "this disk reports no serial number; its world-wide name is used instead"
 		}
 	}
+	p.Ids = identityIDs(d)
 	walkFmt(d, func(n *fmtNode) {
 		if n != d {
 			p.Contents = append(p.Contents, describeFmt(n))
@@ -497,8 +665,8 @@ func applyFormat(ctx context.Context, e sysEnv, req *pb.FormatRequest) (*pb.Form
 	if req.GetConfirmName() != p.Name {
 		return nil, status.Errorf(codes.InvalidArgument, "type the disk's name (%s) to confirm", p.Name)
 	}
-	if req.GetSerial() != p.Serial {
-		return nil, status.Error(codes.FailedPrecondition, "the disk's serial number is not the one you were shown, so it may be a different disk; read the plan again")
+	if req.GetSerial() != p.Serial || req.GetWwn() != p.Wwn {
+		return nil, status.Error(codes.FailedPrecondition, "the disk's serial number or world-wide name is not the one you were shown, so it may be a different disk; read the plan again")
 	}
 	if req.GetPlanDigest() != p.Digest {
 		return nil, status.Error(codes.FailedPrecondition, "the disk or the node changed since you looked, read the plan again")
@@ -518,7 +686,7 @@ func applyFormat(ctx context.Context, e sysEnv, req *pb.FormatRequest) (*pb.Form
 	if err != nil {
 		return nil, err
 	}
-	if again.Serial != req.GetSerial() || again.Digest != p.Digest || len(again.Refusals) > 0 {
+	if again.Serial != req.GetSerial() || again.Wwn != req.GetWwn() || again.Digest != p.Digest || len(again.Refusals) > 0 {
 		return nil, status.Error(codes.FailedPrecondition, "the disk changed just before it would have been erased, so nothing was written; read the plan again")
 	}
 
@@ -537,6 +705,16 @@ func applyFormat(ctx context.Context, e sysEnv, req *pb.FormatRequest) (*pb.Form
 	d, err := readFormatDisk(ctx, e, p.Device)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
+	}
+	// The list the erase works from must be the disk that was planned, not whatever has taken its name since.
+	mounted := ""
+	walkFmt(d, func(n *fmtNode) {
+		if n.Mountpoint != "" {
+			mounted = n.Name
+		}
+	})
+	if !sameDisk(p, d) || mounted != "" {
+		return nil, status.Error(codes.FailedPrecondition, "the disk changed just before it would have been erased, so nothing was written; read the plan again")
 	}
 	var kids []string
 	walkFmt(d, func(n *fmtNode) {

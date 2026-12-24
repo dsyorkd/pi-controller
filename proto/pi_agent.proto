@@ -937,6 +937,7 @@ message FormatRequest {
   string confirm_name = 4;  // the disk's name typed by the person (sdb)
   string serial = 5;        // the serial number the plan showed; checked again right before the erase
   string plan_digest = 6;   // the digest of the plan that was read
+  string wwn = 7;           // the world-wide name the plan showed, checked like the serial
 }
 
 // FormatPlan says what is on a disk and whether it may be formatted.
@@ -957,6 +958,7 @@ message FormatPlan {
   repeated string available_fstypes = 14;
   string digest = 15;
   string identity_note = 16;         // for example that the disk reports no serial number
+  repeated string ids = 17;          // the partition table, partition and filesystem ids, so a person can compare them
 }
 
 // FormatResult is what the disk looks like after the erase.

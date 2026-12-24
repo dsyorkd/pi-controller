@@ -29,6 +29,17 @@ type fmtLab struct {
 	onLsblk func(n int, d *fmtNode) // changes the disk before the nth lsblk answer
 	failOn  string                  // a command prefix that fails
 	blkid   map[string]string       // what blkid -p says about a device, where lsblk (without udev) said nothing
+	fuser   map[string]string       // what fuser prints for a device that something has open
+	fuserFn func(dev string) ([]byte, error)
+	twins   []fmtNode // other disks the node has, as the list of all disks shows them
+}
+
+// holdersDir makes the folder sysfs has for a block device, empty: nothing is built on it.
+func (l *fmtLab) holdersDir(t *testing.T, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		require.NoError(t, os.MkdirAll(filepath.Join(l.fs.root, "sys/class/block", n, "holders"), 0o755))
+	}
 }
 
 func dataDisk() fmtNode {
@@ -42,10 +53,11 @@ func dataDisk() fmtNode {
 func newFmtLab(t *testing.T) *fmtLab {
 	t.Helper()
 	l := &fmtLab{disk: dataDisk()}
-	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "wipefs", "mkfs.ext4", "mkfs.xfs", "partprobe", "udevadm"}, nil)
+	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "wipefs", "mkfs.ext4", "mkfs.xfs", "partprobe", "udevadm", "fuser"}, nil)
 	writeFile(t, l.fs.root, "proc/self/mounts", "/dev/sda2 / ext4 rw 0 0\n")
 	writeFile(t, l.fs.root, "proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n")
 	writeFile(t, l.fs.root, "etc/fstab", "# nothing\nUUID=root / ext4 defaults 0 1\n")
+	l.holdersDir(t, "sdb", "sdb1", "sdb2")
 	l.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -53,6 +65,19 @@ func newFmtLab(t *testing.T) *fmtLab {
 		l.cmds = append(l.cmds, key)
 		if l.failOn != "" && strings.HasPrefix(key, l.failOn) {
 			return []byte("mkfs.ext4: boom"), errors.New("exit status 1")
+		}
+		if name == "fuser" {
+			if l.fuserFn != nil {
+				return l.fuserFn(args[len(args)-1])
+			}
+			if out, ok := l.fuser[args[len(args)-1]]; ok {
+				return []byte(out), nil
+			}
+			return nil, errors.New("exit status 1") // nothing has it open
+		}
+		if name == "lsblk" && strings.Contains(key, "--nodeps") {
+			b, _ := json.Marshal(map[string]any{"blockdevices": append([]fmtNode{l.disk}, l.twins...)})
+			return b, nil
 		}
 		if name == "lsblk" {
 			l.lsblks++
@@ -371,6 +396,7 @@ func TestAMissingFilesystemToolOrWipefsIsRefused(t *testing.T) {
 func TestALoopDeviceIsFormattedOnlyWhenATestAllowsIt(t *testing.T) {
 	l := newFmtLab(t)
 	l.disk = fmtNode{Name: "loop9", Path: "/dev/loop9", Type: "loop", Size: 64 << 20}
+	l.holdersDir(t, "loop9")
 	req := func(r *pb.FormatRequest) { r.Device = "/dev/loop9" }
 	p, err := planFormat(context.Background(), l.sysEnv, l.req(req))
 	require.NoError(t, err)
@@ -401,4 +427,194 @@ func TestWhatLsblkDoesNotSayWithoutUdevIsReadFromTheDisk(t *testing.T) {
 	p, err = planFormat(context.Background(), l.sysEnv, l.req())
 	require.NoError(t, err)
 	assert.Contains(t, strings.Join(p.Refusals, "\n"), "blkid is not installed")
+}
+
+// The disk must be read completely: whatever cannot be read is a reason to refuse, never a reason to go on.
+func TestAnythingTheAgentCannotReadIsARefusalNotAPass(t *testing.T) {
+	cases := map[string]struct {
+		setup func(l *fmtLab, t *testing.T)
+		want  string
+	}{
+		"no mounts file": {func(l *fmtLab, t *testing.T) {
+			require.NoError(t, os.Remove(filepath.Join(l.fs.root, "proc/self/mounts")))
+		}, "could not read /proc/self/mounts"},
+		"mounts is a folder": {func(l *fmtLab, t *testing.T) {
+			p := filepath.Join(l.fs.root, "proc/self/mounts")
+			require.NoError(t, os.Remove(p))
+			require.NoError(t, os.Mkdir(p, 0o755))
+		}, "could not read /proc/self/mounts"},
+		"no swaps file": {func(l *fmtLab, t *testing.T) {
+			require.NoError(t, os.Remove(filepath.Join(l.fs.root, "proc/swaps")))
+		}, "could not read /proc/swaps"},
+		"fstab that cannot be read": {func(l *fmtLab, t *testing.T) {
+			p := filepath.Join(l.fs.root, "etc/fstab")
+			require.NoError(t, os.Remove(p))
+			require.NoError(t, os.Mkdir(p, 0o755)) // a file that exists but cannot be read as one
+		}, "could not read /etc/fstab"},
+		"fstab.d file that cannot be read": {func(l *fmtLab, t *testing.T) {
+			require.NoError(t, os.MkdirAll(filepath.Join(l.fs.root, "etc/fstab.d/extra"), 0o755))
+		}, "could not read /etc/fstab.d/extra"},
+		"holders that cannot be read": {func(l *fmtLab, t *testing.T) {
+			require.NoError(t, os.RemoveAll(filepath.Join(l.fs.root, "sys/class/block/sdb1")))
+		}, "could not read what holds sdb1"},
+		"blkid that fails": {func(l *fmtLab, t *testing.T) {
+			l.blkid = map[string]string{}
+			orig := l.run
+			l.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if name == "blkid" && args[len(args)-1] == "/dev/sdb2" {
+					return nil, errors.New("exit status 4")
+				}
+				return orig(ctx, name, args...)
+			}
+		}, "blkid could not read /dev/sdb2"},
+		"fuser missing": {func(l *fmtLab, t *testing.T) {
+			l.has = func(b string) bool { return b != "fuser" }
+		}, "fuser (the psmisc package) is not installed"},
+		"fuser fails": {func(l *fmtLab, t *testing.T) {
+			l.fuserFn = func(string) ([]byte, error) { return nil, errors.New("exit status 126") }
+		}, "fuser failed"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			l := newFmtLab(t)
+			tc.setup(l, t)
+			p, err := planFormat(context.Background(), l.sysEnv, l.req())
+			require.NoError(t, err)
+			assert.Contains(t, strings.Join(p.Refusals, "\n"), tc.want)
+			r := l.req(func(r *pb.FormatRequest) { r.ConfirmName, r.Serial, r.PlanDigest = p.Name, p.Serial, p.Digest })
+			_, err = applyFormat(context.Background(), l.sysEnv, r)
+			require.Error(t, err)
+			assert.NotContains(t, l.ran(), "wipefs")
+			assert.NotContains(t, l.ran(), "mkfs.")
+		})
+	}
+}
+
+func TestMissingFilesAreNormalWhereTheySayNothingIsThere(t *testing.T) {
+	l := newFmtLab(t)
+	require.NoError(t, os.Remove(filepath.Join(l.fs.root, "etc/fstab"))) // no fstab at all
+	p, err := planFormat(context.Background(), l.sysEnv, l.req())
+	require.NoError(t, err)
+	assert.Empty(t, p.Refusals)
+	// blkid saying "nothing found" (exit 2) is not a failure either; the lab answers that for every device.
+}
+
+func TestAProgramThatHasTheDiskOpenWithoutMountingItIsFound(t *testing.T) {
+	for name, dev := range map[string]string{"the disk": "/dev/sdb", "a partition": "/dev/sdb2"} {
+		t.Run(name, func(t *testing.T) {
+			l := newFmtLab(t)
+			writeFile(t, l.fs.root, "proc/4242/comm", "qemu-system-x86\n")
+			l.fuser = map[string]string{dev: " 4242c"}
+			p, err := planFormat(context.Background(), l.sysEnv, l.req())
+			require.NoError(t, err)
+			assert.Contains(t, strings.Join(p.Refusals, "\n"), "qemu-system-x86 (pid 4242)")
+			_, err = applyFormat(context.Background(), l.sysEnv, l.req(func(r *pb.FormatRequest) { r.ConfirmName, r.Serial, r.PlanDigest = p.Name, p.Serial, p.Digest }))
+			require.Error(t, err)
+			assert.NotContains(t, l.ran(), "wipefs")
+		})
+	}
+}
+
+func TestAProgramThatOpensTheDiskJustBeforeTheEraseStopsIt(t *testing.T) {
+	l := newFmtLab(t)
+	r := l.confirmed(t)
+	asked := 0
+	l.fuserFn = func(dev string) ([]byte, error) {
+		asked++
+		if asked > 3 { // after the first plan's three checks (disk and two partitions)
+			return []byte(" 99"), nil
+		}
+		return nil, errors.New("exit status 1")
+	}
+	_, err := applyFormat(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.NotContains(t, l.ran(), "wipefs")
+}
+
+func TestTwoDisksThatLookTheSameButAreNotTheSameGiveDifferentPlans(t *testing.T) {
+	plan := func(mut func(d *fmtNode), blkid map[string]string) *pb.FormatPlan {
+		l := newFmtLab(t)
+		l.disk.Serial = "" // an adapter that reports the same (empty) serial for every disk
+		l.disk.Wwn = ""
+		mut(&l.disk)
+		l.blkid = blkid
+		p, err := planFormat(context.Background(), l.sysEnv, l.req())
+		require.NoError(t, err)
+		return p
+	}
+	same := func(*fmtNode) {}
+	a := plan(same, map[string]string{"/dev/sdb": "PTTYPE=gpt\nPTUUID=aaaa\n"})
+	b := plan(same, map[string]string{"/dev/sdb": "PTTYPE=gpt\nPTUUID=bbbb\n"})
+	c := plan(func(d *fmtNode) { d.Children[1].UUID = "uuid-other" }, map[string]string{"/dev/sdb": "PTTYPE=gpt\nPTUUID=aaaa\n"})
+	d := plan(func(d *fmtNode) { d.Children[0].PartUUID = "pu-other" }, map[string]string{"/dev/sdb": "PTTYPE=gpt\nPTUUID=aaaa\n"})
+	assert.NotEqual(t, a.Digest, b.Digest, "another partition table id")
+	assert.NotEqual(t, a.Digest, c.Digest, "another filesystem id")
+	assert.NotEqual(t, a.Digest, d.Digest, "another partition id")
+	assert.Contains(t, strings.Join(a.Ids, "\n"), "partition table id aaaa")
+	assert.Contains(t, strings.Join(a.Ids, "\n"), "sdb1 filesystem id uuid-1")
+	assert.Contains(t, strings.Join(a.Ids, "\n"), "sdb1 partition id pu-1")
+}
+
+func TestAReplugTwinWithTheSameLayoutIsRefused(t *testing.T) {
+	l := newFmtLab(t)
+	l.disk.Serial = ""
+	l.blkid = map[string]string{"/dev/sdb": "PTTYPE=gpt\nPTUUID=aaaa\n"}
+	r := l.confirmed(t)
+	// /dev/sdb is now a look-alike: same size, model, labels, but other ids.
+	l.blkid = map[string]string{"/dev/sdb": "PTTYPE=gpt\nPTUUID=bbbb\n"}
+	_, err := applyFormat(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.NotContains(t, l.ran(), "wipefs")
+}
+
+func TestTheWorldWideNameMustMatchAsWellAsTheSerial(t *testing.T) {
+	l := newFmtLab(t)
+	l.disk.Wwn = "0x5000c500aaaa"
+	r := l.confirmed(t)
+	r.Wwn = "0x5000c500bbbb"
+	_, err := applyFormat(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "world-wide name")
+	assert.NotContains(t, l.ran(), "wipefs")
+	r.Wwn = ""
+	_, err = applyFormat(context.Background(), l.sysEnv, r)
+	require.Error(t, err, "an empty name does not match a disk that has one")
+	assert.NotContains(t, l.ran(), "wipefs")
+}
+
+func TestTwoEmptySerialsDoNotMakeTwoDisksTheSame(t *testing.T) {
+	l := newFmtLab(t)
+	l.disk = fmtNode{Name: "sdb", Path: "/dev/sdb", Type: "disk", Size: 8 << 30, Model: "Generic Flash"}
+	l.twins = []fmtNode{{Name: "sdc", Path: "/dev/sdc", Type: "disk", Size: 8 << 30, Model: "Generic Flash"}}
+	p, err := planFormat(context.Background(), l.sysEnv, l.req())
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, "\n"), "/dev/sdc looks exactly the same")
+	// Alone, the same disk is fine.
+	l.twins = nil
+	p, err = planFormat(context.Background(), l.sysEnv, l.req())
+	require.NoError(t, err)
+	assert.Empty(t, p.Refusals)
+	// A twin of another size or model is not a look-alike.
+	l.twins = []fmtNode{{Name: "sdc", Path: "/dev/sdc", Type: "disk", Size: 16 << 30, Model: "Generic Flash"}}
+	p, err = planFormat(context.Background(), l.sysEnv, l.req())
+	require.NoError(t, err)
+	assert.Empty(t, p.Refusals)
+}
+
+func TestTheListOfDisksIsReadAgainRightBeforeTheWipe(t *testing.T) {
+	l := newFmtLab(t)
+	r := l.confirmed(t)
+	before := l.lsblks
+	// The planned disk is there for the two plan reads; the third read (the one the wipe works from) shows a
+	// different disk with the same name and serial: another partition table and another filesystem.
+	l.onLsblk = func(n int, d *fmtNode) {
+		if n > before+1 {
+			d.Children[0].UUID = "uuid-swapped"
+		}
+	}
+	_, err := applyFormat(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "changed just before")
+	assert.NotContains(t, l.ran(), "wipefs")
+	assert.NotContains(t, l.ran(), "mkfs.")
 }
