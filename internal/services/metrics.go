@@ -155,15 +155,27 @@ func (s *MetricsService) SetSources(in MetricsSources) (MetricsSources, error) {
 	return MetricsSources{NetdataURL: clean}, nil
 }
 
+// metricsRanges are the windows a viewer can ask for. Any other value is moved
+// up to the next one, so the cache holds a handful of entries however the
+// request is written.
+var metricsRanges = []int{300, defaultRangeSecs, 3600, 6 * 3600}
+
+func snapRange(secs int) int {
+	for _, r := range metricsRanges {
+		if secs <= r {
+			return r
+		}
+	}
+	return maxRangeSecs
+}
+
 // Fleet returns CPU, memory and network series for every machine the metrics
 // server knows, newest last. rangeSecs is clamped to a sensible window.
 func (s *MetricsService) Fleet(ctx context.Context, rangeSecs int) (*FleetMetrics, error) {
 	if rangeSecs <= 0 {
 		rangeSecs = defaultRangeSecs
 	}
-	if rangeSecs > maxRangeSecs {
-		rangeSecs = maxRangeSecs
-	}
+	rangeSecs = snapRange(rangeSecs)
 	src, err := s.Sources()
 	if err != nil {
 		return nil, err
@@ -206,6 +218,11 @@ func (s *MetricsService) Fleet(ctx context.Context, rangeSecs int) (*FleetMetric
 	sort.SliceStable(out.Hosts, func(a, b int) bool { return out.Hosts[a].Host < out.Hosts[b].Host })
 
 	s.mu.Lock()
+	for k, c := range s.cached { // drop what has expired, so old keys do not pile up
+		if time.Since(c.at) >= metricsCacheTTL {
+			delete(s.cached, k)
+		}
+	}
 	s.cached[key] = cachedMetrics{at: time.Now(), data: out}
 	s.mu.Unlock()
 	return out, nil

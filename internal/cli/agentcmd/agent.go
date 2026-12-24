@@ -223,21 +223,8 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	structuredLogger.Info("Pi Agent started successfully")
 
 	// Main agent loop
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-
 	for {
 		select {
-		case <-ticker.C:
-			// Periodic tasks - the heartbeat is handled automatically by the gRPC client
-			structuredLogger.Debug("Agent periodic maintenance")
-
-			// TODO: Future enhancements:
-			// - Collect and report system metrics
-			// - Update GPIO device states
-			// - Check for pending commands from controller
-			// - Monitor local system health
-
 		case sig := <-sigChan:
 			structuredLogger.WithField("signal", sig).Info("Received shutdown signal")
 

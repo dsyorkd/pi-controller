@@ -222,3 +222,20 @@ func TestUnreachableAgentIsNotTreatedAsLegacy(t *testing.T) {
 	_, pinned := c.pins.Pin(7)
 	assert.False(t, pinned)
 }
+
+func TestDropPinsForgetsStateAndLocksOfOneAddress(t *testing.T) {
+	c := New(50051, 0)
+	c.configured["10.0.0.1:50051/4"] = pinSetup{}
+	c.configured["10.0.0.2:50051/4"] = pinSetup{}
+	c.pinLocks.Store("10.0.0.1:50051/4", new(sync.Mutex))
+	c.pinLocks.Store("10.0.0.2:50051/4", new(sync.Mutex))
+
+	c.dropPins("10.0.0.1:50051")
+
+	assert.NotContains(t, c.configured, "10.0.0.1:50051/4")
+	assert.Contains(t, c.configured, "10.0.0.2:50051/4")
+	_, gone := c.pinLocks.Load("10.0.0.1:50051/4")
+	assert.False(t, gone)
+	_, kept := c.pinLocks.Load("10.0.0.2:50051/4")
+	assert.True(t, kept)
+}

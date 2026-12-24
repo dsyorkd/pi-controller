@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -177,6 +178,16 @@ func (c *Client) agent(node *models.Node, nodeAddr string) (string, pb.PiAgentSe
 		if err != nil {
 			return "", nil, err
 		}
+		// The node answers at a new address: drop what was kept for the old one.
+		prefix := fmt.Sprintf("%d@", nodeID)
+		for k, old := range c.conns {
+			if strings.HasPrefix(k, prefix) {
+				_ = old.conn.Close()
+				delete(c.conns, k)
+				oldAddr := strings.TrimPrefix(k, prefix)
+				c.dropPins(oldAddr)
+			}
+		}
 		c.conns[key] = ac
 	}
 	return addr, pb.NewPiAgentServiceClient(ac.conn), nil
@@ -264,6 +275,22 @@ func (c *Client) ensureConfigured(ctx context.Context, addr string, agent pb.PiA
 	c.configured[key] = want
 	c.mu.Unlock()
 	return nil
+}
+
+// dropPins forgets the pin state and locks kept for an address. c.mu is held.
+func (c *Client) dropPins(addr string) {
+	prefix := addr + "/"
+	for k := range c.configured {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.configured, k)
+		}
+	}
+	c.pinLocks.Range(func(k, _ any) bool {
+		if strings.HasPrefix(k.(string), prefix) {
+			c.pinLocks.Delete(k)
+		}
+		return true
+	})
 }
 
 func (c *Client) forget(addr string, pin int) {
