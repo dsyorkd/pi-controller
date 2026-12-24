@@ -239,11 +239,11 @@ func canSudo(e sysEnv, u passwdEntry, groups []string) bool {
 			return true
 		}
 	}
-	rules, complete := readSudoRules(e)
-	if !complete {
+	sd := readSudoers(e)
+	if !sd.complete() {
 		return false // a rule may have been missed or misread, so nobody is counted on it
 	}
-	full, _ := sudoFullFor(e, rules, u.name, groups)
+	full, _ := sudoFullFor(e, sd.rules, u.name, groups)
 	return full
 }
 
