@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,6 +24,9 @@ func newTestApps(t *testing.T, runner *fakeRunner) *AppManager {
 	m.runner = runner
 	m.dataDir = t.TempDir()
 	m.k3sBinary = "" // tests choose whether K3s is installed
+	old := primaryAddress
+	primaryAddress = func() string { return "192.168.4.20" }
+	t.Cleanup(func() { primaryAddress = old })
 	m.fetch = func(context.Context, string) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
 	return m
 }
@@ -363,7 +367,7 @@ func TestDeployMonitoringApps(t *testing.T) {
 	exporter := deployedRun(t, &pb.DeployAppRequest{App: "nodeexporter"})
 	joined := strings.Join(exporter.args, " ")
 	assert.Contains(t, joined, "--network host")
-	assert.Contains(t, joined, "--web.listen-address=:19100")
+	assert.Contains(t, joined, "--web.listen-address=192.168.4.20:19100")
 
 	prom := deployedRun(t, &pb.DeployAppRequest{App: "prometheus", Settings: map[string]string{"targets": "192.168.4.20:19100,pi-04.lan:19100"}})
 	joined = strings.Join(prom.args, " ")
@@ -586,4 +590,56 @@ func TestAppDeployRemovesItsContainerAfterAPortError(t *testing.T) {
 		}
 	}
 	assert.True(t, removed, "the half-created container is removed so a retry can work")
+}
+
+// The monitoring apps have no login (or are for the node's network), so they
+// listen on the node's own address by default and not on every interface.
+func TestMonitoringAppsListenOnTheNodesOwnAddressByDefault(t *testing.T) {
+	prom := deployedRun(t, &pb.DeployAppRequest{App: "prometheus", Settings: map[string]string{"targets": "10.0.0.1:19100"}})
+	assert.Contains(t, strings.Join(prom.args, " "), "-p 192.168.4.20:9090:9090/tcp")
+	graf := deployedRun(t, &pb.DeployAppRequest{App: "grafana", Settings: map[string]string{"prometheus_url": "http://10.0.0.1:9090", "password": "grafpass12"}})
+	assert.Contains(t, strings.Join(graf.args, " "), "-p 192.168.4.20:3000:3000/tcp")
+	exp := deployedRun(t, &pb.DeployAppRequest{App: "nodeexporter"})
+	assert.Contains(t, strings.Join(exp.args, " "), "--web.listen-address=192.168.4.20:19100")
+}
+
+func TestMonitoringBindAddressChoices(t *testing.T) {
+	targets := map[string]string{"targets": "10.0.0.1:19100"}
+	all := deployedRun(t, &pb.DeployAppRequest{App: "prometheus", Settings: map[string]string{"targets": "10.0.0.1:19100", "bind_address": "all"}})
+	assert.Contains(t, strings.Join(all.args, " "), "-p 9090:9090/tcp", "all keeps the old behaviour")
+	exp := deployedRun(t, &pb.DeployAppRequest{App: "nodeexporter", Settings: map[string]string{"bind_address": "all"}})
+	assert.Contains(t, strings.Join(exp.args, " "), "--web.listen-address=:19100")
+	local := deployedRun(t, &pb.DeployAppRequest{App: "prometheus", Settings: map[string]string{"targets": targets["targets"], "bind_address": "127.0.0.1"}})
+	assert.Contains(t, strings.Join(local.args, " "), "-p 127.0.0.1:9090:9090/tcp")
+	v6 := deployedRun(t, &pb.DeployAppRequest{App: "prometheus", Settings: map[string]string{"targets": targets["targets"], "bind_address": "::1"}})
+	assert.Contains(t, strings.Join(v6.args, " "), "-p [::1]:9090:9090/tcp")
+
+	m := newTestApps(t, &fakeRunner{})
+	var invalid invalidAppError
+	targets["bind_address"] = "lan; rm -rf /"
+	require.ErrorAs(t, m.Deploy(&pb.DeployAppRequest{App: "prometheus", Settings: targets}), &invalid)
+}
+
+func TestMonitoringAppsRunAsOrdinaryUsers(t *testing.T) {
+	prom := deployedRun(t, &pb.DeployAppRequest{App: "prometheus", Settings: map[string]string{"targets": "10.0.0.1:19100"}})
+	assert.Contains(t, strings.Join(prom.args, " "), "--user 65534")
+	assert.NotContains(t, strings.Join(prom.args, " "), "--user 0")
+	graf := deployedRun(t, &pb.DeployAppRequest{App: "grafana", Settings: map[string]string{"prometheus_url": "http://10.0.0.1:9090", "password": "grafpass12"}})
+	assert.Contains(t, strings.Join(graf.args, " "), "--user 472")
+	assert.NotContains(t, strings.Join(graf.args, " "), "--user 0")
+}
+
+func TestHandOverGivesTheDataDirectoryToTheUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("changing owners needs root")
+	}
+	dir := filepath.Join(t.TempDir(), "data")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "wal"), 0o750)) // as an earlier root deploy left it
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "wal", "00000001"), []byte("x"), 0o640))
+	require.NoError(t, handOver(dir, 65534))
+	for _, p := range []string{dir, filepath.Join(dir, "wal"), filepath.Join(dir, "wal", "00000001")} {
+		fi, err := os.Lstat(p)
+		require.NoError(t, err)
+		assert.Equal(t, uint32(65534), fi.Sys().(*syscall.Stat_t).Uid, p)
+	}
 }

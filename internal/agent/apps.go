@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -168,6 +169,13 @@ func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []strin
 	if err := os.MkdirAll(appDir, 0o750); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
 	}
+	if spec.uid != 0 {
+		// The container runs as an ordinary user, so it owns its data directory.
+		// An earlier deploy that ran as root left files it could not write.
+		if err := handOver(filepath.Join(appDir, "data"), spec.uid); err != nil {
+			return fmt.Errorf("prepare data directory: %w", err)
+		}
+	}
 	runArgs := []string{
 		"run", "-d", "--name", spec.container, "--restart", "unless-stopped",
 		"--label", portLabel + "=" + strconv.Itoa(web),
@@ -320,4 +328,22 @@ func (m *AppManager) Wait() {
 	if done != nil {
 		<-done
 	}
+}
+
+// handOver creates dir if needed and makes it, and everything in it, belong to
+// uid. Without root there is nothing to hand over, and Docker will say so if the
+// container then cannot write.
+func handOver(dir string, uid int) error {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	return filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Lchown(path, uid, uid)
+	})
 }
