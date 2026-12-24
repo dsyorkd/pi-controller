@@ -226,7 +226,7 @@ func TestTheReadingIsCachedSharedAndRefreshedAtMostOncePerMinute(t *testing.T) {
 		wg.Add(1)
 		go func(i int) { defer wg.Done(); got[i] = c.get(context.Background(), e, false) }(i)
 	}
-	time.Sleep(50 * time.Millisecond)
+	require.Eventually(t, func() bool { return reads.Load() == 1 }, 5*time.Second, time.Millisecond, "one read is running")
 	close(gate)
 	wg.Wait()
 	assert.EqualValues(t, 1, reads.Load())
