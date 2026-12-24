@@ -373,4 +373,6 @@ working as they are.
 | `DELETE` | `/api/v1/discovery/dns-sd/router/unifi` | admin | Remove those forwarding policies. |
 
 `PUT /api/v1/network/integrations/unifi` also accepts `"allow_changes": true`, the switch that lets Pi Controller write to UniFi (off by default).
+
+For a console with a self-signed certificate (`"insecure_tls": true`) the chain is not checked, but the certificate is pinned: the first one seen at a connection is remembered (`pinned` and its `fingerprint` in the status; this is trust on first use, so compare the fingerprint with the one on the console's own certificate page) and any later connection must present the same one, so the API key is not sent to anything else. If the pin cannot be stored (a follower in a replicated fleet cannot write), the connection fails instead of trusting an unremembered certificate. If the certificate was replaced on purpose, save the connection again with `"forget_pin": true`. Saving a different console address needs the API key again (the saved key is never sent to a new host), and the status carries a `warning` for a plain `http://` address, where the key travels unencrypted.
 See [dns-sd.md](dns-sd.md).
