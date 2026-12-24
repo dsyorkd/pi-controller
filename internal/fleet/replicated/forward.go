@@ -24,6 +24,8 @@ type forwardRequest struct {
 	Command Command `json:"command"`
 	// CSR asks the node to sign a renewed certificate for the caller instead.
 	CSR string `json:"csr,omitempty"`
+	// Status asks how far this node has applied the log (answered in Index).
+	Status bool `json:"status,omitempty"`
 }
 
 type forwardReply struct {
@@ -130,6 +132,12 @@ func (n *Node) handleForward(c net.Conn) {
 	}
 	if req.CSR != "" {
 		n.handleRenewal(c, req.CSR)
+		return
+	}
+	if req.Status {
+		// Raft's own applied index counts every entry, including membership
+		// changes, which never reach the state machine.
+		_ = json.NewEncoder(c).Encode(forwardReply{Index: n.r.AppliedIndex()})
 		return
 	}
 	if !forwardable(req.Command) {

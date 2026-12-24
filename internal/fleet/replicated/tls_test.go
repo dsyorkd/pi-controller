@@ -56,18 +56,62 @@ func newTLSMember(t *testing.T, id, addr string, bootstrap bool, tc *TLS) *membe
 	return m
 }
 
+// serveForward starts the forwarding port for m, as a serving node does.
+func serveForward(t *testing.T, m *member, tc *TLS) {
+	t.Helper()
+	fwd, err := ForwardAddr(m.addr)
+	require.NoError(t, err)
+	stop, err := m.node.ServeForward(fwd, tc)
+	require.NoError(t, err)
+	t.Cleanup(stop)
+}
+
 func TestNodesWithFleetCertificatesReplicateOverTLS(t *testing.T) {
 	fleetCA, err := ca.New(t.TempDir(), "test fleet")
 	require.NoError(t, err)
 	root := fleetCA.CACertPEM()
 
-	a := newTLSMember(t, "pi-03", addr(18700), true, nodeTLS(t, fleetCA, root, "pi-03"))
+	atc := nodeTLS(t, fleetCA, root, "pi-03")
+	a := newTLSMember(t, "pi-03", addr(18790), true, atc)
+	serveForward(t, a, atc)
 	waitLeader(t, a)
-	b := newTLSMember(t, "pi-04", addr(18701), false, nodeTLS(t, fleetCA, root, "pi-04"))
+	btc := nodeTLS(t, fleetCA, root, "pi-04")
+	b := newTLSMember(t, "pi-04", addr(18800), false, btc)
+	serveForward(t, b, btc)
+	// AddVoter returns once b has caught up, so the next write has its majority.
 	require.NoError(t, a.node.AddVoter(b.id, b.addr))
 
 	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 5*time.Second))
 	require.Eventually(t, func() bool { v, ok := b.setting("k"); return ok && v == "v" }, 5*time.Second, 50*time.Millisecond)
+}
+
+// A node that cannot be reached must not get a vote: a one-node fleet would
+// otherwise lose its leader the moment it was admitted.
+func TestAVoterThatCannotBeReachedNeverGetsAVote(t *testing.T) {
+	old := catchUpTimeout
+	catchUpTimeout = time.Second
+	t.Cleanup(func() { catchUpTimeout = old })
+
+	fleetCA, err := ca.New(t.TempDir(), "test fleet")
+	require.NoError(t, err)
+	root := fleetCA.CACertPEM()
+	atc := nodeTLS(t, fleetCA, root, "pi-03")
+	a := newTLSMember(t, "pi-03", addr(18810), true, atc)
+	serveForward(t, a, atc)
+	waitLeader(t, a)
+
+	err = a.node.AddVoter("pi-09", addr(18820)) // nothing listens there
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "without a vote")
+	assert.False(t, a.node.isVoter("pi-09"))
+	assert.True(t, a.node.isMember("pi-09"), "it stays on as a non-voter")
+
+	// the one-node fleet still has its leader and still takes writes
+	assert.True(t, a.node.IsLeader())
+	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 5*time.Second))
+
+	assert.Error(t, a.node.AddVoter("x", "not-an-address"))
+	assert.Error(t, a.node.AddVoter("x", ":18830"))
 }
 
 func TestANodeWithACertificateFromAnotherCAIsShutOut(t *testing.T) {
