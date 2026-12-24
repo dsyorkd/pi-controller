@@ -2,7 +2,10 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +29,10 @@ const (
 	settingUnifiKey      = "unifi.api_key"
 	settingUnifiInsecure = "unifi.insecure_tls"
 	settingUnifiChanges  = "unifi.allow_changes"
+	// settingUnifiPin is the SHA-256 of the console's certificate, kept when the
+	// console uses a self-signed one. It is learnt at the first connection and
+	// every later connection must present the same certificate.
+	settingUnifiPin = "unifi.cert_pin"
 
 	unifiCacheTTL  = 30 * time.Second
 	unifiPageSize  = 200
@@ -49,6 +56,10 @@ type UnifiStatus struct {
 	// AllowChanges is the switch for writes. Off by default: with it off Pi
 	// Controller only reads from the console.
 	AllowChanges bool `json:"allow_changes"`
+	// Pinned says a self-signed console's certificate is remembered and checked.
+	Pinned bool `json:"pinned"`
+	// Warning is something the person saving the connection should know.
+	Warning string `json:"warning,omitempty"`
 }
 
 // UnifiSettings is a request to change the saved connection. A nil APIKey keeps
@@ -60,6 +71,9 @@ type UnifiSettings struct {
 	// AllowChanges lets Pi Controller write to the console (for example DNS
 	// forwarding for the fleet domain). Nil keeps the saved choice.
 	AllowChanges *bool `json:"allow_changes"`
+	// ForgetPin makes the next connection trust the console's certificate again,
+	// for a console whose certificate was replaced on purpose.
+	ForgetPin bool `json:"forget_pin"`
 }
 
 // UnifiDevice is a router, switch or access point UniFi manages.
@@ -147,7 +161,18 @@ func (s *UnifiService) Status() (UnifiStatus, error) {
 	if err != nil {
 		return UnifiStatus{}, err
 	}
-	return UnifiStatus{URL: u, HasKey: k != "", InsecureTLS: ins == "true", Configured: u != "" && k != "", AllowChanges: chg == "true"}, nil
+	pin, _, err := s.get(settingUnifiPin)
+	if err != nil {
+		return UnifiStatus{}, err
+	}
+	st := UnifiStatus{URL: u, HasKey: k != "", InsecureTLS: ins == "true", Configured: u != "" && k != "", AllowChanges: chg == "true", Pinned: pin != ""}
+	switch {
+	case strings.HasPrefix(u, "http://"):
+		st.Warning = "This address is plain http: the API key is sent unencrypted. Use https if the console offers it."
+	case st.InsecureTLS && pin == "":
+		st.Warning = "The console's certificate is not checked until the first connection, which remembers it; later connections must match it."
+	}
+	return st, nil
 }
 
 // cleanUnifiURL accepts "192.168.1.1" or "https://192.168.1.1" and returns the
@@ -179,6 +204,21 @@ func (s *UnifiService) Save(in UnifiSettings) (UnifiStatus, error) {
 	if err != nil {
 		return UnifiStatus{}, err
 	}
+	// The saved key belongs to the console it was made for. A different address
+	// needs the key typed again, or it would be sent to a host that never had it.
+	oldURL, _, err := s.get(settingUnifiURL)
+	if err != nil {
+		return UnifiStatus{}, err
+	}
+	moved := oldURL != "" && oldURL != clean
+	if moved && in.APIKey == nil {
+		return UnifiStatus{}, fmt.Errorf("%w: the console address changed, so enter its API key again; the saved key is not sent to a different address", ErrInvalidInput)
+	}
+	if moved || in.ForgetPin || !in.InsecureTLS {
+		if err := deleteSettings(s.db.DB(), s.repl, settingUnifiPin); err != nil {
+			return UnifiStatus{}, err
+		}
+	}
 	if in.APIKey != nil {
 		key := strings.TrimSpace(*in.APIKey)
 		if key == "" || len(key) > 512 || strings.ContainsAny(key, "\r\n") {
@@ -209,7 +249,7 @@ func (s *UnifiService) Save(in UnifiSettings) (UnifiStatus, error) {
 
 // Forget removes the saved connection and key.
 func (s *UnifiService) Forget() error {
-	err := deleteSettings(s.db.DB(), s.repl, settingUnifiURL, settingUnifiKey, settingUnifiInsecure, settingUnifiChanges)
+	err := deleteSettings(s.db.DB(), s.repl, settingUnifiURL, settingUnifiKey, settingUnifiInsecure, settingUnifiChanges, settingUnifiPin)
 	s.invalidate()
 	return err
 }
@@ -236,7 +276,11 @@ func (s *UnifiService) client() (*unifiClient, error) {
 	if err != nil {
 		return nil, fmt.Errorf("saved UniFi key can't be read, enter it again: %w", err)
 	}
-	return newUnifiClient(st.URL, key, st.InsecureTLS), nil
+	pin, _, err := s.get(settingUnifiPin)
+	if err != nil {
+		return nil, err
+	}
+	return newUnifiClient(st.URL, key, st.InsecureTLS, pin, func(fp string) { _ = s.put(settingUnifiPin, fp) }), nil
 }
 
 // Inventory reads devices and networks from the console, cached briefly so the
@@ -270,8 +314,32 @@ type unifiClient struct {
 	http *http.Client
 }
 
-func newUnifiClient(base, key string, insecure bool) *unifiClient {
-	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure}} //nolint:gosec // consoles use self-signed certificates; the user opts in
+// newUnifiClient talks to the console. With insecure set (a self-signed
+// console) the certificate chain is not checked, but the certificate itself is
+// pinned: the first one seen is handed to remember, and any later connection
+// must present the same one.
+func newUnifiClient(base, key string, insecure bool, pin string, remember func(string)) *unifiClient {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if insecure {
+		cfg.InsecureSkipVerify = true //nolint:gosec // a self-signed console: its certificate is pinned below instead of chained
+		cfg.VerifyPeerCertificate = func(raw [][]byte, _ [][]*x509.Certificate) error {
+			if len(raw) == 0 {
+				return errors.New("the console presented no certificate")
+			}
+			sum := sha256.Sum256(raw[0])
+			fp := hex.EncodeToString(sum[:])
+			switch {
+			case pin == "":
+				if remember != nil {
+					remember(fp)
+				}
+			case !strings.EqualFold(pin, fp):
+				return errors.New("the console's certificate is not the one saved for it; if it was replaced on purpose, save the connection again with forget_pin")
+			}
+			return nil
+		}
+	}
+	tr := &http.Transport{TLSClientConfig: cfg}
 	return &unifiClient{
 		base: base + unifiAPIPrefix,
 		key:  key,
