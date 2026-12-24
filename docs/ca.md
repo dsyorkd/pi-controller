@@ -16,15 +16,17 @@ certificates you control, with no Let's Encrypt or DNS provider involved.
 
 ## Serving this node's UI with a CA certificate
 
-`POST /api/v1/ca/ui-cert` (admin) makes a new key for this node's UI and files a
-request for its host name, `localhost`, its fleet-domain name (if DNS-SD is on) and its
+`POST /api/v1/ca/ui-cert` (admin) files a request, using the same key as `tls_key_file` when that is an
+ECDSA key (otherwise a new one), for for its host name, `localhost`, its fleet-domain name (if DNS-SD is on) and its
 addresses. Approve it in the queue and the UI starts serving it within a few seconds,
 with no restart. Until then, and if the certificate expires, the configured
 `tls_cert_file` keeps being served. `GET /api/v1/ca/ui-cert` shows `none`, `pending`,
-`denied` or `installed`.
+`denied`, `installed` or `expired`.
 
-This changes the certificate the desktop app has pinned for this node, so re-pin it
-(or trust the CA) after you approve.
+Because the key stays the same, the public-key pin that nodes and the desktop app hold does not
+change when the CA certificate takes over, or when you renew it. The install command shows
+the pin of whichever certificate is being served. If your key is not ECDSA, the key changes, and
+nodes installed earlier must be re-pinned (or trust the CA).
 
 ## Trusting the CA on a node
 
