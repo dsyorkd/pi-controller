@@ -64,6 +64,7 @@ type sshConfig struct {
 	files    []string
 	lines    []sshCfgLine
 	dropins  bool // an Include reaches the drop-in directory
+	dropinAt int  // how many lines had been read when the drop-in directory was included
 	hasMatch bool
 	cut      bool
 }
@@ -108,8 +109,8 @@ func readSSHConfig(e sysEnv) *sshConfig {
 						pat = filepath.Join(sshConfigDir, pat)
 					}
 					if filepath.Dir(pat) == sshDropinDir || strings.HasPrefix(pat, sshDropinDir+"/") {
-						if !*inMatch {
-							c.dropins = true
+						if !*inMatch && !c.dropins {
+							c.dropins, c.dropinAt = true, len(c.lines)
 						}
 					}
 					matches, _ := filepath.Glob(e.fs.path(pat))

@@ -3,7 +3,10 @@ package services
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +42,11 @@ type SystemChangeRequest struct {
 	FirewallProtocol string `json:"firewall_protocol,omitempty"`
 	FirewallSource   string `json:"firewall_source,omitempty"`  // an address or network the rule is limited to
 	FirewallBackend  string `json:"firewall_backend,omitempty"` // the tool the person saw, so a change made against another is refused
+	// ssh (one drop-in file of the node's own; the node refuses what could leave nobody able to log in)
+	SSHAction       string `json:"ssh_action,omitempty"`        // set
+	SSHPasswordAuth string `json:"ssh_password_auth,omitempty"` // yes or no
+	SSHRootLogin    string `json:"ssh_root_login,omitempty"`    // no or prohibit-password
+	SSHPort         string `json:"ssh_port,omitempty"`
 }
 
 // SystemChangePlanView is what a change would do, from the node's own check.
@@ -73,7 +81,7 @@ const (
 	changeConfirm  = 120 // seconds the node waits for a confirmation before rolling back
 )
 
-var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true}
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true}
 
 // toPB checks a request's shape (the node checks its meaning) so the audit
 // trail and the agent only ever see short, plain values.
@@ -87,7 +95,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		}
 	}
 	// Every value is limited in length and may not hold a line break.
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend}} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort}} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
@@ -98,7 +106,8 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		DnsServers: r.DNSServers, DnsSearch: r.DNSSearch, AllowNetboot: r.AllowNetboot,
 		Interface: r.Interface, Ipv4Method: r.IPv4Method, Ipv4Address: r.IPv4Address, Ipv4Gateway: r.IPv4Gateway, AllowPath: r.AllowPath,
 		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly, AllowShared: r.AllowShared,
-		FirewallAction: r.FirewallAction, FirewallPort: r.FirewallPort, FirewallProtocol: r.FirewallProtocol, FirewallSource: r.FirewallSource, FirewallBackend: r.FirewallBackend}, nil
+		FirewallAction: r.FirewallAction, FirewallPort: r.FirewallPort, FirewallProtocol: r.FirewallProtocol, FirewallSource: r.FirewallSource, FirewallBackend: r.FirewallBackend,
+		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort}, nil
 }
 
 // target is a short description for the audit trail.
@@ -124,6 +133,18 @@ func (r SystemChangeRequest) target() string {
 			t += " from " + r.FirewallSource
 		}
 		return t
+	case "ssh":
+		var parts []string
+		if r.SSHPasswordAuth != "" {
+			parts = append(parts, "password login "+r.SSHPasswordAuth)
+		}
+		if r.SSHRootLogin != "" {
+			parts = append(parts, "root login "+r.SSHRootLogin)
+		}
+		if r.SSHPort != "" {
+			parts = append(parts, "port "+r.SSHPort)
+		}
+		return strings.Join(parts, ", ")
 	case "network":
 		t := r.Interface + " " + r.IPv4Method
 		if r.IPv4Address != "" {
@@ -210,7 +231,7 @@ func (s *NodeSystemService) ApplySystemChange(ctx context.Context, nodeID uint, 
 			ErrConflict, err, st.Deadline.AsTime().UTC().Format("15:04:05 UTC"))
 	}
 	confirm := s.agent.ConfirmSystemChange
-	if req.Kind == "firewall" {
+	if req.Kind == "firewall" || req.Kind == "ssh" {
 		// The connection that applied it may be one the new rules let through; confirm from a new one.
 		confirm = s.agent.ConfirmSystemChangeFresh
 	}
@@ -270,6 +291,8 @@ func (s *NodeSystemService) verifyChange(ctx context.Context, node *models.Node,
 				return fmt.Errorf("the firewall is still on")
 			}
 		}
+	case "ssh":
+		return s.verifySSH(ctx, node, req)
 	case "dns":
 		// systemd-resolved lists its local stub here, so only a plain resolv.conf can be compared.
 		if inv.GetDns().GetResolver() == "static" {
@@ -341,4 +364,64 @@ func (s *NodeSystemService) RetryRollback(ctx context.Context, nodeID uint, chan
 	}
 	settle(models.NodeActionOK, "rolling back again")
 	return changeView(st), nil
+}
+
+// SSHBannerCheck opens a new connection to the node's SSH port and reads sshd's greeting. It is a variable so
+// tests can stand in for the network.
+var SSHBannerCheck = func(ctx context.Context, addr string) error {
+	d := net.Dialer{Timeout: 4 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != "SSH-" {
+		return fmt.Errorf("%s did not greet like an SSH server", addr)
+	}
+	return nil
+}
+
+// verifySSH reads the node's SSH view again and then logs in as far as it can without a password: it connects
+// to the SSH port from here, a new connection, and reads sshd's greeting. Only then is the change confirmed, so
+// a node that cannot be reached on the port it now uses rolls back by itself.
+func (s *NodeSystemService) verifySSH(ctx context.Context, node *models.Node, req SystemChangeRequest) error {
+	r, err := s.agent.SSH(ctx, node)
+	if err != nil {
+		return fmt.Errorf("the node's SSH setup could not be read: %w", err)
+	}
+	if !r.GetSettingsKnown() {
+		return fmt.Errorf("the node would not say what sshd does now")
+	}
+	want := map[string]string{"passwordauthentication": req.SSHPasswordAuth, "permitrootlogin": req.SSHRootLogin}
+	for _, set := range r.GetSettings() {
+		if w := want[set.GetName()]; w != "" {
+			got := set.GetValue()
+			if got == "without-password" {
+				got = "prohibit-password"
+			}
+			if got != w {
+				return fmt.Errorf("sshd reports %s %s", set.GetName(), got)
+			}
+		}
+	}
+	var port int
+	if req.SSHPort != "" {
+		p, err := strconv.ParseUint(req.SSHPort, 10, 16)
+		if err != nil || p == 0 {
+			return fmt.Errorf("bad port")
+		}
+		port = int(p)
+	} else if ports := r.GetPorts(); len(ports) > 0 {
+		port = int(ports[0])
+	}
+	if port == 0 {
+		return fmt.Errorf("the node did not say which port sshd listens on")
+	}
+	if node.IPAddress == "" {
+		return fmt.Errorf("node has no IP address")
+	}
+	// A new connection to the port the node now uses; any one of its ports answering is not enough when a new one was asked for.
+	return SSHBannerCheck(ctx, net.JoinHostPort(node.IPAddress, strconv.Itoa(port)))
 }

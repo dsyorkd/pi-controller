@@ -259,6 +259,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return mountChange{}, nil
 	case changeKindFirewall:
 		return firewallChange{}, nil
+	case changeKindSSH:
+		return sshChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -468,7 +470,7 @@ const revertGiveUp = 10 * time.Minute
 // firewall's lock being held or the tool reloading, and giving up would leave the
 // node on rules that were never confirmed.
 func retryRevert(kind string) bool {
-	return kind == changeKindNetwork || kind == changeKindDNS || kind == changeKindFirewall
+	return kind == changeKindNetwork || kind == changeKindDNS || kind == changeKindFirewall || kind == changeKindSSH
 }
 
 // settleRevert rolls a change back and records how that went. c.mu must not be held.
@@ -649,7 +651,7 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	var idb [6]byte
 	_, _ = rand.Read(idb[:])
 	rec := &changeRecord{ID: fmt.Sprintf("%d-%s", time.Now().Unix(), hex.EncodeToString(idb[:])), Kind: ch.GetKind(), Scope: scopeOf(ch), Summary: plan.Summary, State: changeApplying, Started: time.Now(), Undo: []undoStep{}}
-	if rec.Kind == changeKindFirewall {
+	if freshConnKind(rec.Kind) {
 		rec.Conns = appendConn(rec.Conns, peerAddress(ctx))
 	}
 	c.prune(keepChanges - 1)
@@ -870,6 +872,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return ch.GetMountpoint()
 	case changeKindFirewall:
 		return changeKindFirewall
+	case changeKindSSH:
+		return changeKindSSH
 	}
 	return ""
 }
@@ -892,7 +896,7 @@ func appendConn(conns []string, addr string) []string {
 // survived a rule that blocks new ones, so it is not allowed to confirm.
 func (c *changes) getFrom(ctx context.Context, e sysEnv, id string) (*pb.SystemChangeStatus, error) {
 	st, err := c.get(e, id)
-	if err == nil && st.Kind == changeKindFirewall && st.State == changePending {
+	if err == nil && freshConnKind(st.Kind) && st.State == changePending {
 		c.mu.Lock()
 		if rec := c.find(st.ChangeId); rec != nil && rec.State == changePending {
 			n := len(rec.Conns)
@@ -913,7 +917,7 @@ func (c *changes) confirmFrom(ctx context.Context, e sysEnv, id string) (*pb.Sys
 	c.recoverAll(e)
 	c.mu.Lock()
 	rec := c.find(id)
-	if rec != nil && rec.Kind == changeKindFirewall && rec.State == changePending {
+	if rec != nil && freshConnKind(rec.Kind) && rec.State == changePending {
 		addr := peerAddress(ctx)
 		if addr == "" {
 			c.mu.Unlock()
@@ -929,3 +933,7 @@ func (c *changes) confirmFrom(ctx context.Context, e sysEnv, id string) (*pb.Sys
 	c.mu.Unlock()
 	return c.confirm(e, id)
 }
+
+// freshConnKind says whether a change is confirmed only from a connection opened after it was applied: a rule
+// or a port change can leave an old connection working while new ones are refused.
+func freshConnKind(kind string) bool { return kind == changeKindFirewall || kind == changeKindSSH }

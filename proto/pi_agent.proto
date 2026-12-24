@@ -455,6 +455,10 @@ message SystemChange {
   string firewall_protocol = 21;   // kind "firewall": tcp or udp
   string firewall_source = 22;     // kind "firewall": an address or network the rule is limited to; empty for anyone
   string firewall_backend = 23;    // kind "firewall": the tool the person saw in control (ufw, firewalld or nftables)
+  string ssh_action = 24;        // kind "ssh": set
+  string ssh_password_auth = 25; // yes or no
+  string ssh_root_login = 26;    // no or prohibit-password
+  string ssh_port = 27;          // the port sshd should listen on
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.

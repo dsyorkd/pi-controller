@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,4 +54,35 @@ func TestRealSSHView(t *testing.T) {
 		}
 	}
 	assert.True(t, strings.HasPrefix(pw, "/etc/ssh/sshd_config.d/10-pi.conf:"), pw)
+}
+
+// Changes a real sshd: a new port and passwords on, then a roll back (PI_SSH_REAL=1, in the container).
+func TestRealSSHChangeAndRollBack(t *testing.T) {
+	if os.Getenv("PI_SSH_REAL") != "1" {
+		t.Skip("runs only inside a container with sshd (PI_SSH_REAL=1)")
+	}
+	e := realSysEnv()
+	c := newChanges(t)
+	ch := sshSet("yes", "", "2222")
+	plan, err := c.plan(context.Background(), e, ch)
+	require.NoError(t, err)
+	require.Empty(t, plan.Refused)
+	t.Logf("plan: %v warnings=%v", plan.Steps, plan.Warnings)
+	st, err := c.apply(context.Background(), e, ch, 3)
+	require.NoError(t, err)
+	require.NoError(t, sshChange{}.verify(context.Background(), e, ch), "sshd answers on the new port and has the new values")
+	r := collectSSH(context.Background(), e)
+	assert.Contains(t, r.Ports, int32(2222))
+	assert.Equal(t, []int32{2222}, r.Ports, "with no Port line of their own the new port replaces the default")
+	require.NoError(t, sshBannerCheck(context.Background(), "127.0.0.1:2222"))
+	// Not confirmed: it goes back by itself.
+	require.Eventually(t, func() bool { g, _ := c.get(e, st.ChangeId); return g != nil && g.State == changeReverted }, 20*time.Second, 100*time.Millisecond)
+	_, statErr := os.Stat(sshDropIn)
+	assert.True(t, os.IsNotExist(statErr))
+	require.Eventually(t, func() bool { return !containsPort(collectSSH(context.Background(), e).Ports, 2222) }, 10*time.Second, 200*time.Millisecond)
+	assert.Contains(t, collectSSH(context.Background(), e).Ports, int32(22))
+	// A closed-off key is refused, judged by sshd itself.
+	p, err := c.plan(context.Background(), e, sshSet("no", "no", ""))
+	require.NoError(t, err)
+	t.Logf("password off + root closed: refused=%q kept=%v", p.Refused, p.KeptOpen)
 }
