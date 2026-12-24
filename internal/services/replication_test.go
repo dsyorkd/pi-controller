@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -309,4 +310,30 @@ func TestReplicatedJoinRefusesAKnownMACWithoutConfirmation(t *testing.T) {
 	assert.Equal(t, res.Node.ID, again.Node.ID)
 	_, err = join.Join(JoinRequest{Token: allow, Name: "pi-07", IPAddress: "10.0.0.71", MACAddress: "aa:00:00:00:00:07"})
 	assert.ErrorIs(t, err, ErrUnauthorized, "the allow_replace token is spent")
+}
+
+// A join that cannot be stored must not burn the token it used: the corrected
+// retry with the same token still works.
+func TestAFailedReplicatedJoinDoesNotBurnTheToken(t *testing.T) {
+	db, repl := raftFixture(t, "127.0.0.1:18420")
+	join := NewJoinService(db, logger.Default())
+	join.SetReplicator(repl)
+
+	first, _, err := join.CreateToken("first", time.Hour)
+	require.NoError(t, err)
+	_, err = join.Join(JoinRequest{Token: first, Name: "pi-a", MACAddress: "aa:00:00:00:00:01", IPAddress: "10.0.0.1"})
+	require.NoError(t, err)
+
+	second, _, err := join.CreateToken("second", time.Hour)
+	require.NoError(t, err)
+	_, err = join.Join(JoinRequest{Token: second, Name: "pi-a", MACAddress: "aa:00:00:00:00:02", IPAddress: "10.0.0.2"})
+	require.Error(t, err, "that name is taken")
+	assert.True(t, IsConflict(err) || errors.Is(err, ErrAlreadyExists), "and the caller is told so, not given a server error: %v", err)
+
+	res, err := join.Join(JoinRequest{Token: second, Name: "pi-b", MACAddress: "aa:00:00:00:00:02", IPAddress: "10.0.0.2"})
+	require.NoError(t, err, "the same token works for the corrected request")
+	assert.Equal(t, "pi-b", res.Node.Name)
+
+	_, err = join.Join(JoinRequest{Token: second, Name: "pi-c", MACAddress: "aa:00:00:00:00:03", IPAddress: "10.0.0.3"})
+	assert.ErrorIs(t, err, ErrUnauthorized, "and once it has been used it is spent")
 }

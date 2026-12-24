@@ -46,18 +46,35 @@ func (s *JoinService) joinReplicated(req JoinRequest, agentToken string) (*JoinR
 	if err := checkReplace(existing, req.Replace, false); err != nil {
 		return nil, false, err
 	}
-	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdTokenUse, Key: hashToken(req.Token), Now: time.Now().UTC()})
-	if errors.Is(err, replicated.ErrTokenUnavailable) {
+	// The token is spent and the node stored in one step in the log, so a join
+	// that cannot be stored (a name already taken) does not burn the token, and
+	// the log orders racing uses so only one wins on every node.
+	ident := identityFor(req, agentToken, existing, req.Replace)
+	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdTokenUse, Key: hashToken(req.Token), Now: time.Now().UTC(), Node: &ident})
+	switch {
+	case errors.Is(err, replicated.ErrTokenUnavailable):
 		return nil, false, ErrUnauthorized
+	case err != nil && strings.Contains(err.Error(), replicated.ErrKnownNode.Error()):
+		return nil, false, fmt.Errorf("%w: this machine is already registered. Ask an admin to confirm the replacement", ErrConflict)
+	case err != nil:
+		return nil, false, uniqueToExists(err)
 	}
-	if err != nil {
+	var node models.Node
+	if err := s.db.DB().Where("mac_address = ?", models.CanonicalMAC(req.MACAddress)).First(&node).Error; err != nil {
 		return nil, false, err
 	}
-	node, isNew, err := s.replicateIdentity(req, agentToken)
-	if err != nil {
-		return nil, false, err
+	return &JoinResult{Node: &node, AgentToken: agentToken}, existing == nil, nil
+}
+
+// identityFor is the node a join stores: Guard stops a join that did not get
+// permission from taking over a known machine, and a confirmed replacement is
+// marked TLS-only.
+func identityFor(req JoinRequest, agentToken string, existing *models.Node, replace bool) replicated.NodeIdentity {
+	return replicated.NodeIdentity{
+		Name: req.Name, IPAddress: req.IPAddress, MACAddress: req.MACAddress, Architecture: req.Architecture,
+		Model: req.Model, SerialNumber: req.SerialNumber, CPUCores: req.CPUCores, Memory: req.Memory,
+		AgentToken: agentToken, Guard: !req.self, Replace: replace, TLSOnly: existing != nil && replace && !req.self,
 	}
-	return &JoinResult{Node: node, AgentToken: agentToken}, isNew, nil
 }
 
 // replicateIdentity shares a node's identity and returns the stored node.
@@ -73,11 +90,8 @@ func (s *JoinService) replicateIdentity(req JoinRequest, agentToken string) (*mo
 	if existing != nil {
 		before = 1
 	}
-	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: &replicated.NodeIdentity{
-		Name: req.Name, IPAddress: req.IPAddress, MACAddress: req.MACAddress, Architecture: req.Architecture,
-		Model: req.Model, SerialNumber: req.SerialNumber, CPUCores: req.CPUCores, Memory: req.Memory,
-		AgentToken: agentToken, Guard: !req.self, Replace: req.Replace, TLSOnly: existing != nil && req.Replace && !req.self,
-	}})
+	ident := identityFor(req, agentToken, existing, req.Replace)
+	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: &ident})
 	if err != nil && strings.Contains(err.Error(), replicated.ErrKnownNode.Error()) {
 		return nil, false, fmt.Errorf("%w: this machine is already registered. Ask an admin to confirm the replacement", ErrConflict)
 	}
@@ -124,20 +138,36 @@ func (s *JoinService) approveReplicated(id uint, replace bool) (*Approval, error
 	if err != nil {
 		return nil, err
 	}
-	node, isNew, err := s.replicateIdentity(JoinRequest{
+	req := JoinRequest{
 		Name: jr.Name, IPAddress: jr.IPAddress, MACAddress: jr.MACAddress, Architecture: jr.Architecture,
 		Model: jr.Model, SerialNumber: jr.SerialNumber, CPUCores: jr.CPUCores, Memory: jr.Memory, Replace: replace,
-	}, agentToken)
-	if err != nil {
-		return nil, uniqueToExists(err)
 	}
-	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdRequestApprove, Request: &replicated.RequestRecord{
+	existing, err := registeredNode(s.db.DB(), req.MACAddress)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkReplace(existing, req.Replace, false); err != nil {
+		return nil, err
+	}
+	isNew := existing == nil
+	// The node is stored and the request approved in one step in the log: a
+	// request denied in the meantime, or a node that cannot be stored, leaves
+	// nothing behind, and two admins approving at once cannot store one token
+	// and hand out another.
+	ident := identityFor(req, agentToken, existing, replace)
+	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdRequestApprove, Node: &ident, Request: &replicated.RequestRecord{
 		PollHash: jr.PollHash, AgentToken: agentToken, NodeMAC: jr.MACAddress,
 	}})
-	if errors.Is(err, replicated.ErrRequestNotPending) {
+	switch {
+	case errors.Is(err, replicated.ErrRequestNotPending):
 		return nil, errors.Wrap(ErrConflict, "that join request is no longer waiting")
+	case err != nil && strings.Contains(err.Error(), replicated.ErrKnownNode.Error()):
+		return nil, fmt.Errorf("%w: this machine is already registered. Ask an admin to confirm the replacement", ErrConflict)
+	case err != nil:
+		return nil, uniqueToExists(err)
 	}
-	if err != nil {
+	var node models.Node
+	if err := s.db.DB().Where("mac_address = ?", models.CanonicalMAC(req.MACAddress)).First(&node).Error; err != nil {
 		return nil, err
 	}
 	cleared, err := s.recordPin(node.ID, jr.AgentCertFingerprint, !isNew)
@@ -146,11 +176,11 @@ func (s *JoinService) approveReplicated(id uint, replace bool) (*Approval, error
 	}
 	s.log.WithFields(map[string]interface{}{"request_id": id, "node_id": node.ID, "node": node.Name, "replaced": replace && !isNew}).Info("Join request approved")
 	if isNew {
-		s.publish(TopicNodes, EventNodeCreated, node)
+		s.publish(TopicNodes, EventNodeCreated, &node)
 	} else {
-		s.publish(TopicNodes, EventNodeUpdated, node)
+		s.publish(TopicNodes, EventNodeUpdated, &node)
 	}
-	return &Approval{Node: node, PinCleared: cleared}, nil
+	return &Approval{Node: &node, PinCleared: cleared}, nil
 }
 
 func (s *JoinService) denyReplicated(id uint) error {

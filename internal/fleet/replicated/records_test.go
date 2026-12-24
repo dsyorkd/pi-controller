@@ -302,3 +302,51 @@ func TestTheCanvasReachesEveryNodeWithLocalNodeLinks(t *testing.T) {
 }
 
 func ptrUint(v uint) *uint { return &v }
+
+// Approving a request stores the node and approves the request in one step.
+// Neither half may happen without the other.
+func TestApprovingStoresTheNodeAndApprovesTheRequestTogether(t *testing.T) {
+	m := newMember(t, "solo", "127.0.0.1:18970", true)
+	waitLeader(t, m)
+	apply := func(c Command) error { return m.node.Apply(c, 5*time.Second) }
+	node := func(mac string) *NodeIdentity {
+		return &NodeIdentity{Name: "pi-" + mac, MACAddress: mac, IPAddress: "10.0.0.9", AgentToken: "tok", Guard: true}
+	}
+	request := func(poll, mac string) {
+		require.NoError(t, apply(Command{Type: CmdRequestCreate, Request: &RequestRecord{
+			PollHash: poll, MACAddress: mac, Name: "pi-" + mac, ExpiresAt: time.Now().Add(time.Hour), RemoteAddr: "203.0.113.1"}}))
+	}
+	nodes := func(mac string) int64 {
+		var n int64
+		require.NoError(t, m.db.DB().Model(&models.Node{}).Where("mac_address = ?", mac).Count(&n).Error)
+		return n
+	}
+
+	// denied in the meantime: nothing is stored
+	request("poll-denied", "aa:00:00:00:00:01")
+	require.NoError(t, apply(Command{Type: CmdRequestDeny, Key: "poll-denied"}))
+	err := apply(Command{Type: CmdRequestApprove, Node: node("aa:00:00:00:00:01"), Request: &RequestRecord{PollHash: "poll-denied", AgentToken: "tok"}})
+	assert.ErrorContains(t, err, ErrRequestNotPending.Error())
+	assert.Zero(t, nodes("aa:00:00:00:00:01"), "a denied machine does not become a node")
+
+	// a known machine that has no permission to be replaced: the request stays waiting
+	require.NoError(t, apply(Command{Type: CmdNodeUpsert, Node: &NodeIdentity{Name: "real", MACAddress: "aa:00:00:00:00:02", IPAddress: "10.0.0.2", AgentToken: "real-token"}}))
+	request("poll-known", "aa:00:00:00:00:02")
+	err = apply(Command{Type: CmdRequestApprove, Node: node("aa:00:00:00:00:02"), Request: &RequestRecord{PollHash: "poll-known", AgentToken: "tok"}})
+	assert.ErrorContains(t, err, ErrKnownNode.Error())
+	var real models.Node
+	require.NoError(t, m.db.DB().Where("mac_address = ?", "aa:00:00:00:00:02").First(&real).Error)
+	assert.Equal(t, "real-token", real.AgentToken, "the real node's token was not rotated away")
+	var jr models.JoinRequest
+	require.NoError(t, m.db.DB().Where("poll_hash = ?", "poll-known").First(&jr).Error)
+	assert.Equal(t, models.JoinRequestPending, jr.Status)
+
+	// the normal case does both
+	request("poll-ok", "aa:00:00:00:00:03")
+	require.NoError(t, apply(Command{Type: CmdRequestApprove, Node: node("aa:00:00:00:00:03"), Request: &RequestRecord{PollHash: "poll-ok", AgentToken: "tok"}}))
+	assert.EqualValues(t, 1, nodes("aa:00:00:00:00:03"))
+	var approved models.JoinRequest
+	require.NoError(t, m.db.DB().Where("poll_hash = ?", "poll-ok").First(&approved).Error)
+	assert.Equal(t, models.JoinRequestApproved, approved.Status)
+	require.NotNil(t, approved.NodeID)
+}

@@ -73,7 +73,7 @@ func (s JoinStore) Apply(cmd Command) error {
 		if cmd.Key == "" || cmd.Now.IsZero() {
 			return errors.New("token.use needs the token hash and the time")
 		}
-		return s.useToken(cmd.Key, cmd.Now, cmd.Token)
+		return s.useToken(cmd.Key, cmd.Now, cmd.Token, cmd.Node)
 	case CmdRequestCreate:
 		if cmd.Request == nil || cmd.Request.PollHash == "" || cmd.Request.MACAddress == "" {
 			return errors.New("request.create needs a poll hash and a MAC address")
@@ -83,7 +83,7 @@ func (s JoinStore) Apply(cmd Command) error {
 		if cmd.Request == nil || cmd.Request.PollHash == "" || cmd.Request.AgentToken == "" {
 			return errors.New("request.approve needs a poll hash and an agent token")
 		}
-		return s.approveRequest(*cmd.Request)
+		return s.approveRequest(*cmd.Request, cmd.Node)
 	case CmdRequestDeny:
 		return s.setRequestStatus(cmd.Key, models.JoinRequestDenied)
 	case CmdRequestDeliver:
@@ -112,7 +112,10 @@ func (s JoinStore) createToken(t TokenRecord) error {
 	}
 }
 
-func (s JoinStore) useToken(hash string, now time.Time, by *TokenRecord) error {
+// useToken spends a token. With a node, the node is stored in the same step: if
+// it cannot be stored (a name already taken, a known machine without the right to
+// replace it) nothing changes, so the token is not burnt by a join that failed.
+func (s JoinStore) useToken(hash string, now time.Time, by *TokenRecord, node *NodeIdentity) error {
 	return s.DB.Transaction(func(tx *gorm.DB) error {
 		var t models.JoinToken
 		if err := tx.Where("token_hash = ?", hash).First(&t).Error; err != nil {
@@ -125,9 +128,19 @@ func (s JoinStore) useToken(hash string, now time.Time, by *TokenRecord) error {
 			return ErrTokenUnavailable
 		}
 		updates := map[string]interface{}{"used_at": now}
-		if by != nil && by.NodeMAC != "" {
+		mac := ""
+		if by != nil {
+			mac = by.NodeMAC
+		}
+		if node != nil {
+			if err := upsertIdentity(tx, *node); err != nil {
+				return err
+			}
+			mac = node.MACAddress
+		}
+		if mac != "" {
 			var n models.Node
-			if err := tx.Select("id").Where(whereMAC, by.NodeMAC).First(&n).Error; err == nil {
+			if err := tx.Select("id").Where(whereMAC, models.CanonicalMAC(mac)).First(&n).Error; err == nil {
 				updates["node_id"] = n.ID
 			}
 		}
@@ -154,12 +167,28 @@ func createRequest(tx *gorm.DB, r RequestRecord) error {
 	}).Error
 }
 
-func (s JoinStore) approveRequest(r RequestRecord) error {
+// approveRequest approves a waiting request. With a node, the node is stored in
+// the same step, and only if the request is still waiting: a request that was
+// denied meanwhile, or a node that cannot be stored, leaves nothing behind.
+func (s JoinStore) approveRequest(r RequestRecord, node *NodeIdentity) error {
 	return s.DB.Transaction(func(tx *gorm.DB) error {
 		updates := map[string]interface{}{"status": models.JoinRequestApproved, "agent_token": r.AgentToken}
+		if node != nil {
+			var waiting int64
+			if err := tx.Model(&models.JoinRequest{}).Where("poll_hash = ? AND status = ?", r.PollHash, models.JoinRequestPending).Count(&waiting).Error; err != nil {
+				return err
+			}
+			if waiting != 1 {
+				return ErrRequestNotPending
+			}
+			if err := upsertIdentity(tx, *node); err != nil {
+				return err
+			}
+			r.NodeMAC = node.MACAddress
+		}
 		if r.NodeMAC != "" {
 			var n models.Node
-			if err := tx.Select("id").Where(whereMAC, r.NodeMAC).First(&n).Error; err == nil {
+			if err := tx.Select("id").Where(whereMAC, models.CanonicalMAC(r.NodeMAC)).First(&n).Error; err == nil {
 				updates["node_id"] = n.ID
 			}
 		}
