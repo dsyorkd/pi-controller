@@ -1,7 +1,12 @@
 package agent
 
 import (
+	"compress/gzip"
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -12,30 +17,94 @@ import (
 
 // The firewall view is read only: it names the tool in control, its default
 // policies and rules, and what is listening, so a person can see what is
-// reachable before anything is changed. Docker and Kubernetes add chains of
-// their own; those are left out of the rules and said so.
+// reachable before anything is changed.
+//
+// It is careful about what it calls protected. A family (IPv4 or IPv6) is
+// protected only when incoming traffic is denied unless a rule allows it; a
+// drop rule under an accepting default protects nothing else. Each family is
+// judged alone, every table that applies is read, and whatever could not be
+// read is "unknown", never "fine". Reading must not load kernel modules, so
+// the kernel is asked first and a firewall that is not there is reported as
+// such without running the tool.
 
 const (
-	maxFirewallRaw    = 300
-	maxFirewallRules  = 200
-	maxListening      = 200
-	firewallCmdWait   = 8 * time.Second
-	backendNone       = "none"
-	backendUFW        = "ufw"
-	backendFirewalld  = "firewalld"
-	backendNftables   = "nftables"
-	backendIptables   = "iptables"
-	systemChainPrefix = "DOCKER KUBE- CNI- cali- FLANNEL"
+	maxFirewallRaw   = 300
+	maxFirewallRules = 200
+	maxListening     = 200
+	maxExposed       = 100
+	firewallCmdWait  = 8 * time.Second
+	backendNone      = "none"
+	backendUFW       = "ufw"
+	backendFirewalld = "firewalld"
+	backendNftables  = "nftables"
+	backendIptables  = "iptables"
+
+	stProtected = "protected"
+	stOpen      = "open"
+	stUnknown   = "unknown"
+	stNotLoaded = "not_loaded"
+
+	famV4 = "ipv4"
+	famV6 = "ipv6"
 )
+
+// famState is what one layer (a tool or a table) says about one family.
+type famState struct {
+	state  string
+	in     string
+	detail string
+	layers []string
+}
 
 type firewallRead struct {
 	active     bool
-	in, out    string
+	out        string
+	fam        map[string]famState
 	rules      []*pb.FirewallRule
 	raw        []string
 	other      []string // notes about what was left out
-	cmdFailed  string
-	hasSysRule bool
+	hidden     int
+	exposed    []*pb.ExposedPort
+	unreadable string // why the tool could not be read, empty when it could
+}
+
+func newRead() *firewallRead {
+	return &firewallRead{fam: map[string]famState{}}
+}
+
+func (r *firewallRead) both(s famState) { r.fam[famV4], r.fam[famV6] = s, s }
+
+// kernelFW says which firewall parts the kernel has right now. They are asked
+// of the kernel before any tool runs, because running iptables or nft with
+// nothing loaded makes the kernel load the module.
+type kernelFW struct {
+	ipt4, ipt6, nft bool
+}
+
+func probeKernel(e sysEnv) kernelFW {
+	exists := func(p string) bool { _, err := os.Stat(e.fs.path(p)); return err == nil }
+	k := kernelFW{ipt4: exists("/proc/net/ip_tables_names"), ipt6: exists("/proc/net/ip6_tables_names")}
+	k.nft = exists("/sys/module/nf_tables") || kernelConfigHas(e, "CONFIG_NF_TABLES=y")
+	return k
+}
+
+// kernelConfigHas finds out whether something is built into the kernel rather
+// than loaded as a module, from the config the kernel keeps or ships.
+func kernelConfigHas(e sysEnv, line string) bool {
+	if f, err := os.Open(e.fs.path("/proc/config.gz")); err == nil {
+		defer f.Close()
+		if zr, err := gzip.NewReader(f); err == nil {
+			if b, err := io.ReadAll(io.LimitReader(zr, 4<<20)); err == nil {
+				return strings.Contains("\n"+string(b), "\n"+line+"\n")
+			}
+		}
+	}
+	if rel, err := os.ReadFile(e.fs.path("/proc/sys/kernel/osrelease")); err == nil {
+		if b, err := os.ReadFile(e.fs.path("/boot/config-" + strings.TrimSpace(string(rel)))); err == nil {
+			return strings.Contains("\n"+string(b), "\n"+line+"\n")
+		}
+	}
+	return false
 }
 
 func collectFirewall(ctx context.Context, e sysEnv) *pb.GetFirewallResponse {
@@ -45,18 +114,19 @@ func collectFirewall(ctx context.Context, e sysEnv) *pb.GetFirewallResponse {
 			resp.Installed = append(resp.Installed, tool)
 		}
 	}
+	k := probeKernel(e)
 	reads := map[string]*firewallRead{}
 	if e.has("ufw") {
-		reads[backendUFW] = readUFW(ctx, e)
+		reads[backendUFW] = readUFW(ctx, e, k)
 	}
 	if e.has("firewall-cmd") {
 		reads[backendFirewalld] = readFirewalld(ctx, e)
 	}
-	if e.has("iptables") {
-		reads[backendIptables] = readIptables(ctx, e)
+	if e.has("iptables") || e.has("ip6tables") {
+		reads[backendIptables] = readIptables(ctx, e, k)
 	}
 	if e.has("nft") {
-		reads[backendNftables] = readNft(ctx, e)
+		reads[backendNftables] = readNft(ctx, e, k)
 	}
 	// The manager that is filtering is the one in control; ufw and firewalld
 	// sit above iptables and nftables, which they write to.
@@ -79,26 +149,46 @@ func collectFirewall(ctx context.Context, e sysEnv) *pb.GetFirewallResponse {
 		resp.Warnings = append(resp.Warnings, "More than one firewall manager is active ("+strings.Join(activeManagers, " and ")+"). They can overwrite each other; keep one.")
 	}
 	if r := reads[chosen]; r != nil {
-		resp.Active, resp.DefaultIncoming, resp.DefaultOutgoing = r.active, r.in, r.out
+		resp.Active, resp.DefaultOutgoing = r.active, r.out
 		resp.Rules, resp.Raw = r.rules, r.raw
+		resp.HiddenRules = int32(r.hidden)
 		resp.Warnings = append(resp.Warnings, r.other...)
 	} else if len(resp.Installed) == 0 {
 		resp.Warnings = append(resp.Warnings, "No firewall tool is installed (ufw, firewalld, nftables or iptables), so every port this node listens on is reachable from its network.")
 	} else {
 		resp.Warnings = append(resp.Warnings, "A firewall tool is installed but nothing is filtering traffic, so every port this node listens on is reachable from its network.")
 	}
-	for name, r := range reads {
-		if r.cmdFailed != "" && name == chosen || r.cmdFailed != "" && chosen == backendNone {
-			resp.Warnings = append(resp.Warnings, r.cmdFailed)
+	for _, name := range []string{backendUFW, backendFirewalld, backendIptables, backendNftables} {
+		r := reads[name]
+		if r == nil {
+			continue
+		}
+		if r.unreadable != "" {
+			resp.Warnings = append(resp.Warnings, r.unreadable)
+		}
+		if name == backendIptables || name == backendNftables {
+			resp.Exposed = append(resp.Exposed, r.exposed...)
 		}
 	}
+	resp.Exposed = dedupeExposed(resp.Exposed)
+	resp.Backend = chosen
+	judgeFamilies(resp, reads)
+	for _, x := range resp.Exposed {
+		resp.Warnings = append(resp.Warnings, exposedWarning(x))
+	}
 	if len(resp.Rules) > maxFirewallRules {
+		resp.Warnings = append(resp.Warnings, fmt.Sprintf("%d more rules are not shown.", len(resp.Rules)-maxFirewallRules))
 		resp.Rules, resp.Truncated = resp.Rules[:maxFirewallRules], true
 	}
 	if len(resp.Raw) > maxFirewallRaw {
 		resp.Raw, resp.Truncated = resp.Raw[:maxFirewallRaw], true
 	}
-	resp.Backend = chosen
+	if len(resp.Exposed) > maxExposed {
+		resp.Exposed, resp.Truncated = resp.Exposed[:maxExposed], true
+	}
+	if resp.HiddenRules > 0 {
+		resp.Warnings = append(resp.Warnings, fmt.Sprintf("%d rules in other chains are not listed here (your own chains, Docker, Kubernetes or a network plug-in).", resp.HiddenRules))
+	}
 	if e.has("ss") {
 		resp.Listening = readListening(ctx, e)
 	} else {
@@ -107,10 +197,179 @@ func collectFirewall(ctx context.Context, e sysEnv) *pb.GetFirewallResponse {
 	return resp
 }
 
+// judgeFamilies puts the layers together: a family is protected when any layer
+// that applies to it drops by default (a drop in one table wins over an accept
+// in another), unknown when something could not be read and nothing protects
+// it, and open otherwise. Green needs both families.
+func judgeFamilies(resp *pb.GetFirewallResponse, reads map[string]*firewallRead) {
+	// The manager in control (ufw or firewalld) knows its own zones and defaults, which a
+	// reading of the kernel's chains cannot see: a zone that accepts everything sits behind a
+	// chain that ends in a reject. Its word decides, and the kernel must agree when it can be read.
+	var manager *firewallRead
+	if resp.Backend == backendUFW || resp.Backend == backendFirewalld {
+		manager = reads[resp.Backend]
+	}
+	var states []string
+	for _, f := range []string{famV4, famV6} {
+		fam := &pb.FirewallFamily{Family: f, State: stOpen}
+		anyProtected, anyUnknown, anyAllow, anyDeny := false, false, false, false
+		kernelProt, kernelUnknown, kernelLayers := false, false, 0
+		layersRead, notLoaded := 0, 0
+		var details []string
+		for _, name := range []string{backendUFW, backendFirewalld, backendIptables, backendNftables} {
+			r := reads[name]
+			if r == nil {
+				continue
+			}
+			s, ok := r.fam[f]
+			if !ok {
+				continue
+			}
+			fam.Layers = append(fam.Layers, s.layers...)
+			if s.detail != "" {
+				details = append(details, s.detail)
+			}
+			if s.state == "" { // the layer makes no claim; the kernel decides
+				continue
+			}
+			isKernel := name == backendIptables || name == backendNftables
+			if isKernel && s.state != stNotLoaded {
+				kernelLayers++
+			}
+			layersRead++
+			switch s.state {
+			case stProtected:
+				anyProtected = true
+				kernelProt = kernelProt || isKernel
+			case stUnknown:
+				anyUnknown = true
+				kernelUnknown = kernelUnknown || isKernel
+			case stNotLoaded:
+				notLoaded++
+			}
+			switch s.in {
+			case "deny":
+				anyDeny = true
+			case "allow":
+				anyAllow = true
+			}
+		}
+		ms := ""
+		if manager != nil {
+			ms = manager.fam[f].state
+		}
+		switch {
+		case ms == stOpen || ms == stNotLoaded:
+			fam.State = stOpen
+		case ms == stUnknown:
+			fam.State = stUnknown
+		case ms == stProtected && !kernelProt && kernelLayers > 0 && !kernelUnknown:
+			fam.State = stOpen
+			details = append(details, resp.Backend+" says incoming traffic is denied, but the kernel's rules accept it")
+		case ms == stProtected && !kernelProt && kernelUnknown:
+			fam.State = stUnknown
+		case ms == stProtected, anyProtected:
+			fam.State = stProtected
+		case anyUnknown:
+			fam.State = stUnknown
+		case layersRead > 0 && notLoaded == layersRead:
+			fam.State = stNotLoaded
+		}
+		switch {
+		case anyDeny && fam.State == stProtected:
+			fam.DefaultIncoming = "deny"
+		case anyAllow || fam.State == stOpen:
+			fam.DefaultIncoming = "allow"
+		}
+		if fam.State != stProtected { // what protects it is in the layers; the reasons matter only when it does not
+			fam.Detail = strings.Join(details, "; ")
+		}
+		if (fam.State == stOpen || fam.State == stNotLoaded) && fam.Detail == "" {
+			fam.Detail = "nothing filters incoming traffic"
+		}
+		resp.Families = append(resp.Families, fam)
+		states = append(states, strings.Replace(fam.State, stNotLoaded, stOpen, 1))
+		label := map[string]string{famV4: "IPv4", famV6: "IPv6"}[f]
+		switch fam.State {
+		case stOpen, stNotLoaded:
+			resp.Warnings = append(resp.Warnings, label+" is open: "+fam.Detail+".")
+		case stUnknown:
+			resp.Warnings = append(resp.Warnings, label+" could not be checked, so it is not reported as protected: "+fam.Detail+".")
+		}
+	}
+	switch {
+	case states[0] == stProtected && states[1] == stProtected:
+		resp.Verdict = "protected"
+	case states[0] == stProtected || states[1] == stProtected:
+		resp.Verdict = "partly"
+	case states[0] == stUnknown || states[1] == stUnknown:
+		resp.Verdict = stUnknown
+	default:
+		resp.Verdict = stOpen
+	}
+	resp.DefaultIncoming = ""
+	switch {
+	case famOf(resp, famV4).GetDefaultIncoming() == "allow" || famOf(resp, famV6).GetDefaultIncoming() == "allow":
+		resp.DefaultIncoming = "allow"
+	case resp.Verdict == "protected":
+		resp.DefaultIncoming = "deny"
+	}
+	if resp.DefaultIncoming == "allow" {
+		resp.Warnings = append(resp.Warnings, "Incoming traffic is allowed by default: a port that no rule blocks is reachable. One drop rule does not change that.")
+	}
+}
+
+func famOf(resp *pb.GetFirewallResponse, f string) *pb.FirewallFamily {
+	for _, x := range resp.Families {
+		if x.Family == f {
+			return x
+		}
+	}
+	return nil
+}
+
+func exposedWarning(x *pb.ExposedPort) string {
+	who := map[string]string{"docker": "Docker", "kubernetes": "Kubernetes", "cni": "A container network"}[x.Via]
+	if who == "" {
+		who = "A NAT rule"
+	}
+	from := "anyone"
+	if x.Source != "" {
+		from = x.Source
+	}
+	on := ""
+	if x.Bind != "" {
+		on = " on " + x.Bind
+	}
+	return fmt.Sprintf("%s publishes %s %s%s to %s for %s, ahead of the rules listed here.", who, x.Protocol, x.Port, on, x.Target, from)
+}
+
+func dedupeExposed(in []*pb.ExposedPort) []*pb.ExposedPort {
+	seen := map[string]bool{}
+	var out []*pb.ExposedPort
+	for _, x := range in {
+		k := strings.Join([]string{x.Protocol, x.Port, x.Target, x.Source, x.Bind, x.Via, x.Family}, "|")
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 func fwRun(ctx context.Context, e sysEnv, name string, args ...string) ([]byte, error) {
 	cctx, cancel := context.WithTimeout(ctx, firewallCmdWait)
 	defer cancel()
 	return e.run(cctx, name, args...)
+}
+
+// fwFail turns a failed command into the words for "could not tell". Output
+// that was cut off, or a command that failed, is never taken as complete.
+func fwFail(tool string, err error) string {
+	if errors.Is(err, errOutputTruncated) {
+		return tool + " printed more than can be read here, so its rules could not be read completely"
+	}
+	return tool + " did not answer (it needs root): " + err.Error()
 }
 
 func lines(b []byte) []string {
@@ -133,48 +392,6 @@ func policyWord(s string) string {
 	return ""
 }
 
-var (
-	ufwDefault = regexp.MustCompile(`(?i)(\w+)\s+\((incoming|outgoing)\)`)
-	ufwRule    = regexp.MustCompile(`^(\S.*?)\s{2,}(ALLOW|DENY|REJECT|LIMIT)(?: (IN|OUT|FWD))?\s+(.*)$`)
-)
-
-func readUFW(ctx context.Context, e sysEnv) *firewallRead {
-	r := &firewallRead{}
-	out, err := fwRun(ctx, e, "ufw", "status", "verbose")
-	if err != nil && len(out) == 0 {
-		r.cmdFailed = "ufw is installed but did not answer (it needs root): " + err.Error()
-		return r
-	}
-	inRules := false
-	for _, l := range lines(out) {
-		r.raw = append(r.raw, l)
-		switch {
-		case strings.HasPrefix(l, "Status:"):
-			r.active = strings.Contains(l, "active") && !strings.Contains(l, "inactive")
-		case strings.HasPrefix(l, "Default:"):
-			for _, m := range ufwDefault.FindAllStringSubmatch(l, -1) {
-				if m[2] == "incoming" {
-					r.in = policyWord(m[1])
-				} else {
-					r.out = policyWord(m[1])
-				}
-			}
-		case strings.HasPrefix(l, "--"):
-			inRules = true
-		case inRules:
-			if m := ufwRule.FindStringSubmatch(l); m != nil {
-				rule := &pb.FirewallRule{Text: l, Action: strings.ToLower(m[2]), Direction: strings.ToLower(m[3]), Source: anywhereToEmpty(strings.TrimSpace(strings.TrimSuffix(m[4], "(v6)")))}
-				rule.Port, rule.Protocol = splitPortProto(strings.TrimSuffix(strings.TrimSpace(m[1]), " (v6)"))
-				if rule.Direction == "" {
-					rule.Direction = "in"
-				}
-				r.rules = append(r.rules, rule)
-			}
-		}
-	}
-	return r
-}
-
 func anywhereToEmpty(s string) string {
 	if strings.HasPrefix(strings.ToLower(s), "anywhere") {
 		return ""
@@ -194,185 +411,6 @@ func splitPortProto(s string) (port, proto string) {
 		return "", ""
 	}
 	return s, ""
-}
-
-func readFirewalld(ctx context.Context, e sysEnv) *firewallRead {
-	r := &firewallRead{}
-	out, err := fwRun(ctx, e, "firewall-cmd", "--state")
-	if err != nil || !strings.Contains(string(out), "running") {
-		return r // not running: nothing is filtering through it
-	}
-	r.active = true
-	list, err := fwRun(ctx, e, "firewall-cmd", "--list-all")
-	if err != nil && len(list) == 0 {
-		r.cmdFailed = "firewalld is running but its rules could not be read: " + err.Error()
-		return r
-	}
-	for _, l := range lines(list) {
-		r.raw = append(r.raw, l)
-		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "rule ") { // the rich rules are listed one to a line under "rich rules:"
-			r.rules = append(r.rules, &pb.FirewallRule{Text: t, Action: richAction(t), Direction: "in"})
-			continue
-		}
-		key, val, ok := strings.Cut(t, ":")
-		if !ok {
-			continue
-		}
-		val = strings.TrimSpace(val)
-		switch key {
-		case "target":
-			// "default" means reject for incoming traffic that no rule allows.
-			if p := policyWord(val); p != "" {
-				r.in = p
-			} else if val == "default" || val == "%%REJECT%%" {
-				r.in = "deny"
-			}
-		case "services":
-			for _, s := range strings.Fields(val) {
-				r.rules = append(r.rules, &pb.FirewallRule{Text: "service " + s, Action: "allow", Port: s, Direction: "in"})
-			}
-		case "ports":
-			for _, p := range strings.Fields(val) {
-				port, proto := splitPortProto(p)
-				r.rules = append(r.rules, &pb.FirewallRule{Text: "port " + p, Action: "allow", Port: port, Protocol: proto, Direction: "in"})
-			}
-		}
-	}
-	return r
-}
-
-func richAction(t string) string {
-	switch {
-	case strings.HasSuffix(t, "accept"):
-		return "allow"
-	case strings.HasSuffix(t, "reject"):
-		return "reject"
-	case strings.HasSuffix(t, "drop"):
-		return "deny"
-	}
-	return "other"
-}
-
-var (
-	iptPolicy = regexp.MustCompile(`^-P (\w+) (\w+)`)
-	iptRule   = regexp.MustCompile(`^-A (\S+) (.*)$`)
-	iptProto  = regexp.MustCompile(`-p (\w+)`)
-	iptDport  = regexp.MustCompile(`--dports? (\S+)`)
-	iptSrc    = regexp.MustCompile(`-s (\S+)`)
-	iptJump   = regexp.MustCompile(`-j (\S+)`)
-)
-
-func isSystemChain(name string) bool {
-	for _, p := range strings.Fields(systemChainPrefix) {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func readIptables(ctx context.Context, e sysEnv) *firewallRead {
-	r := &firewallRead{}
-	out, err := fwRun(ctx, e, "iptables", "-S")
-	if err != nil && len(out) == 0 {
-		r.cmdFailed = "iptables is installed but did not answer (it needs root): " + err.Error()
-		return r
-	}
-	for _, l := range lines(out) {
-		r.raw = append(r.raw, l)
-		if m := iptPolicy.FindStringSubmatch(l); m != nil {
-			switch m[1] {
-			case "INPUT":
-				r.in = policyWord(m[2])
-				r.active = r.active || r.in == "deny"
-			case "OUTPUT":
-				r.out = policyWord(m[2])
-			}
-			continue
-		}
-		m := iptRule.FindStringSubmatch(l)
-		if m == nil {
-			continue
-		}
-		if isSystemChain(m[1]) || strings.Contains(m[2], "-j KUBE-") || strings.Contains(m[2], "-j DOCKER") {
-			r.hasSysRule = true
-			continue
-		}
-		if m[1] != "INPUT" {
-			continue
-		}
-		rule := &pb.FirewallRule{Text: l, Direction: "in", Action: "other"}
-		if j := iptJump.FindStringSubmatch(m[2]); j != nil {
-			switch j[1] {
-			case "ACCEPT":
-				rule.Action = "allow"
-			case "DROP":
-				rule.Action = "deny"
-			case "REJECT":
-				rule.Action = "reject"
-			}
-		}
-		if p := iptProto.FindStringSubmatch(m[2]); p != nil {
-			rule.Protocol = p[1]
-		}
-		if p := iptDport.FindStringSubmatch(m[2]); p != nil {
-			rule.Port = p[1]
-		}
-		if s := iptSrc.FindStringSubmatch(m[2]); s != nil {
-			rule.Source = s[1]
-		}
-		r.rules = append(r.rules, rule)
-		r.active = r.active || rule.Action == "deny" || rule.Action == "reject"
-	}
-	if r.hasSysRule {
-		r.other = append(r.other, "Docker, Kubernetes or a network plug-in has added firewall rules of its own; they are not listed here as yours.")
-	}
-	return r
-}
-
-var (
-	nftPolicy = regexp.MustCompile(`hook input priority [^;]+; policy (accept|drop)`)
-	nftRule   = regexp.MustCompile(`^\s*(?:ip6? saddr (\S+) )?(tcp|udp) dport (\{[^}]*\}|\d+(?:-\d+)?).*?\b(accept|drop|reject)\b`)
-	nftTable  = regexp.MustCompile(`^table (\w+) (\S+)`)
-	nftChain  = regexp.MustCompile(`^\s+chain (\S+)`)
-)
-
-func readNft(ctx context.Context, e sysEnv) *firewallRead {
-	r := &firewallRead{}
-	out, err := fwRun(ctx, e, "nft", "list", "ruleset")
-	if err != nil && len(out) == 0 {
-		r.cmdFailed = "nft is installed but did not answer (it needs root): " + err.Error()
-		return r
-	}
-	chain := ""
-	inInput := false
-	for _, l := range lines(out) {
-		r.raw = append(r.raw, l)
-		if m := nftChain.FindStringSubmatch(l); m != nil {
-			chain, inInput = m[1], false
-		}
-		if m := nftPolicy.FindStringSubmatch(l); m != nil {
-			inInput = true
-			if p := policyWord(m[1]); p != "" && r.in != "deny" {
-				r.in = p
-			}
-			r.active = r.active || m[1] == "drop"
-		}
-		if isSystemChain(chain) {
-			r.hasSysRule = true
-			continue
-		}
-		if m := nftRule.FindStringSubmatch(l); m != nil && inInput {
-			act := map[string]string{"accept": "allow", "drop": "deny", "reject": "reject"}[m[4]]
-			r.rules = append(r.rules, &pb.FirewallRule{Text: strings.TrimSpace(l), Action: act, Protocol: m[2], Port: strings.Trim(strings.ReplaceAll(m[3], " ", ""), "{}"), Source: m[1], Direction: "in"})
-			r.active = r.active || act != "allow"
-		}
-	}
-	if r.hasSysRule {
-		r.other = append(r.other, "Docker, Kubernetes or a network plug-in has added firewall rules of its own; they are not listed here as yours.")
-	}
-	return r
 }
 
 // readListening lists what accepts connections: "ss -H -tulnp".

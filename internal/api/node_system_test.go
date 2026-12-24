@@ -82,6 +82,9 @@ func (f *fakeSystemAgent) Firewall(context.Context, *models.Node) (*pb.GetFirewa
 		return nil, f.err
 	}
 	return &pb.GetFirewallResponse{Backend: "ufw", Active: true, DefaultIncoming: "deny", Rules: []*pb.FirewallRule{{Text: "22/tcp ALLOW IN Anywhere", Action: "allow", Port: "22", Protocol: "tcp", Direction: "in"}},
+		Verdict:   "partly",
+		Families:  []*pb.FirewallFamily{{Family: "ipv4", State: "protected"}, {Family: "ipv6", State: "open", Detail: "nothing filters"}},
+		Exposed:   []*pb.ExposedPort{{Protocol: "tcp", Port: "8080", Target: "172.17.0.2:80", Via: "docker", Family: "ipv4"}},
 		Listening: []*pb.ListeningPort{{Protocol: "tcp", Address: "0.0.0.0", Port: 22, Process: "sshd"}}}, nil
 }
 
@@ -599,6 +602,9 @@ func TestTheFirewallViewIsReadOnlyForAdminsAndNotRecorded(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `"backend":"ufw"`)
 	assert.Contains(t, rec.Body.String(), `"default_incoming":"deny"`)
 	assert.Contains(t, rec.Body.String(), `"process":"sshd"`)
+	assert.Contains(t, rec.Body.String(), `"verdict":"partly"`)
+	assert.Contains(t, rec.Body.String(), `"family":"ipv6","state":"open"`)
+	assert.Contains(t, rec.Body.String(), `"via":"docker"`)
 	var n int64
 	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
 	assert.Zero(t, n)

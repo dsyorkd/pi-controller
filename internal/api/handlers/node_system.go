@@ -141,6 +141,7 @@ func (h *NodeSystemHandler) Firewall(c *gin.Context) {
 		"default_incoming": out.GetDefaultIncoming(), "default_outgoing": out.GetDefaultOutgoing(),
 		"rules": out.GetRules(), "raw": out.GetRaw(), "listening": out.GetListening(),
 		"warnings": out.GetWarnings(), "truncated": out.GetTruncated(),
+		"families": out.GetFamilies(), "verdict": out.GetVerdict(), "exposed": out.GetExposed(), "hidden_rules": out.GetHiddenRules(),
 	})
 }
 

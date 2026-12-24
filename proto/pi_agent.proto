@@ -306,6 +306,8 @@ message FirewallRule {
   string protocol = 4;             // tcp, udp or empty
   string source = 5;               // an address, a network or empty for anywhere
   string direction = 6;            // in, out or empty
+  string family = 7;               // ipv4, ipv6, both or empty when the tool does not say
+  string zone = 8;                 // firewalld: the zone the rule belongs to
 }
 
 // ListeningPort is something on the node that accepts connections.
@@ -327,6 +329,33 @@ message GetFirewallResponse {
   repeated ListeningPort listening = 8;
   repeated string warnings = 9;
   bool truncated = 10;
+  repeated FirewallFamily families = 11;  // IPv4 and IPv6, each judged on its own
+  string verdict = 12;             // protected, partly, open or unknown
+  repeated ExposedPort exposed = 13;      // ports Docker or Kubernetes publish past the firewall's rules
+  int32 hidden_rules = 14;         // rules in chains that are not listed above (a person's own chains, Docker, Kubernetes)
+}
+
+// FirewallFamily is what protects one address family. A family is protected
+// only when incoming traffic is denied unless a rule allows it.
+message FirewallFamily {
+  string family = 1;               // ipv4 or ipv6
+  string state = 2;                // protected, open, unknown or not_loaded (no firewall in the kernel, so nothing filters)
+  string default_incoming = 3;     // allow, deny or empty when not known
+  string detail = 4;               // why, in a sentence
+  repeated string layers = 5;      // one line for each table or tool that was read
+}
+
+// ExposedPort is a port that Docker or Kubernetes publish in the nat table,
+// so traffic to it reaches a container or a service without passing the
+// rules listed as the node's own.
+message ExposedPort {
+  string protocol = 1;
+  string port = 2;
+  string target = 3;               // where it goes: a container address or a Kubernetes service
+  string source = 4;               // who may use it; empty for anyone
+  string bind = 5;                 // the address it is published on; empty for all
+  string via = 6;                  // docker, kubernetes or cni
+  string family = 7;               // ipv4 or ipv6
 }
 
 message GetDiskHealthRequest {
