@@ -312,20 +312,27 @@ Registering a node by hand (`POST /nodes`, gRPC `CreateNode`) is an admin action
 `ip_address`, `mac_address`, `status`, `role`, `cluster_id` or `node_name` (`PUT /nodes/{id}`), or renaming a node that is in a cluster,: those decide where the controller
 sends the node's credentials and cluster commands. A request that sends those fields back unchanged is fine, so a client may send the whole node record with a new name. Operators can still rename nodes and edit their descriptive fields, and provisioning and deprovisioning a node (`POST /nodes/{id}/provision` and `/deprovision`) stay operator actions even though they set the node's cluster and role.
 
-## One binary, two roles
+## One binary, every node
 
-`pi` runs as the control plane or as a client node:
+Every machine runs the same `pi` binary and is a node. Whether a node also
+serves the API and UI is a setting, so a small node can run only the agent:
 
 ```
-pi --role control-plane            # serve the API and manage the fleet
-pi --role client                   # run the node agent on this machine
+pi --serve                         # run the node agent and serve the API and UI
+pi --serve=false                   # run only the node agent on this machine
 pi join --controller https://...   # enroll this machine (see "Joining nodes")
-pi migrate up                      # database migrations (control plane)
+pi migrate up                      # database migrations (nodes that serve)
 ```
 
-The role comes from `--role`, then `PI_ROLE`, then `role:` in the config file.
-There is no default, so a machine never becomes a control plane by accident.
-`pi-controller` and `pi-agent` still exist and run the same code.
+The setting comes from `--serve`, then `PI_SERVE`, then `serve:` in the config
+file. There is no default, so a machine never starts serving by accident.
+
+The older spelling still works and prints a note: `--role control-plane` means
+`--serve`, and `--role client` means `--serve=false`. The same goes for `PI_ROLE`
+and `role:` in the config file. `serve:` wins over `role:` when both are set.
+`pi-controller` and `pi-agent` still exist and run the same code. New installs
+(`pi install-server` and the node installer) write `serve:`; existing ones keep
+working as they are.
 
 ## DNS-SD (finding nodes through DNS)
 

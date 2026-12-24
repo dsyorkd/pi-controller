@@ -61,8 +61,8 @@ main() {
 	DATA="$ROOT/var/lib/pi"
 	UNIT="$ROOT/etc/systemd/system/pi-client.service"
 
-	if [ -f "$CONF" ] && grep -q '^role: *"\{0,1\}control-plane' "$CONF"; then
-		die "$CONF says this machine is a control plane; not overwriting it"
+	if [ -f "$CONF" ] && grep -q -e '^role: *"\{0,1\}control-plane' -e '^serve: *true' "$CONF"; then
+		die "$CONF says this machine serves the API and UI; not overwriting it"
 	fi
 
 	mkdir -p "$(dirname "$BIN")" "$(dirname "$CONF")" "$DATA" "$(dirname "$UNIT")"
@@ -95,7 +95,7 @@ main() {
 
 	cat >"$NEW_CONF" <<CONFIG
 # Written by the pi installer.
-role: client
+serve: false
 app:
   data_dir: "$DATA"
 agent_server:

@@ -109,7 +109,7 @@ func TestInstallScript(t *testing.T) {
 
 	conf, err := os.ReadFile(filepath.Join(root, "etc/pi/pi.yaml"))
 	require.NoError(t, err)
-	assert.Contains(t, string(conf), "role: client")
+	assert.Contains(t, string(conf), "serve: false")
 	assert.Contains(t, string(conf), `server_address: "cp.lan"`)
 	unit, err := os.ReadFile(filepath.Join(root, "etc/systemd/system/pi-client.service"))
 	require.NoError(t, err)
@@ -135,9 +135,9 @@ func TestInstallScriptRefusals(t *testing.T) {
 
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc/pi"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "etc/pi/pi.yaml"), []byte("role: control-plane\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "etc/pi/pi.yaml"), []byte("serve: true\n"), 0o600))
 	out, err = runInstaller(t, root, "0", "--server", "https://cp", "--token", "pij_1")
 	require.Error(t, err)
-	assert.Contains(t, out, "control plane")
+	assert.Contains(t, out, "serves the API and UI")
 	assert.NotContains(t, out, "curl ")
 }

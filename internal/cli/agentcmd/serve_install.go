@@ -112,7 +112,7 @@ func writeServerConfig(s *system) error {
 		return err
 	}
 	body := fmt.Sprintf(`# Written by pi install-server.
-role: control-plane
+serve: true
 app:
   data_dir: %q
 database:
@@ -130,7 +130,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=%s --role control-plane --config %s
+ExecStart=%s --serve --config %s
 WorkingDirectory=%s
 Restart=always
 RestartSec=5

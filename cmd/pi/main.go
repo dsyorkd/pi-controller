@@ -1,13 +1,13 @@
-// Command pi is the single binary for both roles. The role decides what it
-// runs: "control-plane" serves the API and manages the fleet, "client" runs the
-// node agent. The role comes from --role, then PI_ROLE, then `role:` in the
-// config file, and there is no default so a machine never becomes a control
-// plane by accident.
+// Command pi is the single binary for every node. Whether this node also serves
+// the API and UI is a setting: --serve (or --serve=false), then PI_SERVE, then
+// `serve:` in the config file. The older --role, PI_ROLE and `role:` still work.
+// There is no default, so a machine never starts serving by accident.
 package main
 
 import (
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -34,6 +34,7 @@ func main() {
 func newRootCommand() *cobra.Command {
 	var (
 		role       string
+		serve      bool
 		configFile string
 		logLevel   string
 		logFormat  string
@@ -44,11 +45,12 @@ func newRootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "pi",
 		Short: "Pi - control plane and node agent in one binary",
-		Long: `Pi runs as the control plane or as a client node, chosen by --role (or PI_ROLE,
-or "role:" in the config file).
+		Long: `Every machine runs the same binary and is a node. Whether this node also serves
+the API and UI is a setting: --serve, or --serve=false (or PI_SERVE, or "serve:"
+in the config file). The older --role, PI_ROLE and "role:" still work.
 
-  pi --role control-plane     serve the API and manage the fleet
-  pi --role client            run the node agent on this machine
+  pi --serve                  run the node agent and serve the API and UI
+  pi --serve=false            run only the node agent on this machine
   pi join --controller URL    enroll this machine with a control plane
   pi boot-config --boot DIR   prepare a Pi SD card to join on first boot
   pi upgrade                  replace this node's binary without leaving its cluster
@@ -61,19 +63,27 @@ or "role:" in the config file).
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resolved, err := resolveRole(role, os.Getenv("PI_ROLE"), configFile)
+			var flagServe *bool
+			if cmd.Flags().Changed("serve") {
+				flagServe = &serve
+			}
+			serving, note, err := resolveServe(flagServe, role, os.Getenv("PI_SERVE"), os.Getenv("PI_ROLE"), configFile)
 			if err != nil {
 				return err
 			}
-			switch resolved {
-			case config.RoleControlPlane:
+			if note != "" {
+				fmt.Fprintln(os.Stderr, "Note:", note)
+			}
+			switch {
+			case serving:
 				return controller.Run(controller.Options{ConfigFile: configFile, LogLevel: logLevel, LogFormat: logFormat}, cmd, args)
 			default:
 				return agentcmd.Run(agentcmd.Options{ConfigFile: configFile, LogLevel: logLevel, LogFormat: logFormat, ServerAddress: server, NodeID: nodeID}, cmd, args)
 			}
 		},
 	}
-	root.Flags().StringVar(&role, "role", "", `what to run: "control-plane" or "client"`)
+	root.Flags().BoolVar(&serve, "serve", false, "serve the API and UI from this node (--serve=false: run only the node agent)")
+	root.Flags().StringVar(&role, "role", "", `older spelling of --serve: "control-plane" serves, "client" does not`)
 	root.PersistentFlags().StringVarP(&configFile, "config", "c", "", "config file path")
 	root.PersistentFlags().StringVar(&logLevel, "log-level", "info", "log level (debug, info, warn, error)")
 	root.PersistentFlags().StringVar(&logFormat, "log-format", "json", "log format (json, text)")
@@ -111,25 +121,47 @@ func fleetCommand() *cobra.Command {
 	return fleet
 }
 
-// resolveRole picks the role from the flag, then the environment, then the
-// config file. It fails when none is set or the value is not a known role.
-func resolveRole(flagRole, envRole, configFile string) (string, error) {
-	role := flagRole
-	if role == "" {
-		role = envRole
-	}
-	if role == "" {
-		cfg, err := config.Load(configFile)
-		if err != nil {
-			return "", fmt.Errorf("load config to find the role: %w", err)
+// resolveServe says whether this node serves the API and UI. Each source can
+// say it with serve or with the older role; the first source that says anything
+// wins, in this order: flags, environment (PI_SERVE, PI_ROLE), config file. It
+// fails when none is set. The note is non-empty when the answer came from the
+// older role setting.
+func resolveServe(flagServe *bool, flagRole, envServe, envRole, configFile string) (serve bool, note string, err error) {
+	fromRole := func(role string) (bool, string, error) {
+		if !config.ValidRole(role) {
+			return false, "", fmt.Errorf("unknown role %q: use %q or %q (or set serve instead)", role, config.RoleControlPlane, config.RoleClient)
 		}
-		role = cfg.Role
+		want := "--serve"
+		if role == config.RoleClient {
+			want = "--serve=false"
+		}
+		return role == config.RoleControlPlane, fmt.Sprintf("role %q is the older spelling; use %s (serve: in the config file, PI_SERVE)", role, want), nil
 	}
-	if role == "" {
-		return "", fmt.Errorf(`no role set: pass --role control-plane|client, set PI_ROLE, or add "role:" to the config file`)
+	if flagServe != nil {
+		return *flagServe, "", nil
 	}
-	if !config.ValidRole(role) {
-		return "", fmt.Errorf("unknown role %q: use %q or %q", role, config.RoleControlPlane, config.RoleClient)
+	if flagRole != "" {
+		return fromRole(flagRole)
 	}
-	return role, nil
+	if envServe != "" {
+		v, perr := strconv.ParseBool(envServe)
+		if perr != nil {
+			return false, "", fmt.Errorf("PI_SERVE %q is not true or false", envServe)
+		}
+		return v, "", nil
+	}
+	if envRole != "" {
+		return fromRole(envRole)
+	}
+	cfg, err := config.Load(configFile)
+	if err != nil {
+		return false, "", fmt.Errorf("load config to find whether this node serves: %w", err)
+	}
+	if cfg.Serve != nil {
+		return *cfg.Serve, "", nil
+	}
+	if cfg.Role != "" {
+		return fromRole(cfg.Role)
+	}
+	return false, "", fmt.Errorf(`not set whether this node serves the API and UI: pass --serve or --serve=false, set PI_SERVE, or add "serve:" to the config file`)
 }
