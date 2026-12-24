@@ -36,6 +36,26 @@ func raftAddress(cfg *config.Config) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 
+// replicationIdentity is this node's id in the group, the address its Raft
+// traffic uses, and the folder holding its Raft state.
+func replicationIdentity(cfg *config.Config) (id, addr, dir string, err error) {
+	rc := cfg.Fleet.Replication
+	if addr, err = raftAddress(cfg); err != nil {
+		return "", "", "", err
+	}
+	id = rc.NodeID
+	if id == "" {
+		if id, err = os.Hostname(); err != nil {
+			return "", "", "", fmt.Errorf("determine hostname: %w", err)
+		}
+	}
+	dir = rc.DataDir
+	if dir == "" {
+		dir = filepath.Join(cfg.App.DataDir, "raft")
+	}
+	return id, addr, dir, nil
+}
+
 // startReplication joins this node to the fleet's shared state when it is
 // enabled. The first node (bootstrap) seeds the group with the data it already
 // holds. A node that joins must start empty, because its own records would
@@ -48,20 +68,9 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 	if cfg.Fleet.SecretFile == "" {
 		return nil, fmt.Errorf("fleet.secret_file is required for replication: it protects the secrets the fleet shares")
 	}
-	addr, err := raftAddress(cfg)
+	id, addr, dir, err := replicationIdentity(cfg)
 	if err != nil {
 		return nil, err
-	}
-	id := rc.NodeID
-	if id == "" {
-		var herr error
-		if id, herr = os.Hostname(); herr != nil {
-			return nil, fmt.Errorf("determine hostname: %w", herr)
-		}
-	}
-	dir := rc.DataDir
-	if dir == "" {
-		dir = filepath.Join(cfg.App.DataDir, "raft")
 	}
 	first := !hasRaftState(dir)
 	if first {
