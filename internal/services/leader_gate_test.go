@@ -85,3 +85,28 @@ func TestAWatcherThatLosesTheLeadMidPassRemovesNobody(t *testing.T) {
 	assert.Empty(t, f.agent.removed)
 	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID)
 }
+
+// The note that K3s is still to be removed from a node survives a change of
+// leader: the new one reads it from the fleet, not from the old leader's row.
+func TestACleanupPendingOnTheOldLeaderIsFinishedByTheNewOne(t *testing.T) {
+	f := newLifeFixture(t)
+	repl := raftOn(t, f.db)
+	f.k3s.SetReplicator(repl)
+	f.watcher.SetReplicator(repl)
+	f.check()
+	f.agent.setDown("worker", true)
+	f.advance(testGrace + time.Minute)
+	f.check() // removes the worker while its agent is away
+	key := cleanupKey(f.worker.MACAddress)
+	_, shared := settingValue(t, f.db, key)
+	require.True(t, shared, "the fleet knows K3s is still on the node")
+
+	// A different node leads now: its own row never had the flag.
+	require.NoError(t, f.db.DB().Model(&models.Node{}).Where("id = ?", f.worker.ID).Update("k3s_cleanup_pending", false).Error)
+	f.agent.setDown("worker", false)
+	f.check()
+	assert.Contains(t, f.agent.removed, "worker", "the new leader removes K3s from the returned node")
+	f.check()
+	_, shared = settingValue(t, f.db, key)
+	assert.False(t, shared, "and the note is cleared once K3s is gone")
+}

@@ -477,6 +477,19 @@ func (s *K3sService) Decommission(ctx context.Context, nodeID uint, o Decommissi
 		"maintenance_until":   nil,
 		"k3s_cleanup_pending": clusterID != 0 && !o.AgentReachable,
 	}
+	// Written first, to the fleet: if this leader is lost before the node's agent
+	// answers again, the next one still knows K3s is to be removed from it.
+	if node.MACAddress != "" {
+		var err error
+		if pending, _ := cols["k3s_cleanup_pending"].(bool); pending {
+			err = putSetting(s.db.DB(), s.repl, cleanupKey(node.MACAddress), "1")
+		} else {
+			err = deleteSettings(s.db.DB(), s.repl, cleanupKey(node.MACAddress))
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if err := s.updateNode(nodeID, cols); err != nil {
 		return err
 	}

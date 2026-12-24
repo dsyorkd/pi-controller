@@ -45,8 +45,10 @@ type NodeSystemInventory struct {
 
 // NodeSystemService reads what is installed and running on a node.
 type NodeSystemService struct {
-	db    *storage.Database
-	agent SystemAgent
+	replication
+	db     *storage.Database
+	agent  SystemAgent
+	shared auditShared
 }
 
 // NewNodeSystemService creates the service. Actions left "started" by a
@@ -178,6 +180,11 @@ func (s *NodeSystemService) Actions(nodeID uint, limit int) ([]models.NodeAction
 	var out []models.NodeAction
 	if err := s.db.DB().Where("node_id = ?", nodeID).Order("id DESC").Limit(limit).Find(&out).Error; err != nil {
 		return nil, fmt.Errorf("list actions: %w", err)
+	}
+	if s.repl != nil {
+		if node, err := s.loadNode(nodeID); err == nil {
+			out = s.withSharedActions(node, out, limit)
+		}
 	}
 	return out, nil
 }
