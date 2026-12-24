@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ConnectionStore, normalizeAddress, normalizeFingerprint } = require('../src/connections');
+const { ConnectionStore, needsHttpWarning, normalizeAddress, normalizeFingerprint } = require('../src/connections');
 const { pinnedDecision } = require('../src/tls');
 
 const FP = 'AB:'.repeat(31) + 'AB';
@@ -228,4 +228,21 @@ test('saving is refused when the unreadable file cannot be set aside', () => {
   assert.equal(store.saveBlocked, true);
   assert.throws(() => store.add('a', 'https://a.lab:8080'), /nothing was saved/);
   assert.equal(fs.readFileSync(file, 'utf8'), '{ not json');
+});
+
+test('plain http to another machine needs a warning until it is accepted', () => {
+  assert.equal(needsHttpWarning({ url: 'http://pi-03.local:8080' }), true);
+  assert.equal(needsHttpWarning({ url: 'http://192.168.4.12:8080' }), true);
+  assert.equal(needsHttpWarning({ url: 'http://pi-03.local:8080', httpAccepted: true }), false);
+  assert.equal(needsHttpWarning({ url: 'https://pi-03.local:8080' }), false);
+});
+
+test('loopback http needs no warning, and accepting is remembered', () => {
+  for (const u of ['http://127.0.0.1:8080', 'http://localhost:8080', 'http://[::1]:8080']) {
+    assert.equal(needsHttpWarning({ url: u }), false, u);
+  }
+  const { file, store } = tmpStore();
+  const c = store.add('lab', 'http://pi-03.local:8080');
+  store.acceptHttp(c.id);
+  assert.equal(new ConnectionStore(file).get(c.id).httpAccepted, true);
 });

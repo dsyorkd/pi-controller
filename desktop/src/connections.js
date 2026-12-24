@@ -35,6 +35,22 @@ function normalizeFingerprint(fp) {
   return out;
 }
 
+/**
+ * True for an http:// connection to anything but this computer that the user
+ * has not yet accepted: the password would cross the network in clear text.
+ */
+function needsHttpWarning(conn) {
+  let u;
+  try {
+    u = new URL(conn.url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'http:' || conn.httpAccepted === true) return false;
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  return !(host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host));
+}
+
 class ConnectionStore {
   constructor(file) {
     this.file = file;
@@ -130,6 +146,11 @@ class ConnectionStore {
     this.#save();
   }
 
+  acceptHttp(id) {
+    this.#find(id).httpAccepted = true;
+    this.#save();
+  }
+
   unpin(id) {
     this.#find(id).pinnedFingerprint = null;
     this.#save();
@@ -147,4 +168,4 @@ class ConnectionStore {
   }
 }
 
-module.exports = { ConnectionStore, normalizeAddress, normalizeFingerprint };
+module.exports = { ConnectionStore, needsHttpWarning, normalizeAddress, normalizeFingerprint };
