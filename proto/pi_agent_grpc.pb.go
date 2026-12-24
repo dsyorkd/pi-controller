@@ -30,6 +30,8 @@ const (
 	PiAgentService_GetSystemInventory_FullMethodName  = "/pi_agent.PiAgentService/GetSystemInventory"
 	PiAgentService_ServiceAction_FullMethodName       = "/pi_agent.PiAgentService/ServiceAction"
 	PiAgentService_GetServiceLogs_FullMethodName      = "/pi_agent.PiAgentService/GetServiceLogs"
+	PiAgentService_StartPackageJob_FullMethodName     = "/pi_agent.PiAgentService/StartPackageJob"
+	PiAgentService_GetPackageJob_FullMethodName       = "/pi_agent.PiAgentService/GetPackageJob"
 	PiAgentService_GetSystemMetrics_FullMethodName    = "/pi_agent.PiAgentService/GetSystemMetrics"
 	PiAgentService_StreamSystemMetrics_FullMethodName = "/pi_agent.PiAgentService/StreamSystemMetrics"
 	PiAgentService_InstallK3S_FullMethodName          = "/pi_agent.PiAgentService/InstallK3s"
@@ -63,6 +65,10 @@ type PiAgentServiceClient interface {
 	// Service control (systemd). Typed: a validated unit name and one action.
 	ServiceAction(ctx context.Context, in *ServiceActionRequest, opts ...grpc.CallOption) (*ServiceActionResponse, error)
 	GetServiceLogs(ctx context.Context, in *GetServiceLogsRequest, opts ...grpc.CallOption) (*GetServiceLogsResponse, error)
+	// Package management with the node's own package manager, as one job at a
+	// time whose output the controller polls.
+	StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error)
+	GetPackageJob(ctx context.Context, in *GetPackageJobRequest, opts ...grpc.CallOption) (*PackageJobStatus, error)
 	// System metrics
 	GetSystemMetrics(ctx context.Context, in *GetSystemMetricsRequest, opts ...grpc.CallOption) (*GetSystemMetricsResponse, error)
 	StreamSystemMetrics(ctx context.Context, in *StreamSystemMetricsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SystemMetricsResponse], error)
@@ -196,6 +202,26 @@ func (c *piAgentServiceClient) GetServiceLogs(ctx context.Context, in *GetServic
 	return out, nil
 }
 
+func (c *piAgentServiceClient) StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartPackageJobResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_StartPackageJob_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetPackageJob(ctx context.Context, in *GetPackageJobRequest, opts ...grpc.CallOption) (*PackageJobStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PackageJobStatus)
+	err := c.cc.Invoke(ctx, PiAgentService_GetPackageJob_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) GetSystemMetrics(ctx context.Context, in *GetSystemMetricsRequest, opts ...grpc.CallOption) (*GetSystemMetricsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetSystemMetricsResponse)
@@ -308,6 +334,10 @@ type PiAgentServiceServer interface {
 	// Service control (systemd). Typed: a validated unit name and one action.
 	ServiceAction(context.Context, *ServiceActionRequest) (*ServiceActionResponse, error)
 	GetServiceLogs(context.Context, *GetServiceLogsRequest) (*GetServiceLogsResponse, error)
+	// Package management with the node's own package manager, as one job at a
+	// time whose output the controller polls.
+	StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error)
+	GetPackageJob(context.Context, *GetPackageJobRequest) (*PackageJobStatus, error)
 	// System metrics
 	GetSystemMetrics(context.Context, *GetSystemMetricsRequest) (*GetSystemMetricsResponse, error)
 	StreamSystemMetrics(*StreamSystemMetricsRequest, grpc.ServerStreamingServer[SystemMetricsResponse]) error
@@ -363,6 +393,12 @@ func (UnimplementedPiAgentServiceServer) ServiceAction(context.Context, *Service
 }
 func (UnimplementedPiAgentServiceServer) GetServiceLogs(context.Context, *GetServiceLogsRequest) (*GetServiceLogsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetServiceLogs not implemented")
+}
+func (UnimplementedPiAgentServiceServer) StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartPackageJob not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetPackageJob(context.Context, *GetPackageJobRequest) (*PackageJobStatus, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetPackageJob not implemented")
 }
 func (UnimplementedPiAgentServiceServer) GetSystemMetrics(context.Context, *GetSystemMetricsRequest) (*GetSystemMetricsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSystemMetrics not implemented")
@@ -607,6 +643,42 @@ func _PiAgentService_GetServiceLogs_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_StartPackageJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartPackageJobRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).StartPackageJob(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_StartPackageJob_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).StartPackageJob(ctx, req.(*StartPackageJobRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetPackageJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetPackageJobRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetPackageJob(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetPackageJob_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetPackageJob(ctx, req.(*GetPackageJobRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_GetSystemMetrics_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetSystemMetricsRequest)
 	if err := dec(in); err != nil {
@@ -794,6 +866,14 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetServiceLogs",
 			Handler:    _PiAgentService_GetServiceLogs_Handler,
+		},
+		{
+			MethodName: "StartPackageJob",
+			Handler:    _PiAgentService_StartPackageJob_Handler,
+		},
+		{
+			MethodName: "GetPackageJob",
+			Handler:    _PiAgentService_GetPackageJob_Handler,
 		},
 		{
 			MethodName: "GetSystemMetrics",

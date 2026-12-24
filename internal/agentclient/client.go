@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"strconv"
 	"sync"
@@ -455,6 +456,39 @@ func (c *Client) ServiceLogs(ctx context.Context, node *models.Node, unit string
 		return nil, fmt.Errorf("agent %s service logs: %w", node.IPAddress, err)
 	}
 	return resp.GetLines(), nil
+}
+
+// StartPackageJob starts a package action on the node and returns the job id.
+func (c *Client) StartPackageJob(ctx context.Context, node *models.Node, action string, pkgs []string, allowNetboot bool) (string, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return "", err
+	}
+	resp, err := stub.StartPackageJob(ctx, &pb.StartPackageJobRequest{Action: action, Packages: pkgs, AllowNetboot: allowNetboot})
+	if err != nil {
+		return "", fmt.Errorf("agent %s package job: %w", node.IPAddress, err)
+	}
+	return resp.GetJobId(), nil
+}
+
+// PackageJob reads a package job's state and output from a line on.
+func (c *Client) PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	if fromLine < 0 || fromLine > math.MaxInt32 {
+		fromLine = 0
+	}
+	resp, err := stub.GetPackageJob(ctx, &pb.GetPackageJobRequest{JobId: jobID, FromLine: int32(fromLine)})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s package job: %w", node.IPAddress, err)
+	}
+	return resp, nil
 }
 
 // deviceNode is the device's node, with its ID filled in even when the node was

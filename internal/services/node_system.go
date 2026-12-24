@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -25,6 +26,8 @@ type SystemAgent interface {
 	SystemInventory(ctx context.Context, node *models.Node) (*pb.GetSystemInventoryResponse, error)
 	ServiceAction(ctx context.Context, node *models.Node, unit, action string) (*pb.ServiceInfo, error)
 	ServiceLogs(ctx context.Context, node *models.Node, unit string, lines int) ([]string, error)
+	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
+	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
 }
 
 // NodeSystemInventory is a node's operating system inventory as the API
@@ -191,4 +194,104 @@ func (s *NodeSystemService) Inventory(ctx context.Context, nodeID uint) (*NodeSy
 		inv.Timestamp = nil // the API reports it as collected_at
 	}
 	return &NodeSystemInventory{NodeID: node.ID, CollectedAt: collected, Inventory: inv}, nil
+}
+
+// packageName matches what package managers accept in a name; it cannot start
+// with a dash, so a name is never read as an option.
+var packageName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._:@-]{0,100}$`)
+
+// checkPackageRequest rejects a malformed request before anything is recorded
+// or sent, so the audit trail never holds arbitrary text from a request body.
+func checkPackageRequest(action string, pkgs []string) error {
+	switch action {
+	case "refresh", "upgrade_all":
+		if len(pkgs) > 0 {
+			return fmt.Errorf("%w: %s takes no package names", ErrInvalidInput, action)
+		}
+		return nil
+	case "install", "remove":
+	default:
+		return fmt.Errorf("%w: unknown action %q", ErrInvalidInput, action)
+	}
+	if len(pkgs) == 0 || len(pkgs) > 20 {
+		return fmt.Errorf("%w: give between 1 and 20 package names", ErrInvalidInput)
+	}
+	for _, p := range pkgs {
+		if !packageName.MatchString(p) {
+			return fmt.Errorf("%w: %q is not a valid package name", ErrInvalidInput, p)
+		}
+	}
+	return nil
+}
+
+// PackageJobView is a package job as the API returns it.
+type PackageJobView struct {
+	JobID      string     `json:"job_id"`
+	Action     string     `json:"action"`
+	Packages   []string   `json:"packages"`
+	State      string     `json:"state"` // running, succeeded or failed
+	ExitCode   int32      `json:"exit_code"`
+	Error      string     `json:"error,omitempty"`
+	Lines      []string   `json:"lines"`
+	NextLine   int32      `json:"next_line"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// StartPackageJob starts install, remove, refresh or upgrade-all with the
+// node's own package manager and records it in the audit trail.
+func (s *NodeSystemService) StartPackageJob(ctx context.Context, nodeID uint, action string, pkgs []string, allowNetboot bool, actor string) (string, error) {
+	if err := checkPackageRequest(action, pkgs); err != nil {
+		return "", err
+	}
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return "", err
+	}
+	rec := &models.NodeAction{Actor: actor, NodeID: node.ID, NodeName: node.Name, Area: "packages", Action: action, Target: strings.Join(pkgs, " "), Result: models.NodeActionStarted}
+	if err := s.db.DB().Create(rec).Error; err != nil {
+		return "", fmt.Errorf("record the action: %w", err)
+	}
+	id, err := s.agent.StartPackageJob(ctx, node, action, pkgs, allowNetboot)
+	if err != nil {
+		err = systemAgentError(err)
+		_ = s.db.DB().Model(rec).Updates(map[string]any{"result": models.NodeActionFailed, "detail": err.Error()}).Error
+		return "", err
+	}
+	_ = s.db.DB().Model(rec).Update("detail", "job "+id).Error
+	return id, nil
+}
+
+// PackageJob reports a job's state and output from a line on. When it sees
+// the job has ended it settles the job's audit record.
+func (s *NodeSystemService) PackageJob(ctx context.Context, nodeID uint, jobID string, from int) (*PackageJobView, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	st, err := s.agent.PackageJob(ctx, node, jobID, from)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	v := &PackageJobView{JobID: st.JobId, Action: st.Action, Packages: st.Packages, State: st.State, ExitCode: st.ExitCode,
+		Error: st.Error, Lines: st.Lines, NextLine: st.NextLine, StartedAt: st.StartedAt.AsTime()}
+	if v.Packages == nil {
+		v.Packages = []string{}
+	}
+	if v.Lines == nil {
+		v.Lines = []string{}
+	}
+	if st.FinishedAt != nil {
+		t := st.FinishedAt.AsTime()
+		v.FinishedAt = &t
+	}
+	if st.State != "running" {
+		result, detail := models.NodeActionOK, "job "+st.JobId
+		if st.State == "failed" {
+			result, detail = models.NodeActionFailed, "job "+st.JobId+": "+st.Error
+		}
+		_ = s.db.DB().Model(&models.NodeAction{}).Where("node_id = ? AND area = ? AND result = ? AND detail = ?", node.ID, "packages", models.NodeActionStarted, "job "+st.JobId).
+			Updates(map[string]any{"result": result, "detail": detail}).Error
+	}
+	return v, nil
 }

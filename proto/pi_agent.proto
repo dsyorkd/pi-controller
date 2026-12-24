@@ -29,6 +29,11 @@ service PiAgentService {
   // Service control (systemd). Typed: a validated unit name and one action.
   rpc ServiceAction(ServiceActionRequest) returns (ServiceActionResponse);
   rpc GetServiceLogs(GetServiceLogsRequest) returns (GetServiceLogsResponse);
+
+  // Package management with the node's own package manager, as one job at a
+  // time whose output the controller polls.
+  rpc StartPackageJob(StartPackageJobRequest) returns (StartPackageJobResponse);
+  rpc GetPackageJob(GetPackageJobRequest) returns (PackageJobStatus);
   
   // System metrics
   rpc GetSystemMetrics(GetSystemMetricsRequest) returns (GetSystemMetricsResponse);
@@ -281,6 +286,34 @@ message GetServiceLogsRequest {
 
 message GetServiceLogsResponse {
   repeated string lines = 1;
+}
+
+message StartPackageJobRequest {
+  string action = 1;               // refresh, install, remove or upgrade_all
+  repeated string packages = 2;    // for install and remove
+  bool allow_netboot = 3;          // upgrade_all on a node that boots from the network
+}
+
+message StartPackageJobResponse {
+  string job_id = 1;
+}
+
+message GetPackageJobRequest {
+  string job_id = 1;               // empty means the latest job
+  int32 from_line = 2;             // return output from this line on
+}
+
+message PackageJobStatus {
+  string job_id = 1;
+  string action = 2;
+  repeated string packages = 3;
+  string state = 4;                // running, succeeded or failed
+  int32 exit_code = 5;
+  repeated string lines = 6;
+  int32 next_line = 7;             // pass as from_line to get the rest
+  string error = 8;
+  google.protobuf.Timestamp started_at = 9;
+  google.protobuf.Timestamp finished_at = 10;
 }
 
 // System metrics requests and responses
