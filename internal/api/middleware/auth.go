@@ -624,7 +624,7 @@ func (am *AuthManager) auditLog(c *gin.Context, eventType, message, userID strin
 		return
 	}
 
-	am.logger.WithFields(map[string]interface{}{
+	entry := am.logger.WithFields(map[string]interface{}{
 		"event_type": eventType,
 		"message":    message,
 		"user_id":    userID,
@@ -633,7 +633,14 @@ func (am *AuthManager) auditLog(c *gin.Context, eventType, message, userID strin
 		"method":     c.Request.Method,
 		"path":       c.Request.URL.Path,
 		"request_id": requestIDOf(c),
-	}).Info("Auth event")
+	})
+	// Every authenticated request succeeds this way; keep it out of the way of
+	// the events worth reading.
+	if eventType == "auth_success" {
+		entry.Debug("Auth event")
+		return
+	}
+	entry.Info("Auth event")
 }
 
 // isValidRole validates user role
