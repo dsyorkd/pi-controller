@@ -6,6 +6,11 @@ import (
 	"encoding/pem"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -280,5 +285,82 @@ func TestNodeIdentityCannotComeFromAnIntermediate(t *testing.T) {
 	}
 	if chainErr(t, root, inter, forged, "app.lab.fleet.home.arpa", x509.ExtKeyUsageServerAuth) == nil {
 		t.Fatal("a cluster CA must not be able to mint a node identity")
+	}
+}
+
+// A crash between writing the two files must leave "no CA", never a key that
+// cannot be loaded. The certificate goes first and the key last, so a lone
+// certificate does not stop a new CA being made, and a saved key tightens an
+// older loose mode.
+func TestSaveIsInOrderAndLeavesNoTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, certFile), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if Exists(dir) {
+		t.Fatal("a certificate alone is not a CA")
+	}
+	c, err := New(dir, "")
+	if err != nil {
+		t.Fatalf("a lone certificate must not stop a new CA: %v", err)
+	}
+	if _, err := Load(dir); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	// An older, looser key file is tightened by the next save.
+	if err := os.Chmod(filepath.Join(dir, keyFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(filepath.Join(dir, keyFile))
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("key mode = %v, %v", st.Mode(), err)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Fatalf("temp file left behind: %s", e.Name())
+		}
+	}
+}
+
+// Two admins deciding one request at once: exactly one decision stands.
+func TestOnlyOneDecisionOnARequestStands(t *testing.T) {
+	c, _ := New(t.TempDir(), "")
+	a := &Approvals{CA: c, Store: NewMemStore()}
+	k, _ := NewKey()
+	csr, _ := NewCSR(k, "pi-04")
+	for i := 0; i < 20; i++ {
+		r, err := a.Submit(csr, "pi-04", []string{"pi-04.fleet.lan"}, nil, UsageServer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var ok int32
+		for j := 0; j < 4; j++ {
+			wg.Add(1)
+			go func(j int) {
+				defer wg.Done()
+				var err error
+				if j%2 == 0 {
+					_, err = a.Approve(r.ID, "a", time.Hour)
+				} else {
+					_, err = a.Deny(r.ID, "b", "no")
+				}
+				if err == nil {
+					atomic.AddInt32(&ok, 1)
+				}
+			}(j)
+		}
+		wg.Wait()
+		if ok != 1 {
+			t.Fatalf("round %d: %d decisions succeeded", i, ok)
+		}
+		got, _ := a.Store.Get(r.ID)
+		if (got.State == StateApproved) != (got.Cert != "") {
+			t.Fatalf("state %s with cert %q", got.State, got.Cert)
+		}
 	}
 }

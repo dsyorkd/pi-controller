@@ -161,11 +161,49 @@ func (c *CA) save(dir string) error {
 		return fmt.Errorf("ca: marshal key: %w", err)
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	if err := os.WriteFile(filepath.Join(dir, keyFile), keyPEM, 0o600); err != nil {
+	// The certificate first and the key last, each in one step: Exists looks for
+	// the key, so a crash between the two leaves "no CA" (which can be made
+	// again), never a key without its certificate that nothing can load or replace.
+	if err := WriteFileAtomic(filepath.Join(dir, certFile), c.pem, 0o644); err != nil {
+		return fmt.Errorf("ca: write cert: %w", err)
+	}
+	if err := WriteFileAtomic(filepath.Join(dir, keyFile), keyPEM, 0o600); err != nil {
 		return fmt.Errorf("ca: write key: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, certFile), c.pem, 0o644); err != nil { //nolint:gosec // the CA certificate is public
-		return fmt.Errorf("ca: write cert: %w", err)
+	return nil
+}
+
+// WriteFileAtomic writes data to a temporary file in the same folder, flushes it to
+// disk and renames it over path, so a crash leaves the old file or the new one,
+// never half of one. The mode is set on the result even if path already existed
+// with a wider one.
+func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := func(err error) error {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		return cleanup(err)
+	}
+	if err := f.Chmod(perm); err != nil {
+		return cleanup(err)
+	}
+	if err := f.Sync(); err != nil {
+		return cleanup(err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
 	}
 	return nil
 }

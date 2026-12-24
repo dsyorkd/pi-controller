@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
+	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
@@ -186,11 +187,9 @@ func (s *sharedSecrets) reseal(setting, enc string) {
 	}
 }
 
-// writeFileAtomic replaces path with data, readable by the owner only.
+// writeFileAtomic replaces path with data, readable by the owner only. It is
+// written to a temporary file, flushed and renamed, so a crash leaves the old
+// file or the new one.
 func writeFileAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return ca.WriteFileAtomic(path, data, 0o600)
 }
