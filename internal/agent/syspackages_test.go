@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -306,19 +308,23 @@ func TestAJobRunningWhenTheAgentStoppedIsMarkedInterrupted(t *testing.T) {
 }
 
 func TestSystemdJobSurvivesAgentRestart(t *testing.T) {
-	pollEvery = 10 * time.Millisecond
-	defer func() { pollEvery = 2 * time.Second }()
+	pollEveryNs.Store(int64(10 * time.Millisecond))
+	defer pollEveryNs.Store(int64(2 * time.Second))
 	e := fakeEnv(t, []string{"apt-get", "systemd-run", "systemctl", "awk", "sort"}, nil)
 	writeFile(t, e.fs.root, "run/systemd/system/.keep", "")
+	var startedMu sync.Mutex
 	var started []string
-	active := true
+	var active atomic.Bool
+	active.Store(true)
 	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		switch {
 		case name == "systemd-run":
+			startedMu.Lock()
 			started = append([]string{name}, args...)
+			startedMu.Unlock()
 			return nil, nil
 		case name == "systemctl":
-			if active {
+			if active.Load() {
 				return []byte("active\n"), nil
 			}
 			return []byte("inactive\n"), nil
@@ -330,13 +336,16 @@ func TestSystemdJobSurvivesAgentRestart(t *testing.T) {
 	require.NoError(t, err)
 
 	// It runs as its own unit, away from the agent's process tree, with the safe settings.
-	joined := strings.Join(started, " ")
+	startedMu.Lock()
+	got := append([]string(nil), started...)
+	startedMu.Unlock()
+	joined := strings.Join(got, " ")
 	assert.Contains(t, joined, "--unit pi-pkg-"+id)
 	assert.Contains(t, joined, "NEEDRESTART_MODE=l")
 	assert.Contains(t, joined, "StandardOutput=append:"+j.logPath(id))
 	assert.Contains(t, joined, "RuntimeMaxSec=")
 	assert.NotContains(t, joined, "SIGKILL")
-	assert.Equal(t, j.scriptPath(id), started[len(started)-1], "the job is a script in the jobs folder, not a shell string")
+	assert.Equal(t, j.scriptPath(id), got[len(got)-1], "the job is a script in the jobs folder, not a shell string")
 	assert.Contains(t, joined, "TimeoutStopSec=1800", "systemd waits as long as the direct mode does before SIGKILL")
 	script, err := os.ReadFile(j.scriptPath(id))
 	require.NoError(t, err)
@@ -352,7 +361,7 @@ func TestSystemdJobSurvivesAgentRestart(t *testing.T) {
 	// The unit finishes; the wrapper wrote the exit code.
 	require.NoError(t, os.WriteFile(restarted.logPath(id), []byte("$ apt-get install htop\nSetting up htop\n"), 0o600))
 	require.NoError(t, os.WriteFile(restarted.exitPath(id), []byte("0\n"), 0o600))
-	active = false
+	active.Store(false)
 	assert.Equal(t, jobSucceeded, waitState(t, restarted, e, id))
 
 	// A job whose unit vanished without an exit code was lost, not failed or succeeded.
@@ -441,10 +450,9 @@ func TestDirectJobStopsWhenThePlanChanged(t *testing.T) {
 	ran := false
 	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { ran = true; return 0, nil })
 	e := fakeEnv(t, []string{"apt-get"}, nil)
-	calls := 0
+	var calls atomic.Int32
 	e.run = func(context.Context, string, ...string) ([]byte, error) {
-		calls++
-		if calls == 1 {
+		if calls.Add(1) == 1 {
 			return []byte("Inst htop\n"), nil
 		}
 		return []byte("Inst htop\nRemv libfoo1 [1]\n"), nil // changed after the first check

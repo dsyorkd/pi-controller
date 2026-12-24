@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -45,7 +46,11 @@ const (
 var maxLogWrite = int64(64 << 20)
 
 // pollEvery is how often a systemd-run job is checked; a variable for tests.
-var pollEvery = 2 * time.Second
+var pollEveryNs atomic.Int64
+
+func init() { pollEveryNs.Store(int64(2 * time.Second)) }
+
+func pollEvery() time.Duration { return time.Duration(pollEveryNs.Load()) }
 
 var killGrace = killGraceDefault
 
@@ -583,9 +588,9 @@ func (j *packageJobs) unitActive(ctx context.Context, e sysEnv, job *pkgJob) boo
 // monitor waits for a systemd job to end.
 func (j *packageJobs) monitor(e sysEnv, job *pkgJob) {
 	for {
-		time.Sleep(pollEvery)
+		time.Sleep(pollEvery())
 		if pathExists(j.exitPath(job.ID)) || !j.unitActive(context.Background(), e, job) {
-			time.Sleep(pollEvery / 4) // let the wrapper finish writing the exit code
+			time.Sleep(pollEvery() / 4) // let the wrapper finish writing the exit code
 			j.finishFromExitFile(job)
 			return
 		}
