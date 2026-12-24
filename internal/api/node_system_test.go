@@ -38,6 +38,7 @@ type fakeSystemAgent struct {
 	lastChange *pb.SystemChange // the change the node was last asked to plan or apply
 	power      *fakePower       // when set, what the node says about a restart
 	format     *fakeFormat      // when set, the node's one data disk
+	manyBans   bool             // the fail2ban jail has more bans than the view lists
 }
 
 // fakePower is a node that restarts: its boot id changes once a reboot was asked for.
@@ -187,9 +188,40 @@ func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecuri
 	if f.err != nil {
 		return nil, f.err
 	}
+	banned := []string{"203.0.113.7"}
+	var truncated bool
+	if f.manyBans { // a jail with more bans than the view lists: the first 100 only
+		truncated = true
+		banned = nil
+		for i := 1; i <= 100; i++ {
+			banned = append(banned, fmt.Sprintf("198.51.100.%d", i))
+		}
+	}
+	if c := f.lastChange; c != nil && c.Kind == "security" {
+		switch c.SecurityAction {
+		case "fail2ban_ban":
+			if !f.manyBans {
+				banned = append(banned, c.SecurityIp) // the node did what it was asked
+			}
+		case "fail2ban_unban":
+			if !f.manyBans {
+				banned = nil
+			}
+		}
+	}
 	return &pb.GetSecurityResponse{AutoUpdates: &pb.SecurityAutoUpdates{Tool: "unattended-upgrades", Installed: true, Enabled: true, Known: true},
+		Fail2Ban: &pb.SecurityFail2Ban{Installed: true, Active: true, Known: true, Jails: []*pb.SecurityJail{{Name: "sshd", BannedIps: banned, BannedTruncated: truncated}}},
 		Accounts: []*pb.SecurityAccount{{Name: "pi", Uid: 1000, CanLogin: true, State: "ok", NeverExpires: true}}, AccountsKnown: true,
 		Warnings: []string{"the account test has an empty password"}}, nil
+}
+
+func (f *fakeSystemAgent) Sensors(context.Context, *models.Node) (*pb.GetSensorsResponse, error) {
+	f.calls = append(f.calls, "sensors")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetSensorsResponse{Pi: true, Readings: []*pb.SensorReading{{Source: "thermal_zone0", Name: "cpu-thermal", Kind: "temperature", Value: 52.5, Unit: "°C"}},
+		Throttle: &pb.ThrottleState{Known: true, Raw: "0x50005", Now: []string{"under-voltage"}}, Warnings: []string{"Right now: under-voltage."}}, nil
 }
 
 func (f *fakeSystemAgent) SSH(context.Context, *models.Node) (*pb.GetSSHResponse, error) {
@@ -393,6 +425,7 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/ssh", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/sensors", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "operator", http.StatusForbidden},
@@ -899,6 +932,31 @@ func TestAutomaticUpdatesCanBePlannedAndABadValueIsRefused(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"security","security_action":"auto_updates","security_enabled":"`+strings.Repeat("y", 300)+`"}`).Code)
 }
 
+func TestBanningAndLettingBackInAnAddressCarriesTheJailAndIsRecorded(t *testing.T) {
+	for _, tc := range []struct{ action, ip, target string }{
+		{"fail2ban_ban", "203.0.113.50", "ban 203.0.113.50 in sshd"},
+		{"fail2ban_unban", "203.0.113.7", "let 203.0.113.7 back in to sshd"},
+	} {
+		agent := &fakeSystemAgent{}
+		srv, db := systemServer(t, agent)
+		addNode(t, db)
+		body := `{"kind":"security","security_action":"` + tc.action + `","security_jail":"sshd","security_ip":"` + tc.ip + `"}`
+		rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+		require.Less(t, rec.Code, 300, rec.Body.String())
+		require.NotNil(t, agent.lastChange)
+		assert.Equal(t, "sshd", agent.lastChange.SecurityJail)
+		assert.Equal(t, tc.ip, agent.lastChange.SecurityIp)
+		var act models.NodeAction
+		require.NoError(t, db.DB().Order("id desc").First(&act).Error)
+		assert.Equal(t, tc.target, act.Target)
+	}
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	long := `{"kind":"security","security_action":"fail2ban_ban","security_jail":"sshd","security_ip":"` + strings.Repeat("1", 300) + `"}`
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", long).Code)
+}
+
 func TestKernelLineWritesAreRecordedButAReadAndADryRunAreNot(t *testing.T) {
 	agent := &fakeSystemAgent{}
 	srv, db := systemServer(t, agent)
@@ -990,4 +1048,35 @@ func TestAKernelSettingTypedWithALeadingZeroOrSignIsStillSeenAsDone(t *testing.T
 		require.Less(t, rec.Code, 300, typed+": "+rec.Body.String())
 		assert.NotContains(t, rec.Body.String(), "not ", typed)
 	}
+}
+
+func TestTheSensorsViewNeedsAnOperatorIsReadOnlyAndNotRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/sensors", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "cpu-thermal")
+	assert.Contains(t, rec.Body.String(), "0x50005")
+	assert.Equal(t, []string{"sensors"}, agent.calls)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "reading is not an action")
+}
+
+func TestABanPastTheFirstHundredIsNotRolledBackForNotBeingInTheShortList(t *testing.T) {
+	agent := &fakeSystemAgent{manyBans: true}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"security","security_action":"fail2ban_ban","security_jail":"sshd","security_ip":"203.0.113.250"}`
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+
+	// Letting an address in is still checked against the list: one that is listed was not let in.
+	agent = &fakeSystemAgent{manyBans: true}
+	srv, db = systemServer(t, agent)
+	addNode(t, db)
+	body = `{"kind":"security","security_action":"fail2ban_unban","security_jail":"sshd","security_ip":"198.51.100.5"}`
+	rec = rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	assert.GreaterOrEqual(t, rec.Code, 400, "the address is still in the list, so the change did not take")
 }
