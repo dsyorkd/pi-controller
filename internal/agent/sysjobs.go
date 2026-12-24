@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -40,8 +41,16 @@ const (
 	defaultJobDir    = "/var/lib/pi-agent/jobs"
 )
 
+// maxLogWrite is how much of a job's output is kept in its log. Past it the
+// output is dropped, but the package manager keeps running.
+var maxLogWrite = int64(64 << 20)
+
 // pollEvery is how often a systemd-run job is checked; a variable for tests.
-var pollEvery = 2 * time.Second
+var pollEveryNs atomic.Int64
+
+func init() { pollEveryNs.Store(int64(2 * time.Second)) }
+
+func pollEvery() time.Duration { return time.Duration(pollEveryNs.Load()) }
 
 var killGrace = killGraceDefault
 
@@ -296,6 +305,10 @@ func lockReason(tail string) string {
 	return ""
 }
 
+const busyMessage = "another package manager is running on this node; wait for it to finish and try again"
+
+const missingToolLine = "pi-controller: awk and sort are needed to check the plan, and one of them is missing, so nothing was run"
+
 const planChangedLine = "pi-controller: the plan changed since it was checked, so nothing was run"
 
 // changedReason explains the two ways a job stops before changing anything
@@ -431,7 +444,7 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 		return "", status.Errorf(codes.FailedPrecondition, "this node boots from the network (%s); upgrading everything can replace a kernel the boot server does not know about. Confirm to continue", why)
 	}
 	if packageManagerBusy(e, mgr) {
-		return "", status.Error(codes.FailedPrecondition, "another package manager is running on this node; wait for it to finish and try again")
+		return "", status.Error(codes.FailedPrecondition, busyMessage)
 	}
 	j.recoverLatest(e)
 	j.mu.Lock()
@@ -463,6 +476,10 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 	job := &pkgJob{ID: fmt.Sprintf("%d-%d", time.Now().Unix(), j.seq), Action: action, Pkgs: pkgs, State: jobRunning, Started: time.Now(), Mode: "direct"}
 	if e.has("systemd-run") && pathExists(e.fs.path("/run/systemd/system")) {
 		job.Mode, job.Unit = "systemd", "pi-pkg-"+job.ID
+	}
+	if job.Mode == "systemd" && sim != nil && (!e.has("awk") || !e.has("sort")) {
+		j.mu.Unlock()
+		return "", status.Error(codes.FailedPrecondition, "awk and sort are needed to check the plan before the change runs, and one of them is missing on this node, so nothing was run")
 	}
 	j.cur = job
 	j.save(job)
@@ -508,22 +525,33 @@ func (j *packageJobs) runningMessage() string {
 // code to a file, because systemd forgets a finished unit.
 func (j *packageJobs) jobScript(job *pkgJob, mgr string, argv, sim []string) string {
 	var b strings.Builder
-	exit := shQuote(j.exitPath(job.ID))
+	exit, code := shQuote(j.exitPath(job.ID)), shQuote(j.exitPath(job.ID)+".code")
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString("finish() { echo \"$1\" > " + exit + "; exit \"$1\"; }\n")
 	if sim != nil {
-		keep, drop := planExprs(mgr)
+		// The plan check needs awk and sort. Without them nothing runs, and the
+		// package manager is never started with a pipe to a tool that is missing.
+		b.WriteString("if ! command -v awk >/dev/null 2>&1 || ! command -v sort >/dev/null 2>&1; then echo " + shQuote(missingToolLine) + "; finish 76; fi\n")
 		raw, now := shQuote(j.planPath(job.ID)+".raw"), shQuote(j.planPath(job.ID)+".now")
 		b.WriteString(shJoin(sim) + " > " + raw + " 2>&1; rc=$?\n")
 		if mgr == "dnf" {
 			// --assumeno ends with exit 1 after a complete plan.
 			b.WriteString("if grep -q -E 'Transaction Summary|Nothing to do' " + raw + "; then rc=0; else rc=1; fi\n")
 		}
-		b.WriteString("grep -E -- " + shQuote(keep) + " " + raw + " | grep -E -v -- " + shQuote(drop) + " > " + now + "\n")
-		b.WriteString("if [ \"$rc\" -ne 0 ] || ! cmp -s " + shQuote(j.planPath(job.ID)) + " " + now + "; then echo " + shQuote(planChangedLine) + "; finish 75; fi\n")
+		b.WriteString("awk " + shQuote(planAwk[mgr]) + " " + raw + " | sort -u > " + now + "\n")
+		b.WriteString("if [ \"$rc\" -ne 0 ] || [ \"$(cat " + shQuote(j.planPath(job.ID)) + ")\" != \"$(cat " + now + ")\" ]; then echo " + shQuote(planChangedLine) + "; finish 75; fi\n")
 	}
-	b.WriteString(shJoin(argv) + "\n")
-	b.WriteString("finish \"$?\"\n")
+	// The package manager's output goes through a loop in this shell that stops
+	// writing to the log past maxLogWrite but keeps reading. The loop is the
+	// shell itself, not another program that could be missing or die, so the
+	// manager's pipe is never closed under it.
+	b.WriteString("{ " + shJoin(argv) + "; echo \"$?\" > " + code + "; } 2>&1 | { n=0; cut=0; while IFS= read -r line || [ -n \"$line\" ]; do n=$((n + ${#line} + 1)); " +
+		"if [ \"$n\" -le " + strconv.FormatInt(maxLogWrite, 10) + " ]; then printf '%s\\n' \"$line\"; elif [ \"$cut\" = 0 ]; then cut=1; printf '%s\\n' " +
+		shQuote("[output cut here: the log is limited; the job is still running]") + "; fi; done; }\n")
+	// An empty or missing exit code counts as a failure.
+	b.WriteString("c=1; [ -s " + code + " ] && read -r c < " + code + "\n")
+	b.WriteString("case \"$c\" in ''|*[!0-9]*) c=1;; esac\n")
+	b.WriteString("finish \"$c\"\n")
 	return b.String()
 }
 
@@ -560,9 +588,9 @@ func (j *packageJobs) unitActive(ctx context.Context, e sysEnv, job *pkgJob) boo
 // monitor waits for a systemd job to end.
 func (j *packageJobs) monitor(e sysEnv, job *pkgJob) {
 	for {
-		time.Sleep(pollEvery)
+		time.Sleep(pollEvery())
 		if pathExists(j.exitPath(job.ID)) || !j.unitActive(context.Background(), e, job) {
-			time.Sleep(pollEvery / 4) // let the wrapper finish writing the exit code
+			time.Sleep(pollEvery() / 4) // let the wrapper finish writing the exit code
 			j.finishFromExitFile(job)
 			return
 		}
@@ -582,7 +610,7 @@ func (j *packageJobs) runDirect(e sysEnv, job *pkgJob, mgr string, argv, sim []s
 	defer f.Close()
 	if sim != nil { // the same check the systemd script makes
 		out, serr := e.run(ctx, sim[0], sim[1:]...)
-		if _, ok := parseRemovals(mgr, out, serr); !ok || planLines(mgr, string(out)) != plan {
+		if _, ok := parseRemovals(mgr, out, serr); !ok || planNames(mgr, string(out)) != plan {
 			_, _ = f.WriteString(planChangedLine + "\n")
 			j.mu.Lock()
 			j.settle(job, 75, nil)
@@ -590,7 +618,7 @@ func (j *packageJobs) runDirect(e sysEnv, job *pkgJob, mgr string, argv, sim []s
 			return
 		}
 	}
-	code, runErr := j.exec(ctx, argv, f)
+	code, runErr := j.exec(ctx, argv, &cappedWriter{w: f, left: maxLogWrite})
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if runErr == nil && ctx.Err() != nil && code != 0 {
@@ -650,4 +678,81 @@ func (s *AgentService) StartPackageJob(ctx context.Context, req *pb.StartPackage
 // GetPackageJob reports a job's state and its output from a given line.
 func (s *AgentService) GetPackageJob(_ context.Context, req *pb.GetPackageJobRequest) (*pb.PackageJobStatus, error) {
 	return agentJobs.get(realSysEnv(), req.GetJobId(), int(req.GetFromLine()))
+}
+
+// cappedWriter passes on up to left bytes and drops the rest, always reporting
+// success so that the process writing to it is never stopped by it.
+type cappedWriter struct {
+	mu   sync.Mutex
+	w    io.Writer
+	left int64
+	cut  bool
+}
+
+func (c *cappedWriter) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if int64(len(p)) <= c.left {
+		c.left -= int64(len(p))
+		_, _ = c.w.Write(p)
+		return len(p), nil
+	}
+	if !c.cut {
+		c.cut = true
+		_, _ = c.w.Write(p[:c.left])
+		_, _ = fmt.Fprintf(c.w, "\n[output cut here: the log is limited; the job is still running]\n")
+		c.left = 0
+	}
+	return len(p), nil
+}
+
+const maxPreviewLines = 200
+
+// preview runs the package manager's own dry run of a request and reports
+// everything it would remove, marking what is protected. It changes nothing.
+func (j *packageJobs) preview(ctx context.Context, e sysEnv, action string, pkgs []string) (*pb.PackagePreview, error) {
+	pc := newProtectCtx(e)
+	if err := checkPackageJob(action, pkgs, pc); err != nil {
+		return nil, err
+	}
+	mgr := detectPackageManager(e.has)
+	_, sim, err := pkgCommand(mgr, action, pkgs)
+	if err != nil {
+		return nil, err
+	}
+	if sim == nil {
+		return &pb.PackagePreview{Simulated: false}, nil
+	}
+	if packageManagerBusy(e, mgr) { // the same answer as a start, at once, instead of waiting for the lock
+		return nil, status.Error(codes.FailedPrecondition, busyMessage)
+	}
+	out, runErr := e.run(ctx, sim[0], sim[1:]...)
+	res := &pb.PackagePreview{Simulated: true}
+	for _, l := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		if len(res.Output) >= maxPreviewLines {
+			break
+		}
+		if len(l) > maxLineLength {
+			l = l[:maxLineLength] + "…"
+		}
+		res.Output = append(res.Output, l)
+	}
+	rems, ok := parseRemovals(mgr, out, runErr)
+	if !ok {
+		res.Refused = fmt.Sprintf("could not work out what this change would do (%s), so it would not be run", firstLine(string(out), runErr))
+		return res, nil
+	}
+	for _, r := range rems {
+		why := pc.protectedReason(r.name, r.version)
+		res.Removals = append(res.Removals, &pb.PackageRemoval{Name: r.name, Version: r.version, KeptReason: why})
+		if why != "" && res.Refused == "" {
+			res.Refused = fmt.Sprintf("this change would also remove %s, which is kept installed: %s", r.name, why)
+		}
+	}
+	return res, nil
+}
+
+// PreviewPackageJob shows what a package request would do, without doing it.
+func (s *AgentService) PreviewPackageJob(ctx context.Context, req *pb.StartPackageJobRequest) (*pb.PackagePreview, error) {
+	return agentJobs.preview(ctx, realSysEnv(), req.GetAction(), req.GetPackages())
 }

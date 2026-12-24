@@ -151,6 +151,28 @@ func (h *NodeSystemHandler) StartPackageJob(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"job_id": job})
 }
 
+// PreviewPackageJob shows what a package request would remove, without running
+// it. Admin only, like the request itself.
+func (h *NodeSystemHandler) PreviewPackageJob(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req packageJobRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action and, for install and remove, a list of packages"})
+		return
+	}
+	out, err := h.service.PreviewPackageJob(c.Request.Context(), id, req.Action, req.Packages)
+	if h.fail(c, err, "Failed to preview the package change") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // PackageJob returns a package job's state and its output from ?from=N.
 func (h *NodeSystemHandler) PackageJob(c *gin.Context) {
 	if h.unavailable(c) {
