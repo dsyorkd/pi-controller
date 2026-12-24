@@ -101,12 +101,67 @@ function mergeKubeconfig(existingText, incomingText, clusterName) {
   return { text: YAML.stringify(merged), context: id };
 }
 
+/**
+ * Describes what installing would do, for the confirmation dialog: the context
+ * name, the server it would point at, and, when that context already exists,
+ * the server it points at now (so a replacement is never silent).
+ */
+function describeInstall(incomingText, clusterName, file = defaultKubeconfigPath()) {
+  file = resolveTarget(file);
+  const merged = mergeKubeconfig('', incomingText, clusterName);
+  const server = parse(merged.text, 'kubeconfig').clusters[0].cluster.server;
+  let existing = '';
+  try {
+    existing = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  const base = existing.trim() ? parse(existing, 'existing ~/.kube/config') : {};
+  const ctx = Array.isArray(base.contexts) ? base.contexts.find((c) => c?.name === merged.context) : null;
+  let existingServer = null;
+  if (ctx) {
+    const cl = Array.isArray(base.clusters) ? base.clusters.find((c) => c?.name === ctx.context?.cluster) : null;
+    existingServer = cl?.cluster?.server ?? 'an unknown address';
+  }
+  return { context: merged.context, server, existingServer, replaces: existingServer !== null && existingServer !== server };
+}
+
 function defaultKubeconfigPath() {
   return path.join(os.homedir(), '.kube', 'config');
 }
 
+/**
+ * Resolves a symlinked kubeconfig so it is written through, not replaced, and
+ * refuses targets that are not safe to overwrite: a dangling link, something
+ * that is not a regular file, or a file owned by another user.
+ */
+function resolveTarget(file) {
+  let link = null;
+  try {
+    link = fs.lstatSync(file);
+  } catch (err) {
+    if (err.code === 'ENOENT') return file;
+    throw err;
+  }
+  let target = file;
+  if (link.isSymbolicLink()) {
+    try {
+      target = fs.realpathSync(file);
+    } catch {
+      throw new Error(`${file} is a link to a file that does not exist, so it was not changed.`);
+    }
+  }
+  const st = fs.statSync(target);
+  if (!st.isFile()) throw new Error(`${target} is not a regular file, so it was not changed.`);
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`${target} belongs to another user, so it was not changed.`);
+  }
+  return target;
+}
+
 /** Merges into the file, keeping a one-time backup of the original. */
 function installKubeconfig(incomingText, clusterName, file = defaultKubeconfigPath()) {
+  file = resolveTarget(file);
   let existing = '';
   try {
     existing = fs.readFileSync(file, 'utf8');
@@ -123,4 +178,4 @@ function installKubeconfig(incomingText, clusterName, file = defaultKubeconfigPa
   return { file, context: result.context };
 }
 
-module.exports = { mergeKubeconfig, installKubeconfig, defaultKubeconfigPath };
+module.exports = { describeInstall, mergeKubeconfig, installKubeconfig, defaultKubeconfigPath };
