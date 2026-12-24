@@ -556,3 +556,45 @@ func TestADialedServerMustBeTheMemberThatLivesAtThatAddress(t *testing.T) {
 	require.NoError(t, err, "the member that lives at its own address is accepted")
 	_ = c.Close()
 }
+
+func TestTheLeaderCanRefuseAForwardedWrite(t *testing.T) {
+	fleetCA, err := ca.New(t.TempDir(), "test fleet")
+	require.NoError(t, err)
+	root := fleetCA.CACertPEM()
+	var members []*member
+	for i, boot := range []bool{true, false} {
+		tc := nodeTLS(t, fleetCA, root, "pi-0"+strconv.Itoa(i+3))
+		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(18760+i*10), boot, tc)
+		fwd, ferr := ForwardAddr(m.addr)
+		require.NoError(t, ferr)
+		stop, ferr := m.node.ServeForward(fwd, tc)
+		require.NoError(t, ferr)
+		t.Cleanup(stop)
+		if boot {
+			waitLeader(t, m)
+		} else {
+			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
+		}
+		members = append(members, m)
+	}
+	leader, follower := members[0], members[1]
+	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+
+	var sawPeer string
+	leader.node.SetForwardGuard(func(peer string, cmd Command) error {
+		sawPeer = peer
+		if cmd.Key == "guarded" {
+			return errors.New("not for you")
+		}
+		return nil
+	})
+	require.NoError(t, follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "open", Value: "1"}, 5*time.Second))
+	assert.Equal(t, "pi-04", sawPeer, "the guard is told who sent it, from the certificate")
+	for _, typ := range []string{CmdSetSetting, CmdDeleteSetting, CmdConsumeSetting, CmdClaimSetting} {
+		err := follower.node.ApplyOrForward(Command{Type: typ, Key: "guarded", Value: "o|1000|n"}, 5*time.Second)
+		require.Error(t, err, typ)
+		assert.Contains(t, err.Error(), "not for you", typ)
+	}
+	_, ok := leader.setting("guarded")
+	assert.False(t, ok)
+}

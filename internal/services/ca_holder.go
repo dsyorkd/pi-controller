@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dsyorkd/pi-controller/internal/ca"
+	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"github.com/dsyorkd/pi-controller/internal/models"
 )
 
@@ -25,6 +26,9 @@ const (
 
 // ErrNotHolder means this node does not hold the fleet's root key.
 var ErrNotHolder = errors.New("this node does not hold the fleet's root key; ask a node that does")
+
+// ErrHolderFleet stops a node that has holder keys off in a fleet that uses them.
+var ErrHolderFleet = errors.New("this fleet keeps its root key on holder nodes, but holder keys are off on this node: set fleet.replication.ca_holder_keys to true (and ca_holder if this node should hold the root) and start again; nothing was changed")
 
 type holderState struct {
 	nodeID string
@@ -73,6 +77,19 @@ func (s *CAService) SharedRootCertPEM() ([]byte, bool) {
 	return []byte(v), ok
 }
 
+// sharedRootDER is the DER of the fleet's root certificate record.
+func (s *CAService) sharedRootDER() ([]byte, bool) {
+	v, ok := s.settingValue(caCertSetting)
+	if !ok {
+		return nil, false
+	}
+	blk, _ := pem.Decode([]byte(v))
+	if blk == nil {
+		return nil, false
+	}
+	return blk.Bytes, true
+}
+
 func (s *CAService) loadOrCreateHolder(h *holderState, commonName string) (*ca.CA, error) {
 	if ca.Exists(s.dir) {
 		c, err := ca.Load(s.dir)
@@ -90,7 +107,11 @@ func (s *CAService) loadOrCreateHolder(h *holderState, commonName string) (*ca.C
 		if err != nil {
 			return nil, fmt.Errorf("the root sealed to this node is damaged: %w", err)
 		}
-		c, err := h.key.ImportFrom(blob)
+		der, ok := s.sharedRootDER()
+		if !ok {
+			return nil, errors.New("the fleet's root certificate record is missing; the sealed root cannot be checked against it")
+		}
+		c, err := h.key.ImportFrom(blob, h.nodeID, der)
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +168,7 @@ func (s *CAService) publishAsHolder(h *holderState, c *ca.CA) error {
 }
 
 func (s *CAService) sealTo(id string, pub []byte, c *ca.CA) error {
-	blob, err := c.ExportTo(pub)
+	blob, err := c.ExportTo(pub, id)
 	if err != nil {
 		return err
 	}
@@ -173,9 +194,44 @@ func (s *CAService) checkSharedCert(c *ca.CA) error {
 	return nil
 }
 
+// HolderKeyFingerprint is the fingerprint of the public key a node published as
+// its holder key, for an admin to compare with what that node shows
+// (LocalHolderFingerprint) before the root is sealed to it. A node that can
+// write its own record could otherwise be swapped for another's key unseen.
+func (s *CAService) HolderKeyFingerprint(id string) (string, error) {
+	pub, err := s.publishedHolderKey(id)
+	if err != nil {
+		return "", err
+	}
+	return ca.HolderFingerprint(pub), nil
+}
+
+// LocalHolderFingerprint is the fingerprint of this node's own holder key.
+func (s *CAService) LocalHolderFingerprint() (string, error) {
+	h := s.holderMode()
+	if h == nil {
+		return "", errors.New("holder keys are not on")
+	}
+	return h.key.Fingerprint(), nil
+}
+
+func (s *CAService) publishedHolderKey(id string) ([]byte, error) {
+	v, ok := s.settingValue(caHolderPrefix + id)
+	if !ok {
+		return nil, fmt.Errorf("%w: node %q has not published a holder key (is it running a build with holder keys, and is it in the fleet?)", ErrNotFound, id)
+	}
+	pub, err := base64.StdEncoding.DecodeString(v)
+	if err != nil {
+		return nil, fmt.Errorf("the holder key of %q is damaged: %w", id, err)
+	}
+	return pub, nil
+}
+
 // AddHolder makes another node a holder: the root is sealed to the key that node
-// published. Only a holder can do it.
-func (s *CAService) AddHolder(id string) error {
+// published. Only a holder can do it, and only with the fingerprint of that key
+// as the node itself shows it: confirm is compared with the published key, so a
+// key someone else wrote in the node's place is not sealed to by accident.
+func (s *CAService) AddHolder(id, confirm string) error {
 	if s.holderMode() == nil {
 		return errors.New("holder keys are not on")
 	}
@@ -183,13 +239,12 @@ func (s *CAService) AddHolder(id string) error {
 	if err != nil {
 		return err
 	}
-	v, ok := s.settingValue(caHolderPrefix + id)
-	if !ok {
-		return fmt.Errorf("%w: node %q has not published a holder key (is it running a build with holder keys, and is it in the fleet?)", ErrNotFound, id)
-	}
-	pub, err := base64.StdEncoding.DecodeString(v)
+	pub, err := s.publishedHolderKey(id)
 	if err != nil {
-		return fmt.Errorf("the holder key of %q is damaged: %w", id, err)
+		return err
+	}
+	if got := ca.HolderFingerprint(pub); !strings.EqualFold(strings.TrimSpace(confirm), got) {
+		return fmt.Errorf("%w: the holder key published for %q has fingerprint %s; confirm it matches what that node shows, then add it with that fingerprint", ErrInvalidInput, id, got)
 	}
 	return s.sealTo(id, pub, c)
 }
@@ -250,4 +305,77 @@ func (s *CAService) ensureHolderRecords(h *holderState, c *ca.CA) error {
 		return deleteSettings(s.db.DB(), s.repl, caRootSetting)
 	}
 	return nil
+}
+
+// GuardWrite is the leader's check on a write a member forwarded, installed with
+// Node.SetForwardGuard. Any member may write most shared settings, but the
+// records that say who holds the fleet's root key are not for any member to
+// change:
+//
+//   - ca.holder.<id> (a node's public key for receiving the root) only by node
+//     <id> itself or by a holder;
+//   - ca.cert, ca.root.node.* and the old ca.root only by a holder.
+//
+// It looks at every command that can write or delete a setting, not at one
+// command type. The one exception is a fleet that has no holder yet and still
+// keeps its root sealed with the fleet secret (every member can open that
+// already): a member may then publish its own certificate and sealed copy, which
+// is how an existing fleet moves to holder keys.
+func (s *CAService) GuardWrite(peerID string, cmd replicated.Command) error {
+	switch cmd.Type {
+	case replicated.CmdSetSetting, replicated.CmdDeleteSetting, replicated.CmdConsumeSetting, replicated.CmdClaimSetting:
+	default:
+		return nil
+	}
+	if !s.holderFleet() {
+		return nil // the root is sealed with the fleet secret: every member can already open it
+	}
+	key := cmd.Key
+	guarded := key == caCertSetting || key == caRootSetting ||
+		strings.HasPrefix(key, caHolderPrefix) || strings.HasPrefix(key, caRootNodePrefix)
+	if !guarded {
+		return nil
+	}
+	if s.peerIsHolder(peerID) {
+		return nil
+	}
+	if own := strings.TrimPrefix(key, caHolderPrefix); strings.HasPrefix(key, caHolderPrefix) && own == peerID {
+		return nil
+	}
+	// A fleet that still keeps its root sealed with the fleet secret lets every
+	// member open it already, so a member may publish the certificate (once) and
+	// its own sealed copy: that is how it moves to holder keys.
+	if _, legacy := s.settingValue(caRootSetting); legacy {
+		_, haveCert := s.settingValue(caCertSetting)
+		if (key == caCertSetting && !haveCert) || key == caRootNodePrefix+peerID {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: only a holder of the fleet's root key may change %s", ErrUnauthorized, key)
+}
+
+func (s *CAService) peerIsHolder(id string) bool {
+	if id == "" {
+		return false
+	}
+	_, ok := s.settingValue(caRootNodePrefix + id)
+	return ok
+}
+
+// holderFleet says whether this fleet keeps its root on holders: this node has
+// holder keys on, or the fleet already has a root certificate or a holder key
+// record.
+func (s *CAService) holderFleet() bool {
+	return s.holderMode() != nil || s.fleetUsesHolders()
+}
+
+// fleetUsesHolders is holderFleet for a caller that already holds s.mu and knows
+// holder keys are off here.
+func (s *CAService) fleetUsesHolders() bool {
+	if _, ok := s.settingValue(caCertSetting); ok {
+		return true
+	}
+	var n int64
+	s.db.DB().Model(&models.Setting{}).Where("key LIKE ?", caHolderPrefix+"%").Count(&n)
+	return n > 0
 }

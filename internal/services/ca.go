@@ -204,6 +204,12 @@ func (s *CAService) loadOrCreate(commonName string) (*ca.CA, error) {
 	if h := s.holder; h != nil {
 		return s.loadOrCreateHolder(h, commonName)
 	}
+	if s.fleetUsesHolders() {
+		// This fleet keeps its root on holder nodes. Without the setting this node
+		// would take the old, fleet-secret path: make a root of its own and publish
+		// it over the fleet's, or write the old sealed copy back.
+		return nil, ErrHolderFleet
+	}
 	if ca.Exists(s.dir) {
 		c, err := ca.Load(s.dir)
 		if err != nil {

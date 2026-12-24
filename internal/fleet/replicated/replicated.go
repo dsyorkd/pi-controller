@@ -169,6 +169,7 @@ type Node struct {
 
 	signMu sync.Mutex
 	signer CertSigner
+	guard  ForwardGuard
 	// created is true when Start formed a brand new group.
 	created bool
 	started time.Time

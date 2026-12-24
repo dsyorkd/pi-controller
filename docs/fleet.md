@@ -342,6 +342,20 @@ Things to know before turning this on:
 - With a single holder, losing that node loses the ability to sign. Keep at
   least two holders.
 - Every node must run a build that knows about holder keys before this is on.
+  An older build cannot be made to stop: it would take the fleet-secret path,
+  and a node without a root could make a new one. A current build that has the
+  setting off in a fleet that uses holder keys refuses to start the CA and says
+  so, without changing anything.
+- Only a holder may change who holds the root. The leader refuses a forwarded
+  write to `ca.cert`, `ca.root.node.*` or the old `ca.root` unless the sender's
+  certificate names a holder, and a write to `ca.holder.<id>` unless it names
+  node `<id>` or a holder. This covers every command that writes or deletes a
+  setting.
+- Adding a holder asks for the fingerprint of the key that node published. Read
+  it on that node (`LocalHolderFingerprint`) and compare before confirming, so a
+  key written in a node's place is not sealed to.
+- A sealed copy is bound to the root certificate and to the node it is for. After
+  the root is replaced, old copies no longer open.
 
 Signing requests from nodes that are not holders, and the commands to manage
 holders, follow in later changes.
