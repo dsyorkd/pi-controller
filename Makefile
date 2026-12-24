@@ -139,9 +139,9 @@ build: build-pi build-controller build-agent ## Build all binaries
 
 # Web UI (kubes-aura), bundled into the binary with go:embed.
 # KUBES_AURA_DIR=/path/to/kubes-aura uses a local checkout; otherwise
-# KUBES_AURA_REF (branch, tag or commit) is cloned into build/kubes-aura.
+# KUBES_AURA_REF (branch, tag or commit; the commit in UI_VERSION unless set) is cloned into build/kubes-aura.
 KUBES_AURA_REPO ?= https://github.com/dsyorkd/kubes-aura.git
-KUBES_AURA_REF  ?= main
+KUBES_AURA_REF  ?= $(shell cat UI_VERSION)
 UI_SRC          := $(if $(KUBES_AURA_DIR),$(KUBES_AURA_DIR),$(BUILD_DIR)/kubes-aura)
 UI_DIST         := internal/webui/dist
 
