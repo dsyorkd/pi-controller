@@ -72,3 +72,24 @@ func TestUserRoutesAreForAdmins(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, post(srv, "GET", "/api/v1/users", viewer, "").Code)
 	assert.Equal(t, http.StatusForbidden, post(srv, "POST", "/api/v1/users", viewer, `{"username":"x","password":"long-enough-pw","role":"admin"}`).Code)
 }
+
+func TestANodeThatHasNotCaughtUpAnswers503ToSignInAndSessions(t *testing.T) {
+	srv, svc := plainAuthServer(t)
+	_, err := svc.EnsureAdmin("correct-horse-battery")
+	require.NoError(t, err)
+	access, refresh := loginToken(t, srv, "admin", "correct-horse-battery")
+
+	behind := true
+	srv.authManager.SetReady(func() bool { return !behind })
+	login := `{"username":"admin","password":"correct-horse-battery"}`
+
+	rec := post(srv, "POST", "/api/v1/auth/login", "", login)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Equal(t, "5", rec.Header().Get("Retry-After"))
+	assert.Equal(t, http.StatusServiceUnavailable, post(srv, "POST", "/api/v1/auth/refresh", "", `{"refresh_token":"`+refresh+`"}`).Code)
+	assert.Equal(t, http.StatusServiceUnavailable, post(srv, "GET", "/api/v1/users", access, "").Code, "a valid token is not trusted yet")
+
+	behind = false
+	assert.Equal(t, http.StatusOK, post(srv, "POST", "/api/v1/auth/login", "", login).Code)
+	assert.Equal(t, http.StatusOK, post(srv, "GET", "/api/v1/users", access, "").Code)
+}

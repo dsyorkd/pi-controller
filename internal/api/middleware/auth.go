@@ -114,6 +114,7 @@ type AuthManager struct {
 	secret []byte
 
 	sessionCheck SessionCheck
+	ready        func() bool
 	proxyOnce    sync.Once
 	proxyNets    []*net.IPNet
 }
@@ -122,6 +123,38 @@ type AuthManager struct {
 // It returns the user's current role, so a role change or a disabled account
 // takes effect at once rather than when the token expires.
 type SessionCheck func(claims *JWTClaims) (role string, ok bool)
+
+// SetReady installs a check that says whether this node's accounts are as
+// current as the fleet's. Until it returns true, sign-in and authenticated
+// requests are answered with 503, so that a session that was ended elsewhere is
+// not accepted by a node that has not yet heard about it.
+func (am *AuthManager) SetReady(f func() bool) {
+	am.mu.Lock()
+	am.ready = f
+	am.mu.Unlock()
+}
+
+// Ready reports whether the node may answer sign-in and session checks. With no
+// check installed (no replication) it is always true.
+func (am *AuthManager) Ready() bool {
+	am.mu.RLock()
+	f := am.ready
+	am.mu.RUnlock()
+	return f == nil || f()
+}
+
+// RequireReady answers 503 until the node has caught up with the fleet.
+func (am *AuthManager) RequireReady() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !am.Ready() {
+			c.Header("Retry-After", "5")
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Service Unavailable", "message": "This node is catching up with the fleet; try again in a few seconds"})
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
 
 // SetSessionCheck installs the check Auth runs on every access token.
 func (am *AuthManager) SetSessionCheck(f SessionCheck) {
@@ -344,6 +377,13 @@ func (am *AuthManager) Auth() gin.HandlerFunc {
 				"error":   "Forbidden",
 				"message": "IP address not allowed",
 			})
+			c.Abort()
+			return
+		}
+
+		if !am.Ready() {
+			c.Header("Retry-After", "5")
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Service Unavailable", "message": "This node is catching up with the fleet; try again in a few seconds"})
 			c.Abort()
 			return
 		}

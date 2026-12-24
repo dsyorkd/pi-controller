@@ -167,6 +167,11 @@ func runServer(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if authManager != nil && raftNode != nil {
+		// A node that is behind the fleet must not accept sessions that were ended elsewhere.
+		authManager.SetReady(raftNode.CaughtUp)
+	}
+
 	if repl != nil {
 		syncCtx, stopSync := context.WithCancel(context.Background())
 		defer stopSync()

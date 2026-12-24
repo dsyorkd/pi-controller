@@ -353,6 +353,10 @@ func (s *PiControllerServer) validateAuthentication(ctx context.Context) (*middl
 		return nil, status.Error(codes.Unauthenticated, "Authentication not configured")
 	}
 
+	if !s.authManager.Ready() {
+		return nil, status.Error(codes.Unavailable, "This node is catching up with the fleet; try again in a few seconds")
+	}
+
 	// Extract metadata from context
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
