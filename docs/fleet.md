@@ -172,8 +172,13 @@ no longer matters. Replication refuses a secret shorter than 16 bytes or readabl
 by other users; gossip alone only warns. The shared-secrets and CA keys are each
 derived from it with their own label, so one key says nothing about another.
 
-Nodes that already shared keys under the earlier derivation must be set up again
-before replication is turned on; nothing replicated has shipped enabled.
+Upgrading is safe for data already sealed. The sealed root CA and the shared
+login and stored-secrets keys are opened with the new key first and then with the
+earlier one, and sealed again under the new key (by the leader for the shared
+keys). Gossip keeps its earlier key derivation, so during a rolling upgrade
+upgraded and not-yet-upgraded nodes still see each other. A not-yet-upgraded node
+cannot open values sealed under the new key, so finish upgrading every node before
+relying on a newly sealed value.
 
 ### Certificate problems are said out loud
 

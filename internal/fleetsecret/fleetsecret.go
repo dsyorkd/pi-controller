@@ -45,6 +45,23 @@ func Load(path string) (secret []byte, warnings []string, err error) {
 	return secret, warnings, nil
 }
 
+// Legacy returns what earlier versions used as the secret: the file's bytes
+// exactly as they are, whitespace included. It exists only to open data that
+// was sealed before keys were derived one way (see ca.Import fallbacks).
+func Legacy(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // the operator's configured secret file
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// LegacySharedKey is the key shared secrets were sealed under before v2.
+func LegacySharedKey(raw []byte) []byte {
+	sum := sha256.Sum256(append([]byte("pi-fleet/shared-secrets/v1\n"), raw...))
+	return sum[:]
+}
+
 // LoadStrict is Load, but a weak secret is an error. Replication uses it: its
 // secret protects the keys and the certificate authority the fleet shares.
 func LoadStrict(path string) ([]byte, error) {

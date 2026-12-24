@@ -95,3 +95,29 @@ func TestCASharedRootAdoptedByAnotherNode(t *testing.T) {
 	_, err = c.Init("")
 	assert.Error(t, err, "a node with another secret cannot open the CA")
 }
+
+// A root sealed by the earlier code (under the raw secret) still opens after an
+// upgrade, and is sealed again under the new secret.
+func TestCARootSealedByEarlierCodeOpensAndIsSealedAgain(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	oldSecret := []byte("fleet-secret-0123456789\n")
+	newSecret := []byte("derived-new-secret-0123456789")
+
+	before := NewCAService(db, t.TempDir())
+	before.SetSealingSecret(oldSecret)
+	root, err := before.Init("")
+	require.NoError(t, err)
+
+	after := NewCAService(db, t.TempDir())
+	after.SetSealingSecret(newSecret, oldSecret)
+	got, err := after.Init("")
+	require.NoError(t, err)
+	assert.Equal(t, root.Fingerprint(), got.Fingerprint())
+
+	// Sealed again: a node that only has the new secret can open it now.
+	only := NewCAService(db, t.TempDir())
+	only.SetSealingSecret(newSecret)
+	again, err := only.Init("")
+	require.NoError(t, err)
+	assert.Equal(t, root.Fingerprint(), again.Fingerprint())
+}

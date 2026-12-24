@@ -32,6 +32,7 @@ type CAService struct {
 	ca       *ca.CA
 	secretMu sync.RWMutex
 	secret   []byte
+	legacy   [][]byte
 	// joiner is set on a node that must never make a root of its own: with a
 	// shared fleet it takes the fleet's, and until that arrives it has none.
 	joiner bool
@@ -49,10 +50,45 @@ func (s *CAService) SetJoiner(joiner bool) {
 // this secret (the fleet secret) and stored as a shared setting, so every serving
 // node can load it, and Init on another node adopts it instead of making a second
 // root. Without it the CA stays on this node.
-func (s *CAService) SetSealingSecret(secret []byte) {
+//
+// legacy are earlier secrets the root may still be sealed under. A root opened
+// with one is sealed again with the current secret.
+func (s *CAService) SetSealingSecret(secret []byte, legacy ...[]byte) {
 	s.secretMu.Lock()
 	s.secret = append([]byte(nil), secret...)
+	s.legacy = legacy
 	s.secretMu.Unlock()
+}
+
+// importRoot opens a sealed root, trying the current secret first and then the
+// earlier ones. When an earlier one worked it seals the root again.
+func (s *CAService) importRoot(blob []byte) (*ca.CA, error) {
+	c, err := ca.Import(blob, s.sealingSecret())
+	if err == nil {
+		return c, nil
+	}
+	s.secretMu.RLock()
+	legacy := s.legacy
+	s.secretMu.RUnlock()
+	for _, old := range legacy {
+		if c, lerr := ca.Import(blob, old); lerr == nil {
+			s.resealRoot(c)
+			return c, nil
+		}
+	}
+	return nil, err
+}
+
+// resealRoot is best effort: if it fails the root still opens with the old
+// secret and is sealed again the next time it is adopted.
+func (s *CAService) resealRoot(c *ca.CA) {
+	blob, err := c.Export(s.sealingSecret())
+	if err != nil {
+		return
+	}
+	if err := putSetting(s.db.DB(), s.repl, caRootSetting, base64.StdEncoding.EncodeToString(blob)); err != nil {
+		return
+	}
 }
 
 // NewCAService creates the service. dir is where the CA key and certificate
@@ -96,7 +132,7 @@ func (s *CAService) adoptShared() (*ca.CA, error) {
 	if !ok {
 		return nil, nil
 	}
-	c, err := ca.Import(blob, s.sealingSecret())
+	c, err := s.importRoot(blob)
 	if err != nil {
 		return nil, fmt.Errorf("the fleet's CA could not be opened (is this node's fleet secret the same?): %w", err)
 	}
@@ -113,7 +149,7 @@ func (s *CAService) checkSameRoot(local *ca.CA) error {
 	if !ok {
 		return nil
 	}
-	shared, err := ca.Import(blob, s.sealingSecret())
+	shared, err := s.importRoot(blob)
 	if err != nil {
 		return fmt.Errorf("the fleet's CA could not be opened (is this node's fleet secret the same?): %w", err)
 	}

@@ -165,7 +165,11 @@ func shareCA(cfg *config.Config, svc *services.CAService, repl services.Replicat
 	}
 	svc.SetReplicator(repl)
 	svc.SetJoiner(!cfg.Fleet.Replication.Bootstrap)
-	svc.SetSealingSecret(fleetsecret.Derive(secret, "pi-fleet/ca-seal/v2"))
+	var legacy [][]byte
+	if old, lerr := fleetsecret.Legacy(cfg.Fleet.SecretFile); lerr == nil {
+		legacy = append(legacy, old)
+	}
+	svc.SetSealingSecret(fleetsecret.Derive(secret, "pi-fleet/ca-seal/v2"), legacy...)
 	if cfg.Fleet.Replication.Bootstrap {
 		_, err = svc.Init("")
 		return err
