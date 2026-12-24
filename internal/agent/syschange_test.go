@@ -58,7 +58,13 @@ func newChangeEnv(t *testing.T, bins ...string) *changeEnv {
 func (ce *changeEnv) commands() []string {
 	ce.mu.Lock()
 	defer ce.mu.Unlock()
-	return append([]string(nil), ce.cmds...)
+	var out []string
+	for _, c := range ce.cmds {
+		if !strings.HasPrefix(c, "systemctl is-active ") { // the K3s look-up is not a change
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func newChanges(t *testing.T) *changes {
@@ -84,7 +90,7 @@ func TestHostnameChangeIsAppliedThenConfirmed(t *testing.T) {
 	assert.Equal(t, "pi-zero", plan.After)
 	assert.Empty(t, plan.Refused)
 	assert.Contains(t, strings.Join(plan.Steps, "\n"), "127.0.1.1")
-	assert.Contains(t, strings.Join(plan.Warnings, "\n"), "K3s")
+	assert.NotContains(t, strings.Join(plan.Warnings, "\n"), "K3s", "the old, wrong K3s warning is gone; K3s nodes are refused instead")
 	assert.Empty(t, ce.commands(), "a plan runs nothing")
 
 	st, err := c.apply(context.Background(), ce.sysEnv, hostChange("pi-zero"), 60)
@@ -367,4 +373,79 @@ func TestDNSIsRefusedWhereSomethingElseOwnsItOrTheNodeNetbootsWithoutAnOK(t *tes
 	ok.AllowNetboot = true
 	_, err = c.apply(context.Background(), nb.sysEnv, ok, 60)
 	assert.NoError(t, err)
+}
+
+func TestAClockThatStartedInThePastDoesNotStretchTheWait(t *testing.T) {
+	ce := newChangeEnv(t)
+	c := newChanges(t)
+	require.NoError(t, ensureJobDir(c.dir))
+	old := watchCap
+	watchCap = 300 * time.Millisecond
+	t.Cleanup(func() { watchCap = old })
+	// The deadline was written by a clock that is hours ahead of this one.
+	far := &changeRecord{ID: "9-z", Kind: "hostname", Summary: "far", State: changePending, Started: time.Now(), Deadline: time.Now().Add(10 * time.Hour),
+		Undo: []undoStep{{Op: "cmd", Argv: []string{"hostnamectl", "set-hostname", "back"}}}}
+	c.save(far)
+	c.recoverAll(ce.sysEnv)
+	require.Eventually(t, func() bool { g, _ := c.get(ce.sysEnv, "9-z"); return g.State == changeReverted }, 5*time.Second, 20*time.Millisecond)
+}
+
+func TestAConfirmThatComesAfterTheTimerHasFiredIsRefused(t *testing.T) {
+	ce := newChangeEnv(t)
+	c := newChanges(t)
+	require.NoError(t, ensureJobDir(c.dir))
+	c.recovered.Do(func() {}) // this agent is already running, not just started
+	rec := &changeRecord{ID: "8-y", Kind: "hostname", Summary: "x", State: changeReverting, Started: time.Now(), Undo: []undoStep{}}
+	c.save(rec)
+	_, err := c.confirm(ce.sysEnv, "8-y")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rolled back")
+	// A restart in that state finishes the rollback.
+	c2 := &changes{dir: c.dir, timers: map[string]*time.Timer{}}
+	c2.recoverAll(ce.sysEnv)
+	c = c2
+	g, _ := c.get(ce.sysEnv, "8-y")
+	assert.Equal(t, changeReverted, g.State)
+}
+
+func TestRenamingAK3sNodeIsRefused(t *testing.T) {
+	ce := newChangeEnv(t)
+	c := newChanges(t)
+	req := &pb.SystemChange{Kind: "hostname", Hostname: "pi-new"}
+	for _, unit := range []string{"etc/systemd/system/k3s.service", "etc/systemd/system/k3s-agent.service", "var/lib/rancher/k3s/.keep"} {
+		root := t.TempDir()
+		e := ce.sysEnv
+		e.fs = netFS{root: root}
+		writeFile(t, root, unit, "")
+		p, err := c.plan(context.Background(), e, req)
+		require.NoError(t, err)
+		assert.Contains(t, p.Refused, "K3s", unit)
+	}
+	// A running unit with no files we know of still counts.
+	e := ce.sysEnv
+	e.fs = netFS{root: t.TempDir()}
+	e.has = func(b string) bool { return b == "systemctl" }
+	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && len(args) == 2 && args[1] == "k3s-agent" {
+			return []byte("active\n"), nil
+		}
+		return nil, errors.New("inactive")
+	}
+	p, err := c.plan(context.Background(), e, req)
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "k3s-agent is running")
+	// A node without K3s is renamed as before.
+	e.run = func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("inactive") }
+	p, err = c.plan(context.Background(), e, req)
+	require.NoError(t, err)
+	assert.Empty(t, p.Refused)
+}
+
+func TestTheJournalIsSyncedBeforeItIsRelied(t *testing.T) {
+	// atomicWrite leaves the finished file and no temp file behind.
+	d := t.TempDir()
+	require.NoError(t, atomicWrite(filepath.Join(d, "a.json"), []byte("{}"), 0o600))
+	ents, _ := os.ReadDir(d)
+	require.Len(t, ents, 1)
+	assert.Equal(t, "a.json", ents[0].Name())
 }

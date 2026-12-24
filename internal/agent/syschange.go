@@ -33,15 +33,19 @@ import (
 //
 // The journal is a file, so an agent that restarts in the middle of any step
 // rolls back what was done, or carries on waiting for the deadline.
+// watchCap is the longest a change is ever waited on after it is picked up; a variable for tests.
+var watchCap = time.Duration(maxConfirmSecs) * time.Second
+
 // minConfirmSecs is the shortest time a person is given to confirm; a variable for tests.
 var minConfirmSecs = 30
 
 const (
-	changeApplying = "applying"
-	changePending  = "pending_confirm"
-	changeDone     = "confirmed"
-	changeReverted = "reverted"
-	changeFailed   = "failed"
+	changeApplying  = "applying"
+	changePending   = "pending_confirm"
+	changeReverting = "reverting"
+	changeDone      = "confirmed"
+	changeReverted  = "reverted"
+	changeFailed    = "failed"
 
 	defaultChangeDir     = "/var/lib/pi-agent/changes"
 	defaultConfirmSecs   = 120
@@ -151,6 +155,9 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync() // the data is on disk before the name points at it
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -158,7 +165,20 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// syncDir makes a rename in a folder survive a power cut.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // changeApplier is one kind of change.
@@ -223,7 +243,7 @@ func (c *changes) load() []*changeRecord {
 func (c *changes) prune(keep int) {
 	recs := c.load()
 	for i := keep; i < len(recs); i++ {
-		if recs[i].State == changeApplying || recs[i].State == changePending {
+		if recs[i].State == changeApplying || recs[i].State == changePending || recs[i].State == changeReverting {
 			continue
 		}
 		_ = os.Remove(c.path(recs[i].ID))
@@ -294,15 +314,28 @@ func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalSta
 // watch rolls the change back at its deadline unless it was confirmed.
 func (c *changes) watch(e sysEnv, rec *changeRecord) {
 	id := rec.ID
+	// The deadline is a wall-clock time, which means nothing after a restart on
+	// a node whose clock starts at an old date. So the wait never exceeds the
+	// longest confirm window, and a timer (which runs on the monotonic clock)
+	// does the waiting.
 	wait := time.Until(rec.Deadline)
 	if wait < 0 {
 		wait = 0
+	}
+	if wait > watchCap {
+		wait = watchCap
 	}
 	t := time.AfterFunc(wait, func() {
 		c.mu.Lock()
 		delete(c.timers, id)
 		cur := c.find(id)
 		pending := cur != nil && cur.State == changePending
+		if pending {
+			// Taken under the lock, so a confirm that arrives from here on is
+			// refused instead of being undone after it was accepted.
+			cur.State = changeReverting
+			c.save(cur)
+		}
 		c.mu.Unlock()
 		if pending {
 			c.settleRevert(e, cur, "it was not confirmed in time, so it was rolled back", changeReverted)
@@ -330,6 +363,8 @@ func (c *changes) recoverAll(e sysEnv) {
 			switch {
 			case r.State == changeApplying:
 				c.settleRevert(e, r, "the agent stopped while this was being applied, so it was rolled back", changeFailed)
+			case r.State == changeReverting:
+				c.settleRevert(e, r, "the agent stopped while this was being rolled back, so it was rolled back again", changeReverted)
 			case r.State == changePending && time.Now().After(r.Deadline):
 				c.settleRevert(e, r, "it was not confirmed before the agent restarted, so it was rolled back", changeReverted)
 			case r.State == changePending:
@@ -373,7 +408,7 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	}
 	c.mu.Lock()
 	for _, r := range c.load() {
-		if r.State == changeApplying || r.State == changePending {
+		if r.State == changeApplying || r.State == changePending || r.State == changeReverting {
 			c.mu.Unlock()
 			return nil, status.Errorf(codes.FailedPrecondition, "another change (%s) is still waiting to be confirmed or rolled back", r.Summary)
 		}
@@ -411,6 +446,9 @@ func (c *changes) confirm(e sysEnv, id string) (*pb.SystemChangeStatus, error) {
 	rec := c.find(id)
 	if rec == nil {
 		return nil, status.Error(codes.NotFound, "no such change")
+	}
+	if rec.State == changeReverting {
+		return nil, status.Error(codes.FailedPrecondition, "this change ran out of time and is being rolled back")
 	}
 	if rec.State != changePending {
 		return nil, status.Errorf(codes.FailedPrecondition, "this change is %s, not waiting to be confirmed", rec.State)

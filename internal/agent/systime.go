@@ -53,7 +53,7 @@ func cleanHostname(h string) (string, error) {
 	return h, nil
 }
 
-func (hostnameChange) plan(_ context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemChangePlan, error) {
+func (hostnameChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemChangePlan, error) {
 	want, err := cleanHostname(c.GetHostname())
 	if err != nil {
 		return nil, err
@@ -64,16 +64,39 @@ func (hostnameChange) plan(_ context.Context, e sysEnv, c *pb.SystemChange) (*pb
 		p.Refused = "the node is already called " + want
 		return p, nil
 	}
+	if why := k3sPresent(ctx, e); why != "" {
+		p.Refused = "this node runs K3s (" + why + "). After a restart K3s would register under the new name and leave the old node behind in the cluster, and the old name is what the cluster uses to find this node. Leave the cluster first (remove K3s from this node), then rename it."
+		return p, nil
+	}
 	p.Steps = []string{"write " + etcHostname, "set the running host name"}
 	if hostsLineIndex(readLines(e.fs.path(etcHosts))) >= 0 {
 		p.Steps = append(p.Steps, "update the 127.0.1.1 line in "+etcHosts)
 	}
 	p.Warnings = []string{
 		"Open terminal sessions keep the old name until they are restarted.",
-		"If this node runs K3s, its Kubernetes node name does not change; renaming the machine does not rename the Kubernetes node.",
 		"A node that announces its name on the network (DHCP, mDNS) will be seen under the new name.",
 	}
 	return p, nil
+}
+
+// k3sPresent says why this node counts as a K3s node, or "" if it does not.
+func k3sPresent(ctx context.Context, e sysEnv) string {
+	for _, p := range []string{"/etc/systemd/system/k3s.service", "/etc/systemd/system/k3s-agent.service",
+		"/usr/local/lib/systemd/system/k3s.service", "/usr/local/lib/systemd/system/k3s-agent.service",
+		"/lib/systemd/system/k3s.service", "/lib/systemd/system/k3s-agent.service",
+		"/etc/rancher/k3s", "/var/lib/rancher/k3s"} {
+		if pathExists(e.fs.path(p)) {
+			return "found " + p
+		}
+	}
+	if e.has(systemctl) {
+		for _, u := range []string{"k3s", "k3s-agent"} {
+			if out, err := e.run(ctx, systemctl, "is-active", u); err == nil && strings.TrimSpace(string(out)) == "active" {
+				return u + " is running"
+			}
+		}
+	}
+	return ""
 }
 
 func readLines(p string) []string {

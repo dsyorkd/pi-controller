@@ -36,7 +36,7 @@ type SystemChangeView struct {
 	ChangeID   string     `json:"change_id"`
 	Kind       string     `json:"kind"`
 	Summary    string     `json:"summary"`
-	State      string     `json:"state"` // applying, pending_confirm, confirmed, reverted or failed
+	State      string     `json:"state"` // applying, pending_confirm, reverting, confirmed, reverted or failed
 	Detail     string     `json:"detail,omitempty"`
 	StartedAt  time.Time  `json:"started_at"`
 	Deadline   *time.Time `json:"deadline,omitempty"`
