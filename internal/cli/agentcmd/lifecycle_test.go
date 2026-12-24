@@ -211,7 +211,7 @@ func TestUninstall_RemovesTheNodeThenThisMachine(t *testing.T) {
 	cp := newStubController(t)
 	n := newTestNode(t, cp)
 
-	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false))
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, false))
 
 	assert.True(t, cp.called("POST /api/v1/agent/uninstall"))
 	assert.NoFileExists(t, n.exe)
@@ -226,7 +226,7 @@ func TestUninstall_RefusedByControlPlaneChangesNothingLocally(t *testing.T) {
 	cp.uninstall = http.StatusConflict
 	n := newTestNode(t, cp)
 
-	err := runUninstall(n.sys, n.api(t), n.flags(), false)
+	err := runUninstall(n.sys, n.api(t), n.flags(), false, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "active cluster")
 	assert.Contains(t, err.Error(), "--offline")
@@ -242,7 +242,7 @@ func TestUninstall_OfflineSkipsTheControlPlaneAndRemovesK3sLocally(t *testing.T)
 	script := filepath.Join(n.root, "usr/local/bin/k3s-agent-uninstall.sh")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755))
 
-	require.NoError(t, runUninstall(n.sys, nil, n.flags(), true))
+	require.NoError(t, runUninstall(n.sys, nil, n.flags(), true, false))
 
 	assert.Empty(t, cp.calls)
 	assert.True(t, n.ranCall("sh "+script))
@@ -254,4 +254,61 @@ func TestConfirm(t *testing.T) {
 	for in, want := range map[string]bool{"y\n": true, "YES\n": true, "n\n": false, "\n": false, "": false} {
 		assert.Equal(t, want, confirm(strings.NewReader(in), io.Discard), in)
 	}
+}
+
+func TestUninstall_OnlyDeletesFilesPiCreated(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	other := filepath.Join(n.dataDir, "someone-elses.conf")
+	require.NoError(t, os.WriteFile(other, []byte("keep me"), 0o644))
+
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, false))
+
+	assert.FileExists(t, other, "a file pi did not create is not deleted")
+	assert.NoFileExists(t, filepath.Join(n.dataDir, "agent.token"))
+	assert.NoFileExists(t, filepath.Join(n.dataDir, linkFileName))
+}
+
+func TestUninstall_TokenFileInASharedDirectoryDoesNotTakeTheDirectory(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	// A token file path such as /etc/agent.token must not delete /etc.
+	shared := filepath.Join(n.root, "etc/shared")
+	require.NoError(t, os.MkdirAll(shared, 0o755))
+	precious := filepath.Join(shared, "precious")
+	require.NoError(t, os.WriteFile(precious, []byte("x"), 0o644))
+	files := agentFiles{dir: shared, tokenFile: filepath.Join(shared, "agent.token")}
+	require.NoError(t, removeAgentData(n.sys, files.dir, files.tokenFile))
+	assert.FileExists(t, precious)
+}
+
+func TestUninstall_RefusesWhenTheServerIsInstalled(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/systemd/system", serverServiceName), []byte("[Unit]"), 0o644))
+	db := filepath.Join(n.dataDir, "pi-controller.db")
+	require.NoError(t, os.WriteFile(db, []byte("data"), 0o600))
+
+	err := runUninstall(n.sys, n.api(t), n.flags(), false, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--remove-server")
+	assert.FileExists(t, db)
+	assert.FileExists(t, n.exe)
+	assert.False(t, cp.called("POST /api/v1/agent/uninstall"), "nothing was done before refusing")
+}
+
+func TestUninstall_RemoveServerFlagRemovesTheServerAndItsData(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	unit := filepath.Join(n.root, "etc/systemd/system", serverServiceName)
+	require.NoError(t, os.WriteFile(unit, []byte("[Unit]"), 0o644))
+	// The server's data lives where the agent's does; the test node's is under n.root.
+	require.NoError(t, os.MkdirAll(filepath.Join(n.root, serverDataDir), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, serverDataDir, "pi-controller.db"), []byte("data"), 0o600))
+
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, true))
+
+	assert.NoFileExists(t, unit)
+	assert.True(t, n.ranCall("systemctl disable --now "+serverServiceName))
+	assert.NoFileExists(t, filepath.Join(n.root, serverDataDir, "pi-controller.db"))
 }

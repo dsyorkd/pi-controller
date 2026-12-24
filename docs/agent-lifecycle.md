@@ -51,8 +51,14 @@ sudo pi uninstall
 The control plane drains the node, deletes it from Kubernetes (and K3s's node
 password record, so the name can join again), removes K3s through the agent and
 deletes the node from the fleet. Then `pi uninstall` removes the service, the
-binary, the config and the data on the machine. `--keep-data` keeps
-`/var/lib/pi`, and `--yes` skips the question.
+binary, the config and the agent's own files in its data directory (the token,
+the control plane link and the agent's certificates); the directory itself goes
+only if nothing else is in it. `--keep-data` keeps them, and `--yes` skips the
+question.
+
+On a machine that also runs the pi-controller server, `pi uninstall` refuses,
+because the server shares `/var/lib/pi` and uninstalling would remove its
+database, CA and keys. `--remove-server` removes the server and its data too.
 
 A server of an active cluster is refused (`409`), as with deprovisioning: removing
 a control plane server needs more care than this does.

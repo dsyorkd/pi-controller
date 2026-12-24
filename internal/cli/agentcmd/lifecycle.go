@@ -269,7 +269,7 @@ func waitActive(s *system, limit time.Duration) error {
 // NewUninstallCommand builds `pi uninstall`.
 func NewUninstallCommand() *cobra.Command {
 	var f lifecycleFlags
-	var yes, offline, keepData bool
+	var yes, offline, keepData, removeServer bool
 	cmd := &cobra.Command{
 		Use:   "uninstall",
 		Short: "Remove this node from its cluster and the fleet, then remove pi from this machine",
@@ -294,13 +294,14 @@ cluster after the grace period.`,
 					return err
 				}
 			}
-			return runUninstall(realSystem(), api, &f, keepData)
+			return runUninstall(realSystem(), api, &f, keepData, removeServer)
 		},
 	}
 	f.bind(cmd)
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
 	cmd.Flags().BoolVar(&offline, "offline", false, "do not contact the control plane (it is unreachable or gone)")
 	cmd.Flags().BoolVar(&keepData, "keep-data", false, "keep /var/lib/pi (the agent token and control plane link)")
+	cmd.Flags().BoolVar(&removeServer, "remove-server", false, "also remove the pi-controller server on this machine, with its database, CA and keys")
 	return cmd
 }
 
@@ -311,10 +312,37 @@ func confirm(in io.Reader, out io.Writer) bool {
 	return line == "y" || line == "yes"
 }
 
-func runUninstall(s *system, api *controllerAPI, f *lifecycleFlags, keepData bool) error {
+// agentOwnFiles are the files pi itself writes into the agent's data directory.
+// Uninstall deletes these and nothing else, so a mistaken data directory (a
+// token file path such as /etc/agent.token) cannot take a whole directory with it.
+var agentOwnFiles = []string{linkFileName, "agent.token", "agent-tls.crt", "agent-tls.key", "ca.pem", "node.pem"}
+
+// removeAgentData deletes the agent's own files from dir, then the directory
+// itself if nothing else is left in it.
+func removeAgentData(s *system, dir, tokenFile string) error {
+	for _, name := range append([]string{filepath.Base(tokenFile)}, agentOwnFiles...) {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove %s: %w", filepath.Join(dir, name), err)
+		}
+	}
+	if err := os.Remove(dir); err != nil {
+		// Not empty (or not removable): other files live here, and are left alone.
+		s.say("Left %s in place because it holds files pi did not create.", dir)
+	}
+	return nil
+}
+
+func runUninstall(s *system, api *controllerAPI, f *lifecycleFlags, keepData, removeServer bool) error {
 	files, err := locateAgentFiles(f.config, f.dataDir)
 	if err != nil {
 		return err
+	}
+	serverUnit := s.path("/etc/systemd/system/" + serverServiceName)
+	_, serverErr := os.Stat(serverUnit)
+	hasServer := serverErr == nil
+	if hasServer && !removeServer {
+		return fmt.Errorf("this machine also runs the pi-controller server (%s), which shares the node's data directory; "+
+			"uninstalling would remove its database, CA and keys. Pass --remove-server if you want the server removed too", serverServiceName)
 	}
 	if api != nil {
 		s.say("Asking the control plane to remove this node (this can take a few minutes)")
@@ -326,14 +354,25 @@ func runUninstall(s *system, api *controllerAPI, f *lifecycleFlags, keepData boo
 		s.say("Offline: the control plane removes this node from its cluster once it has been silent past the grace period.")
 	}
 
+	if hasServer {
+		_ = s.run("systemctl", "disable", "--now", serverServiceName)
+		_ = os.Remove(serverUnit)
+		_ = s.run("systemctl", "daemon-reload")
+	}
 	if s.hasUnit() {
 		_ = s.run("systemctl", "disable", "--now", serviceName)
 		_ = os.Remove(s.path("/etc/systemd/system/" + serviceName))
 		_ = s.run("systemctl", "daemon-reload")
 	}
 	if !keepData {
-		if err := os.RemoveAll(files.dir); err != nil {
-			return fmt.Errorf("remove %s: %w", files.dir, err)
+		if hasServer {
+			// The server's own data (database, CA, keys) goes only on the explicit flag.
+			if err := os.RemoveAll(s.path(serverDataDir)); err != nil {
+				return fmt.Errorf("remove %s: %w", s.path(serverDataDir), err)
+			}
+		}
+		if err := removeAgentData(s, files.dir, files.tokenFile); err != nil {
+			return err
 		}
 	}
 	_ = os.RemoveAll(filepath.Dir(s.path(installedConfig)))
