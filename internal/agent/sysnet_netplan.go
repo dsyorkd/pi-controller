@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -221,7 +222,108 @@ type netplanBackend struct{}
 
 func (netplanBackend) name() string { return "netplan" }
 
-func (netplanBackend) lookup(e sysEnv, dev string) (id string, st netplanState, why string) {
+// netplanGenerated says whether a path under /run is one netplan generates.
+func netplanGenerated(name string) bool {
+	return strings.HasPrefix(name, "10-netplan-") || strings.HasPrefix(name, "netplan-") || name == "10-globally-managed-devices.conf"
+}
+
+// netplanDrift tells whether the netplan files on disk differ from what is running. `netplan apply` applies every
+// file, so another file's edit that was never applied would go live together with this change. It generates the
+// configuration into a scratch directory and compares it with what netplan last generated under /run. A
+// difference, or a check that cannot be made, is a reason to refuse. It returns "" when they match.
+func netplanDrift(ctx context.Context, e sysEnv) string {
+	scratch, err := os.MkdirTemp("", "pi-netplan-")
+	if err != nil {
+		return "netplan's files could not be compared with what is running (" + err.Error() + "), so nothing is changed blind"
+	}
+	defer os.RemoveAll(scratch)
+	for _, d := range netplanDirs {
+		m, _ := filepath.Glob(e.fs.path(d + "/*.yaml"))
+		for _, f := range m {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				return "netplan's files could not be compared with what is running (" + err.Error() + "), so nothing is changed blind"
+			}
+			dst := filepath.Join(scratch, d, filepath.Base(f))
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return "netplan's files could not be compared with what is running (" + err.Error() + "), so nothing is changed blind"
+			}
+			if err := os.WriteFile(dst, b, 0o600); err != nil {
+				return "netplan's files could not be compared with what is running (" + err.Error() + "), so nothing is changed blind"
+			}
+		}
+	}
+	if out, err := e.run(ctx, netplanBin, "generate", "--root-dir", scratch); err != nil {
+		return "netplan could not check its files against what is running (" + firstLine(string(out), err) + "), so nothing is changed blind"
+	}
+	var differ []string
+	for _, dir := range []string{"/run/systemd/network", "/run/NetworkManager/system-connections", "/run/NetworkManager/conf.d"} {
+		want := map[string][]byte{}
+		ents, _ := os.ReadDir(filepath.Join(scratch, dir))
+		for _, en := range ents {
+			if b, err := os.ReadFile(filepath.Join(scratch, dir, en.Name())); err == nil && netplanGenerated(en.Name()) {
+				want[en.Name()] = b
+			}
+		}
+		have, _ := os.ReadDir(e.fs.path(dir))
+		for _, en := range have {
+			if !netplanGenerated(en.Name()) {
+				continue
+			}
+			b, err := os.ReadFile(e.fs.path(dir + "/" + en.Name()))
+			if w, ok := want[en.Name()]; !ok || err != nil || string(w) != string(b) {
+				differ = append(differ, en.Name())
+			}
+			delete(want, en.Name())
+		}
+		for n := range want {
+			differ = append(differ, n)
+		}
+	}
+	if len(differ) == 0 {
+		return ""
+	}
+	sort.Strings(differ)
+	msg := "the netplan files on disk differ from what is running (" + strings.Join(differ, ", ") + "), and `netplan apply` would put every file live, so someone's unapplied edit would go live with this change"
+	if edited := netplanEditedSince(e); len(edited) > 0 {
+		msg += ". Files changed since netplan last generated: " + strings.Join(edited, ", ")
+	}
+	return msg + ". Apply or undo that edit first"
+}
+
+// netplanEditedSince names the netplan files changed after the newest generated file under /run.
+func netplanEditedSince(e sysEnv) []string {
+	var newest time.Time
+	for _, dir := range []string{"/run/systemd/network", "/run/NetworkManager/system-connections"} {
+		have, _ := os.ReadDir(e.fs.path(dir))
+		for _, en := range have {
+			if fi, err := en.Info(); err == nil && netplanGenerated(en.Name()) && fi.ModTime().After(newest) {
+				newest = fi.ModTime()
+			}
+		}
+	}
+	if newest.IsZero() {
+		return nil
+	}
+	var out []string
+	for _, d := range netplanDirs {
+		m, _ := filepath.Glob(e.fs.path(d + "/*.yaml"))
+		for _, f := range m {
+			if fi, err := os.Stat(f); err == nil && fi.ModTime().After(newest) {
+				out = append(out, filepath.Base(f))
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (netplanBackend) lookup(ctx context.Context, e sysEnv, dev string, checkDrift bool) (id string, st netplanState, why string) {
+	// netplan apply restarts every interface it manages, and its effect on the one that carries a node's root disk
+	// is not proven, so a node that boots from the network gets no netplan change, even to another interface.
+	if netboot, w := detectNetboot(e.fs); netboot {
+		return "", st, "this node boots from the network (" + w + "), and `netplan apply` restarts every interface netplan manages, so no netplan change is made here until that is proven safe on a network-booted node"
+	}
 	files, err := readNetplan(e)
 	if err != nil {
 		return "", st, "netplan's files could not be read completely (" + err.Error() + "), so nothing is changed blind"
@@ -248,11 +350,16 @@ func (netplanBackend) lookup(e sysEnv, dev string) (id string, st netplanState, 
 	if st.problem != "" {
 		return "", st, st.problem
 	}
+	if checkDrift {
+		if w := netplanDrift(ctx, e); w != "" {
+			return "", st, w
+		}
+	}
 	return id, st, ""
 }
 
-func (b netplanBackend) target(_ context.Context, e sysEnv, dev string) (nmIPv4, string) {
-	id, st, why := b.lookup(e, dev)
+func (b netplanBackend) target(ctx context.Context, e sysEnv, dev string) (nmIPv4, string) {
+	id, st, why := b.lookup(ctx, e, dev, true)
 	if why != "" {
 		return nmIPv4{}, why
 	}
@@ -293,7 +400,7 @@ func yamlKey(id string) string {
 }
 
 func (b netplanBackend) set(ctx context.Context, e sysEnv, s *stepper, dev string, _, next nmIPv4) error {
-	id, _, why := b.lookup(e, dev)
+	id, _, why := b.lookup(ctx, e, dev, true)
 	if why != "" {
 		return fmt.Errorf("%s", why)
 	}
@@ -313,8 +420,9 @@ func (b netplanBackend) set(ctx context.Context, e sysEnv, s *stepper, dev strin
 	return s.run(ctx, nil, netplanBin, "apply")
 }
 
-func (b netplanBackend) saved(_ context.Context, e sysEnv, dev string) (nmIPv4, error) {
-	id, _, why := b.lookup(e, dev)
+func (b netplanBackend) saved(ctx context.Context, e sysEnv, dev string) (nmIPv4, error) {
+	// Not checked for drift: this runs after the change, and a check here must not turn a good change into a failure.
+	id, _, why := b.lookup(ctx, e, dev, false)
 	if why != "" {
 		return nmIPv4{}, fmt.Errorf("%s", why)
 	}

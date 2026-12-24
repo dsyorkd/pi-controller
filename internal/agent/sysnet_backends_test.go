@@ -20,6 +20,9 @@ type bkNode struct {
 	cmds   []string
 	ipOut  string
 	canned map[string]string
+	// scratch replaces what `netplan generate --root-dir` writes for a path under /run (empty text: not written).
+	scratch map[string]string
+	genErr  error
 }
 
 func newBK(t *testing.T, bins ...string) *bkNode {
@@ -34,6 +37,23 @@ func newBK(t *testing.T, bins ...string) *bkNode {
 			return []byte(out), nil
 		}
 		switch {
+		case name == "netplan" && len(args) == 3 && args[0] == "generate" && args[1] == "--root-dir":
+			if n.genErr != nil {
+				return []byte("boom"), n.genErr
+			}
+			// What the files on disk would generate: what is running now, unless a test says it differs.
+			for _, dir := range []string{"/run/systemd/network"} {
+				ents, _ := os.ReadDir(n.fs.path(dir))
+				for _, en := range ents {
+					if b, err := os.ReadFile(n.fs.path(dir + "/" + en.Name())); err == nil {
+						n.scratch2(args[2], dir+"/"+en.Name(), string(b))
+					}
+				}
+			}
+			for rel, text := range n.scratch {
+				n.scratch2(args[2], rel, text)
+			}
+			return nil, nil
 		case name == "ip" && strings.Contains(key, "addr show dev"):
 			return []byte(n.ipOut), nil
 		case key == "systemctl is-active systemd-networkd":
@@ -44,6 +64,16 @@ func newBK(t *testing.T, bins ...string) *bkNode {
 		return nil, os.ErrNotExist
 	}
 	return n
+}
+
+func (n *bkNode) scratch2(root, rel, text string) {
+	full := filepath.Join(root, rel)
+	if text == "" {
+		_ = os.Remove(full)
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(full), 0o755)
+	_ = os.WriteFile(full, []byte(text), 0o644)
 }
 
 func (n *bkNode) ran() string {
@@ -243,4 +273,64 @@ func TestNetworkdTakesItsOwnStaticSettingsBackToDHCP(t *testing.T) {
 	d := n.read("/etc/systemd/network/10-eth0.network.d/90-pi-controller.conf")
 	assert.Contains(t, d, "DHCP=yes")
 	assert.NotContains(t, d, "Address=")
+}
+
+const gen = "/run/systemd/network/10-netplan-eth0.network"
+
+func TestNetplanRefusesWhenTheFilesOnDiskDifferFromWhatIsRunning(t *testing.T) {
+	n := newBK(t, "netplan")
+	n.put(t, "/etc/netplan/50-cloud-init.yaml", cloudInit)
+	n.put(t, "/etc/netplan/60-other.yaml", "network:\n  ethernets:\n    eth5:\n      dhcp4: true\n")
+	n.put(t, gen, "[Match]\nName=eth0\n[Network]\nDHCP=ipv4\n")
+	// Everything on disk was applied: nothing differs, so the change is allowed.
+	assert.Empty(t, n.planNet(t, "eth0", "static", "10.1.0.50/24", "10.1.0.1"))
+
+	// Someone edited another file and has not applied it: what the files generate is not what runs.
+	n.scratch = map[string]string{"/run/systemd/network/10-netplan-eth5.network": "[Match]\nName=eth5\n[Network]\nAddress=10.9.9.9/24\n"}
+	future := time.Now().Add(time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(n.fs.root, "etc/netplan/60-other.yaml"), future, future))
+	why := n.planNet(t, "eth0", "static", "10.1.0.50/24", "10.1.0.1")
+	assert.Contains(t, why, "differ from what is running")
+	assert.Contains(t, why, "10-netplan-eth5.network", "it names what differs")
+	assert.Contains(t, why, "60-other.yaml", "and the file that was changed since")
+	_, err := newChanges(t).apply(context.Background(), n.sysEnv, netReq("eth0", "static", "10.1.0.50/24", "10.1.0.1"), 60)
+	require.Error(t, err)
+	assert.NotContains(t, n.ran(), "netplan apply", "nothing is applied while another file waits")
+	assert.Empty(t, n.read("/etc/netplan/99-pi-controller-eth0.yaml"))
+
+	// A check that cannot be made is a refusal too, never a guess.
+	n.scratch = nil
+	n.genErr = os.ErrInvalid
+	assert.Contains(t, n.planNet(t, "eth0", "static", "10.1.0.50/24", "10.1.0.1"), "could not check its files")
+}
+
+func TestAnUndoOfANetplanChangeIsNeverRefusedBecauseOfAnotherFilesEdit(t *testing.T) {
+	n := newBK(t, "netplan")
+	n.put(t, "/etc/netplan/50-cloud-init.yaml", cloudInit)
+	n.put(t, gen, "[Match]\nName=eth0\n[Network]\nDHCP=ipv4\n")
+	c := newChanges(t)
+	st, err := c.apply(context.Background(), n.sysEnv, netReq("eth0", "static", "10.1.0.50/24", "10.1.0.1"), 1)
+	require.NoError(t, err)
+	// While the change waits for its confirmation someone edits another file. The undo still has to run, because
+	// the node could stay cut off otherwise; it applies everything on disk, which the PR says.
+	n.scratch = map[string]string{"/run/systemd/network/10-netplan-eth5.network": "[Network]\nAddress=10.9.9.9/24\n"}
+	n.genErr = os.ErrInvalid
+	require.Eventually(t, func() bool { g, _ := c.get(n.sysEnv, st.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
+	assert.Empty(t, n.read("/etc/netplan/99-pi-controller-eth0.yaml"))
+	assert.Equal(t, 2, strings.Count(n.ran(), "netplan apply"))
+}
+
+func TestNetplanMakesNoChangeOnANodeThatBootsFromTheNetworkEvenToAnotherInterface(t *testing.T) {
+	n := newBK(t, "netplan")
+	n.put(t, "/etc/netplan/50.yaml", cloudInit+"    eth1:\n      dhcp4: true\n")
+	n.put(t, "/proc/self/mounts", "10.0.0.1:/srv/root / nfs rw 0 0\n")
+	for _, dev := range []string{"eth0", "eth1"} {
+		why := n.planNet(t, dev, "static", "10.1.0.50/24", "10.1.0.1")
+		assert.Contains(t, why, "boots from the network", dev)
+		assert.Contains(t, why, "netplan apply", dev)
+	}
+	_, err := newChanges(t).apply(context.Background(), n.sysEnv, netReq("eth1", "static", "10.1.0.50/24", "10.1.0.1"), 60)
+	require.Error(t, err)
+	assert.NotContains(t, n.ran(), "netplan generate")
+	assert.Empty(t, n.read("/etc/netplan/99-pi-controller-eth1.yaml"))
 }
