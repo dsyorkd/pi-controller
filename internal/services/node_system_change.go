@@ -29,18 +29,21 @@ type SystemChangeRequest struct {
 	StorageAction string `json:"storage_action,omitempty"` // mount or unmount
 	Device        string `json:"device,omitempty"`
 	Mountpoint    string `json:"mountpoint,omitempty"`
-	Persist       bool   `json:"persist,omitempty"`   // keep the mount across restarts (an fstab line)
-	ReadOnly      bool   `json:"read_only,omitempty"` // mount it read-only
+	Persist       bool   `json:"persist,omitempty"`      // keep the mount across restarts (an fstab line)
+	ReadOnly      bool   `json:"read_only,omitempty"`    // mount it read-only
+	AllowShared   bool   `json:"allow_shared,omitempty"` // the person confirmed no other machine writes to a shared (iSCSI, FC, NBD) disk
 }
 
 // SystemChangePlanView is what a change would do, from the node's own check.
 type SystemChangePlanView struct {
-	Summary  string   `json:"summary"`
-	Before   string   `json:"before"`
-	After    string   `json:"after"`
-	Steps    []string `json:"steps"`
-	Warnings []string `json:"warnings"`
-	Refused  string   `json:"refused,omitempty"`
+	Summary    string   `json:"summary"`
+	Before     string   `json:"before"`
+	After      string   `json:"after"`
+	Steps      []string `json:"steps"`
+	Warnings   []string `json:"warnings"`
+	Refused    string   `json:"refused,omitempty"`
+	InFstab    bool     `json:"in_fstab,omitempty"`    // an unmount: the mount has a line in /etc/fstab
+	SharedKind string   `json:"shared_kind,omitempty"` // a mount: an iSCSI, Fibre Channel or NBD disk other machines may use
 }
 
 // SystemChangeView is a change's state on the node.
@@ -82,7 +85,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 	return &pb.SystemChange{Kind: r.Kind, Hostname: r.Hostname, Timezone: r.Timezone, NtpServers: r.NTPServers,
 		DnsServers: r.DNSServers, DnsSearch: r.DNSSearch, AllowNetboot: r.AllowNetboot,
 		Interface: r.Interface, Ipv4Method: r.IPv4Method, Ipv4Address: r.IPv4Address, Ipv4Gateway: r.IPv4Gateway, AllowPath: r.AllowPath,
-		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly}, nil
+		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly, AllowShared: r.AllowShared}, nil
 }
 
 // target is a short description for the audit trail.
@@ -136,7 +139,7 @@ func (s *NodeSystemService) PlanSystemChange(ctx context.Context, nodeID uint, r
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
-	v := &SystemChangePlanView{Summary: p.Summary, Before: p.Before, After: p.After, Steps: p.Steps, Warnings: p.Warnings, Refused: p.Refused}
+	v := &SystemChangePlanView{Summary: p.Summary, Before: p.Before, After: p.After, Steps: p.Steps, Warnings: p.Warnings, Refused: p.Refused, InFstab: p.InFstab, SharedKind: p.SharedKind}
 	if v.Steps == nil {
 		v.Steps = []string{}
 	}

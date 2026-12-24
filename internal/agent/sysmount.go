@@ -39,11 +39,12 @@ var noMountFS = map[string]bool{"": true, "swap": true, "LVM2_member": true, "cr
 type mountChange struct{}
 
 type mountWanted struct {
-	Action     string // mount or unmount
-	Device     string
-	Mountpoint string
-	Persist    bool
-	ReadOnly   bool
+	Action      string // mount or unmount
+	Device      string
+	Mountpoint  string
+	Persist     bool
+	ReadOnly    bool
+	AllowShared bool
 }
 
 var mountpointChars = regexp.MustCompile(`^[A-Za-z0-9._/+@=,-]+$`)
@@ -58,7 +59,7 @@ func cleanMountpoint(p string) (string, error) {
 }
 
 func cleanMount(c *pb.SystemChange) (mountWanted, error) {
-	w := mountWanted{Action: c.GetStorageAction(), Persist: c.GetPersist(), ReadOnly: c.GetReadOnly()}
+	w := mountWanted{Action: c.GetStorageAction(), Persist: c.GetPersist(), ReadOnly: c.GetReadOnly(), AllowShared: c.GetAllowShared()}
 	mp, err := cleanMountpoint(c.GetMountpoint())
 	if err != nil {
 		return w, err
@@ -68,10 +69,11 @@ func cleanMount(c *pb.SystemChange) (mountWanted, error) {
 	case "mount":
 		ok := false
 		for _, r := range mountRoots {
-			ok = ok || strings.HasPrefix(mp, r) && len(mp) > len(r)
+			rest := strings.TrimPrefix(mp, r)
+			ok = ok || strings.HasPrefix(mp, r) && rest != "" && !strings.Contains(rest, "/")
 		}
 		if !ok {
-			return w, status.Error(codes.InvalidArgument, "a new mount goes under /mnt or /media, for example /mnt/data")
+			return w, status.Error(codes.InvalidArgument, "a new mount goes in a folder directly under /mnt or /media, for example /mnt/data")
 		}
 		w.Device = strings.TrimSpace(c.GetDevice())
 		if !strings.HasPrefix(w.Device, "/dev/") || strings.ContainsAny(w.Device, " \t\n\\;&|$`'\"") || path.Clean(w.Device) != w.Device {
@@ -175,6 +177,22 @@ func planUnmount(ctx context.Context, e sysEnv, w mountWanted, ms []mountEntry) 
 			return p
 		}
 	}
+	if why := inUseBy(ctx, e, w.Mountpoint, m.source); why != "" {
+		p.Refused = w.Mountpoint + " is in use: " + why
+		return p
+	}
+	procs, unchecked := openFiles(ctx, e, w.Mountpoint)
+	if len(procs) > 0 {
+		p.Refused = "these have files open on " + w.Mountpoint + ": " + strings.Join(procs, ", ") + ". Stop them first"
+		return p
+	}
+	if unchecked != "" {
+		p.Warnings = append(p.Warnings, unchecked+". The unmount is never forced, so it fails and rolls back if something is using it.")
+	}
+	p.InFstab = fstabHas(e, w.Mountpoint)
+	if p.InFstab && !w.Persist {
+		p.Warnings = append(p.Warnings, w.Mountpoint+" has a line in "+fstabPath+", so it is mounted again at the next restart unless that line is taken out too.")
+	}
 	p.Steps = []string{"unmount " + w.Mountpoint + " (never forced: it stays mounted if something is using it)"}
 	if w.Persist {
 		p.Steps = append(p.Steps, "comment out its line in "+fstabPath+" so it is not mounted at boot")
@@ -222,6 +240,20 @@ func planMount(ctx context.Context, e sysEnv, w mountWanted, ms []mountEntry) *p
 		p.Refused = w.Device + " is the disk the node boots from"
 		return p
 	}
+	if err := checkMountFolder(e, w.Mountpoint); err != nil {
+		p.Refused = err.Error()
+		return p
+	}
+	if kind := sharedKind(e, w.Device); kind != "" {
+		p.SharedKind = kind
+		if !w.ReadOnly && !w.AllowShared {
+			p.Refused = w.Device + " is an " + kind + " that other machines may use too. Writing to it from two machines can corrupt it. Mount it read only, or confirm that nothing else writes to it"
+			return p
+		}
+		if !w.ReadOnly {
+			p.Warnings = append(p.Warnings, "You confirmed that no other machine writes to this "+kind+". If one does, the filesystem can be corrupted.")
+		}
+	}
 	if fi, err := os.Stat(e.fs.path(w.Mountpoint)); err == nil {
 		if !fi.IsDir() {
 			p.Refused = w.Mountpoint + " exists and is not a folder"
@@ -240,7 +272,7 @@ func planMount(ctx context.Context, e sysEnv, w mountWanted, ms []mountEntry) *p
 		}
 		p.Steps = append(p.Steps, "add a line to "+fstabPath+" by UUID with nofail, checked with findmnt --verify")
 	}
-	p.Warnings = []string{"The filesystem is mounted as it is found; nothing is formatted or repaired."}
+	p.Warnings = append(p.Warnings, "The filesystem is mounted as it is found; nothing is formatted or repaired.")
 	return p
 }
 
@@ -251,7 +283,11 @@ func fstabLine(uuid, mountpoint, fstype string, readOnly bool) string {
 	if readOnly {
 		opts += ",ro"
 	}
-	return fmt.Sprintf("UUID=%s %s %s %s,%s 0 2", uuid, strings.ReplaceAll(mountpoint, " ", `\040`), fstype, opts, fstabExtraOpts)
+	pass := "0" // only ext2, ext3 and ext4 are checked by fsck at boot
+	if strings.HasPrefix(fstype, "ext") {
+		pass = "2"
+	}
+	return fmt.Sprintf("UUID=%s %s %s %s,%s 0 %s", uuid, strings.ReplaceAll(mountpoint, " ", `\040`), fstype, opts, fstabExtraOpts, pass)
 }
 
 var findmntSummary = regexp.MustCompile(`(\d+) parse errors?, (\d+) errors?, (\d+) warnings?`)
@@ -310,6 +346,9 @@ func applyMount(ctx context.Context, e sysEnv, w mountWanted, s *stepper) error 
 		if err := s.run(ctx, []string{"rmdir", w.Mountpoint}, "mkdir", "-p", w.Mountpoint); err != nil {
 			return err
 		}
+	}
+	if err := checkMountFolder(e, w.Mountpoint); err != nil { // again, now that it exists: nothing may have swapped it for a link
+		return err
 	}
 	opts := baseMountOpts
 	if w.ReadOnly {
@@ -396,8 +435,19 @@ func (mountChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) err
 	if m == nil || m.source != w.Device {
 		return fmt.Errorf("%s is not mounted at %s", w.Device, w.Mountpoint)
 	}
-	if _, err := os.ReadDir(e.fs.path(w.Mountpoint)); err != nil {
+	if err := readMountedFolder(e.fs.path(w.Mountpoint)); err != nil {
 		return fmt.Errorf("the mounted folder cannot be read: %w", err)
 	}
 	return nil
+}
+
+// fstabHas says whether /etc/fstab has an active line for a mount point.
+func fstabHas(e sysEnv, mountpoint string) bool {
+	esc := strings.ReplaceAll(mountpoint, " ", `\040`)
+	for _, l := range readLines(e.fs.path(fstabPath)) {
+		if f := strings.Fields(l); len(f) >= 2 && !strings.HasPrefix(f[0], "#") && f[1] == esc {
+			return true
+		}
+	}
+	return false
 }

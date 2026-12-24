@@ -40,13 +40,18 @@ nas:/export /mnt/nas nfs4 rw,vers=4.2 0 0
 // mountEnv is a node whose mount, umount and mkdir change a fake /proc/self/mounts and folders.
 type mountEnv struct {
 	*changeEnv
-	failMount bool
+	failMount   bool
+	fuserOut    string // pids that have files open
+	fuserHangs  bool
+	mkdirToLink string // mkdir makes a link to this instead of a folder (a race with someone else)
 }
 
 func newMountEnv(t *testing.T, proc string) *mountEnv {
-	me := &mountEnv{changeEnv: newChangeEnv(t, "lsblk", "blkid", "findmnt")}
+	me := &mountEnv{changeEnv: newChangeEnv(t, "lsblk", "blkid", "findmnt", "fuser")}
 	writeFile(t, me.fs.root, "proc/self/mounts", proc)
 	writeFile(t, me.fs.root, "etc/fstab", "# /etc/fstab\nUUID=aaaa-1 / ext4 defaults 0 1\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(me.fs.root, "mnt"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(me.fs.root, "media"), 0o755))
 	inner := me.run
 	me.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		key := strings.Join(append([]string{name}, args...), " ")
@@ -66,8 +71,21 @@ func newMountEnv(t *testing.T, proc string) *mountEnv {
 				return []byte("1 parse error, 0 errors, 0 warnings\n"), errors.New("exit 1")
 			}
 			return []byte("Success, no errors or warnings.\n"), nil
+		case name == "fuser":
+			if me.fuserHangs {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			if me.fuserOut == "" {
+				return nil, errors.New("exit status 1")
+			}
+			return []byte(me.fuserOut), nil
 		case name == "mkdir":
-			_ = os.MkdirAll(filepath.Join(me.fs.root, args[1]), 0o755)
+			if me.mkdirToLink != "" {
+				_ = os.Symlink(filepath.Join(me.fs.root, me.mkdirToLink), filepath.Join(me.fs.root, args[1]))
+			} else {
+				_ = os.MkdirAll(filepath.Join(me.fs.root, args[1]), 0o755)
+			}
 		case name == "rmdir":
 			_ = os.Remove(filepath.Join(me.fs.root, args[0]))
 		case name == mountCmd:
@@ -326,4 +344,190 @@ func TestMountpointsAndPartitionNames(t *testing.T) {
 	for in, want := range map[string]string{"/dev/sda1": "/dev/sda", "/dev/nvme0n1p2": "/dev/nvme0n1", "/dev/mmcblk0p1": "/dev/mmcblk0", "/dev/sda": "/dev/sda", "/dev/mmcblk0": "/dev/mmcblk0"} {
 		assert.Equal(t, want, wholeDisk(in), in)
 	}
+}
+
+func TestAMountPointThatIsALinkIsRefused(t *testing.T) {
+	me := newMountEnv(t, baseProcMounts)
+	require.NoError(t, os.MkdirAll(filepath.Join(me.fs.root, "etc"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(me.fs.root, "etc"), filepath.Join(me.fs.root, "mnt/data")))
+	c := newChanges(t)
+	plan, err := c.plan(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/mnt/data", false, false))
+	require.NoError(t, err)
+	assert.Contains(t, plan.Refused, "is a link")
+	_, err = c.apply(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/mnt/data", false, false), 60)
+	require.Error(t, err)
+	assert.NotContains(t, me.mounts(), "/mnt/data")
+}
+
+func TestAMountFolderThatBecomesALinkBeforeTheMountIsCaught(t *testing.T) {
+	me := newMountEnv(t, baseProcMounts)
+	me.mkdirToLink = "etc"
+	require.NoError(t, os.MkdirAll(filepath.Join(me.fs.root, "etc"), 0o755))
+	c := newChanges(t)
+	_, err := c.apply(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/mnt/data", false, false), 60)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is a link")
+	assert.NotContains(t, strings.Join(me.commands(), "\n"), "mount -o", "nothing was mounted over it")
+}
+
+func TestAMountPointBehindALinkedParentIsRefused(t *testing.T) {
+	me := newMountEnv(t, baseProcMounts)
+	require.NoError(t, os.RemoveAll(filepath.Join(me.fs.root, "media")))
+	require.NoError(t, os.MkdirAll(filepath.Join(me.fs.root, "srv/media"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(me.fs.root, "srv/media"), filepath.Join(me.fs.root, "media")))
+	plan, err := newChanges(t).plan(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/media/data", false, false))
+	require.NoError(t, err)
+	assert.Contains(t, plan.Refused, "is a link")
+}
+
+func TestOnlyAFolderDirectlyUnderMntOrMediaIsAccepted(t *testing.T) {
+	me := newMountEnv(t, baseProcMounts)
+	_, err := newChanges(t).plan(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/mnt/disks/data", false, false))
+	assert.Equal(t, codes.InvalidArgument, code(err))
+	_, err = newChanges(t).plan(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/media/spencer/usb", false, false))
+	assert.Equal(t, codes.InvalidArgument, code(err))
+}
+
+func TestOnlyExtFilesystemsAreCheckedAtBoot(t *testing.T) {
+	assert.True(t, strings.HasSuffix(fstabLine("1", "/mnt/a", "ext4", false), " 0 2"))
+	for _, fs := range []string{"xfs", "btrfs", "vfat", "exfat", "ntfs"} {
+		assert.True(t, strings.HasSuffix(fstabLine("1", "/mnt/a", fs, false), " 0 0"), fs)
+	}
+}
+
+func TestUnmountIsRefusedWhileSomethingDependsOnIt(t *testing.T) {
+	proc := "/dev/mmcblk0p2 / ext4 rw 0 0\n/dev/sdc1 /mnt/old ext4 rw 0 0\n"
+	cases := map[string]struct {
+		setup func(me *mountEnv)
+		want  string
+	}{
+		"swap file": {func(me *mountEnv) {
+			writeFile(t, me.fs.root, "proc/swaps", "Filename Type Size Used Priority\n/mnt/old/swapfile file 1000 0 -2\n")
+		}, "swap is in use"},
+		"nfs export":                {func(me *mountEnv) { writeFile(t, me.fs.root, "etc/exports", "/mnt/old/share 10.0.0.0/24(rw)\n") }, "shared over NFS"},
+		"nfs export from a drop-in": {func(me *mountEnv) { writeFile(t, me.fs.root, "etc/exports.d/a.exports", "/mnt/old 10.0.0.0/24(ro)\n") }, "shared over NFS"},
+		"docker data-root": {func(me *mountEnv) {
+			writeFile(t, me.fs.root, "etc/docker/daemon.json", `{"data-root":"/mnt/old/docker"}`)
+		}, "Docker"},
+		"containerd root": {func(me *mountEnv) {
+			writeFile(t, me.fs.root, "etc/containerd/config.toml", "root = \"/mnt/old/containerd\"\n")
+		}, "containerd"},
+		"k3s data-dir": {func(me *mountEnv) {
+			writeFile(t, me.fs.root, "etc/rancher/k3s/config.yaml", "data-dir: /mnt/old/k3s\n")
+		}, "K3s"},
+		"lvm or raid holder": {func(me *mountEnv) {
+			require.NoError(t, os.MkdirAll(filepath.Join(me.fs.root, "sys/class/block/sdc1/holders/md0"), 0o755))
+		}, "in use by md0"},
+	}
+	for name, tc := range cases {
+		me := newMountEnv(t, proc)
+		tc.setup(me)
+		plan, err := newChanges(t).plan(context.Background(), me.sysEnv, unmountReq("/mnt/old", false))
+		require.NoError(t, err, name)
+		assert.Contains(t, plan.Refused, tc.want, name)
+	}
+}
+
+func TestUnmountNamesTheProcessesWithFilesOpen(t *testing.T) {
+	me := newMountEnv(t, "/dev/mmcblk0p2 / ext4 rw 0 0\n/dev/sdc1 /mnt/old ext4 rw 0 0\n")
+	me.fuserOut = " 4242 4243"
+	writeFile(t, me.fs.root, "proc/4242/comm", "rsync\n")
+	plan, err := newChanges(t).plan(context.Background(), me.sysEnv, unmountReq("/mnt/old", false))
+	require.NoError(t, err)
+	assert.Contains(t, plan.Refused, "rsync (pid 4242)")
+	assert.Contains(t, plan.Refused, "pid 4243")
+}
+
+func TestUnmountSaysWhenOpenFilesCouldNotBeChecked(t *testing.T) {
+	proc := "/dev/mmcblk0p2 / ext4 rw 0 0\n/dev/sdc1 /mnt/old ext4 rw 0 0\n"
+	me := newMountEnv(t, proc)
+	me.has = func(b string) bool { return b != "fuser" }
+	plan, err := newChanges(t).plan(context.Background(), me.sysEnv, unmountReq("/mnt/old", false))
+	require.NoError(t, err)
+	require.Empty(t, plan.Refused)
+	assert.Contains(t, strings.Join(plan.Warnings, "\n"), "not installed")
+
+	old := fuserWait
+	fuserWait = 30 * time.Millisecond
+	t.Cleanup(func() { fuserWait = old })
+	me = newMountEnv(t, proc)
+	me.fuserHangs = true
+	plan, err = newChanges(t).plan(context.Background(), me.sysEnv, unmountReq("/mnt/old", false))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(plan.Warnings, "\n"), "did not answer in time")
+}
+
+func TestUnmountWarnsThatAnFstabLineBringsItBack(t *testing.T) {
+	me := newMountEnv(t, "/dev/mmcblk0p2 / ext4 rw 0 0\n/dev/sdc1 /mnt/old ext4 rw 0 0\n")
+	writeFile(t, me.fs.root, "etc/fstab", "UUID=cccc /mnt/old ext4 defaults,nofail 0 2\n")
+	plan, err := newChanges(t).plan(context.Background(), me.sysEnv, unmountReq("/mnt/old", false))
+	require.NoError(t, err)
+	assert.True(t, plan.InFstab)
+	assert.Contains(t, strings.Join(plan.Warnings, "\n"), "mounted again at the next restart")
+	plan, err = newChanges(t).plan(context.Background(), me.sysEnv, unmountReq("/mnt/old", true))
+	require.NoError(t, err)
+	assert.True(t, plan.InFstab)
+	assert.NotContains(t, strings.Join(plan.Warnings, "\n"), "next restart", "no warning once the line is going too")
+	me2 := newMountEnv(t, "/dev/mmcblk0p2 / ext4 rw 0 0\n/dev/sdc1 /mnt/old ext4 rw 0 0\n")
+	plan, _ = newChanges(t).plan(context.Background(), me2.sysEnv, unmountReq("/mnt/old", false))
+	assert.False(t, plan.InFstab)
+}
+
+func sharedDisk(t *testing.T, me *mountEnv, link string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(me.fs.root, "dev/disk/by-path"), 0o755))
+	require.NoError(t, os.Symlink("../../sda1", filepath.Join(me.fs.root, "dev/disk/by-path", link)))
+}
+
+func TestADiskOnAnotherMachinesStorageIsNotMountedForWritingWithoutASeparateYes(t *testing.T) {
+	for link, kind := range map[string]string{
+		"ip-10.0.0.5:3260-iscsi-iqn.2026-01.lab:store-lun-0-part1": "iSCSI",
+		"pci-0000:03:00.0-fc-0x500a09-lun-0-part1":                 "Fibre Channel",
+	} {
+		me := newMountEnv(t, baseProcMounts)
+		sharedDisk(t, me, link)
+		c := newChanges(t)
+		plan, err := c.plan(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/mnt/data", false, false))
+		require.NoError(t, err)
+		assert.Contains(t, plan.Refused, "may use too", kind)
+		assert.Contains(t, plan.Refused, "Mount it read only", kind)
+		assert.Contains(t, plan.SharedKind, kind)
+		_, err = c.apply(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/mnt/data", false, false), 60)
+		require.Error(t, err)
+		assert.NotContains(t, me.mounts(), "/mnt/data")
+
+		ro, err := c.plan(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/mnt/data", false, true))
+		require.NoError(t, err)
+		assert.Empty(t, ro.Refused, "read only is offered")
+		assert.Contains(t, ro.SharedKind, kind)
+
+		yes := mountReq("/dev/sda1", "/mnt/data", false, false)
+		yes.AllowShared = true
+		rw, err := c.plan(context.Background(), me.sysEnv, yes)
+		require.NoError(t, err)
+		assert.Empty(t, rw.Refused)
+		assert.Contains(t, strings.Join(rw.Warnings, "\n"), "corrupted")
+	}
+}
+
+func TestANetworkBlockDeviceIsShared(t *testing.T) {
+	assert.Contains(t, sharedKind(newMountEnv(t, baseProcMounts).sysEnv, "/dev/nbd0p1"), "NBD")
+	assert.Equal(t, "", sharedKind(newMountEnv(t, baseProcMounts).sysEnv, "/dev/sda1"))
+}
+
+func TestAMountThatHangsWhenReadFailsInsteadOfBlockingEverything(t *testing.T) {
+	me := newMountEnv(t, baseProcMounts)
+	oldW, oldR := mountReadWait, mountReadDir
+	mountReadWait = 50 * time.Millisecond
+	block := make(chan struct{})
+	mountReadDir = func(string) ([]os.DirEntry, error) { <-block; return nil, nil }
+	t.Cleanup(func() { mountReadWait, mountReadDir = oldW, oldR; close(block) })
+	c := newChanges(t)
+	start := time.Now()
+	_, err := c.apply(context.Background(), me.sysEnv, mountReq("/dev/sda1", "/mnt/data", false, false), 60)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "may not be answering")
+	assert.Less(t, time.Since(start), 3*time.Second)
+	assert.Empty(t, c.inFlight(), "it was rolled back, so later changes are not blocked")
+	assert.NotContains(t, me.mounts(), "/mnt/data")
 }

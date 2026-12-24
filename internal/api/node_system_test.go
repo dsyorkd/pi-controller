@@ -76,6 +76,9 @@ func (f *fakeSystemAgent) PlanSystemChange(_ context.Context, _ *models.Node, ch
 	if f.err != nil {
 		return nil, f.err
 	}
+	if ch.Kind == "mount" {
+		return &pb.SystemChangePlan{Summary: "Unmount " + ch.Mountpoint, Before: fmt.Sprintf("allow_shared=%v", ch.AllowShared), InFstab: true, SharedKind: "iSCSI disk"}, nil
+	}
 	return &pb.SystemChangePlan{Summary: "Rename this node to " + ch.Hostname, Before: "pi-04", After: ch.Hostname, Steps: []string{"write /etc/hostname"}}, nil
 }
 
@@ -511,4 +514,14 @@ func TestAMountThatTheNodeDoesNotListIsNotConfirmed(t *testing.T) {
 	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"mount","storage_action":"mount","device":"/dev/sda1","mountpoint":"/mnt/data"}`)
 	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	assert.NotContains(t, strings.Join(agent.calls, ","), "confirm")
+}
+
+func TestAMountPlanSaysWhenTheMountIsInFstabOrTheDiskIsShared(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"mount","storage_action":"unmount","mountpoint":"/mnt/old","allow_shared":true}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"in_fstab":true`)
+	assert.Contains(t, rec.Body.String(), `"shared_kind":"iSCSI disk"`)
+	assert.Contains(t, rec.Body.String(), "allow_shared=true", "the confirmation reaches the node")
 }
