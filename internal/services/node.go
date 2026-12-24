@@ -488,8 +488,8 @@ func (s *NodeService) ProvisionAs(id uint, clusterID uint, role models.NodeRole)
 	}
 
 	// With K3s enabled, a worker can only join a cluster that is running.
-	joinK3s := s.k3s != nil && cluster.IsActive()
-	if s.k3s != nil && !cluster.IsActive() {
+	joinK3s := s.k3s != nil && cluster.IsBootstrapped()
+	if s.k3s != nil && !cluster.IsBootstrapped() {
 		return errors.Wrapf(ErrConflict, "cluster %q is not active; bootstrap it first", cluster.Name)
 	}
 	if joinK3s && node.ClusterID != nil && *node.ClusterID == clusterID && node.Status != models.NodeStatusFailed && node.Status != models.NodeStatusDiscovered {
@@ -551,8 +551,8 @@ func (s *NodeService) Deprovision(id uint) error {
 
 	oldClusterID := node.ClusterID
 
-	if s.k3s != nil && node.IsMaster() && node.Cluster != nil && node.Cluster.IsActive() {
-		return errors.Wrapf(ErrConflict, "node %q is a server of active cluster %q; removing control plane servers is not supported yet", node.Name, node.Cluster.Name)
+	if s.k3s != nil && node.IsMaster() && node.Cluster != nil && node.Cluster.MayHaveServer() {
+		return errors.Wrapf(ErrConflict, "node %q is a server of cluster %q; removing control plane servers is not supported yet", node.Name, node.Cluster.Name)
 	}
 	inCluster := oldClusterID != nil
 

@@ -455,3 +455,44 @@ func TestClusterService_CreateValidatesNetworkAndNodes(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, c.Network.IsZero())
 }
+
+// A degraded cluster is still a running cluster: the guards that protect an
+// active one must hold, and a replacement worker must still be able to join.
+func TestK3s_DegradedClusterKeepsItsGuards(t *testing.T) {
+	f := newK3sFixture(t)
+	master := bootstrapped(t, f)
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).
+		Update("status", models.ClusterStatusDegraded).Error)
+	installs, uninstalls := len(f.agent.installs), f.agent.uninstalls
+
+	err := f.nodes.Deprovision(master.ID)
+	assert.True(t, IsConflict(err), "the only server cannot be removed while the cluster is degraded")
+
+	other := f.addNode(t, "other", "10.0.0.11", "02:00:00:00:00:11")
+	_, err = f.k3s.Bootstrap(f.cluster.ID, other.ID, "", false)
+	assert.True(t, IsConflict(err), "a degraded cluster is not bootstrapped again")
+
+	f.k3s.Wait()
+	assert.Equal(t, installs, len(f.agent.installs))
+	assert.Equal(t, uninstalls, f.agent.uninstalls)
+	c, _ := f.reload(t)
+	assert.Equal(t, models.ClusterStatusDegraded, c.Status)
+
+	worker := f.addNode(t, "worker", "10.0.0.20", "02:00:00:00:00:20")
+	f.installed(false)
+	require.NoError(t, f.nodes.Provision(worker.ID, f.cluster.ID), "a replacement worker can join a degraded cluster")
+	f.k3s.Wait()
+}
+
+func TestK3s_ServerCannotBeRemovedWhileClusterInstalls(t *testing.T) {
+	f := newK3sFixture(t)
+	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+	require.NoError(t, f.db.DB().Model(master).Updates(map[string]interface{}{
+		"cluster_id": f.cluster.ID, "role": models.NodeRoleMaster}).Error)
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).
+		Update("status", models.ClusterStatusProvisioning).Error)
+
+	err := f.nodes.Deprovision(master.ID)
+	assert.True(t, IsConflict(err))
+	assert.Zero(t, f.agent.uninstalls)
+}
