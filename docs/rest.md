@@ -301,8 +301,14 @@ they are shown or used.
 
 The controller's gRPC API (`:9090`) requires the same JWT access tokens as REST,
 except `Health`, which stays public for heartbeats. Viewers can read clusters
-and nodes, and operators can create them. The agent no longer registers itself
+and nodes, and only admins can create nodes. The agent no longer registers itself
 over gRPC; enroll it with `pi-agent join`.
+
+### Who may change a node
+
+Registering a node by hand (`POST /nodes`, gRPC `CreateNode`) is an admin action, and so is changing a node's
+`ip_address`, `mac_address`, `status`, `role`, `cluster_id` or `node_name` (`PUT /nodes/{id}`), or renaming a node that is in a cluster,: those decide where the controller
+sends the node's credentials and cluster commands. A request that sends those fields back unchanged is fine, so a client may send the whole node record with a new name. Operators can still rename nodes and edit their descriptive fields, and provisioning and deprovisioning a node (`POST /nodes/{id}/provision` and `/deprovision`) stay operator actions even though they set the node's cluster and role.
 
 ## One binary, two roles
 

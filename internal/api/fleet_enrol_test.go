@@ -52,6 +52,7 @@ func enrolServer(t *testing.T, extra ...Option) (*Server, *middleware.AuthManage
 	// Tokens only count while the account behind them exists: 1 is an admin, 2 a viewer.
 	require.NoError(t, db.DB().Create(&models.User{ID: 1, Username: "admin", PasswordHash: "x", Role: "admin"}).Error)
 	require.NoError(t, db.DB().Create(&models.User{ID: 2, Username: "viewer", PasswordHash: "x", Role: "viewer"}).Error)
+	require.NoError(t, db.DB().Create(&models.User{ID: 3, Username: "operator", PasswordHash: "x", Role: "operator"}).Error)
 	srv := New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s", AuthEnabled: true}, log, db,
 		append([]Option{WithAuthManager(am), WithCA(caSvc), WithFleetEnrol(enrol), WithReplication(noRepl{}, voters)}, extra...)...)
 	return srv, am, voters
