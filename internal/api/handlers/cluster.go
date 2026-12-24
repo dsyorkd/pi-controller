@@ -25,16 +25,15 @@ func (h *ClusterHandler) SetMonitor(m *services.ClusterMonitor) { h.monitor = m 
 // Kubernetes returns the cluster's live state (nodes, pods, version) read
 // from its Kubernetes API rather than from the database.
 func (h *ClusterHandler) Kubernetes(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "Invalid cluster ID"})
+	id, ok := parseID(c, "cluster")
+	if !ok {
 		return
 	}
 	if h.monitor == nil {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "K3s management is not enabled on this controller"})
 		return
 	}
-	info, err := h.monitor.Live(c.Request.Context(), uint(id))
+	info, err := h.monitor.Live(c.Request.Context(), id)
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Cluster", "Failed to read Kubernetes state")
 		return
@@ -58,9 +57,8 @@ type BootstrapRequest struct {
 // Bootstrap installs a K3s server on the chosen node. It answers 202 with the
 // cluster, which turns active (or failed) once the install finishes.
 func (h *ClusterHandler) Bootstrap(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "Invalid cluster ID"})
+	id, ok := parseID(c, "cluster")
+	if !ok {
 		return
 	}
 	if h.k3s == nil {
@@ -72,7 +70,7 @@ func (h *ClusterHandler) Bootstrap(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
 		return
 	}
-	cluster, err := h.k3s.Bootstrap(uint(id), req.NodeID, req.Version, req.HA)
+	cluster, err := h.k3s.Bootstrap(id, req.NodeID, req.Version, req.HA)
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Cluster or node", "Failed to bootstrap cluster")
 		return
@@ -164,16 +162,12 @@ func (h *ClusterHandler) startCreated(c *gin.Context, cluster *models.Cluster, r
 
 // Get returns a specific cluster by ID
 func (h *ClusterHandler) Get(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Bad Request",
-			"message": "Invalid cluster ID",
-		})
+	id, ok := parseID(c, "cluster")
+	if !ok {
 		return
 	}
 
-	cluster, err := h.service.GetByID(uint(id))
+	cluster, err := h.service.GetByID(id)
 	if err != nil {
 		h.handleServiceError(c, err, "Failed to get cluster")
 		return
@@ -184,12 +178,8 @@ func (h *ClusterHandler) Get(c *gin.Context) {
 
 // Update updates a cluster
 func (h *ClusterHandler) Update(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Bad Request",
-			"message": "Invalid cluster ID",
-		})
+	id, ok := parseID(c, "cluster")
+	if !ok {
 		return
 	}
 
@@ -202,7 +192,7 @@ func (h *ClusterHandler) Update(c *gin.Context) {
 		return
 	}
 
-	cluster, err := h.service.Update(uint(id), req)
+	cluster, err := h.service.Update(id, req)
 	if err != nil {
 		h.handleServiceError(c, err, "Failed to update cluster")
 		return
@@ -214,16 +204,12 @@ func (h *ClusterHandler) Update(c *gin.Context) {
 
 // Delete deletes a cluster
 func (h *ClusterHandler) Delete(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Bad Request",
-			"message": "Invalid cluster ID",
-		})
+	id, ok := parseID(c, "cluster")
+	if !ok {
 		return
 	}
 
-	if err := h.service.Delete(uint(id)); err != nil {
+	if err := h.service.Delete(id); err != nil {
 		h.handleServiceError(c, err, "Failed to delete cluster")
 		return
 	}
@@ -234,16 +220,12 @@ func (h *ClusterHandler) Delete(c *gin.Context) {
 
 // ListNodes returns all nodes for a specific cluster
 func (h *ClusterHandler) ListNodes(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Bad Request",
-			"message": "Invalid cluster ID",
-		})
+	id, ok := parseID(c, "cluster")
+	if !ok {
 		return
 	}
 
-	nodes, err := h.service.GetNodes(uint(id))
+	nodes, err := h.service.GetNodes(id)
 	if err != nil {
 		h.handleServiceError(c, err, "Failed to list cluster nodes")
 		return
@@ -252,22 +234,18 @@ func (h *ClusterHandler) ListNodes(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"nodes":      nodes,
 		"count":      len(nodes),
-		"cluster_id": uint(id),
+		"cluster_id": id,
 	})
 }
 
 // Status returns the status of a cluster
 func (h *ClusterHandler) Status(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Bad Request",
-			"message": "Invalid cluster ID",
-		})
+	id, ok := parseID(c, "cluster")
+	if !ok {
 		return
 	}
 
-	status, err := h.service.GetStatus(uint(id))
+	status, err := h.service.GetStatus(id)
 	if err != nil {
 		h.handleServiceError(c, err, "Failed to get cluster status")
 		return

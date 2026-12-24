@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -84,25 +83,16 @@ func (h *AgentLifecycleHandler) AgentUninstall(c *gin.Context) {
 
 // StartMaintenance puts a node in upgrade mode (operator).
 func (h *AgentLifecycleHandler) StartMaintenance(c *gin.Context) {
-	if id, ok := nodeID(c); ok {
+	if id, ok := parseID(c, "node"); ok {
 		h.startMaintenance(c, id)
 	}
 }
 
 // EndMaintenance ends a node's upgrade mode (operator).
 func (h *AgentLifecycleHandler) EndMaintenance(c *gin.Context) {
-	if id, ok := nodeID(c); ok {
+	if id, ok := parseID(c, "node"); ok {
 		h.endMaintenance(c, id)
 	}
-}
-
-func nodeID(c *gin.Context) (uint, bool) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "Invalid node ID"})
-		return 0, false
-	}
-	return uint(id), true
 }
 
 func (h *AgentLifecycleHandler) startMaintenance(c *gin.Context, id uint) {
