@@ -66,7 +66,16 @@ const (
 // command with a newer version stops applying the log (see fsm.Apply) rather
 // than apply part of it: it would otherwise skip fields it does not know, such
 // as a join that also stores the node.
+//
+// Never raise CommandVersion until the leader waits for every member to report
+// that it supports the new version before it proposes a command stamped with it.
+// Otherwise the first upgraded leader stops every older node at once. That check
+// is audit item B-027 and must land before the version is ever raised.
 const CommandVersion = 1
+
+// snapshotVersionKey holds CommandVersion in a snapshot. A snapshot without it
+// counts as version 0.
+const snapshotVersionKey = "_version"
 
 // Command is one change to a shared record.
 type Command struct {
@@ -523,6 +532,18 @@ func (f *fsm) Restore(rc io.ReadCloser) error {
 	defer rc.Close()
 	data, err := io.ReadAll(rc)
 	if err != nil {
+		return err
+	}
+	if e := f.haltErr.Load(); e != nil {
+		return *e
+	}
+	// A snapshot from a newer version is refused before anything is written.
+	var stamp struct {
+		V int `json:"_version"`
+	}
+	if jerr := json.Unmarshal(data, &stamp); jerr == nil && stamp.V > f.newest() {
+		err := fmt.Errorf("replicated: the fleet's snapshot was written by a newer version of pi-controller (command format %d, this build understands %d); this node stopped so it does not restore part of it. Upgrade this node, then start it again", stamp.V, f.newest())
+		f.halt(err)
 		return err
 	}
 	f.mu.Lock()

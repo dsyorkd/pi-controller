@@ -179,6 +179,18 @@ start it again it carries on from where it stopped. Builds from before this
 check cannot do this, so the first upgrade to a build with it must still reach
 every node before replication is turned on.
 
+A snapshot is stamped the same way: a node that is sent a snapshot from a newer
+version stops before it restores anything, instead of keeping the parts it knows.
+
+systemd keeps restarting a node that stopped like this, and each start stops
+again on the same entry, until the node is upgraded. The reason is in the log
+each time.
+
+The version must never be raised until the leader waits for every member to report
+that it supports the new version. Otherwise the first upgraded leader stops all
+the older nodes. That check is tracked as B-027 in the master plan and has to land
+before the version is ever raised.
+
 ### The fleet secret
 
 `fleet.secret_file` protects gossip and the secrets the fleet shares (login

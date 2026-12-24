@@ -74,6 +74,13 @@ func (m MultiStore) Snapshot() ([]byte, error) {
 		}
 		out[p.name] = b
 	}
+	// The format version of the node that took the snapshot: an older node
+	// restoring it would silently drop the parts it does not know.
+	v, err := json.Marshal(CommandVersion)
+	if err != nil {
+		return nil, err
+	}
+	out[snapshotVersionKey] = v
 	return json.Marshal(out)
 }
 
