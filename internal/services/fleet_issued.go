@@ -115,7 +115,14 @@ func liveIssued(db *gorm.DB, id string) ([]IssuedRecord, error) {
 	now := time.Now()
 	var out []IssuedRecord
 	for _, r := range all {
-		if r.ID == id && now.Before(r.Expires) && !IsRevoked(db, r.Serial) {
+		if r.ID != id || !now.Before(r.Expires) {
+			continue
+		}
+		revoked, err := IsRevoked(db, r.Serial)
+		if err != nil {
+			return nil, err
+		}
+		if !revoked {
 			out = append(out, r)
 		}
 	}
@@ -124,13 +131,15 @@ func liveIssued(db *gorm.DB, id string) ([]IssuedRecord, error) {
 
 // IsRevoked reports whether the certificate with this serial has been revoked.
 // Fleet connections are refused for a revoked certificate even though it is
-// still signed by the fleet's CA.
-func IsRevoked(db *gorm.DB, serial string) bool {
+// still signed by the fleet's CA. When the database cannot be read the answer
+// is unknown, and it comes back as an error: callers must not treat that as
+// "not revoked".
+func IsRevoked(db *gorm.DB, serial string) (bool, error) {
 	var n int64
 	if err := db.Model(&models.Setting{}).Where("key = ?", revokedPrefix+serial).Count(&n).Error; err != nil {
-		return false
+		return false, fmt.Errorf("check whether certificate %s is revoked: %w", serial, err)
 	}
-	return n > 0
+	return n > 0, nil
 }
 
 // revokeNode revokes every live certificate issued for the node id and returns

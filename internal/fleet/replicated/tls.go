@@ -30,9 +30,11 @@ type TLS struct {
 
 	// Revoked, when set, says whether a certificate (by its serial number in
 	// hex) has been revoked. A revoked certificate is refused even though the
-	// fleet CA signed it, on every new connection and on connections already
-	// open.
-	Revoked func(serial string) bool
+	// fleet CA signed it, on every new connection (in either direction) and on
+	// connections already open. If it returns an error the answer is unknown: a
+	// new connection or write is refused, and an open connection is kept (see
+	// checkPeer), so one failed database read cannot cost the fleet its majority.
+	Revoked func(serial string) (bool, error)
 
 	mu   sync.RWMutex
 	node *Node
@@ -52,18 +54,41 @@ func (t *TLS) bound() *Node {
 	return t.node
 }
 
-func (t *TLS) revoked(c *x509.Certificate) bool {
-	return t.Revoked != nil && t.Revoked(c.SerialNumber.Text(16))
+// checkRevoked refuses a revoked certificate. When the answer cannot be found it
+// refuses unless failOpen is set.
+func (t *TLS) checkRevoked(c *x509.Certificate, failOpen bool) error {
+	if t.Revoked == nil {
+		return nil
+	}
+	revoked, err := t.Revoked(c.SerialNumber.Text(16))
+	switch {
+	case err != nil && failOpen:
+		return nil
+	case err != nil:
+		return errors.New("replicated: could not check whether the peer's certificate is revoked, so it is refused")
+	case revoked:
+		return errors.New("replicated: the peer's certificate has been revoked")
+	}
+	return nil
 }
 
 // allowedPeer is the one check a peer must pass: a node identity the fleet
 // allows, with a certificate that has not been revoked.
 func (t *TLS) allowedPeer(cs tls.ConnectionState, allow func(id string) bool) error {
+	return t.checkPeer(cs, allow, false)
+}
+
+// checkPeer is allowedPeer with the choice of what to do when the revoked list
+// cannot be read. New connections and writes fail closed. The recheck of open
+// connections fails open: dropping the links to every peer because of one
+// failed read could cost the fleet its majority, and a revoked node is still
+// refused on its next connection and its next write.
+func (t *TLS) checkPeer(cs tls.ConnectionState, allow func(id string) bool, failOpen bool) error {
 	if err := requireRootIssued(cs); err != nil {
 		return err
 	}
-	if t.revoked(cs.PeerCertificates[0]) {
-		return errors.New("replicated: the peer's certificate has been revoked")
+	if err := t.checkRevoked(cs.PeerCertificates[0], failOpen); err != nil {
+		return err
 	}
 	id, _ := ca.NodeID(cs.PeerCertificates[0])
 	if !allow(id) {
@@ -137,10 +162,16 @@ func (t *TLS) serverConfig(pool *x509.CertPool, allow func(id string) bool) *tls
 // address, which its certificate must name.
 func (t *TLS) clientConfig(pool *x509.CertPool, host string) *tls.Config {
 	return &tls.Config{
-		MinVersion:       tls.VersionTLS13,
-		RootCAs:          pool,
-		ServerName:       host,
-		VerifyConnection: requireRootIssued,
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    pool,
+		ServerName: host,
+		// The server we dial must not be a revoked node either.
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if err := requireRootIssued(cs); err != nil {
+				return err
+			}
+			return t.checkRevoked(cs.PeerCertificates[0], false)
+		},
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			return t.Cert()
 		},
@@ -251,7 +282,7 @@ func (l *tlsLayer) watch() {
 		}
 		l.mu.Unlock()
 		for _, c := range open {
-			if l.tls.allowedPeer(c.ConnectionState(), l.tls.allowRaft) != nil {
+			if l.tls.checkPeer(c.ConnectionState(), l.tls.allowRaft, true) != nil {
 				_ = c.Close()
 			}
 		}

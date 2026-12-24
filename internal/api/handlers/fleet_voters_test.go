@@ -14,12 +14,13 @@ import (
 )
 
 type fakeVoters struct {
-	err    error
-	voter  string
-	follow string
+	removed bool
+	err     error
+	voter   string
+	follow  string
 }
 
-func (f *fakeVoters) RemoveServer(string) error      { return f.err }
+func (f *fakeVoters) RemoveServer(string) error      { f.removed = true; return f.err }
 func (f *fakeVoters) AddVoter(id, _ string) error    { f.voter = id; return f.err }
 func (f *fakeVoters) AddNonvoter(id, _ string) error { f.follow = id; return f.err }
 
@@ -82,15 +83,18 @@ func TestRemovingANodeAlsoRevokesItsCertificates(t *testing.T) {
 	assert.Contains(t, w.Body.String(), `"revoked_certificates":2`)
 }
 
-func TestNothingIsRevokedWhenTheNodeCouldNotBeRemoved(t *testing.T) {
-	rv := &fakeRevoker{}
+func TestTheCertificatesAreRevokedBeforeTheNodeIsRemoved(t *testing.T) {
+	// Removing fails (this is a follower), but the node is already locked out.
+	rv := &fakeRevoker{n: 1}
 	w := remove(t, &fakeVoters{err: replicated.ErrNotLeader{Leader: "10.0.0.3:7947"}}, rv)
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
-	assert.Empty(t, rv.ids)
+	assert.Equal(t, []string{"pi-04"}, rv.ids)
 }
 
-func TestARevocationFailureAfterRemovalIsReported(t *testing.T) {
-	w := remove(t, &fakeVoters{}, &fakeRevoker{err: assert.AnError})
+func TestARevocationFailureStopsTheRemovalAndIsReported(t *testing.T) {
+	f := &fakeVoters{}
+	w := remove(t, f, &fakeRevoker{err: assert.AnError})
 	assert.GreaterOrEqual(t, w.Code, 500)
-	assert.Contains(t, w.Body.String(), "remove it again")
+	assert.Contains(t, w.Body.String(), "try again")
+	assert.False(t, f.removed, "the node is not removed if it could not be locked out first")
 }

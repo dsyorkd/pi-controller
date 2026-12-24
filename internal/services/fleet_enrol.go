@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -50,6 +51,10 @@ func NewFleetEnrolService(db *storage.Database, caSvc *CAService) (*FleetEnrolSe
 	}
 	return &FleetEnrolService{db: db, ca: caSvc, box: box}, nil
 }
+
+// issueMu serialises enrolments on this node. Two serving nodes enrolling the
+// same id at the same moment are not covered (see the master plan).
+var issueMu sync.Mutex
 
 type enrolRecord struct {
 	ID      string    `json:"id"`
@@ -137,6 +142,21 @@ func (s *FleetEnrolService) Redeem(tokenID string, csrPEM []byte, mac string) (c
 	}
 	if !ca.CheckTokenMAC(tokenID+"."+rec.Secret, csrPEM, mac) || time.Now().After(rec.Expires) {
 		return nil, nil, ErrUnauthorized
+	}
+	// Issuing is one step at a time on this node: the check for a live certificate
+	// and the record of the new one must not interleave with another enrolment, or
+	// two tokens made before either was used could both pass.
+	issueMu.Lock()
+	defer issueMu.Unlock()
+	if !rec.Replace {
+		live, err := liveIssued(s.db.DB(), rec.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(live) > 0 {
+			return nil, nil, fmt.Errorf("%w: a certificate for node %q was issued after this token was made (by %s); ask for a replace token if that node is lost or being set up again",
+				ErrConflict, rec.ID, live[0].By)
+		}
 	}
 	// Use the token up before signing. Consuming it is one atomic step (and on a
 	// fleet, one log entry), so of any number of racing requests only one wins.

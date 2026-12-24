@@ -103,7 +103,11 @@ func (s *CAService) SignRenewal(peer *x509.Certificate, csrPEM []byte) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	if IsRevoked(s.db.DB(), SerialOf(peer)) {
+	revoked, err := IsRevoked(s.db.DB(), SerialOf(peer))
+	if err != nil {
+		return nil, err // unknown counts as refused
+	}
+	if revoked {
 		return nil, fmt.Errorf("%w: this certificate has been revoked", ErrUnauthorized)
 	}
 	certPEM, err := root.Sign(csrPEM, ca.SignOptions{

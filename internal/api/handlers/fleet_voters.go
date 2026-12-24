@@ -82,18 +82,20 @@ func (h *VoterHandler) Remove(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "a node id is required"})
 		return
 	}
-	if err := h.voters.RemoveServer(id); err != nil {
-		respondServiceError(c, h.log, err, "fleet node", "Could not remove the node from the fleet")
-		return
-	}
+	// Revoke first: if something fails after this, the node is already locked
+	// out and removing it again finishes the job.
 	revoked := 0
 	if h.revoker != nil {
 		n, err := h.revoker.RevokeNode(id)
 		if err != nil {
-			respondServiceError(c, h.log, err, "fleet node", "The node was removed from the group but its certificates could not be revoked; remove it again")
+			respondServiceError(c, h.log, err, "fleet node", "The node's certificates could not be revoked, so it was not removed; try again")
 			return
 		}
 		revoked = n
+	}
+	if err := h.voters.RemoveServer(id); err != nil {
+		respondServiceError(c, h.log, err, "fleet node", "The node's certificates are revoked but it could not be removed from the group; remove it again")
+		return
 	}
 	h.log.WithField("node", id).WithField("revoked", revoked).Warn("Node removed from the fleet")
 	c.JSON(http.StatusOK, gin.H{"removed": id, "revoked_certificates": revoked})
