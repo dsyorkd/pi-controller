@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -145,4 +146,75 @@ func mustRoot(t *testing.T) *ca.CA {
 	c, err := ca.New(t.TempDir(), "test")
 	require.NoError(t, err)
 	return c
+}
+
+func TestOnlyOneNodeDecidesARequestAtATime(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	svc := NewCAService(db, t.TempDir())
+	repl := raftOn(t, db)
+	svc.SetReplicator(repl)
+	_, err := svc.Init("")
+	require.NoError(t, err)
+	key, err := ca.NewKey()
+	require.NoError(t, err)
+	csr, err := ca.NewCSR(key, "pi-03")
+	require.NoError(t, err)
+	r, err := svc.Submit(csr, "pi-03", []string{"pi-03.fleet.lan"}, nil, ca.UsageServer)
+	require.NoError(t, err)
+
+	// Another node holds the decision lease: this one must not decide.
+	require.NoError(t, claimLease(repl, caDecidePrefix+r.ID, "other-node", time.Minute))
+	_, err = svc.Approve(r.ID, "1", time.Hour)
+	assert.True(t, errors.Is(err, ErrConflict), "got %v", err)
+	_, err = svc.Deny(r.ID, "1", "no")
+	assert.True(t, errors.Is(err, ErrConflict), "got %v", err)
+	got, err := svc.Request(r.ID)
+	require.NoError(t, err)
+	assert.Equal(t, ca.StatePending, got.State, "nothing was decided")
+
+	// Once the other node lets go, this one can decide, and gives the lease up.
+	require.NoError(t, claimLease(repl, caDecidePrefix+r.ID, "other-node", 0))
+	done, err := svc.Approve(r.ID, "1", time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, ca.StateApproved, done.State)
+	assert.NoError(t, claimLease(repl, caDecidePrefix+r.ID, "other-node", time.Minute), "the lease was released")
+}
+
+func TestOldDecidedRequestsArePurged(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	svc := NewCAService(db, t.TempDir())
+	_, err := svc.Init("")
+	require.NoError(t, err)
+	key, err := ca.NewKey()
+	require.NoError(t, err)
+	csr, err := ca.NewCSR(key, "pi-03")
+	require.NoError(t, err)
+	submit := func() *ca.Request {
+		r, err := svc.Submit(csr, "n", []string{"n.fleet.lan"}, nil, ca.UsageServer)
+		require.NoError(t, err)
+		return r
+	}
+	oldDone, pendingOld, fresh := submit(), submit(), submit()
+	_, err = svc.Deny(oldDone.ID, "1", "no")
+	require.NoError(t, err)
+	_, err = svc.Deny(fresh.ID, "1", "no")
+	require.NoError(t, err)
+
+	// Age the first decision and the pending one past the keep time.
+	for _, id := range []string{oldDone.ID, pendingOld.ID} {
+		r, err := caStore{svc}.Get(id)
+		require.NoError(t, err)
+		r.CreatedAt = time.Now().Add(-2 * caRequestKeep)
+		if r.State != ca.StatePending {
+			r.DecidedAt = time.Now().Add(-2 * caRequestKeep)
+		}
+		require.NoError(t, caStore{svc}.Put(r))
+	}
+	submit() // purging runs on a new request
+	_, err = svc.Request(oldDone.ID)
+	assert.True(t, IsNotFound(err), "an old decided request is gone")
+	_, err = svc.Request(pendingOld.ID)
+	assert.NoError(t, err, "a pending request is never purged")
+	_, err = svc.Request(fresh.ID)
+	assert.NoError(t, err, "a recent decision is kept")
 }
