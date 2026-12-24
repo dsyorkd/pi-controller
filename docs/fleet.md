@@ -385,4 +385,34 @@ Nodes that are not holders still work:
 - The UI certificate and a cluster's intermediate CA still need the root key and
   say which node to use when the node is not a holder.
 
-The commands to manage holders follow in a later change.
+### Managing holders
+
+`pi fleet holders` on any node reads that node's copy of the records and shows
+who holds the root, which nodes have published a key and could be added (with
+the fingerprint of each key), this node's own key fingerprint, and a warning
+when the fleet has one holder or none. It only reads, so the controller can be
+running or stopped.
+
+To add a holder, read the fingerprint on that node with `pi fleet holders`, then,
+as an admin on a node that holds the root:
+
+    POST /api/v1/fleet/ca/holders   {"id": "<node>", "fingerprint": "<what that node showed>"}
+
+The fingerprint must match the key the fleet has for that node. On a node that is
+not a holder the call fails and names the holders. `GET /api/v1/fleet/ca/holders`
+gives the same report as the command, and `DELETE /api/v1/fleet/ca/holders/<node>`
+takes a node's copy away (the last holder cannot be removed, and a node that
+already opened the root keeps what it opened: see above).
+
+### If the only holder is lost
+
+Keep a second holder. With one, back up that node's CA directory (`<data>/ca`,
+which holds the root key) and its holder key (`<data>/ca-holder`) somewhere
+offline. Either one restores a holder: copy both to a node, set
+`fleet.replication.ca_holder_keys` and start it.
+
+If the only holder is gone and there is no backup, the fleet can no longer sign:
+nothing can renew or enrol. The nodes keep working until their certificates run
+out. The way out is a new root: make a new fleet CA on one node, and enrol every
+node again under it. Making that automatic is planned, not built. `pi fleet
+recover` prints this advice when the node it recovered is not a holder.

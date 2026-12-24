@@ -276,13 +276,24 @@ func (s *CAService) publishedHolderKey(id string) ([]byte, error) {
 	return pub, nil
 }
 
+// requireHolder fails with a message that names the nodes that can do it.
+func (s *CAService) requireHolder() error {
+	if s.holderMode() == nil {
+		return errors.New("holder keys are not on")
+	}
+	if s.IsHolder() {
+		return nil
+	}
+	return fmt.Errorf("%w (holders: %s)", ErrNotHolder, strings.Join(s.Holders(), ", "))
+}
+
 // AddHolder makes another node a holder: the root is sealed to the key that node
 // published. Only a holder can do it, and only with the fingerprint of that key
 // as the node itself shows it: confirm is compared with the published key, so a
 // key someone else wrote in the node's place is not sealed to by accident.
 func (s *CAService) AddHolder(id, confirm string) error {
-	if s.holderMode() == nil {
-		return errors.New("holder keys are not on")
+	if err := s.requireHolder(); err != nil {
+		return err
 	}
 	c, err := s.Get()
 	if err != nil {
@@ -301,8 +312,8 @@ func (s *CAService) AddHolder(id, confirm string) error {
 // RemoveHolder takes a node's sealed copy away. It does not take the root out of
 // a node that already opened it: see docs/fleet.md. The last holder cannot be removed.
 func (s *CAService) RemoveHolder(id string) error {
-	if s.holderMode() == nil {
-		return errors.New("holder keys are not on")
+	if err := s.requireHolder(); err != nil {
+		return err
 	}
 	hs := s.Holders()
 	if len(hs) == 1 && hs[0] == id {
