@@ -429,9 +429,11 @@ func removeServerData(s *system) error {
 	// only the link goes, and the target is listed for the user to clean up.
 	var target string
 	if fi, err := os.Lstat(def); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		if r, err := filepath.EvalSymlinks(def); err == nil {
-			target = r
+		r, err := filepath.EvalSymlinks(def)
+		if err != nil {
+			return fmt.Errorf("resolve the data folder link %s (nothing was deleted): %w", def, err)
 		}
+		target = r
 	}
 	inDefault := func(path string) bool { return within(path, def) }
 	// inTarget: a configured path that lies inside the link's target.
@@ -521,7 +523,10 @@ func removeServerData(s *system) error {
 		return fmt.Errorf("read the server config to find its data (nothing was deleted): %w", err)
 	}
 	if target != "" {
-		if err := os.Remove(def); err != nil {
+		if len(errs) > 0 {
+			// Keep the link so a retry resolves the same target again.
+			errs = append(errs, fmt.Errorf("the link %s was kept", def))
+		} else if err := os.Remove(def); err != nil {
 			errs = append(errs, err)
 		} else {
 			removed = append(removed, def+" (the link)")
@@ -535,14 +540,15 @@ func removeServerData(s *system) error {
 			removed = append(removed, def+" (the default data directory)")
 		}
 	}
-	if err := errors.Join(errs...); err != nil {
-		return fmt.Errorf("could not remove all of the server's data; nothing else was removed, fix this and run again: %w", err)
-	}
+	// Say where everything is before any error, so what remains is never hidden.
 	for _, p := range removed {
 		s.say("Removed %s", p)
 	}
 	for _, p := range left {
 		s.say("Left in place: %s", p)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("could not remove all of the server's data; nothing else was removed, fix this and run again: %w", err)
 	}
 	return nil
 }
