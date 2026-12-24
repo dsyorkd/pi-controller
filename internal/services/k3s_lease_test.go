@@ -2,38 +2,63 @@ package services
 
 import (
 	"context"
-	"sync"
+	"errors"
+	"fmt"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/storage"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
-// applyingReplicator applies every command straight to one database, as the
-// fleet's log does on each node, one at a time.
-type applyingReplicator struct {
-	mu    sync.Mutex
-	store replicated.MultiStore
+var leasePort atomic.Int32
+
+func init() { leasePort.Store(18980) }
+
+// raftOn starts a one-node Raft group over db, as a leader would run it.
+func raftOn(t *testing.T, db *storage.Database) Replicator {
+	t.Helper()
+	addr := fmt.Sprintf("127.0.0.1:%d", leasePort.Add(2))
+	n, err := replicated.Start(replicated.Config{
+		ID: "a", Addr: addr, DataDir: filepath.Join(t.TempDir(), "raft"),
+		Store: replicated.NewMultiStore(db.DB()), Bootstrap: true, Fast: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	require.Eventually(t, n.IsLeader, 5*time.Second, 20*time.Millisecond)
+	return RaftReplicator{Node: n}
 }
 
-func newApplying(db *gorm.DB) *applyingReplicator {
-	return &applyingReplicator{store: replicated.NewMultiStore(db)}
+// skewed stamps every command with a clock that is hours off, as a small board
+// does before its time is set.
+type skewed struct {
+	Replicator
+	by time.Duration
 }
 
-func (a *applyingReplicator) Replicate(cmd replicated.Command) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if cmd.Now.IsZero() {
-		cmd.Now = time.Now().UTC()
+func (s skewed) Replicate(cmd replicated.Command) error {
+	cmd.Now = time.Now().Add(s.by).UTC()
+	return s.Replicator.Replicate(cmd)
+}
+
+// flaky lets the first calls through and then fails, as a network split does.
+type flaky struct {
+	Replicator
+	okCalls atomic.Int32
+}
+
+func (f *flaky) Replicate(cmd replicated.Command) error {
+	if f.okCalls.Add(-1) < 0 {
+		return errors.New("the network is split")
 	}
-	return a.store.Apply(cmd)
+	return f.Replicator.Replicate(cmd)
 }
 
 // countingAgent counts installs.
@@ -50,7 +75,7 @@ func (a *countingAgent) InstallK3s(context.Context, *models.Node, *pb.InstallK3S
 type leaseFixture struct {
 	*lifeFixture
 	agent *countingAgent
-	repl  *applyingReplicator
+	repl  Replicator
 	k3s   *K3sService
 	other string
 }
@@ -65,7 +90,7 @@ func newLeaseFixture(t *testing.T) *leaseFixture {
 	t.Cleanup(k.Close)
 	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Update("node_token", "tok").Error)
 	f.cluster.NodeToken = "tok"
-	repl := newApplying(f.db.DB())
+	repl := raftOn(t, f.db)
 	k.SetReplicator(repl)
 	return &leaseFixture{lifeFixture: f, agent: ag, repl: repl, k3s: k, other: "the-other-node"}
 }
@@ -139,7 +164,8 @@ func TestOnlyOneNodeWatchesAnInstall(t *testing.T) {
 func TestAnInstallWhoseWatcherDiedIsTakenOverWhenItsLeaseRunsOut(t *testing.T) {
 	f := newLeaseFixture(t)
 	key := f.k3s.clusterLeaseKey("watch", f.cluster.ID)
-	require.NoError(t, claimLease(f.repl, key, f.other, -time.Minute)) // already ran out
+	require.NoError(t, claimLease(f.repl, key, f.other, 50*time.Millisecond))
+	time.Sleep(120 * time.Millisecond) // nobody renews it
 	ran := make(chan struct{})
 	require.True(t, f.k3s.watchLeased(key, func(context.Context) { close(ran) }))
 	select {
@@ -165,11 +191,9 @@ func TestALostLeaseStopsTheWatcher(t *testing.T) {
 	key := "k3s.watch.lost"
 	stopped := make(chan struct{})
 	require.True(t, f.k3s.watchLeased(key, func(ctx context.Context) { <-ctx.Done(); close(stopped) }))
-	// Another node takes the lease after it ran out here.
-	f.repl.mu.Lock()
+	// Another node holds the lease from now on.
 	require.NoError(t, f.db.DB().Model(&models.Setting{}).Where("key = ?", key).
-		Update("value", replicated.ClaimValue(f.other, time.Now().Add(time.Hour))).Error)
-	f.repl.mu.Unlock()
+		Update("value", replicated.ClaimValue(f.other, time.Hour, "x")).Error)
 	select {
 	case <-stopped:
 	case <-time.After(2 * time.Second):
@@ -193,7 +217,8 @@ func TestARestartedFollowersInstallIsPickedUpByTheLeader(t *testing.T) {
 	f := newLeaseFixture(t)
 	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Update("status", models.ClusterStatusProvisioning).Error)
 	// The follower that started the install held the lease; it restarted and is gone.
-	require.NoError(t, claimLease(f.repl, f.k3s.clusterLeaseKey("watch", f.cluster.ID), f.other, -time.Second))
+	require.NoError(t, claimLease(f.repl, f.k3s.clusterLeaseKey("watch", f.cluster.ID), f.other, 50*time.Millisecond))
+	time.Sleep(120 * time.Millisecond)
 	f.k3s.SetGate(func() bool { return true })
 	f.k3s.Resume()
 	assert.Eventually(t, func() bool {
@@ -209,4 +234,40 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestAHolderStopsWhenItCannotRenewForAWholeLeaseLessOneRenewal(t *testing.T) {
+	f := newLeaseFixture(t)
+	old := leaseRenewEvery
+	leaseRenewEvery = 25 * time.Millisecond
+	t.Cleanup(func() { leaseRenewEvery = old })
+	fl := &flaky{Replicator: f.repl}
+	fl.okCalls.Store(1) // taking the lease works; every renewal after fails
+	f.k3s.SetReplicator(fl)
+	stopped := make(chan time.Time, 1)
+	begun := time.Now()
+	require.True(t, f.k3s.watchLeased("k3s.watch.split", func(ctx context.Context) { <-ctx.Done(); stopped <- time.Now() }))
+	select {
+	case at := <-stopped:
+		assert.GreaterOrEqual(t, at.Sub(begun), leaseTTL()-leaseRenewEvery-10*time.Millisecond, "it did not give up at the first failed renewal")
+		assert.Less(t, at.Sub(begun), 2*leaseTTL(), "and it did not keep working past the lease")
+	case <-time.After(3 * time.Second):
+		t.Fatal("the holder kept working although it could not renew")
+	}
+}
+
+// A node whose clock is hours off neither steals a live lease nor loses its own.
+func TestANodeWithAWrongClockNeitherStealsNorLosesALease(t *testing.T) {
+	f := newLeaseFixture(t)
+	for _, by := range []time.Duration{-6 * time.Hour, 6 * time.Hour} {
+		wrong := skewed{Replicator: f.repl, by: by}
+		key := fmt.Sprintf("k3s.watch.skew%s", by)
+		require.NoError(t, claimLease(f.repl, key, f.other, time.Hour))
+		assert.ErrorIs(t, claimLease(wrong, key, "the-board", time.Hour), ErrClaimed, "clock %s off: a live lease is not stolen", by)
+
+		own := key + ".own"
+		require.NoError(t, claimLease(wrong, own, "the-board", time.Hour))
+		require.NoError(t, claimLease(wrong, own, "the-board", time.Hour), "clock %s off: its own lease is renewed", by)
+		assert.ErrorIs(t, claimLease(f.repl, own, f.other, time.Hour), ErrClaimed, "and still held against others")
+	}
 }

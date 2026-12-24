@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,21 +20,32 @@ type SettingsStore struct{ DB *gorm.DB }
 // ErrClaimed is the answer to setting.claim when another owner holds a live lease.
 var ErrClaimed = errors.New("another node holds this claim")
 
-// ClaimValue builds the value of a claim: who holds it and until when.
-func ClaimValue(owner string, until time.Time) string {
-	return owner + "|" + until.UTC().Format(time.RFC3339)
+// ClaimValue builds the value of a claim: who holds it, for how long without a
+// renewal, and a number that changes on every renewal so others can see it did.
+func ClaimValue(owner string, ttl time.Duration, nonce string) string {
+	return owner + "|" + strconv.FormatInt(ttl.Milliseconds(), 10) + "|" + nonce
 }
 
-func parseClaim(v string) (owner string, until time.Time, ok bool) {
-	i := strings.LastIndex(v, "|")
-	if i < 0 {
-		return "", time.Time{}, false
+func parseClaim(v string) (owner string, ttl time.Duration, ok bool) {
+	parts := strings.Split(v, "|")
+	if len(parts) < 3 {
+		return "", 0, false
 	}
-	t, err := time.Parse(time.RFC3339, v[i+1:])
-	if err != nil {
-		return "", time.Time{}, false
+	ms, err := strconv.ParseInt(parts[len(parts)-2], 10, 64)
+	if err != nil || ms < 0 {
+		return "", 0, false
 	}
-	return v[:i], t, true
+	return strings.Join(parts[:len(parts)-2], "|"), time.Duration(ms) * time.Millisecond, true
+}
+
+// Setting reads one shared setting.
+func (s SettingsStore) Setting(key string) (string, bool, error) {
+	var cur models.Setting
+	err := s.DB.Where("key = ?", key).First(&cur).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", false, nil
+	}
+	return cur.Value, err == nil, err
 }
 
 // ErrSettingGone is the answer to setting.consume when the setting is not there.
@@ -100,19 +112,20 @@ func (s SettingsStore) Restore(data []byte) error {
 	})
 }
 
+// claim is a compare-and-set: it replaces the claim the leader saw (Expect), or
+// creates one when the leader saw none.
 func (s SettingsStore) claim(cmd Command) error {
 	owner, _, ok := parseClaim(cmd.Value)
-	if cmd.Key == "" || !ok || owner == "" || cmd.Now.IsZero() {
-		return fmt.Errorf("setting.claim needs a key, an owner and deadline, and a time")
+	if cmd.Key == "" || !ok || owner == "" {
+		return fmt.Errorf("setting.claim needs a key and a value of the form owner|ttl|nonce")
 	}
-	var cur models.Setting
-	err := s.DB.Where("key = ?", cmd.Key).First(&cur).Error
-	if err == nil {
-		if o, t, ok := parseClaim(cur.Value); ok && o != owner && t.After(cmd.Now) {
-			return ErrClaimed
-		}
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+	cur, exists, err := s.Setting(cmd.Key)
+	if err != nil {
 		return err
+	}
+	switch {
+	case cmd.Expect == nil && exists, cmd.Expect != nil && (!exists || cur != *cmd.Expect):
+		return ErrClaimed
 	}
 	return s.DB.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "key"}},

@@ -179,7 +179,7 @@ func TestARevocationCheckThatFailsIsAnErrorAndRefusesRenewal(t *testing.T) {
 // redemption wait, and the token is still good afterwards.
 func TestEnrolmentIsRefusedWhileAnotherNodeEnrolsTheSameId(t *testing.T) {
 	svc := enrolService(t)
-	svc.SetReplicator(newApplying(svc.db.DB()))
+	svc.SetReplicator(raftOn(t, svc.db))
 	tok, err := svc.CreateToken("pi-04", "10.0.0.4", time.Hour, "spencer", false)
 	require.NoError(t, err)
 	key, err := ca.NewKey()
@@ -189,7 +189,7 @@ func TestEnrolmentIsRefusedWhileAnotherNodeEnrolsTheSameId(t *testing.T) {
 	id, mac, err := ca.TokenMAC(tok.Token, csr)
 	require.NoError(t, err)
 
-	require.NoError(t, claimLease(svc.repl, enrolClaimPrefix+"pi-04", "the-other-node", time.Minute))
+	require.NoError(t, claimLease(svc.repl, enrolClaimPrefix+"pi-04", "the-other-node", time.Hour))
 	_, _, err = svc.Redeem(id, csr, mac)
 	require.ErrorIs(t, err, ErrConflict)
 

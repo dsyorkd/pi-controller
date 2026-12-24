@@ -276,7 +276,7 @@ that then restarted is picked up.
 
 Calls to agents are not replicated, so the leader checks that it still leads
 before each node it starts and before each removal, and stops when it does not.
-Three leases, taken through the log, keep two nodes from doing the same thing
+Three leases, taken through the log and judged without anyone's wall clock, keep two nodes from doing the same thing
 when the lead changes: one per install watcher (renewed while it runs, lost if
 another node takes it), one per planned node being started, and a record that a
 node was started, which later leaders read. Starting from a follower is still
@@ -284,6 +284,15 @@ allowed: that follower holds the watcher's lease while it runs, and the leader
 leaves that install alone until the lease runs out. Two serving nodes enrolling
 the same node id at the same moment are told apart the same way, by a lease on
 the id.
+
+A lease is judged by the leader, on its own monotonic clock: it counts how long
+it has seen the stored claim without a renewal, and only a claim it has seen
+unrenewed for a full lease can be replaced. No time is sent by the caller, so a
+board whose clock is hours off (before NTP syncs) cannot steal a live lease or
+lose its own, and a new leader waits one lease before it believes any has run
+out. A holder that cannot renew for a lease less one renewal interval (a network
+split, an unknown outcome) stops its work, so it is not still running when
+another node takes over.
 
 What each node records about agents (when it last answered, upgrade-mode end,
 whether K3s cleanup is pending) stays on that node, so a new leader starts

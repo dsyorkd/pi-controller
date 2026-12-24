@@ -30,25 +30,39 @@ var processOwner = func() string {
 // claimLease takes (or renews) a lease on key for ttl, for owner. Without a
 // replicator there is only one node, so it always succeeds. A ttl of zero
 // gives the lease up, but only if owner still holds it.
+//
+// No clock of this node is sent. The leader decides whether the current holder's
+// lease ran out, by how long its own monotonic clock has seen the claim without
+// a renewal, so a node whose clock is hours off (a small board before NTP syncs)
+// can neither steal a live lease nor lose its own.
 func claimLease(r Replicator, key, owner string, ttl time.Duration) error {
 	if r == nil {
 		return nil
 	}
-	now := time.Now().UTC()
 	return r.Replicate(replicated.Command{
-		Type: replicated.CmdClaimSetting, Key: key, Value: replicated.ClaimValue(owner, now.Add(ttl)), Now: now,
+		Type: replicated.CmdClaimSetting, Key: key, Value: replicated.ClaimValue(owner, ttl, randomNonce()),
 	})
+}
+
+func randomNonce() string {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
 }
 
 // Leases are renewed this often and last three times as long, so one missed
 // renewal does not lose the work.
 var (
 	leaseRenewEvery = 30 * time.Second
-	leaseTTL        = 3 * leaseRenewEvery
 	// startClaimTTL covers the time between taking a node's start and recording
 	// that it happened.
 	startClaimTTL = 5 * time.Minute
 )
+
+// leaseTTL is how long a lease lasts without a renewal.
+func leaseTTL() time.Duration { return 3 * leaseRenewEvery }
 
 // leases keeps what this node already runs, so the same install is not watched
 // twice here.
@@ -84,7 +98,7 @@ func (s *K3sService) watchLeased(key string, fn func(ctx context.Context)) bool 
 	if !s.running.begin(key) {
 		return false
 	}
-	if err := claimLease(s.repl, key, processOwner, leaseTTL); err != nil {
+	if err := claimLease(s.repl, key, processOwner, leaseTTL()); err != nil {
 		s.running.end(key)
 		if !errors.Is(err, ErrClaimed) {
 			s.logger.WithError(err).WithField("lease", key).Warn("Could not take the lease for a K3s install watcher")
@@ -104,6 +118,7 @@ func (s *K3sService) watchLeased(key string, fn func(ctx context.Context)) bool 
 				defer renewing.Done()
 				t := time.NewTicker(leaseRenewEvery)
 				defer t.Stop()
+				lastOK := time.Now() // monotonic: the lease was just taken
 				for {
 					select {
 					case <-stop:
@@ -111,8 +126,19 @@ func (s *K3sService) watchLeased(key string, fn func(ctx context.Context)) bool 
 					case <-ctx.Done():
 						return
 					case <-t.C:
-						if err := claimLease(s.repl, key, processOwner, leaseTTL); errors.Is(err, ErrClaimed) {
+						err := claimLease(s.repl, key, processOwner, leaseTTL())
+						switch {
+						case err == nil:
+							lastOK = time.Now()
+						case errors.Is(err, ErrClaimed):
 							s.logger.WithField("lease", key).Warn("Another node took over this K3s install; stopping here")
+							cancel()
+							return
+						case time.Since(lastOK) >= leaseTTL()-leaseRenewEvery:
+							// A network split or an unknown outcome: the lease may have run
+							// out and another node may hold it now. Stop before it does the
+							// same work.
+							s.logger.WithError(err).WithField("lease", key).Warn("Could not renew the lease for a K3s install; stopping here")
 							cancel()
 							return
 						}
