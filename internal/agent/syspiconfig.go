@@ -57,24 +57,25 @@ func savePiCfgState(e sysEnv, st piCfgState) error {
 // piCfgSetting is one setting on the list: the lines that carry it, what turns it on, and what is known about it.
 type piCfgSetting struct {
 	id, desc, risk string
-	extra          bool // needs the person's yes even where a one-time boot is there
-	match          *regexp.Regexp
-	on, off        string // the line that turns it on and off; off "" means the line is taken away
+	extra          bool           // needs the person's yes even where a one-time boot is there
+	match          *regexp.Regexp // the line that carries a setting that has a line of its own
+	on, off        string         // the line that turns it on and off; off "" means the line is taken away
+	params         []string       // a dtparam parameter (and its aliases): one name in a line that may hold several
 	probe          func(e sysEnv) string
 }
 
 func exists(e sysEnv, rel string) bool { _, err := os.Stat(e.fs.path(rel)); return err == nil }
 
 var piCfgSettings = []piCfgSetting{
-	{id: "i2c", desc: "The I2C bus on the GPIO header (sensors, displays, real-time clocks).", match: regexp.MustCompile(`(?i)^dtparam=i2c(_arm)?(=|$)`), on: "dtparam=i2c_arm=on", off: "dtparam=i2c_arm=off",
+	{id: "i2c", desc: "The I2C bus on the GPIO header (sensors, displays, real-time clocks).", params: []string{"i2c_arm", "i2c", "i2c1"},
 		probe: func(e sysEnv) string {
 			return yesNo(exists(e, "/dev/i2c-1") || exists(e, "/sys/class/i2c-adapter/i2c-1"))
 		}},
-	{id: "spi", desc: "The SPI bus on the GPIO header (displays, radios, converters).", match: regexp.MustCompile(`(?i)^dtparam=spi(=|$)`), on: "dtparam=spi=on", off: "dtparam=spi=off",
+	{id: "spi", desc: "The SPI bus on the GPIO header (displays, radios, converters).", params: []string{"spi"},
 		probe: func(e sysEnv) string { return yesNo(exists(e, "/dev/spidev0.0") || exists(e, "/sys/bus/spi/devices")) }},
 	{id: "one_wire", desc: "The 1-wire bus on GPIO 4 (temperature probes).", match: regexp.MustCompile(`(?i)^dtoverlay=w1-gpio(,|$)`), on: "dtoverlay=w1-gpio",
 		probe: func(e sysEnv) string { return yesNo(exists(e, "/sys/bus/w1/devices")) }},
-	{id: "audio", desc: "The Pi's built-in audio output.", match: regexp.MustCompile(`(?i)^dtparam=audio(=|$)`), on: "dtparam=audio=on", off: "dtparam=audio=off",
+	{id: "audio", desc: "The Pi's built-in audio output.", params: []string{"audio"},
 		probe: func(e sysEnv) string { return yesNo(exists(e, "/proc/asound/cards")) }},
 	{id: "uart", desc: "The serial port on the GPIO header.", risk: "On a Pi 3 or 4 this also moves Bluetooth to a slower port or turns the serial login console on or off, which can cut off anything connected to that port.", extra: true,
 		match: regexp.MustCompile(`(?i)^enable_uart=`), on: "enable_uart=1", off: "enable_uart=0",
@@ -116,41 +117,103 @@ func cfgScan(text string) []cfgLine {
 	return out
 }
 
+// A dtparam line may hold several parameters, "dtparam=i2c_arm=on,i2c_arm_baudrate=400000". A setting that is one
+// of them is read and changed on its own, and every other parameter in the line is kept as it was.
+func dtparamParts(t string) ([]string, bool) {
+	if len(t) < 8 || !strings.EqualFold(t[:8], "dtparam=") {
+		return nil, false
+	}
+	return strings.Split(t[8:], ","), true
+}
+
+func partName(p string) string {
+	n, _, _ := strings.Cut(p, "=")
+	return strings.ToLower(strings.TrimSpace(n))
+}
+
+func (s *piCfgSetting) isParam(p string) bool {
+	n := partName(p)
+	for _, w := range s.params {
+		if n == w {
+			return true
+		}
+	}
+	return false
+}
+
+// carries says whether a line is one of this setting's lines, and whether it is only part of the line.
+func (s *piCfgSetting) carries(t string) bool {
+	if strings.HasPrefix(t, "#") {
+		return false
+	}
+	if len(s.params) > 0 {
+		parts, ok := dtparamParts(t)
+		if !ok {
+			return false
+		}
+		for _, p := range parts {
+			if s.isParam(p) {
+				return true
+			}
+		}
+		return false
+	}
+	return s.match.MatchString(t)
+}
+
 // cfgState says what the file says about one setting: on, off, or conditional.
 func cfgState(text string, s *piCfgSetting) string {
 	state := "off"
 	for _, l := range cfgScan(text) {
-		if strings.HasPrefix(l.text, "#") || !s.match.MatchString(l.text) {
+		if !s.carries(l.text) {
 			continue
 		}
 		if !l.global {
 			return "conditional"
 		}
-		state = cfgLineState(l.text)
+		if len(s.params) == 0 {
+			state = cfgLineState(l.text)
+			continue
+		}
+		parts, _ := dtparamParts(l.text)
+		for _, p := range parts {
+			if s.isParam(p) {
+				state = cfgValueState(p)
+			}
+		}
 	}
 	return state
 }
 
-// cfgLineState reads one setting line: a bare dtparam or an overlay is on, and a value says on or off.
-func cfgLineState(line string) string {
-	l := strings.ToLower(line)
-	if strings.HasPrefix(l, "dtoverlay=") || strings.Count(l, "=") < 2 && strings.HasPrefix(l, "dtparam=") {
+// cfgValueState reads one parameter: with no value it is on, and a value says on or off.
+func cfgValueState(p string) string {
+	_, v, has := strings.Cut(p, "=")
+	if !has {
 		return "on"
 	}
-	v := l[strings.LastIndex(l, "=")+1:]
-	switch strings.TrimSpace(v) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "off", "no", "false", "0":
 		return "off"
 	}
 	return "on"
 }
 
-// cfgSet returns the text with one setting turned on or off, touching only that setting's lines.
+// cfgLineState reads a setting that has a line of its own: an overlay is on, and a value says on or off.
+func cfgLineState(line string) string {
+	if strings.HasPrefix(strings.ToLower(line), "dtoverlay=") {
+		return "on"
+	}
+	_, v, _ := strings.Cut(line, "=")
+	return cfgValueState("x=" + v)
+}
+
+// cfgSet returns the text with one setting turned on or off, touching only that setting's own part of a line.
 func cfgSet(text string, s *piCfgSetting, on bool) (string, error) {
 	want := s.on
 	if !on {
 		want = s.off
 	}
+	val := map[bool]string{true: "on", false: "off"}[on]
 	lines := strings.Split(text, "\n")
 	var out []string
 	placed := false
@@ -162,17 +225,37 @@ func cfgSet(text string, s *piCfgSetting, on bool) (string, error) {
 			continue
 		}
 		t := strings.TrimSpace(l)
-		if !strings.HasPrefix(t, "#") && s.match.MatchString(t) {
-			if !global {
-				return "", fmt.Errorf("%s is also set in a section of config.txt for certain models or conditions, which is not changed from here", s.id)
-			}
+		if !s.carries(t) {
+			out = append(out, l)
+			continue
+		}
+		if !global {
+			return "", fmt.Errorf("%s is also set in a section of config.txt for certain models or conditions, which is not changed from here", s.id)
+		}
+		if len(s.params) == 0 {
 			if !placed && want != "" {
 				out = append(out, want)
 				placed = true
 			} // later copies and a setting that is taken away disappear
 			continue
 		}
-		out = append(out, l)
+		parts, _ := dtparamParts(t)
+		var keep []string
+		for _, p := range parts {
+			switch {
+			case !s.isParam(p):
+				keep = append(keep, p)
+			case !placed:
+				keep = append(keep, strings.TrimSpace(strings.SplitN(p, "=", 2)[0])+"="+val)
+				placed = true
+			} // a second copy of the same parameter disappears
+		}
+		if len(keep) > 0 {
+			out = append(out, "dtparam="+strings.Join(keep, ","))
+		}
+	}
+	if len(s.params) > 0 && !placed {
+		want = "dtparam=" + s.params[0] + "=" + val
 	}
 	if !placed && want != "" {
 		for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {

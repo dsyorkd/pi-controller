@@ -243,7 +243,61 @@ func TestLineEditsKeepEverythingElse(t *testing.T) {
 	out, err = cfgSet("dtparam=audio=on", s, true)
 	require.NoError(t, err)
 	assert.Equal(t, "dtparam=audio=on\ndtoverlay=w1-gpio\n", out)
-	assert.Equal(t, "on", cfgLineState("dtparam=i2c_arm"))
-	assert.Equal(t, "off", cfgLineState("dtparam=spi=off"))
 	assert.Equal(t, "on", cfgLineState("enable_uart=1"))
+	assert.Equal(t, "off", cfgLineState("enable_uart=0"))
+}
+
+func cfgSetOf(t *testing.T, text, id string, on bool) string {
+	t.Helper()
+	out, err := cfgSet(text, findPiCfgSetting(id), on)
+	require.NoError(t, err)
+	return out
+}
+
+func TestOneParameterInASharedLineIsChangedAndTheRestKept(t *testing.T) {
+	i2c, spi := findPiCfgSetting("i2c"), findPiCfgSetting("spi")
+	// Turning I2C off keeps the baud rate.
+	assert.Equal(t, "dtparam=i2c_arm=off,i2c_arm_baudrate=400000\n", cfgSetOf(t, "dtparam=i2c_arm=on,i2c_arm_baudrate=400000\n", "i2c", false))
+	// The baud rate alone is not the I2C switch: it is read as off, and turning I2C on adds a line and keeps it.
+	assert.Equal(t, "off", cfgState("dtparam=i2c_arm_baudrate=400000\n", i2c))
+	assert.Equal(t, "dtparam=i2c_arm_baudrate=400000\ndtparam=i2c_arm=on\n", cfgSetOf(t, "dtparam=i2c_arm_baudrate=400000\n", "i2c", true))
+	// Turning SPI off leaves I2C on, wherever SPI stands in the line.
+	assert.Equal(t, "dtparam=spi=off,i2c_arm=on\n", cfgSetOf(t, "dtparam=spi=on,i2c_arm=on\n", "spi", false))
+	assert.Equal(t, "dtparam=i2c_arm=on,spi=off\n", cfgSetOf(t, "dtparam=i2c_arm=on,spi=on\n", "spi", false))
+	// The second parameter is read as its own state.
+	text := "dtparam=spi=off,i2c_arm=on\n"
+	assert.Equal(t, "on", cfgState(text, i2c))
+	assert.Equal(t, "off", cfgState(text, spi))
+	// A parameter with no value is on, and the alias name is kept.
+	assert.Equal(t, "on", cfgState("dtparam=i2c_arm\n", i2c))
+	assert.Equal(t, "dtparam=i2c1=off\n", cfgSetOf(t, "dtparam=i2c1=on\n", "i2c", false))
+	// A second copy of the same parameter, in the same line or another, goes; the other parameters stay.
+	assert.Equal(t, "dtparam=audio=on,i2c_arm=on\n", cfgSetOf(t, "dtparam=audio=on,i2c_arm=off,i2c_arm=off\n", "i2c", true))
+	assert.Equal(t, "dtparam=i2c_arm=on\ndtparam=audio=on\n", cfgSetOf(t, "dtparam=i2c_arm=off\ndtparam=i2c_arm=off,audio=on\n", "i2c", true))
+	// A line that held only the parameter and nothing else stays one line.
+	assert.Equal(t, "dtparam=i2c_arm=off\n", cfgSetOf(t, "dtparam=i2c_arm=on\n", "i2c", false))
+}
+
+func TestASharedLineInAModelSectionIsStillNotChanged(t *testing.T) {
+	text := "[pi4]\ndtparam=audio=on,i2c_arm=on\n[all]\n"
+	assert.Equal(t, "conditional", cfgState(text, findPiCfgSetting("i2c")))
+	_, err := cfgSet(text, findPiCfgSetting("i2c"), false)
+	require.Error(t, err)
+	assert.Equal(t, "off", cfgState(text, findPiCfgSetting("one_wire")))
+}
+
+func TestAStagedChangeToASharedLineShowsOnlyThatLineChanging(t *testing.T) {
+	l := newPiLab(t)
+	writeFile(t, l.fs.root, "boot/firmware/config.txt", "dtparam=i2c_arm=on,i2c_arm_baudrate=400000\ndtparam=audio=on\n")
+	v, err := cfgAct(t, l, "stage", "i2c", "off")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"- dtparam=i2c_arm=on,i2c_arm_baudrate=400000", "+ dtparam=i2c_arm=off,i2c_arm_baudrate=400000"}, v.Diff)
+	_, _, err = piCfgArm(context.Background(), l.sysEnv)
+	require.NoError(t, err)
+	assert.Contains(t, l.rd("boot/firmware/tryboot.txt"), "dtparam=i2c_arm=off,i2c_arm_baudrate=400000")
+}
+
+func TestAnOverlayWithParametersIsTakenAwayWhole(t *testing.T) {
+	assert.Equal(t, "dtparam=spi=on\n", cfgSetOf(t, "dtoverlay=w1-gpio,gpiopin=5\ndtparam=spi=on\n", "one_wire", false))
+	assert.Equal(t, "on", cfgState("dtoverlay=w1-gpio,gpiopin=5\n", findPiCfgSetting("one_wire")))
 }
