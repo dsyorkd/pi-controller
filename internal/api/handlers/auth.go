@@ -43,10 +43,32 @@ func (h *AuthHandler) Login(c *gin.Context) {
 
 	pair, err := h.service.Login(req.Username, req.Password)
 	if err != nil {
+		h.auditLogin(c, req.Username, false)
 		h.respond(c, err, "Login failed")
 		return
 	}
+	h.auditLogin(c, req.Username, true)
 	c.JSON(http.StatusOK, pair)
+}
+
+// auditLogin records who tried to sign in, from where, and whether it worked.
+// The name is client text, so it is cut short before it is logged.
+func (h *AuthHandler) auditLogin(c *gin.Context, username string, ok bool) {
+	if len(username) > 64 {
+		username = username[:64]
+	}
+	entry := h.logger.WithFields(map[string]interface{}{
+		"event_type": "login",
+		"username":   username,
+		"client_ip":  c.ClientIP(),
+		"request_id": middleware.GetRequestID(c),
+		"success":    ok,
+	})
+	if ok {
+		entry.Info("Login succeeded")
+		return
+	}
+	entry.Warn("Login failed")
 }
 
 // Refresh exchanges a refresh token for a new token pair.
