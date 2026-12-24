@@ -21,6 +21,7 @@ type fakeWorker struct {
 	failApply  bool
 	version    string
 	versionErr error
+	chartsErr  error
 }
 
 func (f *fakeWorker) Apply(_ context.Context, _ uint, m, _ string) ([]k8s.AppliedObject, error) {
@@ -40,7 +41,9 @@ func (f *fakeWorker) ServerVersion(context.Context, uint) (string, error) {
 	}
 	return f.version, f.versionErr
 }
-func (f *fakeWorker) Charts(context.Context, uint) ([]k8s.HelmRelease, error) { return f.charts, nil }
+func (f *fakeWorker) Charts(context.Context, uint) ([]k8s.HelmRelease, error) {
+	return f.charts, f.chartsErr
+}
 
 func TestClusterCAEnableKeepsRootKeyOut(t *testing.T) {
 	_, db := newUnifiFixture(t)
@@ -245,4 +248,31 @@ func TestEnablePicksCertManagerByKubernetesVersion(t *testing.T) {
 	_, err = enable(w)
 	require.NoError(t, err)
 	assert.Equal(t, "v1.14.5", w.installed[0].Version)
+}
+
+func TestAnUnpinnedInstalledCertManagerStaysUnpinned(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	caSvc := NewCAService(db, t.TempDir())
+	_, err := caSvc.Init("")
+	require.NoError(t, err)
+	// Installed before there was a pin: no version recorded, and a Kubernetes
+	// the pinned chart does not cover. Enabling again must touch neither.
+	w := &fakeWorker{version: "v1.31.4+k3s1", charts: []k8s.HelmRelease{{Name: "cert-manager", Namespace: "cert-manager", Status: "deployed"}}}
+	_, err = NewClusterCAService(caSvc, w).Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
+	require.NoError(t, err)
+	require.Len(t, w.installed, 1)
+	assert.Empty(t, w.installed[0].Version)
+}
+
+func TestEnableStopsWhenTheChartListCannotBeRead(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	caSvc := NewCAService(db, t.TempDir())
+	_, err := caSvc.Init("")
+	require.NoError(t, err)
+	w := &fakeWorker{chartsErr: errors.New("api timeout")}
+	_, err = NewClusterCAService(caSvc, w).Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "could not tell whether cert-manager is installed")
+	assert.Empty(t, w.installed)
+	assert.Empty(t, w.applied)
 }

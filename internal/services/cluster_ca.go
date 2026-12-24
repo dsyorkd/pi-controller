@@ -125,21 +125,23 @@ var kubeVersionPattern = regexp.MustCompile(`^v?(\d+)\.(\d+)`)
 // planCertManager picks the chart version to install and any warning to show.
 //
 //   - A cluster that already has cert-manager through this controller keeps
-//     its version (the same release applied again must not move it).
+//     its version, even an unpinned one (applying it again must not move it).
+//     If the list of releases cannot be read, enabling stops.
 //   - Kubernetes 1.33 gets certManagerOlder; 1.34 to 1.38 gets CertManagerVersion.
 //   - Older than 1.33 is refused with the K3s version needed, rather than
 //     installing something unsupported.
 //   - Newer than the range is allowed with a warning, so a new K3s release does
 //     not break the feature.
 func (s *ClusterCAService) planCertManager(ctx context.Context, clusterID uint) (version, warning string, err error) {
-	if charts, cerr := s.cluster.Charts(ctx, clusterID); cerr == nil {
-		for _, c := range charts {
-			if c.Name == certManagerRelease && c.Namespace == certManagerNS {
-				if c.Version != "" {
-					return c.Version, "", nil
-				}
-				return CertManagerVersion, "", nil
-			}
+	charts, cerr := s.cluster.Charts(ctx, clusterID)
+	if cerr != nil {
+		return "", "", fmt.Errorf("could not tell whether cert-manager is installed: %w", cerr)
+	}
+	for _, c := range charts {
+		if c.Name == certManagerRelease && c.Namespace == certManagerNS {
+			// Whatever it has, even no pinned version at all (how clusters
+			// from before the pin got it): enabling again must not move it.
+			return c.Version, "", nil
 		}
 	}
 	v, err := s.cluster.ServerVersion(ctx, clusterID)
