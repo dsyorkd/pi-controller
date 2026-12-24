@@ -26,10 +26,8 @@ test('removing a connection clears that origin only, then drops open connections
   ]);
 });
 
-test('forgetting a certificate installs a fresh verify procedure after dropping connections', async () => {
+test('forgetting a certificate drops open connections', async () => {
   const ses = fakeSession();
-  const proc = () => {};
-  await forgetCertificate(ses, () => proc);
-  assert.deepEqual(ses.calls.map((c) => c[0]), ['closeAllConnections', 'clearHostResolverCache', 'setCertificateVerifyProc']);
-  assert.equal(ses.calls[2][1], proc);
+  await forgetCertificate(ses);
+  assert.deepEqual(ses.calls, [['closeAllConnections']]);
 });

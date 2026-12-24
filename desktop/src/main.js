@@ -210,7 +210,7 @@ function registerIpc() {
   }));
   ipcMain.handle('connections:forget-certificate', local(async (_e, id) => {
     store.unpin(id);
-    await forgetCertificate(nodeSession(), makeVerifyProc);
+    await forgetCertificate(nodeSession());
   }));
   ipcMain.handle('nodes:discover', local(async () => {
     const saved = new Set(store.list().map((c) => c.url));

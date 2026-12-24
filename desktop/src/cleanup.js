@@ -12,13 +12,14 @@ async function forgetOrigin(ses, url) {
 }
 
 /**
- * Drops open connections and Chromium's cached certificate verdicts by
- * installing a fresh verify procedure, so a forgotten pin is not still honoured.
+ * Drops open connections to nodes. Chromium also keeps a verdict for a
+ * certificate it has already accepted until the app restarts, and nothing in
+ * Electron clears it (tested). That is safe here because every load of a node
+ * starts with ensureTrusted, which probes the certificate itself and asks again
+ * once the pin is gone.
  */
-async function forgetCertificate(ses, makeVerifyProc) {
+async function forgetCertificate(ses) {
   await ses.closeAllConnections();
-  await ses.clearHostResolverCache();
-  ses.setCertificateVerifyProc(makeVerifyProc());
 }
 
 module.exports = { forgetOrigin, forgetCertificate };
