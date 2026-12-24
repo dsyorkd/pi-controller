@@ -111,3 +111,22 @@ func (c *Client) DeleteNode(ctx context.Context, nodeName string) error {
 	}
 	return nil
 }
+
+// NodeNotReady reports whether Kubernetes itself sees the node as not serving:
+// its Ready condition is False or Unknown, or the node is not registered. An
+// error means Kubernetes could not be asked, which proves nothing either way.
+func (c *Client) NodeNotReady(ctx context.Context, nodeName string) (bool, error) {
+	n, err := c.clientset.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("get node %s: %w", nodeName, err)
+	}
+	for _, cond := range n.Status.Conditions {
+		if cond.Type == corev1.NodeReady {
+			return cond.Status != corev1.ConditionTrue, nil
+		}
+	}
+	return true, nil
+}

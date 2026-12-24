@@ -34,11 +34,12 @@ func (idleAgent) K3sStatus(context.Context, *models.Node, bool) (*pb.GetK3SStatu
 
 type noKube struct{}
 
-func (noKube) DrainNode(context.Context, string) error           { return nil }
-func (noKube) DeleteNode(context.Context, string) error          { return nil }
-func (noKube) EnsurePiNodeCRD(context.Context) error             { return nil }
-func (noKube) SyncPiNode(context.Context, k8s.PiNodeState) error { return nil }
-func (noKube) DeletePiNode(context.Context, string) error        { return nil }
+func (noKube) DrainNode(context.Context, string) error            { return nil }
+func (noKube) DeleteNode(context.Context, string) error           { return nil }
+func (noKube) NodeNotReady(context.Context, string) (bool, error) { return true, nil }
+func (noKube) EnsurePiNodeCRD(context.Context) error              { return nil }
+func (noKube) SyncPiNode(context.Context, k8s.PiNodeState) error  { return nil }
+func (noKube) DeletePiNode(context.Context, string) error         { return nil }
 
 func lifecycleServer(t *testing.T) (*Server, *storage.Database) {
 	t.Helper()

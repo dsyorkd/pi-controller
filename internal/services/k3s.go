@@ -335,7 +335,7 @@ func (s *K3sService) Decommission(ctx context.Context, nodeID uint, o Decommissi
 		if err := s.db.DB().First(&c, clusterID).Error; err != nil && !IsNotFound(notFoundOr(err, "cluster")) {
 			return notFoundOr(err, "cluster")
 		} else if err == nil && node.IsMaster() && c.MayHaveServer() {
-			return fmt.Errorf("%w: node %q is a server of active cluster %q; removing control plane servers is not supported yet", ErrConflict, node.Name, c.Name)
+			return fmt.Errorf("%w: node %q is a server of cluster %q; removing control plane servers is not supported yet", ErrConflict, node.Name, c.Name)
 		}
 		if err := s.leaveKubernetes(ctx, &node, clusterID); err != nil {
 			return err

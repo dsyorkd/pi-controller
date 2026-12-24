@@ -3,8 +3,12 @@ package services
 import (
 	"context"
 	"fmt"
+	"net"
 	"sync"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
@@ -17,6 +21,10 @@ const (
 	AgentStateHealthy     = "healthy"
 	AgentStateUpgrading   = "upgrading"
 	AgentStateUnreachable = "unreachable"
+	// AgentStateRejected means the agent answered but refused the controller
+	// (a rotated token, or an agent too old for the request). That is a fault
+	// to fix, not silence, so it never leads to a removal.
+	AgentStateRejected = "rejected"
 )
 
 const (
@@ -100,7 +108,41 @@ type probeResult struct {
 
 type probeStatus struct {
 	ok          bool
+	rejected    bool // the agent answered, but refused or did not understand the request
 	k3sNotFound bool // the agent answered and K3s is not installed
+}
+
+// answeredWithError reports whether err came from an agent that is up and
+// talking: it replied with an authentication, permission or version error.
+// Anything else (no route, refused connection, timeout) is silence.
+func answeredWithError(err error) bool {
+	switch status.Code(err) {
+	case codes.Unauthenticated, codes.PermissionDenied, codes.Unimplemented:
+		return true
+	}
+	return false
+}
+
+// isLocalNode reports whether the node's address is this machine, whose own
+// agent always answers and so says nothing about the network.
+func isLocalNode(n *models.Node) bool {
+	ip := net.ParseIP(n.IPAddress)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok && ipn.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckAll probes every node with an agent, records the outcome and acts on
@@ -113,21 +155,27 @@ func (w *AgentWatcher) CheckAll(ctx context.Context) {
 	}
 	results := w.probeAll(ctx, nodes)
 
+	// An agent that answers, even to refuse, proves the network works. This
+	// machine's own agent proves nothing, so it does not count: if no other
+	// node answers, the fault is more likely this machine's network than every
+	// agent at once, and nobody is removed on this evidence.
 	reachable := 0
 	for _, r := range results {
-		if r.st.ok {
+		if (r.st.ok || r.st.rejected) && !isLocalNode(r.node) {
 			reachable++
 		}
 	}
-	// If nothing answers, the fault is more likely this machine's network than
-	// every agent at once, so nobody is removed on this evidence.
 	removalsAllowed := reachable > 0
 
+	// At most one node is removed per pass, so a fault that fools the checks
+	// cannot empty a cluster in one go.
 	for _, r := range results {
 		if ctx.Err() != nil {
 			return
 		}
-		w.evaluate(ctx, r, removalsAllowed)
+		if w.evaluate(ctx, r, removalsAllowed) {
+			removalsAllowed = false
+		}
 	}
 	w.syncCRs(ctx)
 }
@@ -146,8 +194,11 @@ func (w *AgentWatcher) probeAll(ctx context.Context, nodes []models.Node) []prob
 			defer cancel()
 			st, err := w.agent.K3sStatus(cctx, &nodes[i], false)
 			out[i] = probeResult{node: &nodes[i]}
-			if err == nil {
+			switch {
+			case err == nil:
 				out[i].st = probeStatus{ok: true, k3sNotFound: k3sGone(st)}
+			case answeredWithError(err):
+				out[i].st = probeStatus{rejected: true}
 			}
 		}(i)
 	}
@@ -168,7 +219,8 @@ func silentSince(n *models.Node) time.Time {
 	return t
 }
 
-func (w *AgentWatcher) evaluate(ctx context.Context, r probeResult, removalsAllowed bool) {
+// evaluate records one node's probe and reports whether it removed the node.
+func (w *AgentWatcher) evaluate(ctx context.Context, r probeResult, removalsAllowed bool) bool {
 	n := r.node
 	now := w.now()
 	cols := map[string]interface{}{}
@@ -181,6 +233,11 @@ func (w *AgentWatcher) evaluate(ctx context.Context, r probeResult, removalsAllo
 		if n.K3sCleanupPending {
 			w.finishCleanup(ctx, n, r.st.k3sNotFound)
 		}
+	case r.st.rejected:
+		// Heard from, but not usable: not silence, so the grace clock restarts.
+		cols["agent_seen_at"] = now
+		n.AgentSeenAt = &now
+		state = AgentStateRejected
 	case n.AgentSeenAt == nil:
 		// First look at a node we have not heard from yet, such as one that
 		// was there before this feature: the silence starts counting now.
@@ -199,9 +256,9 @@ func (w *AgentWatcher) evaluate(ctx context.Context, r probeResult, removalsAllo
 		state = AgentStateUpgrading
 	}
 
-	if state == AgentStateUnreachable && removalsAllowed && w.shouldRemove(n, now) {
+	if state == AgentStateUnreachable && removalsAllowed && w.shouldRemove(n, now) && w.kubernetesAgrees(ctx, n) {
 		w.remove(ctx, n)
-		return
+		return true
 	}
 
 	if n.AgentState != state {
@@ -209,6 +266,48 @@ func (w *AgentWatcher) evaluate(ctx context.Context, r probeResult, removalsAllo
 		n.AgentState = state
 	}
 	w.save(n, cols)
+	return false
+}
+
+// kubernetesAgrees asks the cluster whether it also sees the node as not
+// serving. A silent agent alone can be a blocked port; a node Kubernetes still
+// reports Ready is working. If the cluster cannot be asked, or the node's
+// Kubernetes name was never recorded (its hostname may differ from its display
+// name, so "not found" would prove nothing), nothing is removed. The server
+// always wires a Kubernetes client in whenever it runs this watcher.
+func (w *AgentWatcher) kubernetesAgrees(ctx context.Context, n *models.Node) bool {
+	if n.ClusterID == nil {
+		return true
+	}
+	if w.kube == nil {
+		return false
+	}
+	if n.NodeName == "" {
+		w.logger.WithField("node", n.Name).Warn("Agent silent, but the node's Kubernetes name is not recorded; not removing it")
+		return false
+	}
+	var c models.Cluster
+	if err := w.db.DB().First(&c, *n.ClusterID).Error; err != nil {
+		return false
+	}
+	name := n.NodeName
+	notReady := false
+	cctx, cancel := context.WithTimeout(ctx, watchProbeTimeout)
+	defer cancel()
+	err := withKube(w.db, w.kube, &c, func(m KubeNodeManager) error {
+		var e error
+		notReady, e = m.NodeNotReady(cctx, name)
+		return e
+	})
+	if err != nil {
+		w.logger.WithFields(map[string]interface{}{"node_id": n.ID, "error": err}).
+			Warn("Agent silent, but Kubernetes could not be asked; not removing the node")
+		return false
+	}
+	if !notReady {
+		w.logger.WithField("node", n.Name).Warn("Agent silent, but Kubernetes still sees the node as Ready; not removing it")
+	}
+	return notReady
 }
 
 // shouldRemove reports whether a silent agent has run out its grace period.
@@ -236,12 +335,25 @@ func (w *AgentWatcher) remove(ctx context.Context, n *models.Node) {
 // finishCleanup removes K3s from a node that was taken out of its cluster while
 // its agent was away, now that the agent answers again.
 func (w *AgentWatcher) finishCleanup(ctx context.Context, n *models.Node, k3sGone bool) {
+	var cur models.Node // the node may have been re-added since this pass listed it
+	if err := w.db.DB().Select("cluster_id").First(&cur, n.ID).Error; err == nil {
+		n.ClusterID = cur.ClusterID
+	}
+	if n.ClusterID != nil {
+		// The node was added to a cluster again: the K3s on it is the new one.
+		w.db.DB().Model(&models.Node{}).Where("id = ?", n.ID).Update("k3s_cleanup_pending", false)
+		n.K3sCleanupPending = false
+		return
+	}
 	if !k3sGone {
+		// The flag stays until a later probe reports K3s gone: an accepted
+		// uninstall is not a finished one.
 		if err := w.agent.UninstallK3s(ctx, n); err != nil {
 			w.logger.WithFields(map[string]interface{}{"node_id": n.ID, "error": err}).Warn("Could not clean up K3s on returned node; will retry")
 			return
 		}
-		w.logger.WithField("node", n.Name).Info("Removed K3s from a node that left its cluster while away")
+		w.logger.WithField("node", n.Name).Info("Removing K3s from a node that left its cluster while away")
+		return
 	}
 	if err := w.db.DB().Model(&models.Node{}).Where("id = ?", n.ID).Update("k3s_cleanup_pending", false).Error; err == nil {
 		n.K3sCleanupPending = false
@@ -334,6 +446,9 @@ func (w *AgentWatcher) piNodeState(n *models.Node) k8s.PiNodeState {
 	case n.InMaintenance(now):
 		st.Phase = k8s.PiNodePhaseUpgrading
 		st.Message = fmt.Sprintf("upgrade mode until %s", n.MaintenanceUntil.UTC().Format(time.RFC3339))
+	case n.AgentState == AgentStateRejected:
+		st.Phase = k8s.PiNodePhaseUnreachable
+		st.Message = "agent answered but refused the controller; check the agent's token and version"
 	case n.AgentState == AgentStateUnreachable:
 		st.Phase = k8s.PiNodePhaseUnreachable
 		due := silentSince(n).Add(w.grace)

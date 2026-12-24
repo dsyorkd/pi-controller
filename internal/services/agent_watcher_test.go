@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 
 	"github.com/dsyorkd/pi-controller/internal/logger"
@@ -24,12 +26,13 @@ import (
 type lifeAgent struct {
 	mu        sync.Mutex
 	down      map[string]bool
+	rejected  map[string]bool // answer, but with an Unauthenticated error
 	installed map[string]bool
 	removed   []string
 }
 
 func newLifeAgent() *lifeAgent {
-	return &lifeAgent{down: map[string]bool{}, installed: map[string]bool{}}
+	return &lifeAgent{down: map[string]bool{}, rejected: map[string]bool{}, installed: map[string]bool{}}
 }
 
 func (a *lifeAgent) setDown(name string, v bool) { a.mu.Lock(); a.down[name] = v; a.mu.Unlock() }
@@ -55,6 +58,9 @@ func (a *lifeAgent) K3sStatus(_ context.Context, n *models.Node, _ bool) (*pb.Ge
 	if a.down[n.Name] {
 		return nil, errors.New("agent down")
 	}
+	if a.rejected[n.Name] {
+		return nil, status.Error(codes.Unauthenticated, "bad token")
+	}
 	if a.installed[n.Name] {
 		return &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLED}, nil
 	}
@@ -67,6 +73,8 @@ type fakeKube struct {
 	calls    []string
 	piNodes  map[string]k8s.PiNodeState
 	drainErr error
+	ready    map[string]bool // nodes Kubernetes sees as Ready; others are NotReady
+	readyErr error
 }
 
 func (f *fakeKube) rec(s string) { f.mu.Lock(); f.calls = append(f.calls, s); f.mu.Unlock() }
@@ -75,7 +83,12 @@ func (f *fakeKube) DrainNode(_ context.Context, n string) error {
 	return f.drainErr
 }
 func (f *fakeKube) DeleteNode(_ context.Context, n string) error { f.rec("delete " + n); return nil }
-func (f *fakeKube) EnsurePiNodeCRD(context.Context) error        { f.rec("crd"); return nil }
+func (f *fakeKube) NodeNotReady(_ context.Context, n string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.ready[n], f.readyErr
+}
+func (f *fakeKube) EnsurePiNodeCRD(context.Context) error { f.rec("crd"); return nil }
 func (f *fakeKube) SyncPiNode(_ context.Context, s k8s.PiNodeState) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -286,7 +299,95 @@ func TestWatcher_ReturningNodeHasK3sCleanedUp(t *testing.T) {
 	f.agent.setDown("worker", false)
 	f.check()
 	assert.Contains(t, f.agent.removed, "worker")
+	assert.True(t, f.node(t, f.worker.ID).K3sCleanupPending, "an accepted uninstall is not a finished one")
+	f.check()
+	assert.False(t, f.node(t, f.worker.ID).K3sCleanupPending, "cleared once K3s reports gone")
+}
+
+func TestWatcher_ReAddedNodeKeepsItsNewK3s(t *testing.T) {
+	f := newLifeFixture(t)
+	f.check()
+	f.agent.setDown("worker", true)
+	f.advance(testGrace + time.Minute)
+	f.check()
+	require.True(t, f.node(t, f.worker.ID).K3sCleanupPending)
+
+	// The admin adds the node back before the watcher sees it return.
+	require.NoError(t, f.db.DB().Model(&models.Node{}).Where("id = ?", f.worker.ID).Update("cluster_id", f.cluster.ID).Error)
+	f.agent.setDown("worker", false)
+	f.check()
+	assert.Empty(t, f.agent.removed, "the new K3s is not uninstalled")
 	assert.False(t, f.node(t, f.worker.ID).K3sCleanupPending)
+}
+
+func TestWatcher_RefusedByAgentIsNotSilence(t *testing.T) {
+	f := newLifeFixture(t)
+	f.check()
+	f.agent.mu.Lock()
+	f.agent.rejected["worker"] = true
+	f.agent.mu.Unlock()
+	f.advance(testGrace * 3)
+	f.check()
+	f.advance(testGrace * 3)
+	f.check()
+	w := f.node(t, f.worker.ID)
+	assert.NotNil(t, w.ClusterID, "a rotated token must not remove a running worker")
+	assert.Equal(t, AgentStateRejected, w.AgentState)
+	assert.Empty(t, f.agent.removed)
+}
+
+func TestWatcher_KubernetesStillReadyMeansNoRemoval(t *testing.T) {
+	f := newLifeFixture(t)
+	f.kube.ready = map[string]bool{"worker": true}
+	f.check()
+	f.agent.setDown("worker", true)
+	f.advance(testGrace + time.Minute)
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID, "a blocked agent port alone does not remove a Ready node")
+
+	f.kube.ready = nil
+	f.check()
+	assert.Nil(t, f.node(t, f.worker.ID).ClusterID, "once Kubernetes also sees it down it goes")
+}
+
+func TestWatcher_KubernetesUnaskableMeansNoRemoval(t *testing.T) {
+	f := newLifeFixture(t)
+	f.kube.readyErr = errors.New("apiserver down")
+	f.check()
+	f.agent.setDown("worker", true)
+	f.advance(testGrace + time.Minute)
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID)
+}
+
+func TestWatcher_AtMostOneRemovalPerPass(t *testing.T) {
+	f := newLifeFixture(t)
+	w2 := f.addNode(t, "worker2", "10.0.0.12", models.NodeRoleWorker)
+	f.check()
+	f.agent.setDown("worker", true)
+	f.agent.setDown("worker2", true)
+	f.advance(testGrace + time.Minute)
+	f.check()
+	gone := 0
+	for _, id := range []uint{f.worker.ID, w2.ID} {
+		if f.node(t, id).ClusterID == nil {
+			gone++
+		}
+	}
+	assert.Equal(t, 1, gone)
+	f.check()
+	assert.Nil(t, f.node(t, f.worker.ID).ClusterID)
+	assert.Nil(t, f.node(t, w2.ID).ClusterID, "the next pass takes the other")
+}
+
+func TestWatcher_OnlyThisMachinesAgentAnsweringRemovesNobody(t *testing.T) {
+	f := newLifeFixture(t)
+	require.NoError(t, f.db.DB().Model(&models.Node{}).Where("id = ?", f.master.ID).Update("ip_address", "127.0.0.1").Error)
+	f.check()
+	f.agent.setDown("worker", true)
+	f.advance(testGrace + time.Minute)
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID, "the local agent answering says nothing about the LAN")
 }
 
 func TestLifecycle_UninstallRemovesNodeEverywhere(t *testing.T) {
@@ -346,4 +447,16 @@ func TestClusterDeleteUnlinksNodesAndStopsK3s(t *testing.T) {
 		assert.Equal(t, models.NodeStatusDiscovered, got.Status)
 	}
 	assert.ElementsMatch(t, []string{"master", "worker"}, f.agent.removed, "servers too")
+}
+
+func TestWatcher_UnknownKubernetesNameMeansNoRemoval(t *testing.T) {
+	f := newLifeFixture(t)
+	// Kubernetes knows the worker under its hostname; the controller never recorded it.
+	require.NoError(t, f.db.DB().Model(&models.Node{}).Where("id = ?", f.worker.ID).Update("node_name", "").Error)
+	f.kube.ready = map[string]bool{"worker-hostname": true}
+	f.check()
+	f.agent.setDown("worker", true)
+	f.advance(testGrace + time.Minute)
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID)
 }
