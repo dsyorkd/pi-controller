@@ -57,6 +57,7 @@ func SetupTestDBFile(t *testing.T) (*gorm.DB, func()) {
 		&models.User{},
 		&models.JoinToken{},
 		&models.JoinRequest{},
+		&models.Session{},
 	)
 	require.NoError(t, err)
 

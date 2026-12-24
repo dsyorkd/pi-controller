@@ -42,6 +42,8 @@ type SystemAgent interface {
 	ConfirmSystemChangeFresh(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error)
 	RetrySystemChangeRollback(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error)
 	SystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error)
+	PlanFormat(ctx context.Context, node *models.Node, req *pb.FormatRequest) (*pb.FormatPlan, error)
+	ApplyFormat(ctx context.Context, node *models.Node, req *pb.FormatRequest) (*pb.FormatResult, error)
 }
 
 // NodeSystemInventory is a node's operating system inventory as the API

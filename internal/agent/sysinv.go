@@ -46,6 +46,7 @@ type statfsFunc func(path string) (total, used, avail int64, err error)
 type sysEnv struct {
 	fs       netFS
 	run      runFunc
+	runLong  runFunc // for commands that take minutes and whose own messages matter; nil means run
 	has      func(binary string) bool
 	statfs   statfsFunc
 	statWait time.Duration
@@ -55,9 +56,10 @@ type sysEnv struct {
 
 func realSysEnv() sysEnv {
 	return sysEnv{
-		fs:  netFS{root: "/"},
-		run: runCommand,
-		has: func(b string) bool { _, err := exec.LookPath(b); return err == nil },
+		fs:      netFS{root: "/"},
+		run:     runCommand,
+		runLong: runLongCommand,
+		has:     func(b string) bool { _, err := exec.LookPath(b); return err == nil },
 		statfs: func(path string) (int64, int64, int64, error) {
 			var st syscall.Statfs_t
 			if err := syscall.Statfs(path, &st); err != nil {
@@ -716,4 +718,17 @@ func collectDNS(e sysEnv) *pb.DNSInfo {
 		d.Resolver = "static"
 	}
 	return d
+}
+
+// runLongCommand runs a command that may take minutes (a new filesystem on a big disk) and returns its output,
+// error messages included. It is bounded by the context it is given.
+func runLongCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.CombinedOutput()
+	if len(out) > maxCmdOutput {
+		out = out[:maxCmdOutput]
+	}
+	return out, err
 }

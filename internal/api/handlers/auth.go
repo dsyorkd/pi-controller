@@ -43,10 +43,32 @@ func (h *AuthHandler) Login(c *gin.Context) {
 
 	pair, err := h.service.Login(req.Username, req.Password)
 	if err != nil {
+		h.auditLogin(c, req.Username, false)
 		h.respond(c, err, "Login failed")
 		return
 	}
+	h.auditLogin(c, req.Username, true)
 	c.JSON(http.StatusOK, pair)
+}
+
+// auditLogin records who tried to sign in, from where, and whether it worked.
+// The name is client text, so it is cut short before it is logged.
+func (h *AuthHandler) auditLogin(c *gin.Context, username string, ok bool) {
+	if len(username) > 64 {
+		username = username[:64]
+	}
+	entry := h.logger.WithFields(map[string]interface{}{
+		"event_type": "login",
+		"username":   username,
+		"client_ip":  c.ClientIP(),
+		"request_id": middleware.GetRequestID(c),
+		"success":    ok,
+	})
+	if ok {
+		entry.Info("Login succeeded")
+		return
+	}
+	entry.Warn("Login failed")
 }
 
 // Refresh exchanges a refresh token for a new token pair.
@@ -74,8 +96,23 @@ func callerID(c *gin.Context) (uint, bool) {
 	return uint(id), err == nil
 }
 
-// Logout ends every session of the signed-in user.
+// Logout ends the session the request was made from and no other. A token from before sessions existed names
+// none, so for it this still signs out everywhere.
 func (h *AuthHandler) Logout(c *gin.Context) {
+	id, ok := callerID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized", "message": "Invalid credentials"})
+		return
+	}
+	if err := h.service.EndSession(middleware.GetUsername(c), middleware.GetSessionID(c), id); err != nil {
+		respondServiceError(c, h.logger, err, "User", "Logout failed")
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// LogoutAll ends every session of the signed-in user, on every device.
+func (h *AuthHandler) LogoutAll(c *gin.Context) {
 	id, ok := callerID(c)
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized", "message": "Invalid credentials"})

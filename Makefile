@@ -114,7 +114,7 @@ test-coverage: test ## Run tests with coverage report
 test-coverage-threshold: test ## Check if coverage meets minimum threshold
 	@echo "Checking coverage threshold..."
 	@go tool cover -func=coverage.out | grep total | awk '{print $$3}' | sed 's/%//' > coverage.tmp
-	@COVERAGE=$$(cat coverage.tmp); if [ "$$COVERAGE" -lt "80" ]; then echo "Coverage $$COVERAGE% is below 80% threshold"; exit 1; else echo "Coverage $$COVERAGE% meets 80% threshold"; fi
+	@COVERAGE=$$(cat coverage.tmp); if awk -v c="$$COVERAGE" 'BEGIN { exit !(c < 80) }'; then echo "Coverage $$COVERAGE% is below 80% threshold"; exit 1; else echo "Coverage $$COVERAGE% meets 80% threshold"; fi
 	@rm -f coverage.tmp
 
 benchmark: ## Run benchmarks
@@ -342,7 +342,6 @@ clean-all: clean ## Clean all generated files
 	@echo "Cleaning all generated files..."
 	go clean -cache
 	go clean -modcache
-	docker system prune -f
 
 # Release
 release: clean fmt vet test build-all ## Build release artifacts

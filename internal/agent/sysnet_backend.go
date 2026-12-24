@@ -3,6 +3,9 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -23,7 +26,7 @@ type netBackend interface {
 }
 
 // netBackendFor picks the tool that manages the node's network: NetworkManager when it runs, else netplan, else
-// systemd-networkd. It is nil when none of them applies.
+// systemd-networkd, else ifupdown. It is nil when none of them applies.
 func netBackendFor(ctx context.Context, e sysEnv) netBackend {
 	switch {
 	case nmRunning(ctx, e):
@@ -32,6 +35,8 @@ func netBackendFor(ctx context.Context, e sysEnv) netBackend {
 		return netplanBackend{}
 	case networkdInUse(ctx, e):
 		return networkdBackend{}
+	case ifupdownInUse(ctx, e):
+		return ifupdownBackend{}
 	}
 	return nil
 }
@@ -43,8 +48,40 @@ func netTarget(ctx context.Context, e sysEnv, dev string) (netBackend, nmIPv4, s
 		_, _, why := nmTarget(ctx, e, dev)
 		return nil, nmIPv4{}, why
 	}
+	if _, isNM := be.(nmBackend); !isNM {
+		if why := netStacked(e, dev); why != "" {
+			return be, nmIPv4{}, why
+		}
+	}
 	cur, why := be.target(ctx, e, dev)
 	return be, cur, why
+}
+
+// netStacked says why an interface is not changed when something else is built on it, or it is built on
+// something else: a VLAN, bridge, bond or other upper device, or a master it belongs to. Taking such an interface
+// down or restarting it removes the routes and addresses of everything on top of it. It reads the kernel's view,
+// so it holds whatever the configuration files say. An empty answer means nothing was found.
+func netStacked(e sysEnv, dev string) string {
+	base := e.fs.path("/sys/class/net/" + dev)
+	if ups, _ := filepath.Glob(base + "/upper_*"); len(ups) > 0 {
+		return dev + " has " + strings.TrimPrefix(filepath.Base(ups[0]), "upper_") + " built on it (a VLAN, bridge or bond), which would lose its addresses and routes, so it is not changed from here"
+	}
+	if m, err := os.Readlink(base + "/master"); err == nil {
+		return dev + " is a member of " + filepath.Base(m) + " (a bridge or bond), so it is not changed from here"
+	}
+	if _, err := os.Lstat(base + "/master"); err == nil {
+		return dev + " is a member of a bridge or bond, so it is not changed from here"
+	}
+	if ents, err := os.ReadDir(e.fs.path("/sys/class/net")); err == nil {
+		for _, en := range ents {
+			if strings.HasPrefix(en.Name(), dev+".") {
+				if _, err := strconv.Atoi(strings.TrimPrefix(en.Name(), dev+".")); err == nil {
+					return en.Name() + " (a VLAN) is built on " + dev + ", so it is not changed from here"
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // ipLive reads the IPv4 addresses an interface has, from the kernel's view.

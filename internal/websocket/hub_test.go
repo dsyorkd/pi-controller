@@ -146,3 +146,34 @@ func TestOpenConnectionNoticesRevocationOnItsOwn(t *testing.T) {
 	_, _, err := conn.ReadMessage()
 	assert.Error(t, err)
 }
+
+func TestOneAccountCannotTakeEverySlot(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := NewHub(logger.Default())
+	r := gin.New()
+	r.GET("/ws", func(c *gin.Context) {
+		c.Set("username", c.Query("u"))
+		h.Handler()(c)
+	})
+	ts := httptest.NewServer(r)
+	t.Cleanup(ts.Close)
+	t.Cleanup(h.Close)
+	url := func(u string) string { return "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws?u=" + u }
+
+	for i := 0; i < maxPerUser; i++ {
+		conn, _, err := gws.DefaultDialer.Dial(url("viewer"), nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { conn.Close() })
+	}
+	require.Eventually(t, func() bool { return h.ClientCount() == maxPerUser }, 2*time.Second, 10*time.Millisecond)
+
+	_, resp, err := gws.DefaultDialer.Dial(url("viewer"), nil)
+	require.Error(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, 503, resp.StatusCode)
+
+	admin, _, err := gws.DefaultDialer.Dial(url("admin"), nil)
+	require.NoError(t, err, "another account still gets in")
+	t.Cleanup(func() { admin.Close() })
+	require.Eventually(t, func() bool { return h.ClientCount() == maxPerUser+1 }, 2*time.Second, 10*time.Millisecond)
+}

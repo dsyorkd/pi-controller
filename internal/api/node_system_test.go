@@ -37,6 +37,7 @@ type fakeSystemAgent struct {
 	jobErr     string
 	lastChange *pb.SystemChange // the change the node was last asked to plan or apply
 	power      *fakePower       // when set, what the node says about a restart
+	format     *fakeFormat      // when set, the node's one data disk
 }
 
 // fakePower is a node that restarts: its boot id changes once a reboot was asked for.

@@ -143,6 +143,8 @@ func planPower(ctx context.Context, e sysEnv, action string) (*pb.PowerPlan, err
 	if p.Refused == "" {
 		if msg := changeInFlight(); msg != "" {
 			p.Refused = msg + ", and a restart now would cut it off"
+		} else if d := formattingNow(); d != "" {
+			p.Refused = "the disk " + d + " is being formatted, and a restart now would leave it half erased. Wait until it has finished"
 		} else if n := installersRunning(); n > 0 {
 			p.Refused = "a K3s or app install is running on this node, and a restart now would cut it off. Wait until it has finished"
 		} else if msg := packageWorkBusy(e); msg != "" {
@@ -205,6 +207,15 @@ func applyPower(ctx context.Context, e sysEnv, req *pb.PowerRequest) (*pb.PowerS
 		time.AfterFunc(ttl, clearPowerPending)
 	}()
 	return &pb.PowerStatus{Action: p.Action, BootId: p.BootId, AtUnix: time.Now().Unix()}, nil
+}
+
+func init() {
+	// A disk is not erased while the node is about to restart in the middle of it.
+	restartPending = func() string {
+		powerMu.Lock()
+		defer powerMu.Unlock()
+		return powerPending
+	}
 }
 
 func clearPowerPending() {

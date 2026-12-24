@@ -235,3 +235,21 @@ func TestAnAcknowledgementOnlyCoversThePlanThePersonRead(t *testing.T) {
 	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: dg(t, e, "reboot")})
 	require.NoError(t, err)
 }
+
+func TestARestartIsRefusedWhileADiskIsBeingFormattedAndAFormatWhileARestartIsPending(t *testing.T) {
+	e, log, _ := powerNode(t)
+	formatMu.Lock()
+	formatting = "/dev/sdb"
+	formatMu.Unlock()
+	p, err := planPower(context.Background(), e, "reboot")
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "is being formatted")
+	formatMu.Lock()
+	formatting = ""
+	formatMu.Unlock()
+
+	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: dg(t, e, "reboot")})
+	require.NoError(t, err)
+	assert.Equal(t, "reboot", restartPending(), "a disk plan sees the restart that is about to start")
+	_ = log
+}

@@ -229,6 +229,27 @@ func getAllMigrations() []MigrationDefinition {
 			},
 			Down: func(db *gorm.DB) error { return db.Exec("DROP TABLE IF EXISTS node_actions").Error },
 		},
+		{
+			ID:          "20261224000040",
+			Description: "Create sessions, so refresh tokens rotate and one sign-in can end without ending the others",
+			Up: func(db *gorm.DB) error {
+				return db.Exec(`
+				CREATE TABLE IF NOT EXISTS sessions (
+					id TEXT PRIMARY KEY,
+					username TEXT NOT NULL,
+					current_jti TEXT NOT NULL,
+					prev_jti TEXT,
+					prev_until DATETIME,
+					created_at DATETIME,
+					last_used_at DATETIME,
+					expires_at DATETIME NOT NULL,
+					revoked_at DATETIME
+				);
+				CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
+				`).Error
+			},
+			Down: func(db *gorm.DB) error { return db.Exec("DROP TABLE IF EXISTS sessions").Error },
+		},
 	}
 }
 

@@ -37,3 +37,10 @@ test/security/data/
 # Built web UI staged for go:embed (see `make ui`); only .gitkeep is tracked
 /internal/webui/dist/*
 !/internal/webui/dist/.gitkeep
+
+# Local runtime state: databases, generated secrets and keys, wheels
+/data/
+*.db
+*.whl
+*.key
+*.secret
