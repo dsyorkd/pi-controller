@@ -62,6 +62,39 @@ func TestReconcilerFollowsSettings(t *testing.T) {
 	assert.False(t, svc.Runtime().Running, "turning serving off stops the server")
 }
 
+// heldPort is a UDP and TCP port that nothing else can use until it is released.
+type heldPort struct {
+	addr string
+	pc   net.PacketConn
+	ln   net.Listener
+}
+
+func (h *heldPort) release() {
+	_ = h.pc.Close()
+	_ = h.ln.Close()
+}
+
+// holdPort holds the same port number on UDP and TCP. The DNS server needs
+// both, so holding only one would leave the other to whatever else in the
+// test run happens to pick that number.
+func holdPort(t *testing.T) *heldPort {
+	t.Helper()
+	for i := 0; i < 20; i++ {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		require.NoError(t, err)
+		ln, err := net.Listen("tcp", pc.LocalAddr().String())
+		if err != nil {
+			_ = pc.Close()
+			continue
+		}
+		h := &heldPort{addr: pc.LocalAddr().String(), pc: pc, ln: ln}
+		t.Cleanup(h.release)
+		return h
+	}
+	t.Fatal("no port free on both UDP and TCP")
+	return nil
+}
+
 // A start that fails is tried again after a while, not only when settings change.
 func TestReconcilerRetriesAFailedStart(t *testing.T) {
 	scfg := storage.DefaultConfig()
@@ -71,10 +104,9 @@ func TestReconcilerRetriesAFailedStart(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	svc := services.NewDNSSDService(db)
 
-	taken, err := net.ListenPacket("udp", "127.0.0.1:0") // the port is busy for now
-	require.NoError(t, err)
+	taken := holdPort(t) // the port is busy for now
 	cfg := &config.Config{}
-	cfg.Discovery.DNSSD.Serve.Listen = taken.LocalAddr().String()
+	cfg.Discovery.DNSSD.Serve.Listen = taken.addr
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	self := discovery.Instance{Name: "pi-03", Host: "pi-03", IPs: []net.IP{net.ParseIP("192.168.4.12")}, Port: 8080, Scheme: "https"}
 	r := &dnssdReconciler{cfg: cfg, svc: svc, self: self, log: logger.Default(), now: func() time.Time { return now }}
@@ -86,7 +118,7 @@ func TestReconcilerRetriesAFailedStart(t *testing.T) {
 	require.False(t, svc.Runtime().Running)
 	assert.NotEmpty(t, svc.Runtime().Error, "the failure is reported")
 
-	require.NoError(t, taken.Close()) // the port frees up
+	taken.release() // the port frees up
 	now = now.Add(10 * time.Second)
 	r.reconcile()
 	assert.False(t, svc.Runtime().Running, "not tried on every poll")

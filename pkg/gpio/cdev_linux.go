@@ -100,6 +100,11 @@ func (g *cdevGPIO) ConfigurePin(config PinConfig) error {
 	if config.PWMFrequency > 0 && !pwmCapable(config.Pin) {
 		return fmt.Errorf("pin %d does not support PWM", config.Pin)
 	}
+	// Say so when the pin is configured, not later when the first duty cycle is
+	// set: software PWM cannot go as fast as the controller's general limit.
+	if err := checkSoftwarePWMFrequency(config.PWMFrequency); err != nil {
+		return err
+	}
 	old := g.lines[config.Pin]
 	if old != nil && old.config == config {
 		return nil // already like this: the line keeps its direction, pull and value
@@ -224,6 +229,14 @@ func (g *cdevGPIO) ListConfiguredPins() ([]PinState, error) {
 // maxSoftwarePWMHz caps software PWM: each edge is a timer wake-up and a
 // syscall, so higher rates only burn CPU and cannot be kept accurate.
 const maxSoftwarePWMHz = 1000
+
+// checkSoftwarePWMFrequency refuses a frequency software PWM cannot hold (0 means no PWM).
+func checkSoftwarePWMFrequency(hz int) error {
+	if hz < 0 || hz > maxSoftwarePWMHz {
+		return fmt.Errorf("PWM frequency %d Hz is too high for software PWM on this node (1-%d Hz)", hz, maxSoftwarePWMHz)
+	}
+	return nil
+}
 
 // SetPWM runs software PWM on an output pin configured with a PWM frequency.
 func (g *cdevGPIO) SetPWM(pin, frequency, dutyCycle int) error {

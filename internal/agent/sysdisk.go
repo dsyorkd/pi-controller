@@ -241,14 +241,19 @@ func collectDiskHealth(ctx context.Context, e sysEnv) *pb.GetDiskHealthResponse 
 		}
 		pending++
 		go func(i int, dev string) {
-			defer releaseDisk(dev)
 			select {
 			case sem <- struct{}{}:
-				defer func() { <-sem }()
 			case <-total.Done():
+				releaseDisk(dev)
 				return
 			}
-			out <- result{i, readDisk(total, e, dev)}
+			h := readDisk(total, e, dev)
+			<-sem
+			// Give the disk back before the answer is delivered: the caller may
+			// start the next read as soon as it has every answer, and must not
+			// find the disk still claimed by this one.
+			releaseDisk(dev)
+			out <- result{i, h}
 		}(i, dev)
 	}
 	for ; pending > 0; pending-- {
