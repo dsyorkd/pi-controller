@@ -12,7 +12,7 @@
     "dist:mac": "electron-builder --mac --arm64 --x64 --publish never"
   },
   "devDependencies": {
-    "electron": "^41.0.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.0.0"
   },
   "build": {
