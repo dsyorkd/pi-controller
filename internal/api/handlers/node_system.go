@@ -339,6 +339,22 @@ func (h *NodeSystemHandler) Sysctl(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Accounts returns the node's users and groups, with no password hash. Admin only; read only.
+func (h *NodeSystemHandler) Accounts(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Accounts(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's users and groups") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Firewall returns the node's firewall and what is listening on it. Admin only (it shows what the node exposes); read only.
 func (h *NodeSystemHandler) Firewall(c *gin.Context) {
 	if h.unavailable(c) {

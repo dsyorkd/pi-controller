@@ -735,6 +735,21 @@ func (c *Client) Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlRe
 	return resp, nil
 }
 
+// Accounts reads the node's users and groups.
+func (c *Client) Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetAccounts(ctx, &pb.GetAccountsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s accounts: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ConfirmSystemChange keeps an applied change.
 func (c *Client) ConfirmSystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
