@@ -307,8 +307,8 @@ over gRPC; enroll it with `pi-agent join`.
 ### Who may change a node
 
 Registering a node by hand (`POST /nodes`, gRPC `CreateNode`) is an admin action, and so is changing a node's
-`ip_address`, `mac_address`, `status`, `role` or `cluster_id` (`PUT /nodes/{id}`): those decide where the controller
-sends the node's credentials and cluster commands. Operators can still rename nodes and edit their descriptive fields.
+`ip_address`, `mac_address`, `status`, `role`, `cluster_id` or `node_name` (`PUT /nodes/{id}`), or renaming a node that is in a cluster,: those decide where the controller
+sends the node's credentials and cluster commands. A request that sends those fields back unchanged is fine, so a client may send the whole node record with a new name. Operators can still rename nodes and edit their descriptive fields, and provisioning and deprovisioning a node (`POST /nodes/{id}/provision` and `/deprovision`) stay operator actions even though they set the node's cluster and role.
 
 ## One binary, two roles
 

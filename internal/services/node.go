@@ -71,11 +71,36 @@ type UpdateNodeRequest struct {
 	NodeName      *string            `json:"node_name,omitempty" validate:"omitempty,max=100"`
 }
 
-// TouchesIdentity reports whether the request changes where a node is, what it
-// claims to be or where it sits: the fields that decide where the controller
-// sends the node's agent token and cluster commands.
-func (r UpdateNodeRequest) TouchesIdentity() bool {
-	return r.IPAddress != nil || r.MACAddress != nil || r.Status != nil || r.Role != nil || r.ClusterID != nil
+// ChangesIdentity reports whether applying the request would really change where
+// a node is, what it claims to be or where it sits: the fields that decide where
+// the controller sends the node's agent token and cluster commands. A client that
+// sends the whole record back with unchanged values is not changing them.
+func (r UpdateNodeRequest) ChangesIdentity(n *models.Node) bool {
+	if r.IPAddress != nil && *r.IPAddress != n.IPAddress {
+		return true
+	}
+	if r.MACAddress != nil && models.CanonicalMAC(*r.MACAddress) != n.MACAddress {
+		return true
+	}
+	if r.Status != nil && *r.Status != n.Status {
+		return true
+	}
+	if r.Role != nil && *r.Role != n.Role {
+		return true
+	}
+	if r.ClusterID != nil && (n.ClusterID == nil || *r.ClusterID != *n.ClusterID) {
+		return true
+	}
+	// The Kubernetes node name is what the controller removes from a cluster, and
+	// a clustered node's own name is the fallback for it, so neither may be
+	// changed by an operator.
+	if r.NodeName != nil && *r.NodeName != n.NodeName {
+		return true
+	}
+	if r.Name != nil && *r.Name != n.Name && n.ClusterID != nil {
+		return true
+	}
+	return false
 }
 
 // NodeListOptions represents options for listing nodes

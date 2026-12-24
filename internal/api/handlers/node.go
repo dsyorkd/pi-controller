@@ -115,9 +115,16 @@ func (h *NodeHandler) Update(c *gin.Context) {
 
 	// Where a node is, what it is, and which cluster it belongs to decide where the
 	// controller sends its agent token and K3s commands, so only an admin changes them.
-	if role := middleware.GetUserRole(c); role != "" && role != middleware.RoleAdmin && req.TouchesIdentity() {
-		c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden", "message": "Changing a node's address, MAC address, status, role or cluster needs the admin role"})
-		return
+	if role := middleware.GetUserRole(c); role != "" && role != middleware.RoleAdmin {
+		current, err := h.service.GetByID(id, false)
+		if err != nil {
+			h.fail(c, err, "Failed to update node")
+			return
+		}
+		if req.ChangesIdentity(current) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden", "message": "Changing a node's address, MAC address, status, role or cluster needs the admin role"})
+			return
+		}
 	}
 
 	node, err := h.service.Update(id, req)
