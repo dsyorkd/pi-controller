@@ -154,3 +154,54 @@ func TestMariaDBPasswordIsGeneratedAndWordPressKeepsTheCallers(t *testing.T) {
 	assert.Equal(t, "chosenpass1", last.Settings["db_password"])
 	assert.NotContains(t, last.Settings, "password", "no password is invented for an app that does not take one")
 }
+
+// dataRefusingAgent behaves like a node that has data from an earlier deploy: it refuses unless told how to treat it.
+type dataRefusingAgent struct {
+	fakeAppAgent
+}
+
+func (a *dataRefusingAgent) DeployApp(ctx context.Context, n *models.Node, req *pb.DeployAppRequest) error {
+	if req.Settings["existing_data"] == "" {
+		return status.Error(codes.FailedPrecondition, "existing data: mariadb already has data on this node from an earlier deploy")
+	}
+	return a.fakeAppAgent.DeployApp(ctx, n, req)
+}
+
+// A node with old data refuses a new deploy with a conflict the UI can tell apart; the choice is passed on, and
+// reusing the data needs the password it was made with because the controller never kept it.
+func TestDeployOverExistingDataOverREST(t *testing.T) {
+	db, log := newTestDB(t)
+	agent := &dataRefusingAgent{}
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"},
+		log, db, api.WithAppAgent(agent))
+	node := &models.Node{Name: "db2", IPAddress: "10.3.0.4", MACAddress: "02:00:00:00:03:04", AgentToken: "a"}
+	require.NoError(t, db.DB().Create(node).Error)
+	path := "/api/v1/nodes/" + strconv.Itoa(int(node.ID)) + "/apps/mariadb"
+
+	rec := doJSON(srv, "POST", path, json.RawMessage(`{"settings":{"password":"a-new-password"}}`))
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	var body struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	assert.Equal(t, "existing_data", body.Code)
+	assert.Contains(t, body.Message, "earlier deploy")
+
+	// Reusing without the old password is refused before the node is asked: a made-up one would never open the data.
+	rec = doJSON(srv, "POST", path, json.RawMessage(`{"settings":{"existing_data":"reuse"}}`))
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Empty(t, agent.deploys)
+
+	rec = doJSON(srv, "POST", path, json.RawMessage(`{"settings":{"existing_data":"reuse","password":"the-old-password"}}`))
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	require.Len(t, agent.deploys, 1)
+	assert.Equal(t, "reuse", agent.deploys[0].Settings["existing_data"])
+	assert.Equal(t, "the-old-password", agent.deploys[0].Settings["password"])
+
+	// Starting fresh needs no old password: a new one is made as usual.
+	agent.deployed = false
+	rec = doJSON(srv, "POST", path, json.RawMessage(`{"settings":{"existing_data":"move_aside"}}`))
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.Len(t, agent.deploys[1].Settings["password"], 16)
+}

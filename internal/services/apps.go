@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -52,6 +53,21 @@ func (s *AppService) node(id uint) (*models.Node, error) {
 	return &node, nil
 }
 
+// ErrExistingData is the node's refusal to deploy an app over data an earlier deploy left behind. It is a conflict,
+// and callers can tell it from other conflicts: the answer is to choose between reusing the data (with the password it
+// was made with) and moving it aside.
+var ErrExistingData = errors.New("existing data")
+
+// existingDataMarker starts the agent's refusal message (see internal/agent/appdata.go).
+const existingDataMarker = "existing data:"
+
+type existingDataError struct{ msg string }
+
+func (e existingDataError) Error() string { return e.msg }
+func (e existingDataError) Is(target error) bool {
+	return target == ErrExistingData || target == ErrConflict
+}
+
 // agentError turns an agent failure into the matching service error, so a
 // bad request is a 400 and a busy node is a 409 rather than a 502.
 func agentError(err error) error {
@@ -63,11 +79,18 @@ func agentError(err error) error {
 		case codes.InvalidArgument:
 			return fmt.Errorf("%w: %s", ErrInvalidInput, st.Message())
 		case codes.FailedPrecondition:
+			if strings.HasPrefix(st.Message(), existingDataMarker) {
+				return existingDataError{msg: st.Message()}
+			}
 			return fmt.Errorf("%w: %s", ErrConflict, st.Message())
 		}
 	}
 	return fmt.Errorf("%w: %v", ErrAgentUnavailable, err)
 }
+
+// settingExistingData is the deploy setting that chooses what happens to data an earlier deploy left on the node:
+// "reuse" or "move_aside". The agent takes it out before the app sees its settings.
+const settingExistingData = "existing_data"
 
 // Deploy starts deploying an app on a node and returns the settings that were
 // used. A missing password is generated; it is returned here once and is not
@@ -80,6 +103,10 @@ func (s *AppService) Deploy(ctx context.Context, nodeID uint, app string, settin
 	used := make(map[string]string, len(settings)+1)
 	for k, v := range settings {
 		used[k] = v
+	}
+	if used[settingExistingData] == "reuse" && generatesPassword[app] && used["password"] == "" {
+		// A new password would not open the old data, and the controller does not keep the old one.
+		return nil, fmt.Errorf("%w: the password the existing data was made with is needed to reuse it", ErrInvalidInput)
 	}
 	if generatesPassword[app] && used["password"] == "" {
 		pw, err := randomPassword()

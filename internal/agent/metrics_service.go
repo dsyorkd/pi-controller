@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/shirou/gopsutil/v3/cpu"
@@ -169,7 +170,7 @@ func (m *MetricsService) collectCPUMetrics(ctx context.Context) (*pb.CPUMetrics,
 		user, system, idle, iowait := cpuBreakdown(before[0], after[0])
 		cpuMetrics.UserPercent, cpuMetrics.SystemPercent, cpuMetrics.IdlePercent, cpuMetrics.IowaitPercent = user, system, idle, iowait
 		if user+system+idle+iowait > 0 {
-			cpuMetrics.UsagePercent = 100 - idle - iowait
+			cpuMetrics.UsagePercent = math.Max(0, 100-idle-iowait) // the shares are floats that can sum a hair over 100
 		}
 	}
 	return cpuMetrics, nil
