@@ -232,10 +232,23 @@ systemd keeps restarting a node that stopped like this, and each start stops
 again on the same entry, until the node is upgraded. The reason is in the log
 each time.
 
-The version must never be raised until the leader waits for every member to report
-that it supports the new version. Otherwise the first upgraded leader stops all
-the older nodes. That check is tracked as F-027 in the master plan and has to land
-before the version is ever raised.
+The format is raised in steps, never by one node alone. Each node reports the
+newest command format it understands through gossip. The leader stamps every
+command with the newest format that *all* members of the Raft group are known to
+understand, so a newer build cannot hand an older node a command it would stop on.
+A member that is down, or has not reported (a build from before this existed), counts
+as format 1 and holds the fleet back. A change that cannot be written in an older
+format is refused with "not every node in the fleet is known to understand it yet"
+and works once every member has been upgraded and has reported in.
+
+A node is not admitted to the group (as voter or non-voter) if it reports a format
+older than one already written to the log, or has not reported one, once the fleet
+is past format 1: it could not read the log. Upgrade it, wait for it to show in the
+fleet, and admit it again. Snapshots are stamped with the newest format actually
+written, not the newest this build could write, so an older node can still restore
+a snapshot that holds only older data.
+
+CommandVersion stays at 1 in this release. Raising it is a later, separate change.
 
 ### The fleet secret
 

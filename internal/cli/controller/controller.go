@@ -307,6 +307,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 	if raftNode != nil {
 		caSvc.SetHolderHealth(holderHealth(raftNode, fl))
+		raftNode.SetVersionSource(memberVersions(fl))
 	}
 
 	apiServer := api.New(&cfg.API, log, db, apiOpts...)
@@ -651,5 +652,22 @@ func holderHealth(node *replicated.Node, fl *fleet.Fleet) func(string) services.
 			}
 		}
 		return h
+	}
+}
+
+// memberVersions tells the Raft node which replicated-log command format each
+// member reported through gossip. A member that is offline, or has not reported
+// one, is unknown, which holds the fleet's format back instead of stopping it.
+func memberVersions(fl *fleet.Fleet) replicated.VersionSource {
+	return func(id string) (int, bool) {
+		if fl == nil {
+			return 0, false
+		}
+		for _, m := range fl.Members() {
+			if m.Name == id && m.Online && m.CmdVersion > 0 {
+				return m.CmdVersion, true
+			}
+		}
+		return 0, false
 	}
 }

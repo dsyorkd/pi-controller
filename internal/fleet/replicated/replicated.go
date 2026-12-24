@@ -87,7 +87,10 @@ const snapshotVersionKey = "_version"
 // Command is one change to a shared record.
 type Command struct {
 	// V is the command format version, set when the command is proposed.
-	V     int    `json:"v,omitempty"`
+	V int `json:"v,omitempty"`
+	// Need is the command format a change cannot be written without. It is not stored in the log (V is). A proposal
+	// whose Need is newer than the fleet understands is refused with ErrVersionNotReady.
+	Need  int    `json:"-"`
 	Type  string `json:"type"`
 	Key   string `json:"key,omitempty"`
 	Value string `json:"value,omitempty"`
@@ -166,6 +169,10 @@ type Node struct {
 	// forward is set by ServeForward, and lets this node pass writes to the leader.
 	forward atomic.Pointer[forwarder]
 	fsm     *fsm
+	// id is this node's own name in the Raft group.
+	id string
+	// versions tells what command format each member understands (see SetVersionSource).
+	versions atomic.Pointer[VersionSource]
 
 	signMu    sync.Mutex
 	signer    CertSigner
@@ -239,7 +246,7 @@ func Start(cfg Config) (*Node, error) {
 		_ = transport.Close()
 		return nil, fmt.Errorf("replicated: start raft: %w", err)
 	}
-	n := &Node{r: r, transport: transport, logs: logs, fsm: machine, started: time.Now(), stopReady: make(chan struct{})}
+	n := &Node{id: cfg.ID, r: r, transport: transport, logs: logs, fsm: machine, started: time.Now(), stopReady: make(chan struct{})}
 	if cfg.TLS != nil {
 		cfg.TLS.bind(n)
 	}
@@ -285,7 +292,13 @@ func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 		// Decided here, once, and carried in the log: every node applies the same time.
 		cmd.Now = time.Now().UTC()
 	}
-	cmd.V = CommandVersion
+	// The command is stamped with the newest format the whole fleet is known to understand, so no member is ever handed a
+	// command it cannot apply. A change that needs a newer format says so in Need and waits until the fleet has it.
+	have := n.EffectiveVersion()
+	if cmd.Need > have {
+		return 0, ErrVersionNotReady{Need: cmd.Need, Have: have}
+	}
+	cmd.V = have
 	data, err := json.Marshal(cmd)
 	if err != nil {
 		return 0, err
@@ -336,6 +349,9 @@ func (n *Node) AddVoter(id, addr string) error {
 		return ErrNotLeader{Leader: string(n.r.Leader())}
 	}
 	if err := validAddr(addr); err != nil {
+		return err
+	}
+	if err := n.checkCanJoin(id); err != nil {
 		return err
 	}
 	if n.forward.Load() != nil && !n.isVoter(id) {
@@ -453,6 +469,9 @@ func (n *Node) AddNonvoter(id, addr string) error {
 	if n.r.State() != raft.Leader {
 		return ErrNotLeader{Leader: string(n.r.Leader())}
 	}
+	if err := n.checkCanJoin(id); err != nil {
+		return err
+	}
 	return n.r.AddNonvoter(raft.ServerID(id), raft.ServerAddress(addr), 0, 10*time.Second).Error()
 }
 
@@ -517,6 +536,8 @@ type fsm struct {
 	// version is the newest command version this node applies (CommandVersion
 	// unless a test says otherwise).
 	version int
+	// maxSeen is the newest command format applied from the log or restored from a snapshot.
+	maxSeen atomic.Int32
 	// haltOnce, halted and haltErr record that the node met a command it cannot
 	// apply. From then on it applies nothing and takes no snapshot, so that on
 	// restart after an upgrade it replays from where it stopped.
@@ -561,6 +582,7 @@ func (f *fsm) Apply(l *raft.Log) interface{} {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	defer f.applied.Store(l.Index)
+	f.seen(cmd.V)
 	err := f.store.Apply(cmd)
 	if err == nil && cmd.Type == CmdClaimSetting {
 		f.claims.observe(cmd.Key, cmd.Value)
@@ -578,7 +600,7 @@ func (f *fsm) Snapshot() (raft.FSMSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	return snapshot(data), nil
+	return snapshot(stampSnapshot(data, int(max(f.maxSeen.Load(), minVersion)))), nil
 }
 
 func (f *fsm) Restore(rc io.ReadCloser) error {
@@ -601,6 +623,7 @@ func (f *fsm) Restore(rc io.ReadCloser) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.seen(stamp.V)
 	return f.store.Restore(data)
 }
 
