@@ -28,6 +28,14 @@ type TLS struct {
 	// only; once it has one, from members.
 	JoinVia string
 
+	// Revoked, when set, says whether a certificate (by its serial number in
+	// hex) has been revoked. A revoked certificate is refused even though the
+	// fleet CA signed it, on every new connection (in either direction) and on
+	// connections already open. If it returns an error the answer is unknown: a
+	// new connection or write is refused, and an open connection is kept (see
+	// checkPeer), so one failed database read cannot cost the fleet its majority.
+	Revoked func(serial string) (bool, error)
+
 	mu   sync.RWMutex
 	node *Node
 }
@@ -44,6 +52,49 @@ func (t *TLS) bound() *Node {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.node
+}
+
+// checkRevoked refuses a revoked certificate. When the answer cannot be found it
+// refuses unless failOpen is set.
+func (t *TLS) checkRevoked(c *x509.Certificate, failOpen bool) error {
+	if t.Revoked == nil {
+		return nil
+	}
+	revoked, err := t.Revoked(c.SerialNumber.Text(16))
+	switch {
+	case err != nil && failOpen:
+		return nil
+	case err != nil:
+		return errors.New("replicated: could not check whether the peer's certificate is revoked, so it is refused")
+	case revoked:
+		return errors.New("replicated: the peer's certificate has been revoked")
+	}
+	return nil
+}
+
+// allowedPeer is the one check a peer must pass: a node identity the fleet
+// allows, with a certificate that has not been revoked.
+func (t *TLS) allowedPeer(cs tls.ConnectionState, allow func(id string) bool) error {
+	return t.checkPeer(cs, allow, false)
+}
+
+// checkPeer is allowedPeer with the choice of what to do when the revoked list
+// cannot be read. New connections and writes fail closed. The recheck of open
+// connections fails open: dropping the links to every peer because of one
+// failed read could cost the fleet its majority, and a revoked node is still
+// refused on its next connection and its next write.
+func (t *TLS) checkPeer(cs tls.ConnectionState, allow func(id string) bool, failOpen bool) error {
+	if err := requireRootIssued(cs); err != nil {
+		return err
+	}
+	if err := t.checkRevoked(cs.PeerCertificates[0], failOpen); err != nil {
+		return err
+	}
+	id, _ := ca.NodeID(cs.PeerCertificates[0])
+	if !allow(id) {
+		return errors.New("replicated: the peer is not a member of this fleet")
+	}
+	return nil
 }
 
 // allowRaft decides who may speak Raft to this node. A node that has not been
@@ -97,19 +148,10 @@ func requireRootIssued(cs tls.ConnectionState) error {
 // serverConfig is used for peers that connect to this node.
 func (t *TLS) serverConfig(pool *x509.CertPool, allow func(id string) bool) *tls.Config {
 	return &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		ClientCAs:  pool,
-		ClientAuth: tls.RequireAndVerifyClientCert,
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			if err := requireRootIssued(cs); err != nil {
-				return err
-			}
-			id, _ := ca.NodeID(cs.PeerCertificates[0])
-			if !allow(id) {
-				return errors.New("replicated: the peer is not a member of this fleet")
-			}
-			return nil
-		},
+		MinVersion:       tls.VersionTLS13,
+		ClientCAs:        pool,
+		ClientAuth:       tls.RequireAndVerifyClientCert,
+		VerifyConnection: func(cs tls.ConnectionState) error { return t.allowedPeer(cs, allow) },
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return t.Cert()
 		},
@@ -120,10 +162,16 @@ func (t *TLS) serverConfig(pool *x509.CertPool, allow func(id string) bool) *tls
 // address, which its certificate must name.
 func (t *TLS) clientConfig(pool *x509.CertPool, host string) *tls.Config {
 	return &tls.Config{
-		MinVersion:       tls.VersionTLS13,
-		RootCAs:          pool,
-		ServerName:       host,
-		VerifyConnection: requireRootIssued,
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    pool,
+		ServerName: host,
+		// The server we dial must not be a revoked node either.
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if err := requireRootIssued(cs); err != nil {
+				return err
+			}
+			return t.checkRevoked(cs.PeerCertificates[0], false)
+		},
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			return t.Cert()
 		},
@@ -136,6 +184,12 @@ type tlsLayer struct {
 	advertise net.Addr
 	tls       *TLS
 	pool      *x509.CertPool
+
+	mu    sync.Mutex
+	conns map[*trackedConn]struct{}
+	stop  chan struct{}
+	once  sync.Once
+	every time.Duration // recheckEvery when the layer was made
 }
 
 func newTLSLayer(bind string, advertise net.Addr, t *TLS) (*tlsLayer, error) {
@@ -147,7 +201,9 @@ func newTLSLayer(bind string, advertise net.Addr, t *TLS) (*tlsLayer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tlsLayer{ln: ln, advertise: advertise, tls: t, pool: pool}, nil
+	l := &tlsLayer{ln: ln, advertise: advertise, tls: t, pool: pool, stop: make(chan struct{}), every: recheckEvery}
+	go l.watch()
+	return l, nil
 }
 
 // Dial connects to a peer.
@@ -160,11 +216,78 @@ func (l *tlsLayer) Dial(addr raft.ServerAddress, timeout time.Duration) (net.Con
 	return tls.DialWithDialer(d, "tcp", string(addr), l.tls.clientConfig(l.pool, host))
 }
 
-// Accept waits for a peer.
-func (l *tlsLayer) Accept() (net.Conn, error) { return l.ln.Accept() }
+// recheckEvery is how often connections that are already open are checked again
+// against the current membership and the revoked list. The handshake checks a
+// peer once, and Raft keeps its connections open for a long time.
+var recheckEvery = 5 * time.Second
 
-// Close stops listening.
-func (l *tlsLayer) Close() error { return l.ln.Close() }
+// Accept waits for a peer. The connection is remembered so it can be closed if
+// the peer is removed or its certificate is revoked later.
+func (l *tlsLayer) Accept() (net.Conn, error) {
+	c, err := l.ln.Accept()
+	if err != nil {
+		return nil, err
+	}
+	tc, ok := c.(*tls.Conn)
+	if !ok {
+		return c, nil
+	}
+	return l.track(tc), nil
+}
+
+// Close stops listening and drops the connections it is watching.
+func (l *tlsLayer) Close() error {
+	l.once.Do(func() { close(l.stop) })
+	return l.ln.Close()
+}
+
+// trackedConn removes itself from the layer's list when it is closed.
+type trackedConn struct {
+	*tls.Conn
+	layer *tlsLayer
+}
+
+func (c *trackedConn) Close() error {
+	c.layer.mu.Lock()
+	delete(c.layer.conns, c)
+	c.layer.mu.Unlock()
+	return c.Conn.Close()
+}
+
+func (l *tlsLayer) track(tc *tls.Conn) net.Conn {
+	c := &trackedConn{Conn: tc, layer: l}
+	l.mu.Lock()
+	if l.conns == nil {
+		l.conns = map[*trackedConn]struct{}{}
+	}
+	l.conns[c] = struct{}{}
+	l.mu.Unlock()
+	return c
+}
+
+// watch closes open connections whose peer no longer passes the checks.
+func (l *tlsLayer) watch() {
+	tick := time.NewTicker(l.every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-l.stop:
+			return
+		case <-tick.C:
+		}
+		l.mu.Lock()
+		open := make([]*trackedConn, 0, len(l.conns))
+		for c := range l.conns {
+			open = append(open, c)
+		}
+		l.mu.Unlock()
+		for _, c := range open {
+			if l.tls.checkPeer(c.ConnectionState(), l.tls.allowRaft, true) != nil {
+				_ = c.Close()
+			}
+		}
+	}
+}
 
 // Addr is the address peers should use to reach this node.
 func (l *tlsLayer) Addr() net.Addr { return l.advertise }

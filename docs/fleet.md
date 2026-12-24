@@ -165,6 +165,35 @@ checks logins without the fleet's records could accept sessions that were ended 
 another node. To get the UI back, fix the problem or set
 `fleet.replication.enabled: false` (the node then runs on its own records).
 
+### Removing a node, and replacing one
+
+`DELETE /api/v1/fleet/voters/<id>` (admin) takes a node out of the group and
+revokes every certificate issued for that id. From then on the node's connections
+are refused: a revoked certificate is rejected on new connections, on connections
+already open (they are checked every few seconds) and on each forwarded write,
+even though the fleet CA signed it and the node is not told.
+
+If the revoked list cannot be read (a database error), the answer is unknown and
+it is treated carefully: a new connection, a forwarded write and a renewal are
+refused, but connections that are already open are kept. Dropping every link
+because of one failed read could cost the fleet its majority, and a revoked node
+is still refused on its next connection and write. Dialling a peer whose
+certificate is revoked is refused too. Removing a node revokes first and removes
+second, so a failure part way leaves it locked out, and doing it again finishes
+the job.
+
+Every certificate the fleet issues is recorded (serial, node id, address, who
+asked for it, when it runs out). An enrolment token for an id that already has a
+live certificate is refused, and the refusal says who holds it. If the node is
+lost or is being set up again, ask for the token with `"replace": true`: enrolling
+with it revokes the old certificates, so a stolen copy stops working. The check is made again when a token is redeemed, one enrolment at a time on a
+node, so two tokens made before either is used cannot both give the id a live
+certificate (two serving nodes enrolling the same id at the same moment are not
+covered; see the master plan). Renewals
+are recorded too, and a revoked certificate cannot be renewed. The first node's
+own certificate is made at first start and is not in these records; removing that
+node from the group still stops it.
+
 ### When a write's outcome is unknown
 
 If the leader changes while a write is being committed, the write may or may not

@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
@@ -26,6 +27,10 @@ type enrolTokenRequest struct {
 	Address string `json:"address" binding:"required"`
 	// Minutes is how long the token lives (default 60, at most 1440).
 	Minutes int `json:"minutes"`
+	// Replace asks for a new identity for a node id that already has a
+	// certificate (the node is lost or being set up again). Enrolling with the
+	// token revokes the old certificates.
+	Replace bool `json:"replace"`
 }
 
 // CreateToken is for admins: it makes a single-use token for one node.
@@ -35,7 +40,7 @@ func (h *EnrolHandler) CreateToken(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "id and address are required"})
 		return
 	}
-	t, err := h.svc.CreateToken(req.ID, req.Address, time.Duration(req.Minutes)*time.Minute)
+	t, err := h.svc.CreateToken(req.ID, req.Address, time.Duration(req.Minutes)*time.Minute, middleware.GetUsername(c), req.Replace)
 	if err != nil {
 		respondServiceError(c, h.log, err, "fleet CA", "Could not create the enrolment token")
 		return

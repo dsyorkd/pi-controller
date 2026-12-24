@@ -10,6 +10,9 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/logger"
 )
 
+// fleetNodeNoun names what these handlers act on in error responses.
+const fleetNodeNoun = "fleet node"
+
 // VoterAdmitter adds a node to the fleet's shared-state group. It works on the
 // leader only.
 type VoterAdmitter interface {
@@ -18,15 +21,21 @@ type VoterAdmitter interface {
 	RemoveServer(id string) error
 }
 
-// VoterHandler lets an admin admit nodes to the fleet's shared state.
-type VoterHandler struct {
-	voters VoterAdmitter
-	log    logger.Interface
+// CertRevoker revokes the fleet certificates issued for a node id.
+type CertRevoker interface {
+	RevokeNode(id string) (int, error)
 }
 
-// NewVoterHandler returns the handler.
-func NewVoterHandler(v VoterAdmitter, log logger.Interface) *VoterHandler {
-	return &VoterHandler{voters: v, log: log}
+// VoterHandler lets an admin admit nodes to the fleet's shared state.
+type VoterHandler struct {
+	voters  VoterAdmitter
+	revoker CertRevoker
+	log     logger.Interface
+}
+
+// NewVoterHandler returns the handler. revoker may be nil.
+func NewVoterHandler(v VoterAdmitter, revoker CertRevoker, log logger.Interface) *VoterHandler {
+	return &VoterHandler{voters: v, revoker: revoker, log: log}
 }
 
 type admitRequest struct {
@@ -51,7 +60,7 @@ func (h *VoterHandler) Admit(c *gin.Context) {
 		err = h.voters.AddVoter(req.ID, req.Addr)
 	}
 	if err != nil {
-		respondServiceError(c, h.log, err, "fleet node", "Could not admit the node to the fleet")
+		respondServiceError(c, h.log, err, fleetNodeNoun, "Could not admit the node to the fleet")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"admitted": req.ID})
@@ -67,17 +76,30 @@ func notLeaderResponse(c *gin.Context, err error) bool {
 	return true
 }
 
-// Remove takes a node out of the fleet's shared state. It can no longer send
-// writes or take part in the group; its certificate is simply no longer enough.
+// Remove takes a node out of the fleet's shared state and revokes the
+// certificates issued for it. It can no longer send writes or take part in the
+// group, and enrolling the same id again needs a new token that says so.
 func (h *VoterHandler) Remove(c *gin.Context) {
 	id := c.Param("id")
 	if id == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "a node id is required"})
 		return
 	}
+	// Revoke first: if something fails after this, the node is already locked
+	// out and removing it again finishes the job.
+	revoked := 0
+	if h.revoker != nil {
+		n, err := h.revoker.RevokeNode(id)
+		if err != nil {
+			respondServiceError(c, h.log, err, fleetNodeNoun, "The node's certificates could not be revoked, so it was not removed; try again")
+			return
+		}
+		revoked = n
+	}
 	if err := h.voters.RemoveServer(id); err != nil {
-		respondServiceError(c, h.log, err, "fleet node", "Could not remove the node from the fleet")
+		respondServiceError(c, h.log, err, fleetNodeNoun, "The node's certificates are revoked but it could not be removed from the group; remove it again")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"removed": id})
+	h.log.WithField("node", id).WithField("revoked", revoked).Warn("Node removed from the fleet")
+	c.JSON(http.StatusOK, gin.H{"removed": id, "revoked_certificates": revoked})
 }
