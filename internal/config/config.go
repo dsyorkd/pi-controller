@@ -364,7 +364,7 @@ func (c *Config) validate() error {
 	}
 	// Ensure data directory exists
 	if c.App.DataDir != "" {
-		if err := os.MkdirAll(c.App.DataDir, 0755); err != nil {
+		if err := os.MkdirAll(c.App.DataDir, 0o700); err != nil {
 			return fmt.Errorf("failed to create data directory: %w", err)
 		}
 

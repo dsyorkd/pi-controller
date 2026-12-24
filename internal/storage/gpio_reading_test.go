@@ -19,5 +19,10 @@ func TestGPIOReadingCanBeStored(t *testing.T) {
 	require.NoError(t, err)
 	defer db.Close()
 
-	require.NoError(t, db.DB().Create(&models.GPIOReading{DeviceID: 1, Value: 1, Timestamp: time.Now()}).Error)
+	// Foreign keys are on, so the reading needs a real device on a real node.
+	node := models.Node{Name: "n", IPAddress: "192.0.2.1", MACAddress: "02:00:00:00:00:01"}
+	require.NoError(t, db.DB().Create(&node).Error)
+	dev := models.GPIODevice{Name: "d", PinNumber: 17, NodeID: node.ID}
+	require.NoError(t, db.DB().Create(&dev).Error)
+	require.NoError(t, db.DB().Create(&models.GPIOReading{DeviceID: dev.ID, Value: 1, Timestamp: time.Now()}).Error)
 }
