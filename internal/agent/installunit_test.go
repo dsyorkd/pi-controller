@@ -165,3 +165,26 @@ func TestAnInstallerThatOutlivedTheAgentIsWaitedForAndItsFilesCleanedUp(t *testi
 		return os.IsNotExist(e1) && os.IsNotExist(e2)
 	}, 2*time.Second, 5*time.Millisecond)
 }
+
+func TestUninstallWaitsForAnInstallThatOutlivedTheAgent(t *testing.T) {
+	var active atomic.Bool
+	active.Store(true)
+	r := systemdFake(&active, nil)
+	m, p := newTestK3s(t, r)
+	m.units = installUnits{dir: t.TempDir(), available: func() bool { return true }}
+	touch(t, p.Binary, "")
+	touch(t, p.ServerUnit, "")
+
+	before := installersRunning()
+	err := m.Uninstall()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "still running")
+	for _, c := range r.calls {
+		assert.NotEqual(t, "sh", c.name, "the uninstall script is not started")
+	}
+	assert.Equal(t, before, installersRunning(), "a refused uninstall leaves no installer counted")
+
+	active.Store(false)
+	require.NoError(t, m.Uninstall(), "once the install is over the uninstall goes ahead")
+	m.Wait()
+}

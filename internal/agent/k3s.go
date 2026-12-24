@@ -365,6 +365,10 @@ func (m *K3sManager) Uninstall() error {
 	if m.busy != pb.K3SPhase_K3S_PHASE_UNSPECIFIED {
 		return fmt.Errorf("a K3s operation is already in progress")
 	}
+	if m.units.available != nil && m.units.available() && installUnitActive(context.Background(), m.runner, "k3s") {
+		// An install that outlived an agent restart is still running in its own unit.
+		return fmt.Errorf("a K3s install is still running; wait for it to finish")
+	}
 	role := m.installedRoleLocked()
 	if role == pb.K3SRole_K3S_ROLE_UNSPECIFIED {
 		return fmt.Errorf("K3s is not installed")
