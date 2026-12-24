@@ -87,6 +87,9 @@ type changeRecord struct {
 	Undo     []undoStep `json:"undo"`
 	Why      string     `json:"why,omitempty"`   // what a roll back is for, kept while it is retried
 	Final    string     `json:"final,omitempty"` // the state it ends in once rolled back
+	Since    time.Time  `json:"since,omitempty"` // when the first roll back began
+	Tries    int        `json:"tries,omitempty"` // how many roll backs have failed
+	Kept     []string   `json:"kept,omitempty"`  // edited copies saved beside restored files, removed with the record
 }
 
 // stepper is how a change records an undo and then does its step.
@@ -261,6 +264,9 @@ func (c *changes) prune(keep int) {
 		if recs[i].State == changeApplying || recs[i].State == changePending || recs[i].State == changeReverting {
 			continue
 		}
+		for _, k := range recs[i].Kept {
+			_ = os.Remove(k)
+		}
 		_ = os.Remove(c.path(recs[i].ID))
 	}
 }
@@ -290,8 +296,11 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 		switch u.Op {
 		case "file":
 			full := e.fs.path(u.Path)
-			if note := keepEditedCopy(full, u, rec.ID); note != "" {
+			if note, kept := keepEditedCopy(full, u, rec.ID); note != "" {
 				notes = append(notes, note)
+				if kept != "" && !containsStr(rec.Kept, kept) {
+					rec.Kept = append(rec.Kept, kept)
+				}
 			}
 			if u.Absent {
 				if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -321,29 +330,33 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 // keepEditedCopy saves a file that someone or something changed after this
 // change wrote it, before the old one is put back. A file that already holds
 // what is about to be restored (an earlier pass) needs no copy.
-func keepEditedCopy(full string, u undoStep, id string) string {
+func keepEditedCopy(full string, u undoStep, id string) (note, kept string) {
 	if u.Wrote == "" {
-		return ""
+		return "", ""
 	}
 	cur, err := os.ReadFile(full)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	if sum := sha256.Sum256(cur); hex.EncodeToString(sum[:]) == u.Wrote {
-		return ""
+		return "", ""
 	}
 	if !u.Absent && string(cur) == string(u.Content) {
-		return ""
+		return "", ""
 	}
 	keep := full + ".pi-edited-" + id
 	if err := atomicWrite(keep, cur, 0o600); err != nil {
-		return u.Path + " was edited after this change and could not be saved before it was put back: " + err.Error()
+		return u.Path + " was edited after this change and could not be saved before it was put back: " + err.Error(), ""
 	}
-	return u.Path + " was edited after this change; the old one was put back and your version is kept at " + u.Path + ".pi-edited-" + id
+	return u.Path + " was edited after this change; the old one was put back and your version is kept at " + u.Path + ".pi-edited-" + id, keep
 }
 
 // revertRetry is how long to wait before trying a roll back again; a variable for tests.
 var revertRetry = 15 * time.Second
+
+// revertGiveUp is how long a roll back is retried before it is called failed
+// and stops blocking other changes; a variable for tests.
+var revertGiveUp = 10 * time.Minute
 
 // retryRevert says whether a roll back that failed is tried again. For network
 // and DNS changes the usual cause is NetworkManager not being up yet (at boot),
@@ -358,6 +371,20 @@ func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalSta
 	detail := why
 	for _, n := range notes {
 		detail += "; " + n
+	}
+	if rec.Since.IsZero() {
+		rec.Since = time.Now()
+	}
+	if err != nil {
+		rec.Tries++
+	}
+	if err != nil && retryRevert(rec.Kind) && time.Since(rec.Since) >= revertGiveUp {
+		rec.State, rec.Why, rec.Final, rec.Finished = changeFailed, "", "", time.Now()
+		rec.Detail = fmt.Sprintf("%s; rolling back could not be finished after %d tries over %s (%s). The node may still be on the new setting; check it and put the old one back by hand",
+			detail, rec.Tries, time.Since(rec.Since).Round(time.Second), err.Error())
+		c.save(rec)
+		delete(c.timers, rec.ID)
+		return
 	}
 	if err != nil && retryRevert(rec.Kind) {
 		rec.State, rec.Why, rec.Final = changeReverting, why, finalState

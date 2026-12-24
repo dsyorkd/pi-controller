@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -556,4 +557,58 @@ func TestARestartPicksUpARollBackThatWasStillRetrying(t *testing.T) {
 	g, _ := c2.get(e, st.ChangeId)
 	assert.Equal(t, changeReverted, g.State)
 	assert.Equal(t, nmIPv4{Method: "auto"}, f.profiles["eth0"].v)
+}
+
+func TestARollBackThatCanNeverFinishEndsAsFailedAndUnblocksTheNextChange(t *testing.T) {
+	e, _ := nmNode(t)
+	c := newChanges(t)
+	oldR, oldG := revertRetry, revertGiveUp
+	revertRetry, revertGiveUp = 10*time.Millisecond, 80*time.Millisecond
+	t.Cleanup(func() { revertRetry, revertGiveUp = oldR, oldG })
+	st, err := c.apply(context.Background(), e, dnsChangeReq("9.9.9.9"), 60)
+	require.NoError(t, err)
+
+	// The profile is gone: nothing can restore it.
+	broken := e
+	inner := e.run
+	broken.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "nmcli" && len(args) > 1 && args[0] == "connection" && args[1] == "modify" {
+			return []byte("Error: unknown connection"), errors.New("exit status 10")
+		}
+		return inner(ctx, name, args...)
+	}
+	c.mu.Lock()
+	if tm := c.timers[st.ChangeId]; tm != nil {
+		tm.Stop()
+	}
+	c.mu.Unlock()
+	c.settleRevert(broken, c.find(st.ChangeId), "it was not confirmed in time, so it was rolled back", changeReverted)
+	require.Eventually(t, func() bool { g, _ := c.get(e, st.ChangeId); return g.State == changeFailed }, 5*time.Second, 10*time.Millisecond)
+	g, _ := c.get(e, st.ChangeId)
+	assert.Contains(t, g.Detail, "could not be finished after")
+	assert.Contains(t, g.Detail, "may still be on the new setting")
+	assert.Contains(t, g.Detail, "unknown connection")
+
+	// It no longer blocks anything: a new change is accepted, and a package job is not held back by it.
+	assert.Empty(t, c.inFlight())
+	_, err = c.apply(context.Background(), e, dnsChangeReq("1.1.1.1"), 60)
+	require.NoError(t, err)
+}
+
+func TestPruningAChangeAlsoRemovesTheEditedCopiesItKept(t *testing.T) {
+	ce := newChangeEnv(t)
+	writeFile(t, ce.fs.root, "etc/hostname", "pi-04\n")
+	c := newChanges(t)
+	st, err := c.apply(context.Background(), ce.sysEnv, &pb.SystemChange{Kind: "hostname", Hostname: "pi-new"}, 60)
+	require.NoError(t, err)
+	writeFile(t, ce.fs.root, "etc/hostname", "edited\n")
+	c.settleRevert(ce.sysEnv, c.find(st.ChangeId), "x", changeReverted)
+	kept, _ := filepath.Glob(filepath.Join(ce.fs.root, "etc/hostname.pi-edited-*"))
+	require.Len(t, kept, 1)
+	require.Len(t, c.find(st.ChangeId).Kept, 1)
+
+	c.prune(0)
+	kept, _ = filepath.Glob(filepath.Join(ce.fs.root, "etc/hostname.pi-edited-*"))
+	assert.Empty(t, kept)
+	assert.Nil(t, c.find(st.ChangeId))
 }
