@@ -2,6 +2,8 @@ package services
 
 import (
 	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -159,9 +161,11 @@ func TestARequestWarnsWhenTheConfiguredKeyCannotBeReused(t *testing.T) {
 	_, err := caSvc.Init("")
 	require.NoError(t, err)
 
-	// Not a key we can reuse (a garbage file stands in for an RSA or encrypted key).
+	// An RSA key cannot be reused: requests use ECDSA keys.
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
 	bad := filepath.Join(t.TempDir(), "tls.key")
-	require.NoError(t, os.WriteFile(bad, []byte("-----BEGIN RSA PRIVATE KEY-----\nnope\n-----END RSA PRIVATE KEY-----\n"), 0o600))
+	require.NoError(t, os.WriteFile(bad, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}), 0o600))
 	ui.SetServingKey(bad)
 	_, warning, err := ui.RequestWithNote()
 	require.NoError(t, err)
