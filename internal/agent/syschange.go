@@ -233,6 +233,51 @@ type changes struct {
 	dir       string
 	recovered sync.Once
 	timers    map[string]*time.Timer
+	// retryEvery and giveUpAfter are how long a roll back waits between tries and
+	// when it is given up; zero means the defaults. They live here, not in
+	// package variables, so that tests running side by side do not share them.
+	retryEvery  time.Duration
+	giveUpAfter time.Duration
+	closed      bool           // shutdown has begun: no new timers, no new background work
+	bg          sync.WaitGroup // timer callbacks and retries that are running
+}
+
+// shutdown stops every timer and waits for background work that is already running.
+// The agent never calls it; tests do, so nothing outlives them.
+func (c *changes) shutdown() {
+	c.mu.Lock()
+	c.closed = true
+	for id, t := range c.timers {
+		t.Stop()
+		delete(c.timers, id)
+	}
+	c.mu.Unlock()
+	c.bg.Wait()
+}
+
+// enter marks the start of background work; false once shutdown has begun.
+func (c *changes) enter() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	c.bg.Add(1)
+	return true
+}
+
+func (c *changes) retryDelay() time.Duration {
+	if c.retryEvery > 0 {
+		return c.retryEvery
+	}
+	return revertRetry
+}
+
+func (c *changes) giveUpDelay() time.Duration {
+	if c.giveUpAfter > 0 {
+		return c.giveUpAfter
+	}
+	return revertGiveUp
 }
 
 var agentChanges = &changes{dir: defaultChangeDir, timers: map[string]*time.Timer{}}
@@ -372,12 +417,12 @@ func keepEditedCopy(full string, u undoStep, id string) (note, kept string) {
 	return u.Path + " was edited after this change; the old one was put back and your version is kept at " + u.Path + ".pi-edited-" + id, keep
 }
 
-// revertRetry is how long to wait before trying a roll back again; a variable for tests.
-var revertRetry = 15 * time.Second
+// revertRetry is how long to wait before trying a roll back again.
+const revertRetry = 15 * time.Second
 
 // revertGiveUp is how long a roll back is retried before it is called failed
-// and stops blocking other changes; a variable for tests.
-var revertGiveUp = 10 * time.Minute
+// and stops blocking other changes.
+const revertGiveUp = 10 * time.Minute
 
 // retryRevert says whether a roll back that failed is tried again. For network
 // and DNS changes the usual cause is NetworkManager not being up yet (at boot),
@@ -400,7 +445,7 @@ func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalSta
 		rec.Tries++
 	}
 	rec.Stuck = false
-	if err != nil && retryRevert(rec.Kind) && time.Since(rec.Since) >= revertGiveUp {
+	if err != nil && retryRevert(rec.Kind) && time.Since(rec.Since) >= c.giveUpDelay() {
 		rec.State, rec.Why, rec.Final, rec.Finished, rec.Stuck = changeFailed, "", "", time.Now(), true
 		rec.Detail = fmt.Sprintf("%s; rolling back could not be finished after %d tries over %s (%s). The node may still be on the new setting; check it and put the old one back by hand",
 			detail, rec.Tries, time.Since(rec.Since).Round(time.Second), err.Error())
@@ -410,9 +455,18 @@ func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalSta
 	}
 	if err != nil && retryRevert(rec.Kind) {
 		rec.State, rec.Why, rec.Final = changeReverting, why, finalState
-		rec.Detail = detail + "; rolling back is not finished (" + err.Error() + "), trying again in " + revertRetry.String()
+		rec.Detail = detail + "; rolling back is not finished (" + err.Error() + "), trying again in " + c.retryDelay().String()
 		c.save(rec)
-		t := time.AfterFunc(revertRetry, func() { c.settleRevert(e, rec, why, finalState) })
+		if c.closed {
+			return
+		}
+		t := time.AfterFunc(c.retryDelay(), func() {
+			if !c.enter() {
+				return
+			}
+			defer c.bg.Done()
+			c.settleRevert(e, rec, why, finalState)
+		})
 		if old := c.timers[rec.ID]; old != nil {
 			old.Stop()
 		}
@@ -445,6 +499,10 @@ func (c *changes) watch(e sysEnv, rec *changeRecord) {
 		wait = watchCap
 	}
 	t := time.AfterFunc(wait, func() {
+		if !c.enter() {
+			return
+		}
+		defer c.bg.Done()
 		c.mu.Lock()
 		delete(c.timers, id)
 		cur := c.find(id)
@@ -461,7 +519,11 @@ func (c *changes) watch(e sysEnv, rec *changeRecord) {
 		}
 	})
 	c.mu.Lock()
-	c.timers[id] = t
+	if c.closed {
+		t.Stop()
+	} else {
+		c.timers[id] = t
+	}
 	c.mu.Unlock()
 }
 
@@ -657,8 +719,17 @@ func (c *changes) retryRollback(e sysEnv, id string) (*pb.SystemChangeStatus, er
 	rec.Detail = why
 	c.save(rec)
 	st := status2pb(rec)
+	started := !c.closed
+	if started {
+		c.bg.Add(1)
+	}
 	c.mu.Unlock()
-	go c.settleRevert(e, rec, why, changeReverted)
+	if started {
+		go func() {
+			defer c.bg.Done()
+			c.settleRevert(e, rec, why, changeReverted)
+		}()
+	}
 	return st, nil
 }
 

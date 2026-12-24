@@ -31,9 +31,7 @@ func brokenNM(e sysEnv) sysEnv {
 func stuckChange(t *testing.T) (*changes, sysEnv, string, *nmFake) {
 	e, f := nmNode(t)
 	c := newChanges(t)
-	oldR, oldG := revertRetry, revertGiveUp
-	revertRetry, revertGiveUp = 10*time.Millisecond, 80*time.Millisecond
-	t.Cleanup(func() { revertRetry, revertGiveUp = oldR, oldG })
+	c.retryEvery, c.giveUpAfter = 10*time.Millisecond, 80*time.Millisecond
 	st, err := c.apply(context.Background(), e, dnsChangeReq("9.9.9.9"), 60)
 	require.NoError(t, err)
 	c.mu.Lock()
