@@ -40,6 +40,7 @@ service PiAgentService {
   rpc ApplySystemChange(ApplySystemChangeRequest) returns (SystemChangeStatus);
   rpc ConfirmSystemChange(ConfirmSystemChangeRequest) returns (SystemChangeStatus);
   rpc GetSystemChange(GetSystemChangeRequest) returns (SystemChangeStatus);
+  rpc RetrySystemChangeRollback(ConfirmSystemChangeRequest) returns (SystemChangeStatus);
   
   // System metrics
   rpc GetSystemMetrics(GetSystemMetricsRequest) returns (GetSystemMetricsResponse);
@@ -423,6 +424,7 @@ message SystemChangeStatus {
   google.protobuf.Timestamp started_at = 6;
   google.protobuf.Timestamp deadline = 7;
   google.protobuf.Timestamp finished_at = 8;
+  bool can_retry_rollback = 9;     // the roll back did not finish and can be tried again
 }
 
 // System metrics requests and responses
