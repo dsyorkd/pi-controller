@@ -26,13 +26,12 @@ import (
 // SecurityFixesTestSuite tests that our security fixes are working correctly
 type SecurityFixesTestSuite struct {
 	suite.Suite
-	server         *api.Server
-	db             *storage.Database
-	cleanup        func()
-	authManager    *middleware.AuthManager
-	validator      *middleware.Validator
-	rateLimiter    *middleware.RateLimiter
-	encryptedStore *storage.EncryptedStorage
+	server      *api.Server
+	db          *storage.Database
+	cleanup     func()
+	authManager *middleware.AuthManager
+	validator   *middleware.Validator
+	rateLimiter *middleware.RateLimiter
 }
 
 // SetupSuite sets up the secured test environment
