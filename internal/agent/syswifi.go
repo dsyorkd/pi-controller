@@ -150,7 +150,7 @@ func sameSSID(profile, wanted string) bool {
 
 type wifiNet struct {
 	ssid, security, channel string
-	signal                  int
+	signal                  int32
 	inUse                   bool
 }
 
@@ -165,7 +165,11 @@ func wifiScan(ctx context.Context, e sysEnv, dev string) ([]wifiNet, error) {
 		if len(f) < 5 || f[1] == "" { // a hidden network has no name to show
 			continue
 		}
-		sig, _ := strconv.Atoi(f[2])
+		sg, _ := strconv.ParseInt(f[2], 10, 32)
+		if sg < 0 || sg > 100 {
+			sg = 0 // a strength is a percentage; anything else is not one
+		}
+		sig := int32(sg)
 		n := &wifiNet{ssid: f[1], signal: sig, security: strings.TrimSpace(f[3]), channel: f[4], inUse: f[0] == "*"}
 		if old, ok := best[n.ssid]; !ok || n.inUse || (!old.inUse && n.signal > old.signal) {
 			best[n.ssid] = n
@@ -247,7 +251,7 @@ func wifiView(ctx context.Context, e sysEnv) *pb.WifiView {
 				v.NetworksTruncated = true
 				break
 			}
-			v.Networks = append(v.Networks, &pb.WifiNetwork{Ssid: n.ssid, Signal: int32(n.signal), Security: n.security, Channel: n.channel, InUse: n.inUse, Saved: saved[n.ssid]})
+			v.Networks = append(v.Networks, &pb.WifiNetwork{Ssid: n.ssid, Signal: n.signal, Security: n.security, Channel: n.channel, InUse: n.inUse, Saved: saved[n.ssid]})
 		}
 	}
 	if !v.RadioEnabled {
