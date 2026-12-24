@@ -37,6 +37,7 @@ type dockerState struct {
 	exists    bool
 	status    string
 	runErr    error
+	bind      string // what the container's bind label says
 }
 
 func (d *dockerState) hook(c runCall) ([]byte, error) {
@@ -52,7 +53,7 @@ func (d *dockerState) hook(c runCall) ([]byte, error) {
 		if !d.exists {
 			return []byte("Error: No such object"), errors.New("exit 1")
 		}
-		return []byte(d.status + " 8081\n"), nil
+		return []byte(d.status + " 8081 " + d.bind + "\n"), nil
 	case c.name == "docker" && c.args[0] == "run":
 		if d.runErr != nil {
 			return []byte("port is already allocated"), d.runErr
@@ -642,4 +643,30 @@ func TestHandOverGivesTheDataDirectoryToTheUser(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, uint32(65534), fi.Sys().(*syscall.Stat_t).Uid, p)
 	}
+}
+
+// The address an app listens on is recorded on its container and shown in its status.
+func TestMonitoringAppsRecordWhereTheyListen(t *testing.T) {
+	prom := deployedRun(t, &pb.DeployAppRequest{App: "prometheus", Settings: map[string]string{"targets": "10.0.0.1:19100"}})
+	assert.Contains(t, strings.Join(prom.args, " "), "--label pi-controller.bind=192.168.4.20")
+	all := deployedRun(t, &pb.DeployAppRequest{App: "nodeexporter", Settings: map[string]string{"bind_address": "all"}})
+	assert.Contains(t, strings.Join(all.args, " "), "--label pi-controller.bind=all")
+}
+
+func TestStatusSaysWhereAnAppListens(t *testing.T) {
+	for bind, want := range map[string]string{
+		"192.168.4.20": "Listening on 192.168.4.20 only.",
+		"all":          "Listening on every network interface.",
+		"":             "", // deployed before the setting: nothing is claimed
+	} {
+		d := &dockerState{hasDocker: true, exists: true, status: "running", bind: bind}
+		m := newTestApps(t, &fakeRunner{hook: d.hook})
+		st, err := m.Status(context.Background(), "prometheus")
+		require.NoError(t, err)
+		assert.Equal(t, want, st.Message, bind)
+	}
+	d := &dockerState{hasDocker: true, exists: true, status: "exited", bind: "192.168.4.20"}
+	st, err := newTestApps(t, &fakeRunner{hook: d.hook}).Status(context.Background(), "prometheus")
+	require.NoError(t, err)
+	assert.Empty(t, st.Message, "a stopped app is not described as listening")
 }

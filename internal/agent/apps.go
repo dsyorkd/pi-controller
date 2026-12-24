@@ -22,6 +22,8 @@ const (
 	appOperationTimeout    = 20 * time.Minute
 	// portLabel records the app's main port on its container, so status can report it later.
 	portLabel = "pi-controller.web-port"
+	// bindLabel records the address a monitoring app listens on ("all" for every interface).
+	bindLabel = "pi-controller.bind"
 )
 
 // AppManager deploys and removes catalog apps as Docker containers. Deploy and
@@ -297,7 +299,7 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 		resp.Phase = busy
 		return resp, nil
 	}
-	format := `{{.State.Status}} {{index .Config.Labels "` + portLabel + `"}}`
+	format := `{{.State.Status}} {{index .Config.Labels "` + portLabel + `"}} {{index .Config.Labels "` + bindLabel + `"}}`
 	out, err := m.runner.Run(ctx, nil, "docker", "inspect", "-f", format, spec.container)
 	if err != nil {
 		resp.Phase = pb.AppPhase_APP_PHASE_NOT_DEPLOYED
@@ -317,6 +319,14 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 		web, _ = strconv.Atoi(fields[1])
 	}
 	resp.Endpoints = spec.endpoints(web)
+	// An app deployed before the bind setting has no label and listens everywhere.
+	if len(fields) > 2 && resp.Phase == pb.AppPhase_APP_PHASE_RUNNING && resp.Message == "" {
+		if fields[2] == "all" {
+			resp.Message = "Listening on every network interface."
+		} else {
+			resp.Message = "Listening on " + fields[2] + " only."
+		}
+	}
 	return resp, nil
 }
 
