@@ -52,7 +52,7 @@ func validateObject(o *models.NetworkObject) error {
 	}
 	for _, l := range o.Links {
 		if !strings.HasPrefix(l, "node:") && !strings.HasPrefix(l, "obj:") {
-			return fmt.Errorf("%w: link %q must start with node: or obj:", ErrInvalidInput, l)
+			return fmt.Errorf("%w: link %q must start with \"node:\" or \"obj:\"", ErrInvalidInput, l)
 		}
 	}
 	if b, err := json.Marshal(o.Config); err != nil || len(b) > maxObjectConfigBytes {
