@@ -207,6 +207,15 @@ func cfgLineState(line string) string {
 	return cfgValueState("x=" + v)
 }
 
+// lineEnd is the carriage return a line carries when the file ends its lines with CR LF. A line that is
+// rewritten keeps its own ending, so a file with mixed endings stays as mixed as it was.
+func lineEnd(l string) string {
+	if strings.HasSuffix(l, "\r") {
+		return "\r"
+	}
+	return ""
+}
+
 // cfgSet returns the text with one setting turned on or off, touching only that setting's own part of a line.
 func cfgSet(text string, s *piCfgSetting, on bool) (string, error) {
 	want := s.on
@@ -234,7 +243,7 @@ func cfgSet(text string, s *piCfgSetting, on bool) (string, error) {
 		}
 		if len(s.params) == 0 {
 			if !placed && want != "" {
-				out = append(out, want)
+				out = append(out, want+lineEnd(l))
 				placed = true
 			} // later copies and a setting that is taken away disappear
 			continue
@@ -251,7 +260,7 @@ func cfgSet(text string, s *piCfgSetting, on bool) (string, error) {
 			} // a second copy of the same parameter disappears
 		}
 		if len(keep) > 0 {
-			out = append(out, "dtparam="+strings.Join(keep, ","))
+			out = append(out, "dtparam="+strings.Join(keep, ",")+lineEnd(l))
 		}
 	}
 	if len(s.params) > 0 && !placed {
@@ -261,6 +270,11 @@ func cfgSet(text string, s *piCfgSetting, on bool) (string, error) {
 		for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
 			out = out[:len(out)-1]
 		}
+		// A new line ends the way the line before it does.
+		eol := ""
+		if len(out) > 0 {
+			eol = lineEnd(out[len(out)-1])
+		}
 		// New lines belong to every model: if the file ends inside a section for certain ones, say [all] first.
 		last := "all"
 		for _, l := range out {
@@ -269,9 +283,9 @@ func cfgSet(text string, s *piCfgSetting, on bool) (string, error) {
 			}
 		}
 		if !strings.EqualFold(last, "all") {
-			out = append(out, "[all]")
+			out = append(out, "[all]"+eol)
 		}
-		out = append(out, want, "")
+		out = append(out, want+eol, "")
 	}
 	return strings.Join(out, "\n"), nil
 }
@@ -288,13 +302,13 @@ func lineDiff(before, after string) []string {
 	var d []string
 	for _, l := range strings.Split(before, "\n") {
 		if strings.TrimSpace(l) != "" && a[l] < b[l] {
-			d = append(d, "- "+l)
+			d = append(d, "- "+strings.TrimRight(l, "\r"))
 			b[l]--
 		}
 	}
 	for _, l := range strings.Split(after, "\n") {
 		if strings.TrimSpace(l) != "" && b[l] < a[l] {
-			d = append(d, "+ "+l)
+			d = append(d, "+ "+strings.TrimRight(l, "\r"))
 			a[l]--
 		}
 	}
