@@ -74,3 +74,30 @@ func TestIdleConnectionsAreClosed(t *testing.T) {
 	assert.Contains(t, c.conns, "2@10.0.0.6:9091")
 	assert.Empty(t, c.configured, "and so is its pin state")
 }
+
+// Closing an idle connection forgets the connection and its in-memory GPIO
+// state only. The saved certificate pin stays, so the next connection to that
+// node still has to present the certificate that was pinned, never "whatever
+// it sees".
+func TestClosingAnIdleConnectionKeepsTheSavedCertificatePin(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	pins := &MemPins{}
+	c := New(9091, time.Second, WithPins(pins))
+	c.clock = func() time.Time { return now }
+	t.Cleanup(func() { _ = c.Close() })
+	require.NoError(t, pins.SetPin(7, "sha256:abc"))
+
+	cc, err := grpc.NewClient("passthrough:///agent", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	c.conns["7@10.0.0.5:9091"] = &agentConn{conn: cc, used: now}
+
+	now = now.Add(idleAfter + 2*time.Minute)
+	c.mu.Lock()
+	c.sweepIdle(now)
+	c.mu.Unlock()
+	require.Empty(t, c.conns, "the idle connection was closed")
+
+	fp, ok := pins.Pin(7)
+	assert.True(t, ok, "the pin is still there")
+	assert.Equal(t, "sha256:abc", fp)
+}
