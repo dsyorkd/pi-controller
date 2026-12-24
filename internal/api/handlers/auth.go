@@ -112,7 +112,7 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 // deliver sends a token pair. To the web page the refresh token goes only in an HttpOnly cookie, so a script on the
 // page can never read it; every other client gets it in the body as before.
 func (h *AuthHandler) deliver(c *gin.Context, pair *services.TokenPair) {
-	if !isWebClient(c) {
+	if !isWebClient(c) || !canUseCookie(c) {
 		c.JSON(http.StatusOK, pair)
 		return
 	}

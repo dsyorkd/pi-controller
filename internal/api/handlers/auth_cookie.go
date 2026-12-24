@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -32,20 +33,30 @@ func fromOwnOrigin(c *gin.Context) bool {
 	return origin == "" || middleware.SameOrigin(origin, c.Request.Host)
 }
 
-func secureRequest(c *gin.Context) bool {
-	return c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+// canUseCookie says whether a Secure cookie will be kept for this request: over HTTPS, or to this machine itself, which
+// browsers treat as secure. Over plain http to another address a Secure cookie would be dropped, so the page then gets
+// the refresh token in the body, as before, rather than being signed out on every reload.
+func canUseCookie(c *gin.Context) bool {
+	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
+		return true
+	}
+	host, _, err := net.SplitHostPort(c.Request.Host)
+	if err != nil {
+		host = strings.Trim(c.Request.Host, "[]")
+	}
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 func setRefreshCookie(c *gin.Context, token string, ttl time.Duration) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: RefreshCookie, Value: token, Path: refreshCookiePath,
-		MaxAge: int(ttl.Seconds()), HttpOnly: true, Secure: secureRequest(c), SameSite: http.SameSiteStrictMode,
+		MaxAge: int(ttl.Seconds()), HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
 	})
 }
 
 func clearRefreshCookie(c *gin.Context) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: RefreshCookie, Value: "", Path: refreshCookiePath,
-		MaxAge: -1, HttpOnly: true, Secure: secureRequest(c), SameSite: http.SameSiteStrictMode,
+		MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
 	})
 }

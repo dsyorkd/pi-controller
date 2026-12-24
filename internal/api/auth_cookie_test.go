@@ -19,6 +19,7 @@ func webPost(e *rotationEnv, path, token, body string, headers map[string]string
 	req := httptest.NewRequest("POST", path, bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Client-Type", "web")
+	req.Header.Set("X-Forwarded-Proto", "https")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -61,6 +62,7 @@ func TestTheWebPageGetsItsRefreshTokenOnlyInAnHttpOnlyCookie(t *testing.T) {
 	rec, ck := webLogin(t, e)
 
 	assert.True(t, ck.HttpOnly)
+	assert.True(t, ck.Secure)
 	assert.Equal(t, http.SameSiteStrictMode, ck.SameSite)
 	assert.Equal(t, "/api/v1/auth", ck.Path)
 	assert.Positive(t, ck.MaxAge)
@@ -68,6 +70,18 @@ func TestTheWebPageGetsItsRefreshTokenOnlyInAnHttpOnlyCookie(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	assert.NotEmpty(t, body["access_token"])
 	assert.NotContains(t, body, "refresh_token", "a script on the page must never be given it")
+}
+
+func TestOverPlainHttpTheWebPageStillGetsTheTokenInTheBodySoReloadsKeepWorking(t *testing.T) {
+	e := newRotationEnv(t)
+	req := httptest.NewRequest("POST", "/api/v1/auth/login", bytes.NewBufferString(`{"username":"admin","password":"`+rotationPassword+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Client-Type", "web")
+	rec := httptest.NewRecorder()
+	e.srv.Router().ServeHTTP(rec, req) // example.com over http: a Secure cookie would be dropped
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Nil(t, cookieNamed(rec, "pi_refresh"))
+	assert.Contains(t, rec.Body.String(), "refresh_token")
 }
 
 func TestOtherClientsStillGetTheRefreshTokenInTheBody(t *testing.T) {
