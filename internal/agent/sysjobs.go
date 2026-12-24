@@ -507,7 +507,18 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 		go j.monitor(e, job)
 		return job.ID, nil
 	}
-	go j.runDirect(e, job, mgr, argv, sim, plan)
+	// Run as a child of the agent, so stopping the agent waits for it.
+	endInstaller, err := beginInstaller()
+	if err != nil {
+		j.mu.Lock()
+		j.settle(job, -1, err)
+		j.mu.Unlock()
+		return "", status.Error(codes.Unavailable, err.Error())
+	}
+	go func() {
+		defer endInstaller()
+		j.runDirect(e, job, mgr, argv, sim, plan)
+	}()
 	return job.ID, nil
 }
 

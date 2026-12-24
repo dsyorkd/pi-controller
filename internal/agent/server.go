@@ -156,6 +156,9 @@ func (s *Server) Errors() <-chan error { return s.serveErr }
 func (s *Server) Stop() error {
 	s.logger.Info("Shutting down Pi Agent server")
 
+	// From here on a request to install something is refused, not started and cut off.
+	refuseNewInstallers()
+
 	// Stop gRPC server
 	// A client that never finishes a call must not stop the agent from exiting.
 	// Installs (K3s, apps, packages) do not run inside a call: the call starts a
@@ -173,15 +176,7 @@ func (s *Server) Stop() error {
 		<-done
 	}
 
-	// An install that is running (apt, dpkg, the K3s installer) is not cut off:
-	// stay alive until it ends, up to the same wait the installers themselves get.
-	// The service unit has KillMode=mixed, so systemd does not touch them first.
-	if n := installersRunning(); n > 0 {
-		s.logger.WithField("installers", n).Info("Waiting for running installers to finish before exiting")
-		if !WaitForInstallers(killGraceDefault) {
-			s.logger.Warn("Installers still running after the wait; exiting anyway")
-		}
-	}
+	s.drainInstallers()
 
 	// Close agent service
 	if err := s.agentService.Close(); err != nil {
@@ -241,5 +236,19 @@ func streamLoggingInterceptor(logger logger.Interface) grpc.StreamServerIntercep
 		}
 
 		return err
+	}
+}
+
+// drainInstallers waits for installs that are running (apt, dpkg, the K3s
+// installer) instead of exiting under them, up to the same wait the installers
+// themselves get. The service unit has KillMode=mixed, so systemd does not touch
+// them first. It runs on every way out: a signal, and a gRPC server that died.
+func (s *Server) drainInstallers() {
+	refuseNewInstallers()
+	if n := installersRunning(); n > 0 {
+		s.logger.WithField("installers", n).Info("Waiting for running installers to finish before exiting")
+		if !WaitForInstallers(killGraceDefault) {
+			s.logger.Warn("Installers still running after the wait; exiting anyway")
+		}
 	}
 }

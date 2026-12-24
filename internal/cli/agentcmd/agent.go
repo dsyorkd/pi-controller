@@ -233,6 +233,14 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		case err := <-serveErrors:
 			// Nothing is listening any more; exit non-zero so systemd restarts us.
 			structuredLogger.WithError(err).Error("Agent server stopped")
+			// Same stop path as a signal: a running installer is waited for, not
+			// killed with the process.
+			if stopErr := agentServer.Stop(); stopErr != nil {
+				structuredLogger.WithError(stopErr).Error("Error stopping agent server")
+			}
+			if stopErr := grpcClient.Stop(); stopErr != nil {
+				structuredLogger.WithError(stopErr).Error("Error stopping gRPC client")
+			}
 			cancel()
 			return fmt.Errorf("agent server stopped: %w", err)
 
