@@ -30,6 +30,7 @@ type SystemAgent interface {
 	Firewall(ctx context.Context, node *models.Node) (*pb.GetFirewallResponse, error)
 	SSH(ctx context.Context, node *models.Node) (*pb.GetSSHResponse, error)
 	Security(ctx context.Context, node *models.Node) (*pb.GetSecurityResponse, error)
+	Sensors(ctx context.Context, node *models.Node) (*pb.GetSensorsResponse, error)
 	GetBootLine(ctx context.Context, node *models.Node) (*pb.BootLineView, error)
 	BootLineAction(ctx context.Context, node *models.Node, req *pb.BootLineRequest) (*pb.BootLineView, error)
 	Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlResponse, error)
@@ -232,6 +233,19 @@ func (s *NodeSystemService) Security(ctx context.Context, nodeID uint) (*pb.GetS
 		return nil, err
 	}
 	out, err := s.agent.Security(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Sensors reads a node's temperatures, fans, voltages, power and throttling. It only reads, so it is not recorded.
+func (s *NodeSystemService) Sensors(ctx context.Context, nodeID uint) (*pb.GetSensorsResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Sensors(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}

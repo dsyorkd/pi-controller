@@ -199,6 +199,15 @@ func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecuri
 		Warnings: []string{"the account test has an empty password"}}, nil
 }
 
+func (f *fakeSystemAgent) Sensors(context.Context, *models.Node) (*pb.GetSensorsResponse, error) {
+	f.calls = append(f.calls, "sensors")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetSensorsResponse{Pi: true, Readings: []*pb.SensorReading{{Source: "thermal_zone0", Name: "cpu-thermal", Kind: "temperature", Value: 52.5, Unit: "°C"}},
+		Throttle: &pb.ThrottleState{Known: true, Raw: "0x50005", Now: []string{"under-voltage"}}, Warnings: []string{"Right now: under-voltage."}}, nil
+}
+
 func (f *fakeSystemAgent) SSH(context.Context, *models.Node) (*pb.GetSSHResponse, error) {
 	f.calls = append(f.calls, "ssh")
 	if f.err != nil {
@@ -397,6 +406,7 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/ssh", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/sensors", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "operator", http.StatusForbidden},
@@ -998,6 +1008,20 @@ func TestAKernelSettingTypedWithALeadingZeroOrSignIsStillSeenAsDone(t *testing.T
 		require.Less(t, rec.Code, 300, typed+": "+rec.Body.String())
 		assert.NotContains(t, rec.Body.String(), "not ", typed)
 	}
+}
+
+func TestTheSensorsViewNeedsAnOperatorIsReadOnlyAndNotRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/sensors", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "cpu-thermal")
+	assert.Contains(t, rec.Body.String(), "0x50005")
+	assert.Equal(t, []string{"sensors"}, agent.calls)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "reading is not an action")
 }
 
 func TestABanPastTheFirstHundredIsNotRolledBackForNotBeingInTheShortList(t *testing.T) {

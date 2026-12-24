@@ -33,6 +33,7 @@ service PiAgentService {
   rpc GetFirewall(GetFirewallRequest) returns (GetFirewallResponse);
   rpc GetSSH(GetSSHRequest) returns (GetSSHResponse);
   rpc GetSecurity(GetSecurityRequest) returns (GetSecurityResponse);
+  rpc GetSensors(GetSensorsRequest) returns (GetSensorsResponse);
   rpc GetSysctl(GetSysctlRequest) returns (GetSysctlResponse);
 
   // Package management with the node's own package manager, as one job at a
@@ -1054,4 +1055,55 @@ message FormatResult {
   string label = 3;
   string uuid = 4;
   repeated string steps = 5;
+}
+
+// ---- Sensors: temperatures, fans, voltages, power, throttling (read only) ----
+
+message GetSensorsRequest {}
+
+// SensorReading is one number the hardware reports.
+message SensorReading {
+  string source = 1;     // where it was read: a thermal zone, a hwmon chip, the firmware
+  string name = 2;       // what it measures, for example "cpu-thermal" or "Core 0"
+  string kind = 3;       // temperature, fan, voltage, current or power
+  double value = 4;      // degrees C, RPM, volts, amps or watts
+  string unit = 5;
+  double high = 6;       // the chip's own warning level; 0 when it has none
+  double critical = 7;   // the level where the hardware shuts down or throttles hard; 0 when it has none
+}
+
+// ThrottleState is what a Raspberry Pi's firmware says about low power and heat.
+message ThrottleState {
+  bool known = 1;
+  string raw = 2;                    // for example 0x50005
+  repeated string now = 3;           // what is happening now, in words
+  repeated string since_boot = 4;    // what has happened since the node started
+  string detail = 5;                 // why it is not known
+}
+
+message CpuFreq {
+  bool known = 1;
+  int64 current_khz = 2;
+  int64 min_khz = 3;
+  int64 max_khz = 4;
+  string governor = 5;
+}
+
+message PowerSupplyInfo {
+  string name = 1;
+  string type = 2;                   // Mains, Battery, USB
+  string status = 3;
+  int32 capacity_percent = 4;        // -1 when it does not say
+  bool online = 5;
+  bool online_known = 6;             // false when the supply does not say, or its flag could not be read
+}
+
+message GetSensorsResponse {
+  repeated SensorReading readings = 1;
+  ThrottleState throttle = 2;
+  CpuFreq cpu = 3;
+  repeated PowerSupplyInfo supplies = 4;
+  repeated string warnings = 5;      // what is hot, throttled or short of power right now
+  bool pi = 6;                       // a Raspberry Pi: the firmware's throttle flags apply
+  bool truncated = 7;
 }
