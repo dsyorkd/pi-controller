@@ -176,3 +176,32 @@ func TestPuttingAKeyFileBackIsSafeTwiceAndLeavesLaterEditsAlone(t *testing.T) {
 	b, _ = os.ReadFile(file)
 	assert.Equal(t, string(step.Content), string(b))
 }
+
+func TestANewSshFolderOnASELinuxNodeIsLabelledOrRefused(t *testing.T) {
+	e, _, _, _ := sshNode(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(e.fs.root, "home/deploy"), 0o755))
+	writeFile(t, e.fs.root, "sys/fs/selinux/enforce", "1")
+	line, _ := newPubKey(t, "x")
+	assert.Contains(t, planOf(t, e, addKey("deploy", line)).Refused, "restorecon")
+
+	e2, cmds, _, _ := sshNode(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(e2.fs.root, "home/deploy"), 0o755))
+	writeFile(t, e2.fs.root, "sys/fs/selinux/enforce", "1")
+	e2.has = func(b string) bool { return b == "restorecon" || b == "sshd" || b == "systemctl" || b == "ss" }
+	var ran []string
+	inner := e2.run
+	e2.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "restorecon" {
+			ran = append(ran, strings.Join(append([]string{name}, args...), " "))
+			return nil, nil
+		}
+		return inner(ctx, name, args...)
+	}
+	_ = cmds
+	c := newChanges(t)
+	_, err := c.apply(context.Background(), e2, addKey("deploy", line), 60)
+	require.NoError(t, err)
+	require.Len(t, ran, 1)
+	assert.Contains(t, ran[0], "restorecon -R ")
+	assert.True(t, strings.HasSuffix(ran[0], "/home/deploy/.ssh"))
+}

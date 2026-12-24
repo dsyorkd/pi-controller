@@ -231,14 +231,15 @@ func revertKeyFile(e sysEnv, u undoStep) (note string, err error) {
 }
 
 type keyPlan struct {
-	plan   *pb.SystemChangePlan
-	user   passwdEntry
-	path   string
-	old    []byte
-	exists bool
-	noDir  bool
-	data   []byte
-	fp     string
+	plan    *pb.SystemChangePlan
+	user    passwdEntry
+	path    string
+	old     []byte
+	exists  bool
+	noDir   bool
+	selinux bool
+	data    []byte
+	fp      string
 }
 
 // planKeys works out a key change and refuses what it cannot be sure about.
@@ -296,6 +297,9 @@ func planKeys(ctx context.Context, e sysEnv, w sshWanted) *keyPlan {
 	files := sshKeyFiles(sshSettingOf(r, "authorizedkeysfile"), kp.user)
 	if len(files) == 0 || files[0] != kp.path {
 		return refuse("sshd reads %q for %s, not %s, so this page does not edit it", strings.Join(files, " "), w.user, kp.path)
+	}
+	if kp.selinux = selinuxOn(e); kp.selinux && !e.has("restorecon") {
+		return refuse("SELinux is on and restorecon is not installed, so a new .ssh folder could not be labelled for sshd")
 	}
 	dfd, _, err := openKeyDir(e, kp.user, false)
 	switch {
@@ -413,7 +417,21 @@ func (kp *keyPlan) apply(e sysEnv, s *stepper) error {
 		}
 		return nil
 	}
-	return writeKeyFileAt(dfd, kp.user, kp.data)
+	if err := writeKeyFileAt(dfd, kp.user, kp.data); err != nil {
+		return err
+	}
+	if kp.selinux && kp.noDir {
+		// A folder made here gets the label of the home folder; sshd may only read one labelled ssh_home_t.
+		if out, err := s.e.run(context.Background(), "restorecon", "-R", e.fs.path(filepath.Join(kp.user.home, keyDirName))); err != nil {
+			return fmt.Errorf("restorecon: %w %s", err, firstLine(string(out), nil))
+		}
+	}
+	return nil
+}
+
+func selinuxOn(e sysEnv) bool {
+	_, err := os.Stat(e.fs.path("/sys/fs/selinux/enforce"))
+	return err == nil
 }
 
 // verifyKeys reads the account again: the key is there (or gone), the files are still ones sshd accepts, and
