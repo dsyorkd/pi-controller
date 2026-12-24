@@ -34,6 +34,8 @@ log:
 gpio:
   enabled: true
   mock_mode: false
+  # How long readings are kept; a reading is stored only when the value changes. "0" keeps them forever.
+  retention_period: "24h"
 
 discovery:
   enabled: true

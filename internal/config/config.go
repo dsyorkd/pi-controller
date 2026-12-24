@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
@@ -142,6 +143,21 @@ type GPIOConfig struct {
 	RestrictedPins   []int  `yaml:"restricted_pins"`
 	DefaultDirection string `yaml:"default_direction"`
 	DefaultPullMode  string `yaml:"default_pull_mode"`
+}
+
+// Retention is how long GPIO readings are kept. "0" keeps them forever.
+func (g GPIOConfig) Retention() (time.Duration, error) {
+	if g.RetentionPeriod == "" {
+		return 24 * time.Hour, nil
+	}
+	if g.RetentionPeriod == "0" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(g.RetentionPeriod)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("gpio.retention_period: %q is not a duration such as 24h or 168h (or 0 to keep readings)", g.RetentionPeriod)
+	}
+	return d, nil
 }
 
 // FleetConfig controls how nodes find each other with gossip.
@@ -361,6 +377,9 @@ func (c *Config) validate() error {
 				return fmt.Errorf("api.trusted_proxies: %q is not an IP address or network", p)
 			}
 		}
+	}
+	if _, err := c.GPIO.Retention(); err != nil {
+		return err
 	}
 	// Ensure data directory exists
 	if c.App.DataDir != "" {
