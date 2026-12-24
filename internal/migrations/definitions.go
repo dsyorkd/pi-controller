@@ -173,6 +173,22 @@ func getAllMigrations() []MigrationDefinition {
 			},
 			Down: func(db *gorm.DB) error { return db.Exec("ALTER TABLE users DROP COLUMN token_version").Error },
 		},
+		{
+			ID:          "20261224000002",
+			Description: "Join tokens can allow replacing a known node; join requests carry the agent certificate fingerprint",
+			Up: func(db *gorm.DB) error {
+				return db.Exec(`
+				ALTER TABLE join_tokens ADD COLUMN allow_replace BOOLEAN NOT NULL DEFAULT 0;
+				ALTER TABLE join_requests ADD COLUMN agent_cert_fingerprint TEXT;
+				`).Error
+			},
+			Down: func(db *gorm.DB) error {
+				return db.Exec(`
+				ALTER TABLE join_requests DROP COLUMN agent_cert_fingerprint;
+				ALTER TABLE join_tokens DROP COLUMN allow_replace;
+				`).Error
+			},
+		},
 	}
 }
 

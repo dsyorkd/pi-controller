@@ -30,8 +30,24 @@ type JoinRequest struct {
 	RemoteAddr string    `json:"remote_addr"`
 	ExpiresAt  time.Time `json:"expires_at" gorm:"not null"`
 	NodeID     *uint     `json:"node_id,omitempty"`
+	// AgentCertFingerprint is the SHA-256 of the agent's TLS certificate, when the node sent one.
+	AgentCertFingerprint string `json:"agent_cert_fingerprint,omitempty"`
+	// ReplacesNode is set when approving this request would take over a node
+	// that is already registered. It is computed, not stored.
+	ReplacesNode *ReplacedNode `json:"replaces_node,omitempty" gorm:"-"`
 	// AgentToken is held only between approval and the node collecting it.
 	AgentToken string    `json:"-"`
 	Delivered  bool      `json:"-" gorm:"not null;default:false"`
 	CreatedAt  time.Time `json:"created_at"`
+}
+
+// ReplacedNode describes the registered node an approval would take over.
+type ReplacedNode struct {
+	ID        uint   `json:"id"`
+	Name      string `json:"name"`
+	Role      string `json:"role"`
+	ClusterID *uint  `json:"cluster_id,omitempty"`
+	// FingerprintChanged is true when the node's pinned agent certificate differs
+	// from the one the request offers.
+	FingerprintChanged bool `json:"fingerprint_changed"`
 }

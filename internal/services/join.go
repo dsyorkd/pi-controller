@@ -31,8 +31,9 @@ var nodeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,63}$`)
 type JoinService struct {
 	events
 	replication
-	db  *storage.Database
-	log logger.Interface
+	db   *storage.Database
+	log  logger.Interface
+	pins *AgentPins
 }
 
 // NewJoinService creates a JoinService.
@@ -53,6 +54,12 @@ type JoinRequest struct {
 	Memory        int64
 	OSVersion     string
 	KernelVersion string
+	// AgentCertFingerprint is the SHA-256 of the agent's TLS certificate (optional).
+	AgentCertFingerprint string
+	// Replace confirms that a node with the same MAC address should be taken over.
+	Replace bool
+	// self marks the controller registering its own machine.
+	self bool
 }
 
 // JoinResult is returned to a node that has enrolled. AgentToken is the secret
@@ -78,6 +85,12 @@ func hashToken(token string) string {
 // CreateToken issues a single-use join token. The plaintext is returned once
 // and cannot be recovered later.
 func (s *JoinService) CreateToken(description string, ttl time.Duration) (string, *models.JoinToken, error) {
+	return s.CreateTokenFor(description, ttl, false)
+}
+
+// CreateTokenFor is CreateToken with a say over whether the node that uses the
+// token may take over a node it shares a MAC address with (a re-flashed Pi).
+func (s *JoinService) CreateTokenFor(description string, ttl time.Duration, allowReplace bool) (string, *models.JoinToken, error) {
 	if ttl <= 0 {
 		ttl = DefaultJoinTokenTTL
 	}
@@ -89,9 +102,10 @@ func (s *JoinService) CreateToken(description string, ttl time.Duration) (string
 		return "", nil, err
 	}
 	jt := &models.JoinToken{
-		TokenHash:   hashToken(plain),
-		Description: description,
-		ExpiresAt:   time.Now().Add(ttl),
+		TokenHash:    hashToken(plain),
+		Description:  description,
+		ExpiresAt:    time.Now().Add(ttl),
+		AllowReplace: allowReplace,
 	}
 	if s.repl != nil {
 		jt, err = s.createTokenReplicated(jt)
@@ -110,11 +124,8 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 	if !strings.HasPrefix(req.Token, joinTokenPrefix) {
 		return nil, ErrUnauthorized
 	}
-	if !nodeNamePattern.MatchString(req.Name) {
-		return nil, errors.Wrap(ErrInvalidInput, "node name must be 1-63 characters of letters, digits, '.', '_' or '-'")
-	}
-	if req.MACAddress == "" || req.IPAddress == "" {
-		return nil, errors.Wrap(ErrInvalidInput, "ip_address and mac_address are required")
+	if err := validateJoinFields(&req); err != nil {
+		return nil, err
 	}
 
 	agentToken, err := randomToken("")
@@ -129,7 +140,7 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		return s.finishJoin(result, isNew), nil
+		return s.finishJoin(result, isNew, req.AgentCertFingerprint), nil
 	}
 	err = s.db.DB().Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
@@ -144,6 +155,7 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 			return ErrUnauthorized
 		}
 
+		req.Replace = tokenAllowsReplace(tx, req.Token)
 		node, created, err := upsertNode(tx, req, agentToken)
 		if err != nil {
 			return err
@@ -158,11 +170,12 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.finishJoin(result, isNew), nil
+	return s.finishJoin(result, isNew, req.AgentCertFingerprint), nil
 }
 
 // finishJoin logs and announces a node that has joined.
-func (s *JoinService) finishJoin(result *JoinResult, isNew bool) *JoinResult {
+func (s *JoinService) finishJoin(result *JoinResult, isNew bool, fingerprint string) *JoinResult {
+	s.recordPin(result.Node.ID, fingerprint)
 	s.log.WithFields(map[string]interface{}{"node_id": result.Node.ID, "node": result.Node.Name}).Info("Node joined")
 	if isNew {
 		s.publish(TopicNodes, EventNodeCreated, result.Node)
@@ -181,6 +194,14 @@ func upsertNode(tx *gorm.DB, req JoinRequest, agentToken string) (*models.Node, 
 	if err := tx.Unscoped().
 		Where("deleted_at IS NOT NULL AND (mac_address = ? OR name = ?)", req.MACAddress, req.Name).
 		Delete(&models.Node{}).Error; err != nil {
+		return nil, false, err
+	}
+
+	existing, err := registeredNode(tx, req.MACAddress)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := checkReplace(existing, req.Replace, req.self); err != nil {
 		return nil, false, err
 	}
 
@@ -224,12 +245,10 @@ func upsertNode(tx *gorm.DB, req JoinRequest, agentToken string) (*models.Node, 
 // other node and gets a fresh agent token, which the caller hands to its own
 // in-process agent.
 func (s *JoinService) RegisterLocal(req JoinRequest) (*JoinResult, error) {
-	if !nodeNamePattern.MatchString(req.Name) {
-		return nil, errors.Wrap(ErrInvalidInput, "node name must be 1-63 characters of letters, digits, '.', '_' or '-'")
+	if err := validateJoinFields(&req); err != nil {
+		return nil, err
 	}
-	if req.MACAddress == "" || req.IPAddress == "" {
-		return nil, errors.Wrap(ErrInvalidInput, "ip_address and mac_address are required")
-	}
+	req.self = true
 	agentToken, err := randomToken("")
 	if err != nil {
 		return nil, err

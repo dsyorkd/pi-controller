@@ -20,6 +20,8 @@ type CreateJoinRequestBody struct {
 	SerialNumber string `json:"serial_number"`
 	CPUCores     int    `json:"cpu_cores"`
 	Memory       int64  `json:"memory"`
+	// AgentCertFingerprint is the SHA-256 of the agent's TLS certificate (optional).
+	AgentCertFingerprint string `json:"agent_cert_fingerprint"`
 }
 
 // CreateRequest records a node's request to join (public). The reply carries
@@ -37,7 +39,7 @@ func (h *JoinHandler) CreateRequest(c *gin.Context) {
 	poll, jr, err := h.service.CreateRequest(services.JoinRequest{
 		Name: req.Name, IPAddress: req.IPAddress, MACAddress: req.MACAddress,
 		Architecture: req.Architecture, Model: req.Model, SerialNumber: req.SerialNumber,
-		CPUCores: req.CPUCores, Memory: req.Memory,
+		CPUCores: req.CPUCores, Memory: req.Memory, AgentCertFingerprint: req.AgentCertFingerprint,
 	}, c.ClientIP())
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Join request", "Failed to create join request")
@@ -104,7 +106,18 @@ func (h *JoinHandler) ApproveRequest(c *gin.Context) {
 	if !ok {
 		return
 	}
-	node, err := h.service.Approve(id)
+	// The body is optional. {"replace": true} confirms taking over a registered
+	// node with the same MAC address; the list shows which one (replaces_node).
+	var body struct {
+		Replace bool `json:"replace"`
+	}
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
+			return
+		}
+	}
+	node, err := h.service.ApproveRequest(id, body.Replace)
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Join request", "Failed to approve join request")
 		return

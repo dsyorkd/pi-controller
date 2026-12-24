@@ -11,5 +11,8 @@ type JoinToken struct {
 	ExpiresAt   time.Time  `json:"expires_at" gorm:"not null"`
 	UsedAt      *time.Time `json:"used_at,omitempty"`
 	NodeID      *uint      `json:"node_id,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
+	// AllowReplace lets the node that uses this token take over the record of a
+	// node with the same MAC address. Without it such a join is refused.
+	AllowReplace bool      `json:"allow_replace" gorm:"not null;default:false"`
+	CreatedAt    time.Time `json:"created_at"`
 }

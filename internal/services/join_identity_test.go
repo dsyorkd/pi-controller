@@ -1,0 +1,148 @@
+package services
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dsyorkd/pi-controller/internal/models"
+)
+
+const (
+	fpA = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11"
+	fpB = "bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22"
+)
+
+func joinOnce(t *testing.T, s *JoinService, name, mac string) *JoinResult {
+	t.Helper()
+	token, _, err := s.CreateToken("", 0)
+	require.NoError(t, err)
+	res, err := s.Join(JoinRequest{Token: token, Name: name, MACAddress: mac, IPAddress: "192.0.2.1"})
+	require.NoError(t, err)
+	return res
+}
+
+func TestAKnownMACCannotBeTakenOverByATokenWithoutAllowReplace(t *testing.T) {
+	s := newJoinFixture(t)
+	first := joinOnce(t, s, "pi", "aa:bb:cc:00:00:10")
+
+	token, _, err := s.CreateToken("", 0)
+	require.NoError(t, err)
+	_, err = s.Join(JoinRequest{Token: token, Name: "evil", MACAddress: "aa:bb:cc:00:00:10", IPAddress: "198.51.100.7"})
+	assert.ErrorIs(t, err, ErrConflict)
+
+	// The refusal rolled back: the node is untouched and the token was not spent.
+	var n models.Node
+	require.NoError(t, s.db.DB().First(&n, first.Node.ID).Error)
+	assert.Equal(t, "pi", n.Name)
+	assert.Equal(t, "192.0.2.1", n.IPAddress)
+	assert.Equal(t, first.AgentToken, n.AgentToken)
+	_, err = s.Join(JoinRequest{Token: token, Name: "other", MACAddress: "aa:bb:cc:00:00:11", IPAddress: "192.0.2.2"})
+	assert.NoError(t, err, "the refused join did not burn the token")
+
+	allow, _, err := s.CreateTokenFor("reflash", 0, true)
+	require.NoError(t, err)
+	res, err := s.Join(JoinRequest{Token: allow, Name: "pi", MACAddress: "aa:bb:cc:00:00:10", IPAddress: "192.0.2.5"})
+	require.NoError(t, err)
+	assert.Equal(t, first.Node.ID, res.Node.ID)
+	assert.NotEqual(t, first.AgentToken, res.AgentToken)
+}
+
+func TestAServerOfAClusterCannotBeReplaced(t *testing.T) {
+	s := newJoinFixture(t)
+	first := joinOnce(t, s, "server", "aa:bb:cc:00:00:20")
+	cluster := models.Cluster{Name: "lab"}
+	require.NoError(t, s.db.DB().Create(&cluster).Error)
+	require.NoError(t, s.db.DB().Model(&models.Node{}).Where("id = ?", first.Node.ID).
+		Updates(map[string]interface{}{"cluster_id": cluster.ID, "role": models.NodeRoleMaster}).Error)
+
+	_, jr, err := s.CreateRequest(askToJoin("server", "aa:bb:cc:00:00:20"), "203.0.113.9")
+	require.NoError(t, err)
+	_, err = s.ApproveRequest(jr.ID, true)
+	assert.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "cluster")
+}
+
+func TestTheRequestListSaysWhichNodeAnApprovalWouldReplace(t *testing.T) {
+	s := newJoinFixture(t)
+	first := joinOnce(t, s, "pi", "aa:bb:cc:00:00:30")
+	_, _, err := s.CreateRequest(askToJoin("pi", "aa:bb:cc:00:00:30"), "203.0.113.9")
+	require.NoError(t, err)
+	_, _, err = s.CreateRequest(askToJoin("fresh", "aa:bb:cc:00:00:31"), "203.0.113.10")
+	require.NoError(t, err)
+
+	list, err := s.ListRequests()
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+	require.NotNil(t, list[0].ReplacesNode)
+	assert.Equal(t, first.Node.ID, list[0].ReplacesNode.ID)
+	assert.Equal(t, "pi", list[0].ReplacesNode.Name)
+	assert.Nil(t, list[1].ReplacesNode)
+}
+
+func TestAnotherAddressCannotPushOutARealRequest(t *testing.T) {
+	s := newJoinFixture(t)
+	_, real, err := s.CreateRequest(askToJoin("pi", "aa:bb:cc:00:00:40"), "192.0.2.50")
+	require.NoError(t, err)
+	_, _, err = s.CreateRequest(askToJoin("pi", "aa:bb:cc:00:00:40"), "203.0.113.66")
+	require.NoError(t, err)
+
+	list, err := s.ListRequests()
+	require.NoError(t, err)
+	require.Len(t, list, 2, "both stay, so the admin sees the clash")
+	assert.Equal(t, real.ID, list[0].ID)
+
+	// A retry from the same address still replaces the earlier request.
+	_, _, err = s.CreateRequest(askToJoin("pi", "aa:bb:cc:00:00:40"), "192.0.2.50")
+	require.NoError(t, err)
+	list, _ = s.ListRequests()
+	assert.Len(t, list, 2)
+}
+
+func TestJoinFieldsAreChecked(t *testing.T) {
+	s := newJoinFixture(t)
+	for name, req := range map[string]JoinRequest{
+		"bad name":    {Name: "a b", MACAddress: "aa:bb:cc:00:00:50", IPAddress: "192.0.2.1"},
+		"bad ip":      {Name: "pi", MACAddress: "aa:bb:cc:00:00:50", IPAddress: "x"},
+		"bad mac":     {Name: "pi", MACAddress: "zz", IPAddress: "192.0.2.1"},
+		"long model":  {Name: "pi", MACAddress: "aa:bb:cc:00:00:50", IPAddress: "192.0.2.1", Model: strings.Repeat("m", 2000)},
+		"bad finger":  {Name: "pi", MACAddress: "aa:bb:cc:00:00:50", IPAddress: "192.0.2.1", AgentCertFingerprint: "nothex"},
+		"short print": {Name: "pi", MACAddress: "aa:bb:cc:00:00:50", IPAddress: "192.0.2.1", AgentCertFingerprint: "abcd"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := s.CreateRequest(req, "203.0.113.1")
+			assert.ErrorIs(t, err, ErrInvalidInput)
+		})
+	}
+}
+
+func TestTheOfferedCertificateIsPinnedAndAChangeIsShown(t *testing.T) {
+	s := newJoinFixture(t)
+	pins := NewAgentPins(s.db)
+	s.SetAgentPins(pins)
+
+	token, _, err := s.CreateToken("", 0)
+	require.NoError(t, err)
+	res, err := s.Join(JoinRequest{Token: token, Name: "pi", MACAddress: "aa:bb:cc:00:00:60", IPAddress: "192.0.2.1",
+		AgentCertFingerprint: strings.ToUpper(fpA)})
+	require.NoError(t, err)
+	got, ok := pins.Pin(res.Node.ID)
+	require.True(t, ok)
+	assert.Equal(t, fpA, got)
+
+	// A re-join offering another certificate is a replacement, shown as such.
+	_, _, err = s.CreateRequest(JoinRequest{Name: "pi", MACAddress: "aa:bb:cc:00:00:60", IPAddress: "192.0.2.9", AgentCertFingerprint: fpB}, "203.0.113.2")
+	require.NoError(t, err)
+	list, err := s.ListRequests()
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.NotNil(t, list[0].ReplacesNode)
+	assert.True(t, list[0].ReplacesNode.FingerprintChanged)
+
+	_, err = s.ApproveRequest(list[0].ID, true)
+	require.NoError(t, err)
+	got, _ = pins.Pin(res.Node.ID)
+	assert.Equal(t, fpB, got, "approval pins the new certificate")
+}

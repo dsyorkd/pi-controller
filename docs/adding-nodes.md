@@ -96,6 +96,15 @@ binary.
 Traffic from the control plane to the node agent (port 9091) is not yet
 encrypted, so keep nodes on a network you trust.
 
+## Re-flashing a node that is already registered
+
+Nodes are matched by MAC address, and anyone on the network can read a MAC address, so joining with a MAC that is already registered is refused unless it is confirmed on the control plane:
+
+- With a token: create the token with `"allow_replace": true` (`POST /api/v1/join-tokens`). A token without it cannot take over an existing node, and the refusal does not use up the token.
+- With approval in the UI: the request list shows `replaces_node` (the registered node's name, role and cluster, and whether its pinned agent certificate differs). Approve with `{"replace": true}` to confirm.
+
+A node that is a server of a cluster cannot be replaced; remove it from the cluster first. When a node offers its agent certificate fingerprint (`pi join` does), the controller pins it at join time.
+
 ## Serving the UI from a node
 
 Any Linux node can also serve the API and UI. On the machine, run as root:

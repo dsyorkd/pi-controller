@@ -366,6 +366,9 @@ func (s *Server) setupRoutes() {
 	joinService := services.NewJoinService(s.database, s.logger)
 	joinService.SetPublisher(s.hub)
 	s.shared(joinService)
+	agentPins := services.NewAgentPins(s.database)
+	s.shared(agentPins)
+	joinService.SetAgentPins(agentPins)
 	installOpts := handlers.InstallOptions{PublicURL: s.config.PublicURL}
 	if s.config.IsTLSEnabled() {
 		installOpts.TLSCertFile = s.config.TLSCertFile

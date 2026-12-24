@@ -45,6 +45,9 @@ type CreateJoinTokenRequest struct {
 	Insecure bool `json:"insecure"`
 	// NodeName names the node in boot_files (optional; default is its hostname).
 	NodeName string `json:"node_name"`
+	// AllowReplace lets the node that uses this token take over the record of a
+	// registered node with the same MAC address (a re-flashed Pi).
+	AllowReplace bool `json:"allow_replace"`
 }
 
 // CreateToken issues a single-use join token (admin only).
@@ -64,7 +67,7 @@ func (h *JoinHandler) CreateToken(c *gin.Context) {
 		ttl = d
 	}
 
-	plain, jt, err := h.service.CreateToken(req.Description, ttl)
+	plain, jt, err := h.service.CreateTokenFor(req.Description, ttl, req.AllowReplace)
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Join token", "Failed to create join token")
 		return
@@ -159,6 +162,8 @@ type JoinRequest struct {
 	Memory        int64  `json:"memory"`
 	OSVersion     string `json:"os_version"`
 	KernelVersion string `json:"kernel_version"`
+	// AgentCertFingerprint is the SHA-256 of the agent's TLS certificate (optional).
+	AgentCertFingerprint string `json:"agent_cert_fingerprint"`
 }
 
 // Join enrolls a node. It is public: the join token is the credential.
@@ -176,6 +181,7 @@ func (h *JoinHandler) Join(c *gin.Context) {
 		Token: req.JoinToken, Name: req.Name, IPAddress: req.IPAddress, MACAddress: req.MACAddress,
 		Architecture: req.Architecture, Model: req.Model, SerialNumber: req.SerialNumber,
 		CPUCores: req.CPUCores, Memory: req.Memory, OSVersion: req.OSVersion, KernelVersion: req.KernelVersion,
+		AgentCertFingerprint: req.AgentCertFingerprint,
 	})
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Node", "Failed to join node")

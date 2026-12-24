@@ -114,7 +114,7 @@ func TestJoinedNodeTokenReachesItsAgent(t *testing.T) {
 	require.NoError(t, svc.Write(led.ID, 1))
 
 	// Re-joining rotates the token, so the old one stops working
-	plain2, _, err := join.CreateToken("rejoin", time.Minute)
+	plain2, _, err := join.CreateTokenFor("rejoin", time.Minute, true)
 	require.NoError(t, err)
 	res2, err := join.Join(services.JoinRequest{Token: plain2, Name: "pi-agent-1", IPAddress: "127.0.0.1", MACAddress: "02:00:00:00:cc:01"})
 	require.NoError(t, err)
