@@ -33,6 +33,8 @@ type SystemAgent interface {
 	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
 	PreviewPackageJob(ctx context.Context, node *models.Node, action string, packages []string) (*pb.PackagePreview, error)
+	PlanPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerPlan, error)
+	ApplyPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerStatus, error)
 	PlanSystemChange(ctx context.Context, node *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error)
 	ApplySystemChange(ctx context.Context, node *models.Node, ch *pb.SystemChange, confirmSeconds int) (*pb.SystemChangeStatus, error)
 	ConfirmSystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error)

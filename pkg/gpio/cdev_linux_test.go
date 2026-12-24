@@ -31,3 +31,14 @@ func TestAnOutputKeepsItsValueWhenItsSettingsChange(t *testing.T) {
 	assert.False(t, keepsValue(PinConfig{Pin: 17, Direction: DirectionInput}, out), "a new output starts low")
 	assert.False(t, keepsValue(out, PinConfig{Pin: 17, Direction: DirectionInput}))
 }
+
+// Software PWM tops out at 1 kHz; the pin is refused when it is configured, not
+// at the first duty cycle.
+func TestSoftwarePWMFrequencyIsCheckedAtConfigure(t *testing.T) {
+	assert.NoError(t, checkSoftwarePWMFrequency(0))
+	assert.NoError(t, checkSoftwarePWMFrequency(1))
+	assert.NoError(t, checkSoftwarePWMFrequency(maxSoftwarePWMHz))
+	assert.Error(t, checkSoftwarePWMFrequency(maxSoftwarePWMHz+1))
+	assert.Error(t, checkSoftwarePWMFrequency(40000), "the controller's general limit is higher than software PWM can do")
+	assert.Error(t, checkSoftwarePWMFrequency(-5))
+}

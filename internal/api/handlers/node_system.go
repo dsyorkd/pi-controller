@@ -86,6 +86,60 @@ func (h *NodeSystemHandler) ServiceAction(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"service": svc})
 }
 
+// PlanPower says what a reboot or shutdown would interrupt.
+func (h *NodeSystemHandler) PlanPower(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.PowerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action (reboot or shutdown)"})
+		return
+	}
+	out, err := h.service.PlanPower(c.Request.Context(), id, req.Action)
+	if h.fail(c, err, "Failed to plan the restart") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// ApplyPower reboots or shuts a node down. Admin only; audited.
+func (h *NodeSystemHandler) ApplyPower(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.PowerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action (reboot or shutdown)"})
+		return
+	}
+	out, err := h.service.ApplyPower(c.Request.Context(), id, req, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to restart the node") {
+		return
+	}
+	c.JSON(http.StatusAccepted, out)
+}
+
+// PowerState is where the latest reboot or shutdown stands.
+func (h *NodeSystemHandler) PowerState(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"power": h.service.PowerState(id)})
+}
+
 // PlanFormat says what is on a disk and whether it may be formatted. Nothing is written.
 func (h *NodeSystemHandler) PlanFormat(c *gin.Context) {
 	if h.unavailable(c) {

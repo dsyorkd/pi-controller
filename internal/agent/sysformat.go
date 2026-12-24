@@ -43,6 +43,13 @@ var formatWait = 10 * time.Minute
 // a disk is not erased while the node is about to go down in the middle of it.
 var restartPending = func() string { return "" }
 
+// formattingNow is the disk being erased right now, or "".
+func formattingNow() string {
+	formatMu.Lock()
+	defer formatMu.Unlock()
+	return formatting
+}
+
 var formatMu sync.Mutex // one erase at a time
 var formatting string   // the disk being erased, while formatMu is held by one
 
