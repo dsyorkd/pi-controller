@@ -174,3 +174,27 @@ func TestARevocationCheckThatFailsIsAnErrorAndRefusesRenewal(t *testing.T) {
 	_, err = svc.ca.SignRenewal(cert, csr)
 	assert.Error(t, err)
 }
+
+// Another serving node that is enrolling the same id at this moment makes this
+// redemption wait, and the token is still good afterwards.
+func TestEnrolmentIsRefusedWhileAnotherNodeEnrolsTheSameId(t *testing.T) {
+	svc := enrolService(t)
+	svc.SetReplicator(newApplying(svc.db.DB()))
+	tok, err := svc.CreateToken("pi-04", "10.0.0.4", time.Hour, "spencer", false)
+	require.NoError(t, err)
+	key, err := ca.NewKey()
+	require.NoError(t, err)
+	csr, err := ca.NewCSR(key, "pi-04")
+	require.NoError(t, err)
+	id, mac, err := ca.TokenMAC(tok.Token, csr)
+	require.NoError(t, err)
+
+	require.NoError(t, claimLease(svc.repl, enrolClaimPrefix+"pi-04", "the-other-node", time.Minute))
+	_, _, err = svc.Redeem(id, csr, mac)
+	require.ErrorIs(t, err, ErrConflict)
+
+	require.NoError(t, claimLease(svc.repl, enrolClaimPrefix+"pi-04", "the-other-node", 0)) // it finished
+	_, _, err = svc.Redeem(id, csr, mac)
+	require.NoError(t, err, "the token was not used up by the refusal")
+	require.NoError(t, claimLease(svc.repl, enrolClaimPrefix+"pi-04", "a-third-node", time.Minute), "the lease was given back")
+}

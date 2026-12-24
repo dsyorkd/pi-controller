@@ -194,8 +194,8 @@ func (w *AgentWatcher) CheckAll(ctx context.Context) {
 	// At most one node is removed per pass, so a fault that fools the checks
 	// cannot empty a cluster in one go.
 	for _, r := range results {
-		if ctx.Err() != nil {
-			return
+		if ctx.Err() != nil || !w.gate.Open() {
+			return // this node stopped being the leader during the pass
 		}
 		if w.evaluate(ctx, r, removalsAllowed) {
 			removalsAllowed = false
@@ -355,6 +355,9 @@ func (w *AgentWatcher) shouldRemove(n *models.Node, now time.Time) bool {
 }
 
 func (w *AgentWatcher) remove(ctx context.Context, n *models.Node) {
+	if !w.gate.Open() {
+		return // a removal calls the agent, which is not replicated: only the leader may
+	}
 	w.logger.WithFields(map[string]interface{}{"node_id": n.ID, "node": n.Name, "since": w.silentSince(n)}).
 		Warn("Agent silent past the grace period; taking the node out of its cluster")
 	cctx, cancel := context.WithTimeout(ctx, watchCallTimeout)

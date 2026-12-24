@@ -52,8 +52,13 @@ func NewFleetEnrolService(db *storage.Database, caSvc *CAService) (*FleetEnrolSe
 	return &FleetEnrolService{db: db, ca: caSvc, box: box}, nil
 }
 
-// issueMu serialises enrolments on this node. Two serving nodes enrolling the
-// same id at the same moment are not covered (see the master plan).
+const (
+	enrolClaimPrefix = "fleet.enrol."
+	enrolClaimTTL    = 2 * time.Minute
+)
+
+// issueMu serialises enrolments on this node; the lease on the id (see Redeem)
+// does the same between serving nodes.
 var issueMu sync.Mutex
 
 type enrolRecord struct {
@@ -152,6 +157,17 @@ func (s *FleetEnrolService) Redeem(tokenID string, csrPEM []byte, mac string) (c
 	if _, lerr := s.load(tokenID); lerr != nil {
 		return nil, nil, ErrUnauthorized
 	}
+	// On a fleet another serving node may be enrolling this same id right now,
+	// and what it records reaches this node only after the fact. A lease on the id,
+	// taken through the log, lets one of the two go first; the other is told to
+	// try again. It is given up when this one is done, with its record written.
+	if err := claimLease(s.repl, enrolClaimPrefix+rec.ID, processOwner, enrolClaimTTL); err != nil {
+		if errors.Is(err, ErrClaimed) {
+			return nil, nil, fmt.Errorf("%w: another node is enrolling %q right now; try again in a moment", ErrConflict, rec.ID)
+		}
+		return nil, nil, err
+	}
+	defer func() { _ = claimLease(s.repl, enrolClaimPrefix+rec.ID, processOwner, 0) }()
 	if !rec.Replace {
 		live, err := liveIssued(s.db.DB(), rec.ID)
 		if err != nil {

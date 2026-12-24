@@ -18,31 +18,8 @@ func TestANilGateIsOpen(t *testing.T) {
 
 func TestWithoutAGateTheWorkRunsOnceAtOnce(t *testing.T) {
 	var n int32
-	onLeadership(context.Background(), nil, time.Millisecond, func() { atomic.AddInt32(&n, 1) })
+	whileLeader(context.Background(), nil, time.Millisecond, func() { atomic.AddInt32(&n, 1) })
 	assert.EqualValues(t, 1, atomic.LoadInt32(&n))
-}
-
-// A follower does nothing; the work starts when the node becomes the leader,
-// and starts again only after it lost the lead and won it back.
-func TestTheWorkRunsOnlyWhileAndWhenThisNodeBecomesLeader(t *testing.T) {
-	var leader atomic.Bool
-	var n int32
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	onLeadership(ctx, leader.Load, 5*time.Millisecond, func() { atomic.AddInt32(&n, 1) })
-
-	time.Sleep(60 * time.Millisecond)
-	assert.EqualValues(t, 0, atomic.LoadInt32(&n), "a follower resumes nothing")
-
-	leader.Store(true)
-	assert.Eventually(t, func() bool { return atomic.LoadInt32(&n) == 1 }, time.Second, 5*time.Millisecond)
-	time.Sleep(60 * time.Millisecond)
-	assert.EqualValues(t, 1, atomic.LoadInt32(&n), "staying leader does not resume again")
-
-	leader.Store(false)
-	time.Sleep(30 * time.Millisecond)
-	leader.Store(true)
-	assert.Eventually(t, func() bool { return atomic.LoadInt32(&n) == 2 }, time.Second, 5*time.Millisecond)
 }
 
 func TestAWatcherOnAFollowerRemovesNobody(t *testing.T) {
@@ -93,4 +70,18 @@ func TestUpgradeModeSetOnAnotherNodeProtectsTheNode(t *testing.T) {
 	f.advance(3 * testGrace)
 	f.check()
 	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID, "a node in upgrade mode is kept")
+}
+
+// Losing the lead during a pass stops the removal that was about to happen.
+func TestAWatcherThatLosesTheLeadMidPassRemovesNobody(t *testing.T) {
+	f := newLifeFixture(t)
+	f.check()
+	f.agent.setDown("worker", true)
+	f.advance(2 * testGrace)
+	var calls atomic.Int32
+	f.watcher.SetGate(func() bool { return calls.Add(1) <= 1 }) // open when the pass starts, closed after
+	f.watcher.openedAt = time.Time{}
+	f.check()
+	assert.Empty(t, f.agent.removed)
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID)
 }

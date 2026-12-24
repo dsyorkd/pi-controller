@@ -34,8 +34,13 @@ const (
 	// CmdConsumeSetting deletes a setting and fails if it was already gone, so of
 	// several callers racing to use something up exactly one succeeds.
 	CmdConsumeSetting = "setting.consume"
-	CmdNodeUpsert     = "node.upsert"
-	CmdNodeDelete     = "node.delete"
+	// CmdClaimSetting takes a lease on a key: it succeeds if nobody holds it, the
+	// holder is the same owner (a renewal), or the lease ran out. Value is
+	// "owner|deadline" (RFC3339). The check uses the command's Now, never a
+	// local clock, so every node decides the same.
+	CmdClaimSetting = "setting.claim"
+	CmdNodeUpsert   = "node.upsert"
+	CmdNodeDelete   = "node.delete"
 
 	CmdNodeAssign    = "node.assign"
 	CmdClusterUpsert = "cluster.upsert"

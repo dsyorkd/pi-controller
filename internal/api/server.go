@@ -162,15 +162,22 @@ func WithReplication(r services.Replicator, voters handlers.VoterAdmitter) Optio
 }
 
 // leaderGate lets work that must happen on one node of the fleet run only on
-// the Raft leader. Without replication, or when the node cannot say, it is open.
+// the Raft leader once it has applied the log it inherited. Without replication
+// there is one node and it is open. With replication, if the node cannot say
+// whether it leads, the gate stays closed: running everywhere is the failure
+// this gate exists to prevent.
 func (s *Server) leaderGate() services.LeaderGate {
 	if s.replicator == nil {
 		return nil
 	}
-	if l, ok := s.raftNode.(interface{ IsLeader() bool }); ok {
-		return l.IsLeader
+	if l, ok := s.raftNode.(interface {
+		IsLeader() bool
+		CaughtUp() bool
+	}); ok {
+		return func() bool { return l.IsLeader() && l.CaughtUp() }
 	}
-	return nil
+	s.logger.Error("Replication is on, but this node cannot say whether it leads; install resume, node removal and cluster polling are off here")
+	return func() bool { return false }
 }
 
 // shared points a service at the fleet's replicator, when there is one.

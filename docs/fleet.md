@@ -269,11 +269,21 @@ away. A node whose address changes must be enrolled again with the new address.
 Some background work must not run on every serving node at once: resuming a K3s
 install after a restart, starting a cluster's planned nodes, removing a node
 whose agent has been silent, and polling cluster health. With replication on,
-these run only on the Raft leader. A node that becomes the leader later picks up
-interrupted installs then; a node that loses the lead stops starting new work,
-and the writes of anything still running are refused by the fleet. Without
-replication there is one node and everything runs as before. Replication is
-still not ready to enable; see the list of open items.
+these run only on the Raft leader, and only once it has applied the log it
+inherited. If a node cannot say whether it leads, it does none of them. The
+leader looks again about every 30 seconds, so an install started from a follower
+that then restarted is picked up.
+
+Calls to agents are not replicated, so the leader checks that it still leads
+before each node it starts and before each removal, and stops when it does not.
+Three leases, taken through the log, keep two nodes from doing the same thing
+when the lead changes: one per install watcher (renewed while it runs, lost if
+another node takes it), one per planned node being started, and a record that a
+node was started, which later leaders read. Starting from a follower is still
+allowed: that follower holds the watcher's lease while it runs, and the leader
+leaves that install alone until the lease runs out. Two serving nodes enrolling
+the same node id at the same moment are told apart the same way, by a lease on
+the id.
 
 What each node records about agents (when it last answered, upgrade-mode end,
 whether K3s cleanup is pending) stays on that node, so a new leader starts

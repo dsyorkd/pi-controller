@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -46,6 +47,7 @@ type K3sService struct {
 	uninstallWait time.Duration
 	kube          KubeNodeFactory
 	gate          LeaderGate
+	running       leases
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -153,7 +155,7 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string, ha bool) 
 	if err != nil {
 		return nil, err
 	}
-	s.watch(func(ctx context.Context) { s.finishBootstrap(ctx, clusterID, nodeID) })
+	s.watchBootstrap(clusterID, nodeID)
 	return started, nil
 }
 
@@ -187,8 +189,7 @@ func (s *K3sService) Join(node *models.Node, cluster *models.Cluster, role model
 	if err := s.agent.InstallK3s(s.ctx, node, req); err != nil {
 		return fmt.Errorf("%w: %v", ErrAgentUnavailable, err)
 	}
-	nodeID := node.ID
-	s.watch(func(ctx context.Context) { s.finishWorker(ctx, nodeID) })
+	s.watchWorker(node.ID)
 	return nil
 }
 
@@ -212,6 +213,9 @@ func applyNetwork(req *pb.InstallK3SRequest, n models.ClusterNetwork) {
 // servers join one at a time, each only after the previous one is up, as K3s
 // recommends for etcd; workers follow together.
 func (s *K3sService) joinPlanned(clusterID, bootstrapNodeID uint) {
+	if !s.gate.Open() {
+		return // the leader carries the plan out
+	}
 	cluster, err := s.cluster(clusterID)
 	if err != nil || len(cluster.PlannedNodes) == 0 {
 		return
@@ -220,10 +224,10 @@ func (s *K3sService) joinPlanned(clusterID, bootstrapNodeID uint) {
 	if bootstrapNodeID != 0 {
 		s.dropPlanned(clusterID, bootstrapNodeID)
 	}
-	s.watch(func(ctx context.Context) {
+	s.watchLeased(s.clusterLeaseKey("plan", clusterID), func(ctx context.Context) {
 		var workers []models.PlannedNode
 		for _, p := range plan {
-			if ctx.Err() != nil || !s.clusterRunning(clusterID) {
+			if ctx.Err() != nil || !s.clusterRunning(clusterID) || !s.gate.Open() {
 				return
 			}
 			switch {
@@ -233,12 +237,17 @@ func (s *K3sService) joinPlanned(clusterID, bootstrapNodeID uint) {
 				if s.db.DB().First(&node, p.NodeID).Error == nil && s.startedIn(&node, clusterID) {
 					s.await(ctx, &node, false) // started before a restart: wait for it, then go on
 					s.dropPlanned(clusterID, p.NodeID)
-				} else if s.joinOne(cluster, p) {
+					continue
+				}
+				switch s.joinOne(cluster, p) {
+				case joinStopped:
+					return
+				case joinStarted:
 					if s.db.DB().First(&node, p.NodeID).Error == nil {
 						s.await(ctx, &node, false)
 					}
 					s.dropPlanned(clusterID, p.NodeID)
-				} else {
+				default:
 					s.dropPlanned(clusterID, p.NodeID)
 				}
 			default:
@@ -246,12 +255,14 @@ func (s *K3sService) joinPlanned(clusterID, bootstrapNodeID uint) {
 			}
 		}
 		for _, p := range workers {
-			if ctx.Err() != nil || !s.clusterRunning(clusterID) {
+			if ctx.Err() != nil || !s.clusterRunning(clusterID) || !s.gate.Open() {
 				return
 			}
 			var node models.Node
 			if s.db.DB().First(&node, p.NodeID).Error != nil || !s.startedIn(&node, clusterID) {
-				s.joinOne(cluster, p)
+				if s.joinOne(cluster, p) == joinStopped {
+					return
+				}
 			}
 			s.dropPlanned(clusterID, p.NodeID)
 		}
@@ -274,6 +285,7 @@ func (s *K3sService) startedIn(n *models.Node, clusterID uint) bool {
 
 // dropPlanned takes one node out of the cluster's plan.
 func (s *K3sService) dropPlanned(clusterID, nodeID uint) {
+	_ = deleteSettings(s.db.DB(), s.repl, s.startedKey(clusterID, nodeID))
 	c, err := s.cluster(clusterID)
 	if err != nil {
 		return
@@ -296,39 +308,89 @@ func (s *K3sService) dropPlanned(clusterID, nodeID uint) {
 	}
 }
 
-// joinOne starts one planned node and reports whether its install was accepted.
-func (s *K3sService) joinOne(cluster *models.Cluster, p models.PlannedNode) bool {
+// joinResult says what joinOne did.
+type joinResult int
+
+const (
+	joinStarted joinResult = iota // the install was accepted
+	joinFailed                    // it cannot be started (or failed); leave it out of the plan
+	joinStopped                   // not the leader any more, or another node is starting it: stop and let the next pass decide
+)
+
+// startedKey marks, fleet-wide, that a planned node was started, until the plan
+// forgets it. The status of a node is local to each serving node, so a new
+// leader could not otherwise tell a node that was started from one that was not.
+func (s *K3sService) startedKey(clusterID, nodeID uint) string {
+	return s.clusterLeaseKey("started", clusterID) + "." + s.nodeRef(nodeID)
+}
+
+// joinOne starts one planned node. It checks that this node is still the
+// leader before it claims the node and again before it calls the agent, and it
+// takes a claim on the node so that two leaders in a row cannot both start it.
+func (s *K3sService) joinOne(cluster *models.Cluster, p models.PlannedNode) joinResult {
 	fields := map[string]interface{}{"cluster_id": cluster.ID, "node_id": p.NodeID}
+	if !s.gate.Open() {
+		return joinStopped
+	}
 	if !s.clusterRunning(cluster.ID) {
 		s.logger.WithFields(fields).Warn("Cluster is gone or not running; planned node not started")
-		return false
+		return joinFailed
 	}
 	var node models.Node
 	if err := s.db.DB().First(&node, p.NodeID).Error; err != nil {
 		s.logger.WithFields(fields).Warn("Planned node no longer exists")
-		return false
+		return joinFailed
 	}
 	if node.ClusterID != nil && *node.ClusterID != cluster.ID {
 		s.logger.WithFields(fields).Warn("Planned node joined another cluster meanwhile")
-		return false
+		return joinFailed
+	}
+	if s.repl != nil {
+		var n int64
+		s.db.DB().Model(&models.Setting{}).Where("key = ?", s.startedKey(cluster.ID, p.NodeID)).Count(&n)
+		if n > 0 {
+			return joinStarted // an earlier leader already started it
+		}
+	}
+	claim := s.nodeLeaseKey("start", p.NodeID)
+	if err := claimLease(s.repl, claim, processOwner, startClaimTTL); err != nil {
+		if errors.Is(err, ErrClaimed) {
+			return joinStopped
+		}
+		s.logger.WithError(err).WithFields(fields).Warn("Could not claim the planned node")
+		return joinStopped
+	}
+	defer func() { _ = claimLease(s.repl, claim, processOwner, 0) }()
+	if !s.gate.Open() {
+		return joinStopped
 	}
 	if err := s.updateNode(p.NodeID, map[string]interface{}{
 		"status": models.NodeStatusProvisioning, "role": p.Role, "cluster_id": cluster.ID,
 	}); err != nil {
 		s.logger.WithError(err).Error("Could not assign planned node")
-		return false
+		return joinFailed
 	}
 	node.ClusterID = &cluster.ID
 	node.Cluster = nil
+	if !s.gate.Open() {
+		return joinStopped
+	}
 	err := s.Join(&node, cluster, p.Role)
 	if err != nil {
 		s.logger.WithError(err).WithFields(fields).Warn("Planned node could not join")
 		if uerr := s.updateNode(p.NodeID, map[string]interface{}{"status": models.NodeStatusFailed}); uerr != nil {
 			s.logger.WithError(uerr).Error("Could not record node failure")
 		}
+	} else if s.repl != nil {
+		if perr := putSetting(s.db.DB(), s.repl, s.startedKey(cluster.ID, p.NodeID), "1"); perr != nil {
+			s.logger.WithError(perr).WithFields(fields).Warn("Could not record that the planned node was started")
+		}
 	}
 	s.publishNode(p.NodeID)
-	return err == nil
+	if err != nil {
+		return joinFailed
+	}
+	return joinStarted
 }
 
 // SetKube lets the service take nodes out of Kubernetes (drain, delete) when
@@ -497,11 +559,11 @@ func k3sGone(st *pb.GetK3SStatusResponse) bool {
 // SetGate makes Resume and the planned-node starts run only where g is open.
 func (s *K3sService) SetGate(g LeaderGate) { s.gate = g }
 
-// ResumeWhenLeader resumes interrupted installs now, or, with a gate, each time
-// this node becomes the leader. Only the leader resumes, so two serving nodes
-// never start the same planned node twice.
+// ResumeWhenLeader resumes interrupted installs now, or, with a gate, about
+// every 30 seconds while this node is the leader. Only the leader resumes, and a
+// lease per install keeps it from taking over one that a follower still runs.
 func (s *K3sService) ResumeWhenLeader() {
-	onLeadership(s.ctx, s.gate, gateWatchEvery, s.Resume)
+	whileLeader(s.ctx, s.gate, resumeEvery, s.Resume)
 }
 
 // Resume restarts watchers for installs that were in flight when the
@@ -520,7 +582,7 @@ func (s *K3sService) Resume() {
 			continue
 		}
 		clusterID, nodeID := c.ID, master.ID
-		s.watch(func(ctx context.Context) { s.finishBootstrap(ctx, clusterID, nodeID) })
+		s.watchBootstrap(clusterID, nodeID)
 	}
 
 	// Every other node still installing, servers and workers alike, except the
@@ -541,8 +603,7 @@ func (s *K3sService) Resume() {
 		if firstServers[n.ID] {
 			continue
 		}
-		nodeID := n.ID
-		s.watch(func(ctx context.Context) { s.finishWorker(ctx, nodeID) })
+		s.watchWorker(n.ID)
 	}
 
 	// Planned nodes a restart left unstarted.
@@ -734,4 +795,12 @@ func (s *K3sService) publishNode(id uint) {
 	if err := s.db.DB().First(&n, id).Error; err == nil {
 		s.publish(TopicNodes, EventNodeUpdated, &n)
 	}
+}
+
+func (s *K3sService) watchBootstrap(clusterID, nodeID uint) {
+	s.watchLeased(s.clusterLeaseKey("watch", clusterID), func(ctx context.Context) { s.finishBootstrap(ctx, clusterID, nodeID) })
+}
+
+func (s *K3sService) watchWorker(nodeID uint) {
+	s.watchLeased(s.nodeLeaseKey("watch", nodeID), func(ctx context.Context) { s.finishWorker(ctx, nodeID) })
 }
