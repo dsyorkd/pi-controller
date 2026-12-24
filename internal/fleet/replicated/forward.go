@@ -8,6 +8,8 @@ import (
 	"net"
 	"strconv"
 	"time"
+
+	"github.com/dsyorkd/pi-controller/internal/ca"
 )
 
 // ForwardPortOffset is how far the forwarding port sits above the Raft port.
@@ -162,6 +164,21 @@ func (n *Node) handleForward(c net.Conn) {
 				_ = json.NewEncoder(c).Encode(forwardReply{Code: codeOther, Message: "this node may not send writes"})
 				return
 			}
+		}
+	}
+	if g := n.forwardGuard(); g != nil {
+		tc, ok := c.(*tls.Conn)
+		var id string
+		if ok && len(tc.ConnectionState().PeerCertificates) > 0 {
+			id, _ = ca.NodeID(tc.ConnectionState().PeerCertificates[0])
+		}
+		if id == "" {
+			_ = json.NewEncoder(c).Encode(forwardReply{Code: codeOther, Message: "this write has no member identity"})
+			return
+		}
+		if err := g(id, req.Command); err != nil {
+			_ = json.NewEncoder(c).Encode(forwardReply{Code: codeOther, Message: err.Error()})
+			return
 		}
 	}
 	if !forwardable(req.Command) {

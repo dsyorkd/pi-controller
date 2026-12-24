@@ -20,12 +20,10 @@ func (c *CA) Export(secret []byte) ([]byte, error) {
 	if len(secret) < 16 {
 		return nil, errors.New("ca: secret too short")
 	}
-	keyDER, err := x509.MarshalECPrivateKey(c.key)
+	plain, err := c.marshalPlain()
 	if err != nil {
 		return nil, err
 	}
-	plain := append(append([]byte{}, byte(len(c.cert.Raw)>>8), byte(len(c.cert.Raw))), c.cert.Raw...)
-	plain = append(plain, keyDER...)
 	aead, err := aeadFor(secret)
 	if err != nil {
 		return nil, err
@@ -50,6 +48,20 @@ func Import(blob, secret []byte) (*CA, error) {
 	if err != nil {
 		return nil, errors.New("ca: cannot decrypt the CA (wrong secret?)")
 	}
+	return fromPlain(plain)
+}
+
+// marshalPlain is the certificate and key in the form every export seals.
+func (c *CA) marshalPlain() ([]byte, error) {
+	keyDER, err := x509.MarshalECPrivateKey(c.key)
+	if err != nil {
+		return nil, err
+	}
+	plain := append(append([]byte{}, byte(len(c.cert.Raw)>>8), byte(len(c.cert.Raw))), c.cert.Raw...)
+	return append(plain, keyDER...), nil
+}
+
+func fromPlain(plain []byte) (*CA, error) {
 	if len(plain) < 2 {
 		return nil, errors.New("ca: malformed blob")
 	}
