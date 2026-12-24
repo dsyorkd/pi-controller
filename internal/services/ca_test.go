@@ -1,7 +1,14 @@
 package services
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"testing"
 	"time"
 
@@ -180,7 +187,7 @@ func TestOnlyOneNodeDecidesARequestAtATime(t *testing.T) {
 	assert.NoError(t, claimLease(repl, caDecidePrefix+r.ID, "other-node", time.Minute), "the lease was released")
 }
 
-func TestOldDecidedRequestsArePurged(t *testing.T) {
+func TestOnlyRequestsNobodyNeedsArePurged(t *testing.T) {
 	_, db := newUnifiFixture(t)
 	svc := NewCAService(db, t.TempDir())
 	_, err := svc.Init("")
@@ -194,27 +201,47 @@ func TestOldDecidedRequestsArePurged(t *testing.T) {
 		require.NoError(t, err)
 		return r
 	}
-	oldDone, pendingOld, fresh := submit(), submit(), submit()
-	_, err = svc.Deny(oldDone.ID, "1", "no")
-	require.NoError(t, err)
-	_, err = svc.Deny(fresh.ID, "1", "no")
-	require.NoError(t, err)
-
-	// Age the first decision and the pending one past the keep time.
-	for _, id := range []string{oldDone.ID, pendingOld.ID} {
-		r, err := caStore{svc}.Get(id)
+	old := time.Now().Add(-2 * caRequestKeep)
+	put := func(r *ca.Request, mutate func(*ca.Request)) {
+		got, err := caStore{svc}.Get(r.ID)
 		require.NoError(t, err)
-		r.CreatedAt = time.Now().Add(-2 * caRequestKeep)
-		if r.State != ca.StatePending {
-			r.DecidedAt = time.Now().Add(-2 * caRequestKeep)
-		}
-		require.NoError(t, caStore{svc}.Put(r))
+		mutate(got)
+		require.NoError(t, caStore{svc}.Put(got))
 	}
-	submit() // purging runs on a new request
-	_, err = svc.Request(oldDone.ID)
-	assert.True(t, IsNotFound(err), "an old decided request is gone")
-	_, err = svc.Request(pendingOld.ID)
-	assert.NoError(t, err, "a pending request is never purged")
-	_, err = svc.Request(fresh.ID)
-	assert.NoError(t, err, "a recent decision is kept")
+
+	deniedOld, deniedNew, pending := submit(), submit(), submit()
+	approvedLive, approvedExpired, approvedUnreadable := submit(), submit(), submit()
+	put(deniedOld, func(r *ca.Request) { r.State, r.DecidedAt = ca.StateDenied, old })
+	put(deniedNew, func(r *ca.Request) { r.State, r.DecidedAt = ca.StateDenied, time.Now() })
+	put(pending, func(r *ca.Request) { r.CreatedAt = old })
+	put(approvedLive, func(r *ca.Request) {
+		r.State, r.DecidedAt, r.Cert = ca.StateApproved, old, certPEM(t, time.Now().Add(60*24*time.Hour))
+	})
+	put(approvedExpired, func(r *ca.Request) {
+		r.State, r.DecidedAt, r.Cert = ca.StateApproved, old, certPEM(t, time.Now().Add(-time.Hour))
+	})
+	put(approvedUnreadable, func(r *ca.Request) { r.State, r.DecidedAt, r.Cert = ca.StateApproved, old, "not a certificate" })
+
+	submit() // purging runs when a new request comes in
+	gone := func(r *ca.Request) bool {
+		_, err := svc.Request(r.ID)
+		return IsNotFound(err)
+	}
+	assert.True(t, gone(deniedOld), "an old denial is purged")
+	assert.True(t, gone(approvedExpired), "an approval whose certificate has expired is purged")
+	assert.False(t, gone(deniedNew), "a recent denial is kept")
+	assert.False(t, gone(pending), "a pending request is never purged")
+	assert.False(t, gone(approvedLive), "the record of a live certificate is kept, however old")
+	assert.False(t, gone(approvedUnreadable), "when the expiry cannot be read the record is kept")
+}
+
+// certPEM makes a self-signed certificate that ends at notAfter.
+func certPEM(t *testing.T, notAfter time.Time) string {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "x"}, NotBefore: notAfter.Add(-90 * 24 * time.Hour), NotAfter: notAfter}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }

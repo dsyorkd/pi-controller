@@ -1,8 +1,10 @@
 package services
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -326,9 +328,12 @@ func (s *CAService) Deny(id, by, reason string) (*ca.Request, error) {
 	return mapCAErr(a.Deny(id, by, reason))
 }
 
-// purgeDecided removes requests decided more than caRequestKeep ago, so they do
-// not pile up in the shared settings. Failures are not worth failing a request
-// for: the next one tries again.
+// purgeDecided removes requests that are no longer needed, so they do not pile up
+// in the shared settings. A denied request goes caRequestKeep after it was
+// decided. An approved one is the only record of who approved a certificate and
+// of its serial, so it is kept until the certificate has expired; when the expiry
+// cannot be read, it is kept. Failures are not worth failing a request for: the
+// next one tries again.
 func (s *CAService) purgeDecided() {
 	list, err := caStore{s}.List()
 	if err != nil {
@@ -336,13 +341,29 @@ func (s *CAService) purgeDecided() {
 	}
 	var old []string
 	for _, r := range list {
-		if r.State != ca.StatePending && !r.DecidedAt.IsZero() && time.Since(r.DecidedAt) > caRequestKeep {
+		if purgeable(r, time.Now()) {
 			old = append(old, caRequestPrefix+r.ID)
 		}
 	}
 	if len(old) > 0 {
 		_ = deleteSettings(s.db.DB(), s.repl, old...)
 	}
+}
+
+// purgeable says whether a request's record may be dropped at now.
+func purgeable(r *ca.Request, now time.Time) bool {
+	switch r.State {
+	case ca.StateDenied:
+		return !r.DecidedAt.IsZero() && now.Sub(r.DecidedAt) > caRequestKeep
+	case ca.StateApproved:
+		block, _ := pem.Decode([]byte(r.Cert))
+		if block == nil {
+			return false
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		return err == nil && now.After(cert.NotAfter)
+	}
+	return false
 }
 
 // Request returns one request.
@@ -378,7 +399,7 @@ func mapCANotFound(err error) error {
 	return err
 }
 
-// How long a request waits for its decision lease, and how long a decided one is kept.
+// How long a denied request is kept after it was decided.
 var (
 	caDecideTTL   = 2 * time.Minute
 	caRequestKeep = 30 * 24 * time.Hour
