@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -18,6 +19,11 @@ type UserRecord struct {
 	Role         string `json:"role"`
 	Disabled     bool   `json:"disabled,omitempty"`
 	TokenVersion int    `json:"token_version,omitempty"`
+	// CreatedMs is when the account was created, in Unix milliseconds. It names
+	// the account across nodes: a deleted and recreated account of the same name
+	// has a different one, so a snapshot can tell whether it describes the very
+	// account a node already has.
+	CreatedMs int64 `json:"created_ms,omitempty"`
 }
 
 // UserStore keeps replicated accounts, so a login works on any serving node.
@@ -37,7 +43,7 @@ func (s UserStore) Apply(cmd Command) error {
 					return err
 				}
 			}
-			return upsertUser(tx, r, false)
+			return upsertUser(tx, r, false, cmd.Now)
 		})
 	case CmdUserDelete:
 		if cmd.Key == "" {
@@ -83,9 +89,13 @@ func keepAnAdmin(tx *gorm.DB, username string) error {
 }
 
 // upsertUser writes an account. From the log the token version never goes down,
-// so a replayed record cannot revive revoked sessions; a snapshot is
-// authoritative and sets the version exactly.
-func upsertUser(tx *gorm.DB, r UserRecord, authoritative bool) error {
+// so a replayed record cannot revive revoked sessions. A snapshot is
+// authoritative: it sets the version exactly when it describes a different
+// account than the one stored (new, recreated, or of unknown identity), because
+// versions of different accounts are unrelated. When it describes the very same
+// account, an older snapshot must not lower the version either, or restoring it
+// would bring revoked sessions back.
+func upsertUser(tx *gorm.DB, r UserRecord, authoritative bool, now time.Time) error {
 	if err := tx.Unscoped().Where("deleted_at IS NOT NULL AND username = ?", r.Username).Delete(&models.User{}).Error; err != nil {
 		return err
 	}
@@ -94,9 +104,21 @@ func upsertUser(tx *gorm.DB, r UserRecord, authoritative bool) error {
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
+	exists := err == nil
+	sameAccount := exists && r.CreatedMs != 0 && u.CreatedAt.UnixMilli() == r.CreatedMs
 	u.Username, u.PasswordHash, u.Role, u.Disabled = r.Username, r.PasswordHash, r.Role, r.Disabled
+	if !exists {
+		// The creation time is part of the record (or of the log entry), so it
+		// is the same on every node.
+		switch {
+		case r.CreatedMs != 0:
+			u.CreatedAt = time.UnixMilli(r.CreatedMs).UTC()
+		case !now.IsZero():
+			u.CreatedAt = now.Truncate(time.Millisecond)
+		}
+	}
 	// A replayed or older record must not bring revoked sessions back to life.
-	if authoritative || r.TokenVersion > u.TokenVersion {
+	if (authoritative && !sameAccount) || r.TokenVersion > u.TokenVersion {
 		u.TokenVersion = r.TokenVersion
 	}
 	if u.Role == "" {
@@ -113,7 +135,7 @@ func (s UserStore) Snapshot() ([]byte, error) {
 	}
 	out := make([]UserRecord, 0, len(users))
 	for _, u := range users {
-		out = append(out, UserRecord{Username: u.Username, PasswordHash: u.PasswordHash, Role: u.Role, Disabled: u.Disabled, TokenVersion: u.TokenVersion})
+		out = append(out, UserRecord{Username: u.Username, PasswordHash: u.PasswordHash, Role: u.Role, Disabled: u.Disabled, TokenVersion: u.TokenVersion, CreatedMs: u.CreatedAt.UnixMilli()})
 	}
 	return json.Marshal(out)
 }
@@ -137,7 +159,7 @@ func (s UserStore) Restore(data []byte) error {
 			return err
 		}
 		for _, u := range want {
-			if err := upsertUser(tx, u, true); err != nil {
+			if err := upsertUser(tx, u, true, time.Time{}); err != nil {
 				return err
 			}
 		}
