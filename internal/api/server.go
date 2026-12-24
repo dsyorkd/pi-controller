@@ -318,6 +318,7 @@ func (s *Server) adminFleetRoutes(v1 *gin.RouterGroup) {
 func (s *Server) setupRoutes() {
 	// Global middleware
 	s.router.Use(middleware.BodyLimit(middleware.MaxRequestBodyBytes))
+	s.router.Use(middleware.SecureHeaders())
 	s.router.Use(middleware.Logger(s.logger))
 	s.router.Use(middleware.Recovery(s.logger))
 	s.router.Use(middleware.RequestID())
