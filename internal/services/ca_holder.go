@@ -70,7 +70,51 @@ func (s *CAService) EnableHolderKeys(nodeID, keyDir string, candidate bool) erro
 	s.mu.Lock()
 	s.holder = &holderState{nodeID: nodeID, key: k, candidate: candidate}
 	s.mu.Unlock()
-	return putSetting(s.db.DB(), s.repl, caHolderPrefix+nodeID, base64.StdEncoding.EncodeToString(k.Public()))
+	return s.publishHolderKey(nodeID, base64.StdEncoding.EncodeToString(k.Public()))
+}
+
+// holderPublishRetry is how often an unpublished holder key is tried again, and
+// holderPublishFor how long to keep trying.
+var (
+	holderPublishRetry = 5 * time.Second
+	holderPublishFor   = time.Hour
+)
+
+// SetNotify sets where the retry of an unpublished holder key reports.
+func (s *CAService) SetNotify(n Notify) { s.notify = n }
+
+// Close stops background retries.
+func (s *CAService) Close() { s.bg.Stop() }
+
+// publishHolderKey records this node's public holder key in the fleet. A key
+// already recorded is left alone, so a restart does not need a leader. When
+// there is no leader (the whole fleet is starting together) the node must not
+// stop: it tries again in the background until the fleet answers, and says so.
+func (s *CAService) publishHolderKey(nodeID, pub string) error {
+	key := caHolderPrefix + nodeID
+	if v, ok := s.settingValue(key); ok && v == pub {
+		return nil
+	}
+	err := putSetting(s.db.DB(), s.repl, key, pub)
+	var nl replicated.ErrNotLeader
+	if !errors.As(err, &nl) || nl.Leader != "" {
+		return err
+	}
+	s.notify.say("warn", "This node's holder key is not in the fleet yet because there is no leader; trying again until it is. Until then this node cannot be given the root key.")
+	s.bg.retry(holderPublishRetry, holderPublishFor, func() bool {
+		if v, ok := s.settingValue(key); ok && v == pub {
+			return true
+		}
+		return putSetting(s.db.DB(), s.repl, key, pub) == nil
+	}, func(outcome string) {
+		switch outcome {
+		case "done":
+			s.notify.say("info", "This node's holder key is now in the fleet")
+		case "gave up":
+			s.notify.say("error", "This node's holder key could not be published after an hour without a leader; restart this node once the fleet has one")
+		}
+	})
+	return nil
 }
 
 func (s *CAService) holderMode() *holderState {

@@ -1,8 +1,10 @@
 package services
 
 import (
+	"errors"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"testing"
@@ -294,4 +296,78 @@ func TestChangesOfHoldersAreRecordedBeforeAndAfter(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, failed, "the refused removal is recorded as failed")
+}
+
+// A fleet that starts together has no leader for a moment. Publishing this
+// node's holder key must not stop the node: it is tried again, and a key that is
+// already recorded needs no write at all.
+func TestHolderKeyPublishWaitsForALeader(t *testing.T) {
+	f := newLifeFixture(t)
+	dir := t.TempDir()
+	noLeader := &toggleReplicator{err: replicated.ErrNotLeader{}}
+
+	svc := NewCAService(f.db, dir)
+	svc.SetReplicator(noLeader)
+	notes := &noteLog{}
+	svc.SetNotify(notes.add)
+	t.Cleanup(svc.Close)
+	old := holderPublishRetry
+	holderPublishRetry = 10 * time.Millisecond
+	t.Cleanup(func() { holderPublishRetry = old })
+
+	require.NoError(t, svc.EnableHolderKeys("pi-a", filepath.Join(dir, "holder"), true), "no leader is not a start-up failure")
+	_, published := settingValue(t, f.db, caHolderPrefix+"pi-a")
+	assert.False(t, published)
+	assert.True(t, notes.has("warn:"), "a deferred publish is said out loud")
+
+	noLeader.allow(f.db)
+	require.Eventually(t, func() bool {
+		_, ok := settingValue(t, f.db, caHolderPrefix+"pi-a")
+		return ok
+	}, 5*time.Second, 20*time.Millisecond, "the key is published once there is a leader")
+	require.Eventually(t, func() bool { return notes.has("info:") }, 5*time.Second, 20*time.Millisecond)
+
+	// Closing the service ends a retry that is still waiting.
+	stopped := NewCAService(f.db, t.TempDir())
+	blocked := &toggleReplicator{err: replicated.ErrNotLeader{}}
+	stopped.SetReplicator(blocked)
+	require.NoError(t, stopped.EnableHolderKeys("pi-q", filepath.Join(t.TempDir(), "holder"), true))
+	stopped.Close()
+	blocked.allow(f.db)
+	time.Sleep(100 * time.Millisecond)
+	_, late := settingValue(t, f.db, caHolderPrefix+"pi-q")
+	assert.False(t, late, "a stopped retry writes nothing")
+
+	// Restarted with the key already recorded: no write, so no leader needed.
+	again := NewCAService(f.db, dir)
+	again.SetReplicator(&toggleReplicator{err: errors.New("must not write")})
+	require.NoError(t, again.EnableHolderKeys("pi-a", filepath.Join(dir, "holder"), true))
+
+	// Any other failure is still a failure.
+	other := NewCAService(f.db, t.TempDir())
+	other.SetReplicator(&toggleReplicator{err: errors.New("disk full")})
+	assert.Error(t, other.EnableHolderKeys("pi-z", filepath.Join(t.TempDir(), "holder"), true))
+}
+
+// toggleReplicator fails every write until allow is called, then applies them to
+// the database like the single-node replicator does.
+type toggleReplicator struct {
+	mu  sync.Mutex
+	err error
+	db  *storage.Database
+}
+
+func (r *toggleReplicator) allow(db *storage.Database) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.err, r.db = nil, db
+}
+
+func (r *toggleReplicator) Replicate(cmd replicated.Command) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return r.err
+	}
+	return putSetting(r.db.DB(), nil, cmd.Key, cmd.Value)
 }
