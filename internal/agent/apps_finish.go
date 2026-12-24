@@ -50,7 +50,7 @@ func (a *appSpec) finisher(given map[string]string) func(ctx context.Context, m 
 		}
 		v[st.name] = val
 	}
-	if v["admin_password"] == "" {
+	if v["admin_password"] == "" || v["site_setup"] == "skip" {
 		return nil
 	}
 	return func(ctx context.Context, m *AppManager, web int) error { return a.finish(ctx, m, v, web) }

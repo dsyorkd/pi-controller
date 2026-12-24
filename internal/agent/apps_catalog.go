@@ -503,6 +503,8 @@ var appCatalog = map[string]*appSpec{
 			{name: "admin_password", check: allowEmpty(passwordCheck)},
 			{name: "admin_email", def: "admin@example.com", check: emailCheck},
 			{name: "site_title", def: "My site", check: titleCheck},
+			// "skip" says another web server on the same database does the setup, so this one must not report the site as taken.
+			{name: "site_setup", def: "auto", check: checkPattern(regexp.MustCompile(`^(auto|skip)$`), "must be auto or skip")},
 		},
 		finish: finishWordPress,
 		run: func(v map[string]string, dir string) []string {

@@ -168,3 +168,15 @@ func TestRealWordPressSetupIsFinished(t *testing.T) {
 	// A second attempt finds the site taken.
 	assert.ErrorIs(t, finishWordPress(ctx, m, v, 0), errSetupDone)
 }
+
+func TestASecondWebServerOnTheSameDatabaseDoesNotTouchTheSetup(t *testing.T) {
+	site := &fakeWordPress{installed: true}
+	m, _ := newFinishApps(t, site)
+	require.NoError(t, m.Deploy(wpRequest(map[string]string{"admin_password": "AdminPassw0rd", "site_setup": "skip"})))
+	m.Wait()
+	st, err := m.Status(context.Background(), "wordpress")
+	require.NoError(t, err)
+	assert.NotContains(t, st.Message, "someone else")
+	assert.Zero(t, site.posts)
+	assert.Error(t, m.Deploy(wpRequest(map[string]string{"site_setup": "later"})), "only auto and skip are accepted")
+}

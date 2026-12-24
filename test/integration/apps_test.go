@@ -188,6 +188,13 @@ func TestWordPressAdminPasswordIsGeneratedOnceAndNotForReusedData(t *testing.T) 
 	rec = postJSON(t, srv, path, map[string]interface{}{"settings": map[string]string{"db_host": "10.3.0.3", "db_password": "chosenpass1", "admin_password": "MyOwnAdminPw1"}}, "")
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	assert.Equal(t, "MyOwnAdminPw1", agent.deploys[len(agent.deploys)-1].Settings["admin_password"], "a password the caller chose is kept")
+
+	agent.mu.Lock()
+	agent.deployed = false
+	agent.mu.Unlock()
+	rec = postJSON(t, srv, path, map[string]interface{}{"settings": map[string]string{"db_host": "10.3.0.3", "db_password": "chosenpass1", "site_setup": "skip"}}, "")
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.NotContains(t, agent.deploys[len(agent.deploys)-1].Settings, "admin_password", "a second web server on the same database leaves the setup to the first")
 }
 
 // dataRefusingAgent behaves like a node that has data from an earlier deploy: it refuses unless told how to treat it.
