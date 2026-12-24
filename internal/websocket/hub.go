@@ -217,11 +217,11 @@ func (h *Hub) remove(cl *client) {
 
 type client struct {
 	username string
-	hub  *Hub
-	conn *websocket.Conn
-	send chan []byte
-	done chan struct{}
-	once sync.Once
+	hub      *Hub
+	conn     *websocket.Conn
+	send     chan []byte
+	done     chan struct{}
+	once     sync.Once
 
 	mu     sync.RWMutex
 	topics map[string]bool

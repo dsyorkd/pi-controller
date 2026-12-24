@@ -48,9 +48,9 @@ type AuthService struct {
 	// OnRevoked, when set, is called with the account name after its sessions
 	// are ended, so open connections can be closed.
 	OnRevoked func(username string)
-	db     *storage.Database
-	tokens *middleware.AuthManager
-	log    logger.Interface
+	db        *storage.Database
+	tokens    *middleware.AuthManager
+	log       logger.Interface
 }
 
 // NewAuthService creates an AuthService.

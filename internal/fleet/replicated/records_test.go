@@ -190,6 +190,9 @@ func TestAccountsWorkOnEveryNode(t *testing.T) {
 		}, 5*time.Second, 50*time.Millisecond, m.id)
 	}
 
+	// The only admin cannot be disabled; with a second admin it can.
+	assert.Error(t, apply(t, a, Command{Type: CmdUserUpsert, User: &UserRecord{Username: "spencer", PasswordHash: "$2a$new", Role: "admin", Disabled: true}}))
+	mustApply(t, a, Command{Type: CmdUserUpsert, User: &UserRecord{Username: "backup", PasswordHash: "$2a$b", Role: "admin"}})
 	mustApply(t, a, Command{Type: CmdUserUpsert, User: &UserRecord{Username: "spencer", PasswordHash: "$2a$new", Role: "admin", Disabled: true}})
 	require.Eventually(t, func() bool {
 		var u models.User
