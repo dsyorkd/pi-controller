@@ -339,3 +339,40 @@ func TestAFirewallThatCannotBeReadCountsAgainstTheKeptPort(t *testing.T) {
 	fw.Families[1].State = "protected"
 	assert.Empty(t, sshFirewallUnknown(fw, 2222))
 }
+
+func TestOnlyARuleForFullRootCountsAsSudoForTheWayInCheck(t *testing.T) {
+	cases := []struct {
+		name, rule string
+		sudo, nopw bool
+	}{
+		{"root all", "pi ALL=(ALL:ALL) NOPASSWD: ALL", true, true},
+		{"empty runas", "pi ALL=NOPASSWD: ALL", true, true},
+		{"root named", "pi ALL=(root) NOPASSWD: ALL", true, true},
+		{"another user", "pi ALL=(postgres) NOPASSWD: ALL", false, false},
+		{"another user, group part", "pi ALL=(postgres:ALL) NOPASSWD: ALL", false, false},
+		{"few commands", "pi ALL=(root) NOPASSWD: /usr/bin/rsync", false, false},
+		{"password needed", "pi ALL=(ALL) ALL", true, false},
+	}
+	for _, c := range cases {
+		e, _, _, _ := sshNode(t)
+		writeFile(t, e.fs.root, "etc/group", "root:x:0:\npi:x:1000:\n")
+		writeFile(t, e.fs.root, "etc/sudoers.d/91-pi", c.rule+"\n")
+		pe := passwdEntry{name: "pi"}
+		assert.Equal(t, c.sudo, canSudo(e, pe, nil), c.name)
+		yes, readable := sudoNoPasswd(e, "pi", nil)
+		assert.True(t, readable, c.name)
+		assert.Equal(t, c.nopw, yes, c.name)
+	}
+}
+
+func TestSudoersThatCannotBeFullyReadCountForNothing(t *testing.T) {
+	for name, extra := range map[string]string{"alias": "User_Alias A = pi\n", "include": "@include /etc/sudoers.more\n", "other dir": "@includedir /opt/s.d\n"} {
+		e, _, _, _ := sshNode(t)
+		writeFile(t, e.fs.root, "etc/group", "root:x:0:\npi:x:1000:\n")
+		writeFile(t, e.fs.root, "etc/sudoers.d/91-pi", extra+"pi ALL=(ALL) NOPASSWD: ALL\n")
+		assert.False(t, canSudo(e, passwdEntry{name: "pi"}, nil), name)
+		yes, readable := sudoNoPasswd(e, "pi", nil)
+		assert.False(t, yes, name)
+		assert.False(t, readable, name)
+	}
+}
