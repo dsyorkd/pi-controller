@@ -43,7 +43,7 @@ type SystemChangeRequest struct {
 	FirewallSource   string `json:"firewall_source,omitempty"`  // an address or network the rule is limited to
 	FirewallBackend  string `json:"firewall_backend,omitempty"` // the tool the person saw, so a change made against another is refused
 	// ssh (one drop-in file of the node's own; the node refuses what could leave nobody able to log in)
-	SSHAction       string `json:"ssh_action,omitempty"`        // set
+	SSHAction       string `json:"ssh_action,omitempty"`        // set or close_old_ports
 	SSHPasswordAuth string `json:"ssh_password_auth,omitempty"` // yes or no
 	SSHRootLogin    string `json:"ssh_root_login,omitempty"`    // no or prohibit-password
 	SSHPort         string `json:"ssh_port,omitempty"`
@@ -134,6 +134,9 @@ func (r SystemChangeRequest) target() string {
 		}
 		return t
 	case "ssh":
+		if r.SSHAction == "close_old_ports" {
+			return "close the old SSH port, keep " + r.SSHPort
+		}
 		var parts []string
 		if r.SSHPasswordAuth != "" {
 			parts = append(parts, "password login "+r.SSHPasswordAuth)
@@ -142,7 +145,7 @@ func (r SystemChangeRequest) target() string {
 			parts = append(parts, "root login "+r.SSHRootLogin)
 		}
 		if r.SSHPort != "" {
-			parts = append(parts, "port "+r.SSHPort)
+			parts = append(parts, "port "+r.SSHPort+" (opened in the firewall for everyone, the old port stays open)")
 		}
 		return strings.Join(parts, ", ")
 	case "network":

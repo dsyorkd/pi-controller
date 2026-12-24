@@ -697,7 +697,7 @@ func TestAnSSHChangeIsCheckedOnANewConnectionToTheNewPortThenConfirmedFreshAndAu
 	var act models.NodeAction
 	require.NoError(t, db.DB().First(&act).Error)
 	assert.Equal(t, "ssh", act.Action)
-	assert.Equal(t, "password login no, port 2222", act.Target)
+	assert.Equal(t, "password login no, port 2222 (opened in the firewall for everyone, the old port stays open)", act.Target)
 }
 
 func TestAnSSHChangeIsNotConfirmedWhenTheNewPortDoesNotAnswer(t *testing.T) {
@@ -710,4 +710,21 @@ func TestAnSSHChangeIsNotConfirmedWhenTheNewPortDoesNotAnswer(t *testing.T) {
 	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"ssh","ssh_action":"set","ssh_port":"2222"}`)
 	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	assert.NotContains(t, strings.Join(agent.calls, ","), "confirm")
+}
+
+func TestClosingTheOldSSHPortIsItsOwnAuditedChangeCheckedOnTheKeptPort(t *testing.T) {
+	var dialed []string
+	old := services.SSHBannerCheck
+	services.SSHBannerCheck = func(_ context.Context, addr string) error { dialed = append(dialed, addr); return nil }
+	t.Cleanup(func() { services.SSHBannerCheck = old })
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"ssh","ssh_action":"close_old_ports","ssh_port":"2222"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, dialed, 1)
+	assert.True(t, strings.HasSuffix(dialed[0], ":2222"))
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "close the old SSH port, keep 2222", act.Target)
 }

@@ -760,6 +760,8 @@ message SSHUser {
   repeated string warnings = 11;
   bool answered = 12;           // sshd said what it does for this user; false means "could not tell"
   bool address_dependent = 13;  // sshd treats connections from other addresses differently (a Match Address rule)
+  string account_state = 14;    // ok, locked, expired, password_expired or unknown (from /etc/shadow)
+  string sudo_basis = 15;       // nopasswd (sudoers), password (a usable password hash), root, or empty: how sudo would work without asking for a password nobody has
 }
 
 message SSHHostKey {

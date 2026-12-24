@@ -31,7 +31,7 @@ func newPubKey(t *testing.T, comment string) (line, fp string) {
 
 const sshMain = "Include /etc/ssh/sshd_config.d/*.conf\nPort 22\nPasswordAuthentication yes\nPermitRootLogin prohibit-password\nAuthorizedKeysFile .ssh/authorized_keys\nMatch User deploy\n  PasswordAuthentication no\n"
 
-const sshEff = "port 22\nlistenaddress 0.0.0.0:22\npermitrootlogin without-password\npasswordauthentication no\npubkeyauthentication yes\nauthorizedkeysfile .ssh/authorized_keys\nhostkey /etc/ssh/ssh_host_ed25519_key\nallowusers pi deploy\n"
+const sshEff = "port 22\nlistenaddress 0.0.0.0:22\npermitrootlogin without-password\npasswordauthentication no\npubkeyauthentication yes\nauthorizedkeysfile .ssh/authorized_keys\nhostkey /etc/ssh/ssh_host_ed25519_key\nallowusers pi deploy\nauthenticationmethods any\n"
 
 func sshNode(t *testing.T) (sysEnv, map[string]string, string, string) {
 	t.Helper()
@@ -51,6 +51,7 @@ func sshNode(t *testing.T) (sysEnv, map[string]string, string, string) {
 	root := e.fs.root
 	writeFile(t, root, "etc/passwd", fmt.Sprintf("root:x:0:0:root:/root:/bin/bash\npi:x:%d:1000:pi:/home/pi:/bin/bash\ndeploy:x:%d:1001::/home/deploy:/bin/sh\nwww:x:33:33::/var/www:/usr/sbin/nologin\n", uid, uid))
 	writeFile(t, root, "etc/group", "root:x:0:\nsudo:x:27:pi\npi:x:1000:\ndeploy:x:1001:\n")
+	writeFile(t, root, "etc/shadow", "root:*:19000:0:99999:7:::\npi:$6$salt$hash:19000:0:99999:7:::\ndeploy:*:19000:0:99999:7:::\nwww:*:19000:0:99999:7:::\n")
 	writeFile(t, root, "etc/ssh/sshd_config", sshMain)
 	writeFile(t, root, "etc/ssh/sshd_config.d/10-ours.conf", "PasswordAuthentication no\n")
 	writeFile(t, root, "etc/ssh/ssh_host_ed25519_key.pub", func() string { l, _ := newPubKey(t, "host"); return l + "\n" }())

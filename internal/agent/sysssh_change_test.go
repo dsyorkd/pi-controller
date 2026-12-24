@@ -35,7 +35,7 @@ func TestSSHRequestsAreCheckedBeforeAnything(t *testing.T) {
 	}
 	w, err := cleanSSH(sshSet("no", "prohibit-password", "2222"))
 	require.NoError(t, err)
-	assert.Equal(t, sshMark+"\nPasswordAuthentication no\nPermitRootLogin prohibit-password\nPort 2222\n", w.content())
+	assert.Equal(t, sshMark+"\nPasswordAuthentication no\nPermitRootLogin prohibit-password\nPort 2222\n", sshManaged{password: w.password, root: w.rootLogin, ports: []int{w.port}}.content())
 }
 
 func TestPasswordsStayOnWhenNobodyCouldLogInByKey(t *testing.T) {
@@ -133,7 +133,7 @@ func recording(e sysEnv, failOn string) (sysEnv, *[]string) {
 		if key == failOn {
 			return []byte("line 3: bad option"), errors.New("exit 255")
 		}
-		if strings.HasPrefix(key, "systemctl reload") {
+		if strings.HasPrefix(key, "systemctl reload") || strings.HasPrefix(key, "sh -c systemctl reload") {
 			return nil, nil
 		}
 		return inner(ctx, name, args...)
@@ -179,7 +179,7 @@ func TestAConfigSshdDoesNotAcceptIsNeverLoadedAndIsPutBack(t *testing.T) {
 				return []byte("bad"), errors.New("exit 255")
 			}
 		}
-		if strings.HasPrefix(key, "systemctl reload") {
+		if strings.HasPrefix(key, "systemctl reload") || strings.HasPrefix(key, "sh -c systemctl reload") {
 			return nil, nil
 		}
 		return inner(ctx, name, args...)
@@ -207,8 +207,11 @@ func TestTheSSHChangeIsPutBackWhenNotConfirmedAndTheUndoIsSafeTwice(t *testing.T
 		if k == "systemctl reload ssh.service" {
 			n++
 		}
+		if k == "sh -c systemctl reload ssh.service || systemctl start ssh.service" {
+			n += 10
+		}
 	}
-	assert.Equal(t, 2, n, "reloaded once to apply and once to put back")
+	assert.Equal(t, 11, n, "reloaded once to apply; put back with a reload that starts sshd when it is not running")
 }
 
 func TestAPortChangeNeedsTheNewPortOpenInTheFirewallFirst(t *testing.T) {
@@ -217,4 +220,87 @@ func TestAPortChangeNeedsTheNewPortOpenInTheFirewallFirst(t *testing.T) {
 	p := planOf(t, e, sshSet("", "", "2222"))
 	// With no readable firewall the plan says what it could not check, not that all is fine.
 	assert.NotEmpty(t, p.Refused+strings.Join(p.Warnings, ""))
+}
+
+func TestAnAccountThatCannotReallyGetInIsNotAWayIn(t *testing.T) {
+	// Each of these leaves pi (the only account with a key and sudo) out, so passwords stay on.
+	for name, fix := range map[string]func(e sysEnv){
+		"locked":  func(e sysEnv) { writeFile(t, e.fs.root, "etc/shadow", "pi:!$6$salt$hash:19000:0:99999:7:::\n") },
+		"expired": func(e sysEnv) { writeFile(t, e.fs.root, "etc/shadow", "pi:$6$salt$hash:19000:0:99999:7::1:\n") },
+		"must change the password": func(e sysEnv) {
+			writeFile(t, e.fs.root, "etc/shadow", "pi:$6$salt$hash:0:0:99999:7:::\n")
+		},
+		"no shadow":                      func(e sysEnv) { require.NoError(t, os.Remove(e.fs.root+"/etc/shadow")) },
+		"key-only, sudo asks a password": func(e sysEnv) { writeFile(t, e.fs.root, "etc/shadow", "pi:*:19000:0:99999:7:::\n") },
+		"forced command": func(e sysEnv) {
+			k, _ := newPubKey(t, "ci")
+			writeFile(t, e.fs.root, "home/pi/.ssh/authorized_keys", `command="/usr/bin/backup" `+k+"\n")
+			require.NoError(t, os.Chmod(e.fs.root+"/home/pi/.ssh/authorized_keys", 0o600))
+		},
+		"from limit": func(e sysEnv) {
+			k, _ := newPubKey(t, "ci")
+			writeFile(t, e.fs.root, "home/pi/.ssh/authorized_keys", `from="10.0.0.0/8" `+k+"\n")
+			require.NoError(t, os.Chmod(e.fs.root+"/home/pi/.ssh/authorized_keys", 0o600))
+		},
+	} {
+		e, cmds, _, _ := sshNode(t)
+		cmds["sshd -T"] = sshEff + "usepam yes\n"
+		fix(e)
+		p := planOf(t, e, sshSet("no", "", ""))
+		assert.Contains(t, p.Refused, "no account can be counted on", name)
+		assert.Contains(t, p.Refused, "pi:", name+": says which account was left out and why")
+	}
+}
+
+func TestSudoWithoutAPasswordCountsWhenSudoersSaysNOPASSWD(t *testing.T) {
+	e, cmds, _, _ := sshNode(t)
+	cmds["systemctl reload ssh.service"] = ""
+	cmds["sshd -T"] = sshEff + "usepam yes\n"
+	writeFile(t, e.fs.root, "etc/shadow", "pi:*:19000:0:99999:7:::\n")
+	assert.Contains(t, planOf(t, e, sshSet("no", "", "")).Refused, "no account")
+	writeFile(t, e.fs.root, "etc/sudoers.d/90-pi", "%sudo ALL=(ALL) NOPASSWD: ALL\n")
+	p := planOf(t, e, sshSet("no", "", ""))
+	require.Empty(t, p.Refused)
+	assert.Contains(t, strings.Join(p.KeptOpen, " "), "NOPASSWD in sudoers", "the plan says what it relied on")
+}
+
+func TestWhenAuthenticationMethodsCannotBeReadItIsARefusal(t *testing.T) {
+	e, cmds, _, _ := sshNode(t)
+	cmds["sshd -T"] = strings.Replace(sshEff, "authenticationmethods any\n", "", 1)
+	assert.Contains(t, planOf(t, e, sshSet("no", "", "")).Refused, "AuthenticationMethods")
+}
+
+func TestPortsTheNodeNeedsAreRefusedEvenWhenNothingListensOnThem(t *testing.T) {
+	for _, port := range []string{"6443", "10250", "2379", "9091", "8080"} {
+		e, _, _, _ := sshNode(t)
+		assert.Contains(t, planOf(t, e, sshSet("", "", port)).Refused, "so sshd is not moved to it", port)
+	}
+}
+
+func TestClosingTheOldPortKeepsOnlyTheOneChosenAndNeedsItToBeListening(t *testing.T) {
+	e, cmds, _, _ := sshNode(t)
+	cmds["sshd -T"] = strings.Replace(sshEff, "port 22\n", "port 22\nport 2222\n", 1)
+	cmds["systemctl reload ssh.service"] = ""
+	cmds["ss -H -tulnp"] += "tcp LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:((\"sshd\",pid=812,fd=4))\n"
+	// A drop-in this page made earlier holds both ports and a password setting that must survive.
+	writeFile(t, e.fs.root, "etc/ssh/sshd_config.d/00-pi-controller.conf", sshManaged{password: "no", ports: []int{22, 2222}}.content())
+	// The main file's own Port 22 would stay in force and cannot be closed from here.
+	assert.Contains(t, planOf(t, e, &pb.SystemChange{Kind: "ssh", SshAction: sshCloseOld, SshPort: "2222"}).Refused, "does not edit your own configuration")
+	writeFile(t, e.fs.root, "etc/ssh/sshd_config", strings.Replace(sshMain, "Port 22\n", "", 1))
+	p := planOf(t, e, &pb.SystemChange{Kind: "ssh", SshAction: sshCloseOld, SshPort: "2222"})
+	require.Empty(t, p.Refused)
+	assert.Contains(t, p.After, "Port 2222")
+	assert.Contains(t, p.After, "PasswordAuthentication no", "what an earlier change set is kept")
+	assert.NotContains(t, p.After, "Port 22;")
+	assert.Contains(t, strings.Join(p.Warnings, " "), "stop at once")
+	assert.Contains(t, planOf(t, e, &pb.SystemChange{Kind: "ssh", SshAction: sshCloseOld, SshPort: "2299"}).Refused, "not listening on port 2299")
+}
+
+func TestAPortChangeKeepsWhatAnEarlierChangeSetInTheSameFile(t *testing.T) {
+	m := sshManaged{password: "no", ports: []int{22}}
+	assert.Equal(t, sshMark+"\nPasswordAuthentication no\nPort 22\n", m.content())
+	e, _, _, _ := sshNode(t)
+	writeFile(t, e.fs.root, "etc/ssh/sshd_config.d/00-pi-controller.conf", m.content())
+	got := readManaged(e)
+	assert.Equal(t, m, got)
 }

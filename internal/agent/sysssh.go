@@ -738,6 +738,13 @@ func sshUsers(ctx context.Context, e sysEnv, bin string, resp *pb.GetSSHResponse
 		}
 		groups := groupsOf(e, u)
 		su := &pb.SSHUser{Name: u.name, Uid: u.uid, Home: u.home, CanLogin: true, Sudo: canSudo(e, u, groups)}
+		sh, shFound := readShadow(e, u.name)
+		su.AccountState = accountState(sh, shFound, first(eff, "usepam") == "yes", time.Now())
+		su.SudoBasis = sudoBasis(e, u, groups, sh, shFound)
+		switch su.AccountState {
+		case "locked", "expired", "password_expired", "unknown":
+			su.Warnings = append(su.Warnings, "the account is "+strings.ReplaceAll(su.AccountState, "_", " ")+", so a key may not let it in")
+		}
 		ueff := eff
 		if resp.SettingsKnown {
 			if out, err := fwRun(ctx, e, bin, "-T", "-C", "user="+u.name+",host=localhost,addr=127.0.0.1"); err == nil {
