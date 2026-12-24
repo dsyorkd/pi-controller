@@ -85,3 +85,27 @@ func TestWithoutReplicationNothingIsShared(t *testing.T) {
 	f.db.DB().Model(&models.Setting{}).Where("key LIKE ?", auditPrefix+"%").Count(&n)
 	assert.Zero(t, n)
 }
+
+func TestTheCleanUpScanRunsHourlyAndOnlyOnTheLeader(t *testing.T) {
+	s, node, f := auditFixture(t)
+	leads := false
+	s.SetGate(func() bool { return leads })
+	old := time.Now().Add(-auditKeep - time.Hour)
+	key := auditKey(node.MACAddress, old, "spencer")
+	require.NoError(t, putSetting(f.db.DB(), s.repl, key, `{"actor":"spencer"}`))
+	now := time.Now()
+	s.shareActionsOnce(now)
+	_, ok := settingValue(t, f.db, key)
+	assert.True(t, ok, "a follower leaves the records to the leader")
+	leads = true
+	s.shareActionsOnce(now)
+	_, ok = settingValue(t, f.db, key)
+	assert.False(t, ok, "the leader removes them")
+	require.NoError(t, putSetting(f.db.DB(), s.repl, key, `{"actor":"spencer"}`))
+	s.shareActionsOnce(now.Add(time.Minute))
+	_, ok = settingValue(t, f.db, key)
+	assert.True(t, ok, "and does not scan again within the hour")
+	s.shareActionsOnce(now.Add(auditPurgeEvery + time.Minute))
+	_, ok = settingValue(t, f.db, key)
+	assert.False(t, ok)
+}

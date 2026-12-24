@@ -25,6 +25,9 @@ const (
 	auditKeep     = 90 * 24 * time.Hour
 	auditEvery    = time.Minute
 	auditLookback = 24 * time.Hour
+	// The clean-up scan reads every shared record, so it runs rarely, and on the
+	// leader only: one node removing them is enough.
+	auditPurgeEvery = time.Hour
 )
 
 // sharedAction is what is shared: a node action by the node's MAC address, not
@@ -47,8 +50,16 @@ func auditKey(mac string, created time.Time, actor string) string {
 
 // auditShared remembers what this process has shared, so a pass only sends what changed.
 type auditShared struct {
-	mu   sync.Mutex
-	sent map[uint]string // local record id -> result already shared
+	mu        sync.Mutex
+	sent      map[uint]string // local record id -> result already shared
+	lastPurge time.Time
+}
+
+// SetGate limits the clean-up of old shared records to the node that leads.
+func (s *NodeSystemService) SetGate(g LeaderGate) {
+	s.shared.mu.Lock()
+	s.gate = g
+	s.shared.mu.Unlock()
 }
 
 // ShareActions shares finished audit records until ctx ends. It does nothing
@@ -101,7 +112,10 @@ func (s *NodeSystemService) shareActionsOnce(now time.Time) {
 			s.shared.sent[r.ID] = r.Result
 		}
 	}
-	s.purgeSharedActions(now)
+	if s.gate.Open() && now.Sub(s.shared.lastPurge) >= auditPurgeEvery {
+		s.shared.lastPurge = now
+		s.purgeSharedActions(now)
+	}
 }
 
 // purgeSharedActions removes shared records older than the retention.

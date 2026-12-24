@@ -482,7 +482,7 @@ func (s *K3sService) Decommission(ctx context.Context, nodeID uint, o Decommissi
 	if node.MACAddress != "" {
 		var err error
 		if pending, _ := cols["k3s_cleanup_pending"].(bool); pending {
-			err = putSetting(s.db.DB(), s.repl, cleanupKey(node.MACAddress), "1")
+			err = putSetting(s.db.DB(), s.repl, cleanupKey(node.MACAddress), time.Now().UTC().Format(time.RFC3339))
 		} else {
 			err = deleteSettings(s.db.DB(), s.repl, cleanupKey(node.MACAddress))
 		}

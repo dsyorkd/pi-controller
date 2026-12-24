@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"fmt"
-	"gorm.io/gorm"
 	"net"
 	"sync"
 	"time"
@@ -175,7 +174,7 @@ func (w *AgentWatcher) CheckAll(ctx context.Context) {
 	for i := range nodes {
 		// A node taken out while its agent was away may have been removed by
 		// another leader: the shared record says K3s is still to be cleaned off it.
-		if !nodes[i].K3sCleanupPending && cleanupPendingShared(w.db.DB(), nodes[i].MACAddress) {
+		if !nodes[i].K3sCleanupPending && w.cleanupPendingShared(&nodes[i]) {
 			nodes[i].K3sCleanupPending = true
 		}
 		// Upgrade mode may have been set on another serving node.
@@ -420,13 +419,32 @@ const cleanupKeyPrefix = "node.cleanup."
 
 func cleanupKey(mac string) string { return cleanupKeyPrefix + models.CanonicalMAC(mac) }
 
-func cleanupPendingShared(db *gorm.DB, mac string) bool {
-	if mac == "" {
+// cleanupMaxAge is how long the shared note counts. A node that left the fleet
+// before its cleanup finished must not have K3s removed years later, from
+// whatever its owner installed since.
+const cleanupMaxAge = 30 * 24 * time.Hour
+
+// cleanupPendingShared says whether the fleet still wants K3s removed from n.
+// The note holds the time it was written. One that has expired, that cannot be
+// read, or that is older than this node's registration (the machine was removed
+// and enrolled again since) is deleted and ignored.
+func (w *AgentWatcher) cleanupPendingShared(n *models.Node) bool {
+	if n.MACAddress == "" {
 		return false
 	}
-	var n int64
-	db.Model(&models.Setting{}).Where("key = ?", cleanupKey(mac)).Count(&n)
-	return n > 0
+	key := cleanupKey(n.MACAddress)
+	var row models.Setting
+	if err := w.db.DB().Where("key = ?", key).First(&row).Error; err != nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, row.Value)
+	if err == nil && time.Since(at) < cleanupMaxAge && !at.Before(n.CreatedAt.Truncate(time.Second)) {
+		return true
+	}
+	if derr := deleteSettings(w.db.DB(), w.repl, key); derr != nil {
+		w.logger.WithError(derr).WithField("node", n.Name).Warn("Could not remove an old K3s cleanup note")
+	}
+	return false
 }
 
 func (w *AgentWatcher) save(n *models.Node, cols map[string]interface{}) {

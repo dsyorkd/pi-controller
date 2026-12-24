@@ -277,6 +277,7 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.shared(s.nodeSystem)
 		var auditCtx context.Context
 		auditCtx, s.stopAudit = context.WithCancel(context.Background())
+		s.nodeSystem.SetGate(s.leaderGate())
 		s.nodeSystem.ShareActions(auditCtx)
 	}
 	if s.networkAgent != nil {

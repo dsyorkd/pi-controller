@@ -49,6 +49,7 @@ type NodeSystemService struct {
 	db     *storage.Database
 	agent  SystemAgent
 	shared auditShared
+	gate   LeaderGate
 }
 
 // NewNodeSystemService creates the service. Actions left "started" by a
