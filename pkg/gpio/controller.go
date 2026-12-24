@@ -676,6 +676,10 @@ func (c *Controller) auditLog(eventType, message, userID string, pin int) {
 
 // GetSecurityStats returns security-related statistics
 func (c *Controller) GetSecurityStats() map[string]interface{} {
+	c.opMutex.Lock()
+	active := c.activeOps // guarded by opMutex, not mutex
+	c.opMutex.Unlock()
+
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
 
@@ -683,7 +687,7 @@ func (c *Controller) GetSecurityStats() map[string]interface{} {
 		"security_level":      c.securityConfig.Level,
 		"allow_critical_pins": c.securityConfig.AllowCriticalPins,
 		"active_pins":         len(c.activePins),
-		"active_operations":   c.activeOps,
+		"active_operations":   active,
 		"max_concurrent_ops":  c.securityConfig.MaxConcurrentOps,
 		"restricted_pins":     c.config.RestrictedPins,
 		"allowed_pins":        c.config.AllowedPins,
