@@ -1,7 +1,11 @@
 package migrations
 
 import (
+	"log"
+
 	"gorm.io/gorm"
+
+	"github.com/dsyorkd/pi-controller/internal/models"
 )
 
 // getAllMigrations returns all migration definitions in chronological order
@@ -172,6 +176,36 @@ func getAllMigrations() []MigrationDefinition {
 				return db.Exec("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0").Error
 			},
 			Down: func(db *gorm.DB) error { return db.Exec("ALTER TABLE users DROP COLUMN token_version").Error },
+		},
+		{
+			ID:          "20261224000002",
+			Description: "Join tokens can allow replacing a known node; join requests carry the agent certificate fingerprint",
+			Up: func(db *gorm.DB) error {
+				return db.Exec(`
+				ALTER TABLE join_tokens ADD COLUMN allow_replace BOOLEAN NOT NULL DEFAULT 0;
+				ALTER TABLE join_requests ADD COLUMN agent_cert_fingerprint TEXT;
+				`).Error
+			},
+			Down: func(db *gorm.DB) error {
+				return db.Exec(`
+				ALTER TABLE join_requests DROP COLUMN agent_cert_fingerprint;
+				ALTER TABLE join_tokens DROP COLUMN allow_replace;
+				`).Error
+			},
+		},
+		{
+			ID:          "20261224000003",
+			Description: "Store node MAC addresses in one spelling",
+			Up:          canonicalizeNodeMACs,
+			Down:        func(db *gorm.DB) error { return nil },
+		},
+		{
+			ID:          "20261224000004",
+			Description: "Nodes can be marked TLS-only when replaced",
+			Up: func(db *gorm.DB) error {
+				return db.Exec("ALTER TABLE nodes ADD COLUMN tls_only BOOLEAN NOT NULL DEFAULT 0").Error
+			},
+			Down: func(db *gorm.DB) error { return db.Exec("ALTER TABLE nodes DROP COLUMN tls_only").Error },
 		},
 	}
 }
@@ -460,4 +494,43 @@ func dropClusterK3sColumns(db *gorm.DB) error {
 	ALTER TABLE clusters DROP COLUMN status_message;
 	ALTER TABLE clusters DROP COLUMN node_token;
 	`).Error
+}
+
+// canonicalizeNodeMACs rewrites stored MAC addresses to lower case with colons.
+// A row whose canonical form is already used by another node is logged and left
+// alone rather than failing the migration.
+func canonicalizeNodeMACs(db *gorm.DB) error {
+	var rows []struct {
+		ID         uint
+		MACAddress string
+	}
+	if err := db.Raw("SELECT id, mac_address FROM nodes WHERE mac_address IS NOT NULL AND mac_address <> '' AND deleted_at IS NULL").Scan(&rows).Error; err != nil {
+		return err
+	}
+	taken := make(map[string]uint, len(rows))
+	for _, r := range rows {
+		if models.CanonicalMAC(r.MACAddress) == r.MACAddress {
+			taken[r.MACAddress] = r.ID
+		}
+	}
+	for _, r := range rows {
+		want := models.CanonicalMAC(r.MACAddress)
+		if want == r.MACAddress {
+			continue
+		}
+		if other, clash := taken[want]; clash {
+			log.Printf("migration: node %d keeps MAC %q: its normal form %q is already node %d", r.ID, r.MACAddress, want, other)
+			continue
+		}
+		// A removed node's row still holds its MAC; drop it so the live one can
+		// take the normal spelling (the same cleanup a re-join does).
+		if err := db.Exec("DELETE FROM nodes WHERE deleted_at IS NOT NULL AND mac_address = ?", want).Error; err != nil {
+			return err
+		}
+		if err := db.Exec("UPDATE nodes SET mac_address = ? WHERE id = ?", want, r.ID).Error; err != nil {
+			return err
+		}
+		taken[want] = r.ID
+	}
+	return nil
 }

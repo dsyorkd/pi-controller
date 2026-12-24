@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -23,7 +22,7 @@ func runRequestFlow(ctx context.Context, c *http.Client, base string, fields map
 		return err
 	}
 	if status != http.StatusCreated {
-		return fmt.Errorf("control plane refused the request (HTTP %d): %s", status, strings.TrimSpace(string(body)))
+		return refusal("request", status, body)
 	}
 	var created struct {
 		PollToken string    `json:"poll_token"`
@@ -48,7 +47,7 @@ func runRequestFlow(ctx context.Context, c *http.Client, base string, fields map
 			continue
 		}
 		if status != http.StatusOK {
-			return fmt.Errorf("control plane refused the poll (HTTP %d): %s", status, strings.TrimSpace(string(body)))
+			return refusal("poll", status, body)
 		}
 		done, err := handlePoll(body, tokenFile)
 		if done || err != nil {

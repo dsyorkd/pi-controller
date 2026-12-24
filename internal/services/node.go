@@ -571,7 +571,9 @@ func (s *NodeService) saveNode(node *models.Node) error {
 	if s.repl != nil {
 		return s.updateReplicated(node)
 	}
-	return s.db.DB().Save(node).Error
+	// tls_only and agent_token are written only by a join or confirmed
+	// replacement, never by an edit that may have read the node before it was replaced.
+	return s.db.DB().Omit("tls_only", "agent_token").Save(node).Error
 }
 
 // removeNode deletes a node, from the whole fleet when there is one.

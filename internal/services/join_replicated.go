@@ -1,6 +1,7 @@
 package services
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 
 func (s *JoinService) createTokenReplicated(jt *models.JoinToken) (*models.JoinToken, error) {
 	err := s.repl.Replicate(replicated.Command{Type: replicated.CmdTokenCreate, Token: &replicated.TokenRecord{
-		Hash: jt.TokenHash, Description: jt.Description, ExpiresAt: jt.ExpiresAt,
+		Hash: jt.TokenHash, Description: jt.Description, ExpiresAt: jt.ExpiresAt, AllowReplace: jt.AllowReplace,
 	}})
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to create join token")
@@ -32,7 +33,20 @@ func (s *JoinService) createTokenReplicated(jt *models.JoinToken) (*models.JoinT
 // joinReplicated spends the token first. The log orders racing uses, so only
 // one wins on every node.
 func (s *JoinService) joinReplicated(req JoinRequest, agentToken string) (*JoinResult, bool, error) {
-	err := s.repl.Replicate(replicated.Command{Type: replicated.CmdTokenUse, Key: hashToken(req.Token), Now: time.Now().UTC()})
+	// Refuse a takeover before the token is spent, so a refusal does not burn it.
+	allow, live := liveToken(s.db.DB(), req.Token)
+	if !live {
+		return nil, false, errors.Wrap(ErrUnauthorized, "invalid or expired join token")
+	}
+	req.Replace = allow
+	existing, err := registeredNode(s.db.DB(), req.MACAddress)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := checkReplace(existing, req.Replace, false); err != nil {
+		return nil, false, err
+	}
+	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdTokenUse, Key: hashToken(req.Token), Now: time.Now().UTC()})
 	if errors.Is(err, replicated.ErrTokenUnavailable) {
 		return nil, false, ErrUnauthorized
 	}
@@ -48,15 +62,25 @@ func (s *JoinService) joinReplicated(req JoinRequest, agentToken string) (*JoinR
 
 // replicateIdentity shares a node's identity and returns the stored node.
 func (s *JoinService) replicateIdentity(req JoinRequest, agentToken string) (*models.Node, bool, error) {
-	var before int64
-	if err := s.db.DB().Model(&models.Node{}).Where("mac_address = ?", req.MACAddress).Count(&before).Error; err != nil {
+	existing, err := registeredNode(s.db.DB(), req.MACAddress)
+	if err != nil {
 		return nil, false, err
 	}
-	err := s.repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: &replicated.NodeIdentity{
+	if err := checkReplace(existing, req.Replace, req.self); err != nil {
+		return nil, false, err
+	}
+	before := int64(0)
+	if existing != nil {
+		before = 1
+	}
+	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: &replicated.NodeIdentity{
 		Name: req.Name, IPAddress: req.IPAddress, MACAddress: req.MACAddress, Architecture: req.Architecture,
 		Model: req.Model, SerialNumber: req.SerialNumber, CPUCores: req.CPUCores, Memory: req.Memory,
-		AgentToken: agentToken,
+		AgentToken: agentToken, Guard: !req.self, Replace: req.Replace, TLSOnly: existing != nil && req.Replace && !req.self,
 	}})
+	if err != nil && strings.Contains(err.Error(), replicated.ErrKnownNode.Error()) {
+		return nil, false, fmt.Errorf("%w: this machine is already registered. Ask an admin to confirm the replacement", ErrConflict)
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -79,6 +103,7 @@ func (s *JoinService) createRequestReplicated(jr *models.JoinRequest, remoteAddr
 		PollHash: jr.PollHash, Code: jr.Code, Status: jr.Status, Name: jr.Name, IPAddress: jr.IPAddress,
 		MACAddress: jr.MACAddress, Architecture: jr.Architecture, Model: jr.Model, SerialNumber: jr.SerialNumber,
 		CPUCores: jr.CPUCores, Memory: jr.Memory, RemoteAddr: jr.RemoteAddr, ExpiresAt: jr.ExpiresAt,
+		AgentCertFingerprint: jr.AgentCertFingerprint,
 	}})
 	if err != nil {
 		return nil, err
@@ -90,7 +115,7 @@ func (s *JoinService) createRequestReplicated(jr *models.JoinRequest, remoteAddr
 	return &out, nil
 }
 
-func (s *JoinService) approveReplicated(id uint) (*models.Node, error) {
+func (s *JoinService) approveReplicated(id uint, replace bool) (*Approval, error) {
 	agentToken, err := randomToken("")
 	if err != nil {
 		return nil, err
@@ -101,7 +126,7 @@ func (s *JoinService) approveReplicated(id uint) (*models.Node, error) {
 	}
 	node, isNew, err := s.replicateIdentity(JoinRequest{
 		Name: jr.Name, IPAddress: jr.IPAddress, MACAddress: jr.MACAddress, Architecture: jr.Architecture,
-		Model: jr.Model, SerialNumber: jr.SerialNumber, CPUCores: jr.CPUCores, Memory: jr.Memory,
+		Model: jr.Model, SerialNumber: jr.SerialNumber, CPUCores: jr.CPUCores, Memory: jr.Memory, Replace: replace,
 	}, agentToken)
 	if err != nil {
 		return nil, uniqueToExists(err)
@@ -115,13 +140,17 @@ func (s *JoinService) approveReplicated(id uint) (*models.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.log.WithFields(map[string]interface{}{"request_id": id, "node_id": node.ID, "node": node.Name}).Info("Join request approved")
+	cleared, err := s.recordPin(node.ID, jr.AgentCertFingerprint, !isNew)
+	if err != nil {
+		return nil, err
+	}
+	s.log.WithFields(map[string]interface{}{"request_id": id, "node_id": node.ID, "node": node.Name, "replaced": replace && !isNew}).Info("Join request approved")
 	if isNew {
 		s.publish(TopicNodes, EventNodeCreated, node)
 	} else {
 		s.publish(TopicNodes, EventNodeUpdated, node)
 	}
-	return node, nil
+	return &Approval{Node: node, PinCleared: cleared}, nil
 }
 
 func (s *JoinService) denyReplicated(id uint) error {

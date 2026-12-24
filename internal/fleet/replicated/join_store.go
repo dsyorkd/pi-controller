@@ -31,6 +31,8 @@ type TokenRecord struct {
 	UsedAt      *time.Time `json:"used_at,omitempty"`
 	// NodeMAC is the node that used the token.
 	NodeMAC string `json:"node_mac,omitempty"`
+	// AllowReplace lets the token take over a node with a known MAC address.
+	AllowReplace bool `json:"allow_replace,omitempty"`
 }
 
 // RequestRecord is a join request, keyed by the hash of its poll token.
@@ -52,6 +54,8 @@ type RequestRecord struct {
 	NodeMAC    string `json:"node_mac,omitempty"`
 	AgentToken string `json:"agent_token,omitempty"`
 	Delivered  bool   `json:"delivered,omitempty"`
+	// AgentCertFingerprint is the SHA-256 of the node agent's TLS certificate.
+	AgentCertFingerprint string `json:"agent_cert_fingerprint,omitempty"`
 }
 
 // JoinStore keeps replicated join tokens and join requests.
@@ -102,7 +106,7 @@ func (s JoinStore) createToken(t TokenRecord) error {
 	case err == nil:
 		return nil // applied twice: same as once
 	case errors.Is(err, gorm.ErrRecordNotFound):
-		return s.DB.Create(&models.JoinToken{TokenHash: t.Hash, Description: t.Description, ExpiresAt: t.ExpiresAt}).Error
+		return s.DB.Create(&models.JoinToken{TokenHash: t.Hash, Description: t.Description, ExpiresAt: t.ExpiresAt, AllowReplace: t.AllowReplace}).Error
 	default:
 		return err
 	}
@@ -132,8 +136,10 @@ func (s JoinStore) useToken(hash string, now time.Time, by *TokenRecord) error {
 }
 
 func createRequest(tx *gorm.DB, r RequestRecord) error {
-	// One open request per machine: a retry replaces the earlier one.
-	if err := tx.Where("mac_address = ? AND status = ?", r.MACAddress, models.JoinRequestPending).Delete(&models.JoinRequest{}).Error; err != nil {
+	// A retry from the same address replaces the earlier request. A request
+	// from anywhere else leaves it alone, so knowing a machine's MAC address is
+	// not enough to push its real request out of the queue.
+	if err := tx.Where("mac_address = ? AND status = ? AND remote_addr = ?", r.MACAddress, models.JoinRequestPending, r.RemoteAddr).Delete(&models.JoinRequest{}).Error; err != nil {
 		return err
 	}
 	status := r.Status
@@ -144,6 +150,7 @@ func createRequest(tx *gorm.DB, r RequestRecord) error {
 		PollHash: r.PollHash, Code: r.Code, Status: status, Name: r.Name, IPAddress: r.IPAddress,
 		MACAddress: r.MACAddress, Architecture: r.Architecture, Model: r.Model, SerialNumber: r.SerialNumber,
 		CPUCores: r.CPUCores, Memory: r.Memory, RemoteAddr: r.RemoteAddr, ExpiresAt: r.ExpiresAt,
+		AgentCertFingerprint: r.AgentCertFingerprint,
 	}).Error
 }
 
@@ -216,7 +223,7 @@ func (s JoinStore) Snapshot() ([]byte, error) {
 	}
 	snap := joinSnapshot{Tokens: []TokenRecord{}, Requests: []RequestRecord{}}
 	for _, t := range tokens {
-		snap.Tokens = append(snap.Tokens, TokenRecord{Hash: t.TokenHash, Description: t.Description, ExpiresAt: t.ExpiresAt, UsedAt: t.UsedAt, NodeMAC: mac(t.NodeID)})
+		snap.Tokens = append(snap.Tokens, TokenRecord{Hash: t.TokenHash, Description: t.Description, ExpiresAt: t.ExpiresAt, UsedAt: t.UsedAt, NodeMAC: mac(t.NodeID), AllowReplace: t.AllowReplace})
 	}
 	for _, r := range requests {
 		snap.Requests = append(snap.Requests, RequestRecord{
@@ -224,6 +231,7 @@ func (s JoinStore) Snapshot() ([]byte, error) {
 			MACAddress: r.MACAddress, Architecture: r.Architecture, Model: r.Model, SerialNumber: r.SerialNumber,
 			CPUCores: r.CPUCores, Memory: r.Memory, RemoteAddr: r.RemoteAddr, ExpiresAt: r.ExpiresAt,
 			NodeMAC: mac(r.NodeID), AgentToken: r.AgentToken, Delivered: r.Delivered,
+			AgentCertFingerprint: r.AgentCertFingerprint,
 		})
 	}
 	return json.Marshal(snap)
@@ -254,7 +262,7 @@ func (s JoinStore) Restore(data []byte) error {
 		}
 		for _, t := range snap.Tokens {
 			if err := tx.Create(&models.JoinToken{
-				TokenHash: t.Hash, Description: t.Description, ExpiresAt: t.ExpiresAt, UsedAt: t.UsedAt, NodeID: localID(t.NodeMAC),
+				TokenHash: t.Hash, Description: t.Description, ExpiresAt: t.ExpiresAt, UsedAt: t.UsedAt, NodeID: localID(t.NodeMAC), AllowReplace: t.AllowReplace,
 			}).Error; err != nil {
 				return err
 			}
@@ -265,6 +273,7 @@ func (s JoinStore) Restore(data []byte) error {
 				MACAddress: r.MACAddress, Architecture: r.Architecture, Model: r.Model, SerialNumber: r.SerialNumber,
 				CPUCores: r.CPUCores, Memory: r.Memory, RemoteAddr: r.RemoteAddr, ExpiresAt: r.ExpiresAt,
 				NodeID: localID(r.NodeMAC), AgentToken: r.AgentToken, Delivered: r.Delivered,
+				AgentCertFingerprint: r.AgentCertFingerprint,
 			}).Error; err != nil {
 				return err
 			}

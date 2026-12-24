@@ -199,6 +199,8 @@ func (c *Client) dial(node *models.Node, addr string) (*agentConn, error) {
 				// is an error, however the probe failed.
 				legacy = true
 				c.warn("node %d at %s still serves its agent in plaintext: upgrade it (pi upgrade) so its token and K3s credentials are encrypted", nodeID, addr)
+			case errors.Is(err, errNotTLS):
+				return nil, fmt.Errorf("dial agent %s: the agent on this node is too old to serve TLS and the node is not allowed to be reached in plaintext. Upgrade the agent on the node (pi upgrade), then try again: %w", addr, err)
 			case err != nil:
 				return nil, fmt.Errorf("dial agent %s: %w", addr, err)
 			default:

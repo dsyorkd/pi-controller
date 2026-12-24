@@ -17,11 +17,14 @@ func (s *NodeService) shareNode(node *models.Node, withMembership bool) error {
 	if node.MACAddress == "" {
 		return errors.Wrap(ErrInvalidInput, "a node needs a MAC address to be part of a fleet")
 	}
-	err := s.repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: &replicated.NodeIdentity{
+	id := &replicated.NodeIdentity{
 		Name: node.Name, IPAddress: node.IPAddress, MACAddress: node.MACAddress, Architecture: node.Architecture,
 		Model: node.Model, SerialNumber: node.SerialNumber, CPUCores: node.CPUCores, Memory: node.Memory,
-		AgentToken: node.AgentToken,
-	}})
+	}
+	if !withMembership {
+		id.AgentToken = node.AgentToken // an edit never rewrites the agent token
+	}
+	err := s.repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: id})
 	if err != nil || !withMembership {
 		return err
 	}

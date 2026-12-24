@@ -47,11 +47,8 @@ func newJoinCode() (string, error) {
 // node polls with, shown once. The request is public, so it is validated and
 // capped. remoteAddr is the connection's real source address.
 func (s *JoinService) CreateRequest(req JoinRequest, remoteAddr string) (string, *models.JoinRequest, error) {
-	if !nodeNamePattern.MatchString(req.Name) {
-		return "", nil, errors.Wrap(ErrInvalidInput, "node name must be 1-63 characters of letters, digits, '.', '_' or '-'")
-	}
-	if req.MACAddress == "" || req.IPAddress == "" {
-		return "", nil, errors.Wrap(ErrInvalidInput, "ip_address and mac_address are required")
+	if err := validateJoinFields(&req); err != nil {
+		return "", nil, err
 	}
 	poll, err := randomToken(joinPollPrefix)
 	if err != nil {
@@ -68,6 +65,7 @@ func (s *JoinService) CreateRequest(req JoinRequest, remoteAddr string) (string,
 		Architecture: req.Architecture, Model: req.Model, SerialNumber: req.SerialNumber,
 		CPUCores: req.CPUCores, Memory: req.Memory,
 		RemoteAddr: remoteAddr, ExpiresAt: time.Now().Add(JoinRequestTTL),
+		AgentCertFingerprint: req.AgentCertFingerprint,
 	}
 	if s.repl != nil {
 		jr, err = s.createRequestReplicated(jr, remoteAddr)
@@ -79,8 +77,9 @@ func (s *JoinService) CreateRequest(req JoinRequest, remoteAddr string) (string,
 			if err := checkRequestCaps(tx, remoteAddr); err != nil {
 				return err
 			}
-			// One open request per machine: a retry replaces the earlier one.
-			if err := tx.Where("mac_address = ? AND status = ?", req.MACAddress, models.JoinRequestPending).Delete(&models.JoinRequest{}).Error; err != nil {
+			// A retry from the same address replaces the earlier request; a request
+			// from anywhere else does not push it out of the queue.
+			if err := tx.Where("mac_address = ? AND status = ? AND remote_addr = ?", req.MACAddress, models.JoinRequestPending, remoteAddr).Delete(&models.JoinRequest{}).Error; err != nil {
 				return err
 			}
 			return tx.Create(jr).Error
@@ -100,6 +99,9 @@ func (s *JoinService) ListRequests() ([]models.JoinRequest, error) {
 		Order("created_at ASC, id ASC").Find(&out).Error
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to list join requests")
+	}
+	for i := range out {
+		out[i].ReplacesNode = s.replacesNode(s.db.DB(), out[i].MACAddress, out[i].AgentCertFingerprint)
 	}
 	return out, nil
 }
@@ -121,23 +123,43 @@ func (s *JoinService) pendingRequest(tx *gorm.DB, id uint) (*models.JoinRequest,
 // Approve enrolls the node behind a request. The node collects its agent token
 // by polling; the token is never returned to the admin.
 func (s *JoinService) Approve(id uint) (*models.Node, error) {
+	a, err := s.ApproveRequest(id, false)
+	if err != nil {
+		return nil, err
+	}
+	return a.Node, nil
+}
+
+// Approval is the outcome of approving a join request.
+type Approval struct {
+	Node *models.Node
+	// PinCleared is true when a replaced node's old agent certificate pin was
+	// removed because the new machine offered no certificate.
+	PinCleared bool
+}
+
+// ApproveRequest is Approve with the admin's say on replacing a registered node
+// that has the request's MAC address. Without replace such an approval is refused.
+func (s *JoinService) ApproveRequest(id uint, replace bool) (*Approval, error) {
 	if s.repl != nil {
-		return s.approveReplicated(id)
+		return s.approveReplicated(id, replace)
 	}
 	agentToken, err := randomToken("")
 	if err != nil {
 		return nil, err
 	}
 	var node *models.Node
+	var fingerprint string
 	isNew := false
 	err = s.db.DB().Transaction(func(tx *gorm.DB) error {
 		jr, err := s.pendingRequest(tx, id)
 		if err != nil {
 			return err
 		}
+		fingerprint = jr.AgentCertFingerprint
 		node, isNew, err = upsertNode(tx, JoinRequest{
 			Name: jr.Name, IPAddress: jr.IPAddress, MACAddress: jr.MACAddress, Architecture: jr.Architecture,
-			Model: jr.Model, SerialNumber: jr.SerialNumber, CPUCores: jr.CPUCores, Memory: jr.Memory,
+			Model: jr.Model, SerialNumber: jr.SerialNumber, CPUCores: jr.CPUCores, Memory: jr.Memory, Replace: replace,
 		}, agentToken)
 		if err != nil {
 			return err
@@ -155,13 +177,17 @@ func (s *JoinService) Approve(id uint) (*models.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.log.WithFields(map[string]interface{}{"request_id": id, "node_id": node.ID, "node": node.Name}).Info("Join request approved")
+	cleared, err := s.recordPin(node.ID, fingerprint, !isNew)
+	if err != nil {
+		return nil, err
+	}
+	s.log.WithFields(map[string]interface{}{"request_id": id, "node_id": node.ID, "node": node.Name, "replaced": replace && !isNew}).Info("Join request approved")
 	if isNew {
 		s.publish(TopicNodes, EventNodeCreated, node)
 	} else {
 		s.publish(TopicNodes, EventNodeUpdated, node)
 	}
-	return node, nil
+	return &Approval{Node: node, PinCleared: cleared}, nil
 }
 
 // Deny rejects a request.

@@ -271,3 +271,42 @@ func TestASecretBoxPicksUpAReplacedKeyFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "hello", got)
 }
+
+func TestReplicatedJoinRefusesAKnownMACWithoutConfirmation(t *testing.T) {
+	db, repl := raftFixture(t, "127.0.0.1:18439")
+	join := NewJoinService(db, logger.Default())
+	join.SetReplicator(repl)
+
+	first, _, err := join.CreateToken("first", time.Hour)
+	require.NoError(t, err)
+	res, err := join.Join(JoinRequest{Token: first, Name: "pi-07", IPAddress: "10.0.0.7", MACAddress: "aa:00:00:00:00:07"})
+	require.NoError(t, err)
+
+	plain, _, err := join.CreateToken("second", time.Hour)
+	require.NoError(t, err)
+	_, err = join.Join(JoinRequest{Token: plain, Name: "evil", IPAddress: "10.9.9.9", MACAddress: "aa:00:00:00:00:07"})
+	assert.ErrorIs(t, err, ErrConflict)
+	var stored models.Node
+	require.NoError(t, db.DB().First(&stored, res.Node.ID).Error)
+	assert.Equal(t, "pi-07", stored.Name)
+	assert.Equal(t, res.AgentToken, stored.AgentToken)
+	_, err = join.Join(JoinRequest{Token: plain, Name: "pi-08", IPAddress: "10.0.0.8", MACAddress: "aa:00:00:00:00:08"})
+	assert.NoError(t, err, "the refusal did not spend the token")
+
+	_, jr, err := join.CreateRequest(JoinRequest{Name: "pi-07", IPAddress: "10.0.0.77", MACAddress: "aa:00:00:00:00:07"}, "10.0.0.77")
+	require.NoError(t, err)
+	_, err = join.Approve(jr.ID)
+	assert.ErrorIs(t, err, ErrConflict)
+	approval, err := join.ApproveRequest(jr.ID, true)
+	require.NoError(t, err)
+	assert.Equal(t, res.Node.ID, approval.Node.ID)
+
+	// A token issued with allow_replace survives replication and takes over a known MAC.
+	allow, _, err := join.CreateTokenFor("reflash", time.Hour, true)
+	require.NoError(t, err)
+	again, err := join.Join(JoinRequest{Token: allow, Name: "pi-07", IPAddress: "10.0.0.70", MACAddress: "aa:00:00:00:00:07"})
+	require.NoError(t, err)
+	assert.Equal(t, res.Node.ID, again.Node.ID)
+	_, err = join.Join(JoinRequest{Token: allow, Name: "pi-07", IPAddress: "10.0.0.71", MACAddress: "aa:00:00:00:00:07"})
+	assert.ErrorIs(t, err, ErrUnauthorized, "the allow_replace token is spent")
+}

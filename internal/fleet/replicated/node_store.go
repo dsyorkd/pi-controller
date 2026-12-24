@@ -28,7 +28,18 @@ type NodeIdentity struct {
 	CPUCores     int    `json:"cpu_cores,omitempty"`
 	Memory       int64  `json:"memory,omitempty"`
 	AgentToken   string `json:"agent_token,omitempty"`
+	// Guard asks the apply step itself to refuse the command when a live node
+	// with this MAC address exists, unless Replace is set. Checking here, not
+	// only before sending, closes the gap between the check and the log.
+	Guard   bool `json:"guard,omitempty"`
+	Replace bool `json:"replace,omitempty"`
+	// TLSOnly is set on a confirmed replacement, in the same write, so the node
+	// is never reached in plaintext. It is sticky and part of snapshots.
+	TLSOnly bool `json:"tls_only,omitempty"`
 }
+
+// ErrKnownNode is the answer when a guarded upsert meets a registered node.
+var ErrKnownNode = errors.New("a node with this MAC address is already registered")
 
 // NodeStore keeps replicated node identities in a node's SQLite database.
 type NodeStore struct{ DB *gorm.DB }
@@ -55,6 +66,7 @@ func (s NodeStore) Apply(cmd Command) error {
 // upsertIdentity creates the node or updates its identity fields, leaving its
 // local runtime fields alone.
 func upsertIdentity(tx *gorm.DB, id NodeIdentity) error {
+	id.MACAddress = models.CanonicalMAC(id.MACAddress)
 	// A removed node's row still holds the unique name and MAC; purge it so
 	// the machine, or a replacement under the same name, can come back.
 	if err := tx.Unscoped().
@@ -64,6 +76,9 @@ func upsertIdentity(tx *gorm.DB, id NodeIdentity) error {
 	}
 	var n models.Node
 	err := tx.Where(whereMAC, id.MACAddress).First(&n).Error
+	if err == nil && id.Guard && !id.Replace {
+		return ErrKnownNode
+	}
 	switch {
 	case err == nil:
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -78,7 +93,14 @@ func upsertIdentity(tx *gorm.DB, id NodeIdentity) error {
 	n.SerialNumber = id.SerialNumber
 	n.CPUCores = id.CPUCores
 	n.Memory = id.Memory
-	n.AgentToken = id.AgentToken
+	if id.AgentToken != "" || n.ID == 0 {
+		n.AgentToken = id.AgentToken // an empty token (an edit) keeps the stored one
+	}
+	// Decided here, from the row this node really holds, not from the sender's
+	// possibly stale read: a confirmed replacement of an existing node is TLS-only.
+	if id.TLSOnly || (err == nil && id.Guard && id.Replace) {
+		n.TLSOnly = true
+	}
 	return tx.Save(&n).Error
 }
 
@@ -96,7 +118,7 @@ func (s NodeStore) Snapshot() ([]byte, error) {
 		out = append(out, NodeIdentity{
 			Name: n.Name, IPAddress: n.IPAddress, MACAddress: n.MACAddress,
 			Architecture: n.Architecture, Model: n.Model, SerialNumber: n.SerialNumber,
-			CPUCores: n.CPUCores, Memory: n.Memory, AgentToken: n.AgentToken,
+			CPUCores: n.CPUCores, Memory: n.Memory, AgentToken: n.AgentToken, TLSOnly: n.TLSOnly,
 		})
 	}
 	return json.Marshal(out)
@@ -116,7 +138,7 @@ func (s NodeStore) Restore(data []byte) error {
 			if id.MACAddress == "" || id.Name == "" {
 				return errors.New("snapshot has a node without a name or MAC address")
 			}
-			keep = append(keep, id.MACAddress)
+			keep = append(keep, models.CanonicalMAC(id.MACAddress))
 		}
 		q := tx.Where("mac_address <> ''")
 		if len(keep) > 0 {
