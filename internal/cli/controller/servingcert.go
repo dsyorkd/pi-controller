@@ -45,6 +45,7 @@ func ensureServingCert(cfg *config.Config, log logger.Interface) error {
 		{"grpc", &cfg.GRPC.TLSCertFile, &cfg.GRPC.TLSKeyFile, cfg.GRPC.UsesDefaultTLS(), !cfg.GRPC.IsTLSEnabled()},
 	}
 	madeCert, madeKey := filepath.Join(cfg.App.DataDir, servingCertDir, "server.crt"), filepath.Join(cfg.App.DataDir, servingCertDir, "server.key")
+	announced := false
 	for _, p := range pairs {
 		if p.explicitEmpty {
 			continue
@@ -57,13 +58,21 @@ func ensureServingCert(cfg *config.Config, log logger.Interface) error {
 			return fmt.Errorf("%s.tls_cert_file / %s.tls_key_file: %s", p.name, p.name, missingTLSMessage(*p.cert, *p.key, certOK, keyOK))
 		}
 		names, ips := serverNames()
+		fresh := !fileExists(madeCert)
 		fp, err := agent.EnsureServerCert(madeCert, madeKey, names, ips)
 		if err != nil {
 			return fmt.Errorf("make a TLS certificate for the %s server: %w", p.name, err)
 		}
-		log.WithFields(map[string]interface{}{"cert": madeCert, "pin": fp}).Warn(
-			"No TLS certificate was configured, so this node made a self-signed one for its API and UI. " +
-				"Browsers will warn about it until you trust it or install one from the fleet CA; set api.tls_cert_file and api.tls_key_file to use your own")
+		if !announced {
+			announced = true
+			msg := "No TLS certificate was configured, so this node uses a self-signed one for its API and UI. " +
+				"Browsers will warn about it until you trust it or install one from the fleet CA; set api.tls_cert_file and api.tls_key_file to use your own"
+			if fresh {
+				msg = "No TLS certificate was configured, so this node made a self-signed one for its API and UI. " +
+					"Browsers will warn about it until you trust it or install one from the fleet CA; set api.tls_cert_file and api.tls_key_file to use your own"
+			}
+			log.WithFields(map[string]interface{}{"cert": madeCert, "pin": fp}).Warn(msg)
+		}
 		*p.cert, *p.key = madeCert, madeKey
 	}
 	return nil
