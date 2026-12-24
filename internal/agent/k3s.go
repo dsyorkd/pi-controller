@@ -42,6 +42,8 @@ type execRunner struct{}
 func (execRunner) Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), env...)
+	stop := processGroupKill(ctx, cmd)
+	defer stop()
 	return cmd.CombinedOutput()
 }
 
@@ -289,7 +291,9 @@ func (m *K3sManager) install(req *pb.InstallK3SRequest) error {
 		args = append(args, networkArgs(req)...)
 	}
 
-	out, err := m.runner.Run(ctx, env, "sh", args...)
+	// An install script runs package managers: on a timeout it is asked to stop
+	// (SIGTERM) and left to finish its step, not killed in the middle of a package.
+	out, err := m.runner.Run(withStopGrace(ctx, killGraceDefault), env, "sh", args...)
 	if err != nil {
 		return fmt.Errorf("install script failed: %w: %s", err, tail(string(out)))
 	}
@@ -319,7 +323,7 @@ func (m *K3sManager) Uninstall() error {
 		defer close(done)
 		ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 		defer cancel()
-		out, err := m.runner.Run(ctx, nil, "sh", script)
+		out, err := m.runner.Run(withStopGrace(ctx, killGraceDefault), nil, "sh", script)
 
 		m.mu.Lock()
 		defer m.mu.Unlock()

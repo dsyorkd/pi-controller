@@ -154,3 +154,21 @@ func TestFleetHidesUnregisteredHostsWithNoData(t *testing.T) {
 	require.Len(t, got.Hosts, 1)
 	assert.Equal(t, "pi-04", got.Hosts[0].Host)
 }
+
+// A reply with no labels at all must be an error, not a panic that ends the
+// whole controller.
+func TestFleetSurvivesAMalformedNetdataReply(t *testing.T) {
+	s, _ := newMetricsFixture(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/info", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"hostname":"k3s-01","mirrored_hosts":["k3s-01"]}`))
+	})
+	mux.HandleFunc("/api/v1/data", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"labels":[],"data":[[1,2]]}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	_, err := s.SetSources(MetricsSources{NetdataURL: srv.URL})
+	require.NoError(t, err)
+	assert.NotPanics(t, func() { _, _ = s.Fleet(context.Background(), 0) })
+}

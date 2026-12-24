@@ -311,6 +311,9 @@ func (s *MetricsService) chartSeries(ctx context.Context, hostBase, chart string
 	if err := s.get(ctx, hostBase+"/api/v1/data?"+q.Encode(), &d); err != nil {
 		return nil, err
 	}
+	if len(d.Labels) < 1 {
+		return nil, errors.New("metrics reply has no labels") // a malformed reply must not panic below
+	}
 	// Rows come newest first, with the time in column 0.
 	points := make([]MetricPoint, 0, len(d.Data))
 	for i := len(d.Data) - 1; i >= 0; i-- {
