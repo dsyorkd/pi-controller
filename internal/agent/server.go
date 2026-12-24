@@ -69,6 +69,9 @@ func NewServer(config *Config, logger logger.Interface) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create agent service: %w", err)
 	}
+	// A change that was being applied or waiting to be confirmed when the agent
+	// last stopped is rolled back, or carries on waiting for its deadline.
+	StartChangeRecovery()
 
 	// Create gRPC server with logging interceptors
 	serverOpts := []grpc.ServerOption{

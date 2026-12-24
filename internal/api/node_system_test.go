@@ -28,6 +28,7 @@ import (
 )
 
 type fakeSystemAgent struct {
+	inv      *pb.GetSystemInventoryResponse // when set, what the node reports
 	err      error
 	calls    []string
 	jobState string
@@ -70,9 +71,40 @@ func (f *fakeSystemAgent) ServiceLogs(context.Context, *models.Node, string, int
 	return []string{"line one", "line two"}, f.err
 }
 
+func (f *fakeSystemAgent) PlanSystemChange(_ context.Context, _ *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error) {
+	f.calls = append(f.calls, "plan "+ch.Kind)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.SystemChangePlan{Summary: "Rename this node to " + ch.Hostname, Before: "pi-04", After: ch.Hostname, Steps: []string{"write /etc/hostname"}}, nil
+}
+
+func (f *fakeSystemAgent) ApplySystemChange(_ context.Context, _ *models.Node, ch *pb.SystemChange, secs int) (*pb.SystemChangeStatus, error) {
+	f.calls = append(f.calls, fmt.Sprintf("apply %s %d", ch.Kind, secs))
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.SystemChangeStatus{ChangeId: "1-a", Kind: ch.Kind, State: "pending_confirm", StartedAt: timestamppb.Now(), Deadline: timestamppb.New(time.Now().Add(time.Duration(secs) * time.Second))}, nil
+}
+
+func (f *fakeSystemAgent) ConfirmSystemChange(_ context.Context, _ *models.Node, id string) (*pb.SystemChangeStatus, error) {
+	f.calls = append(f.calls, "confirm "+id)
+	return &pb.SystemChangeStatus{ChangeId: id, Kind: "hostname", State: "confirmed", StartedAt: timestamppb.Now()}, nil
+}
+
+func (f *fakeSystemAgent) SystemChange(context.Context, *models.Node, string) (*pb.SystemChangeStatus, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.SystemChangeStatus{ChangeId: "1-a", Kind: "hostname", State: "confirmed", StartedAt: timestamppb.Now()}, nil
+}
+
 func (f *fakeSystemAgent) SystemInventory(_ context.Context, n *models.Node) (*pb.GetSystemInventoryResponse, error) {
 	if f.err != nil {
 		return nil, f.err
+	}
+	if f.inv != nil {
+		return f.inv, nil
 	}
 	return &pb.GetSystemInventoryResponse{
 		Hostname: n.Name, PackageManager: "apt", Architecture: "arm64", Timestamp: timestamppb.Now(),
@@ -215,6 +247,11 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "admin", http.StatusOK},
+		{"POST", "/api/v1/nodes/1/system/changes/plan", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/changes", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/changes/latest", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/changes/latest", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/changes/latest", "admin", http.StatusOK},
 		{"GET", "/api/v1/nodes/1/system/actions", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/actions", "admin", http.StatusOK},
 	} {
@@ -367,4 +404,72 @@ func TestPackagePreviewShowsTheWholeEffectAndRecordsNothing(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/preview", "", `{"action":"remove","packages":["-y"]}`).Code)
 	assert.Equal(t, []string{"preview remove libfoo1"}, agent.calls, "a bad name never reaches the agent")
+}
+
+func addNode(t *testing.T, db *storage.Database) {
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+}
+
+func TestSystemChangeIsPlannedAppliedCheckedAndConfirmed(t *testing.T) {
+	agent := &fakeSystemAgent{inv: &pb.GetSystemInventoryResponse{Hostname: "pi-zero"}}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"hostname","hostname":"pi-zero"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "write /etc/hostname")
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "a plan changes nothing and is not recorded")
+
+	rec = rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"hostname","hostname":"pi-zero"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"state":"confirmed"`)
+	assert.Equal(t, []string{"plan hostname", "apply hostname 120", "confirm 1-a"}, agent.calls)
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "system", act.Area)
+	assert.Equal(t, "hostname", act.Action)
+	assert.Equal(t, "pi-zero", act.Target)
+	assert.Equal(t, models.NodeActionOK, act.Result)
+}
+
+func TestAChangeThatCannotBeCheckedIsNotConfirmed(t *testing.T) {
+	// The node still reports its old name, so the new one did not take.
+	agent := &fakeSystemAgent{inv: &pb.GetSystemInventoryResponse{Hostname: "pi-04"}}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"hostname","hostname":"pi-zero"}`)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "roll it back")
+	assert.Equal(t, []string{"apply hostname 120"}, agent.calls, "never confirmed, so the node rolls it back by itself")
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, models.NodeActionFailed, act.Result)
+	assert.Contains(t, act.Detail, "rolled back")
+}
+
+func TestBadSystemChangesAreNotRecordedOrSent(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	for _, body := range []string{`not json`, `{"kind":"reboot"}`, `{"kind":"hostname","hostname":"a\nb"}`,
+		`{"kind":"dns","dns_servers":["1.1.1.1","1.1.1.2","1.1.1.3","1.1.1.4","1.1.1.5","1.1.1.6","1.1.1.7","1.1.1.8","1.1.1.9","1.1.1.10","1.1.1.11"]}`,
+		`{"kind":"hostname","hostname":"` + strings.Repeat("a", 300) + `"}`} {
+		assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body).Code, body)
+	}
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n)
+	assert.Empty(t, agent.calls)
+}
+
+func TestAChangeThatTimesOutIsRecordedAsUnknown(t *testing.T) {
+	agent := &fakeSystemAgent{err: status.Error(codes.DeadlineExceeded, "context deadline exceeded")}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"timezone","timezone":"Europe/Berlin"}`)
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, models.NodeActionUnknown, act.Result)
+	assert.Contains(t, act.Detail, "roll back by itself")
 }

@@ -1,0 +1,505 @@
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+// A system change (hostname, timezone, time servers, DNS) is applied in four
+// steps so that a mistake cannot cost the node:
+//
+//  1. Plan: work out what would happen and refuse what must not happen.
+//  2. Apply: write down how to undo every step before doing it, then do it.
+//  3. The change stays "pending_confirm" with a deadline. The agent rolls it
+//     back by itself at the deadline unless it is confirmed.
+//  4. Confirm: the controller reads the node again over the normal connection
+//     and, if the new settings are in effect and the node answers, confirms.
+//
+// The journal is a file, so an agent that restarts in the middle of any step
+// rolls back what was done, or carries on waiting for the deadline.
+// watchCap is the longest a change is ever waited on after it is picked up; a variable for tests.
+var watchCap = time.Duration(maxConfirmSecs) * time.Second
+
+// minConfirmSecs is the shortest time a person is given to confirm; a variable for tests.
+var minConfirmSecs = 30
+
+const (
+	changeApplying  = "applying"
+	changePending   = "pending_confirm"
+	changeReverting = "reverting"
+	changeDone      = "confirmed"
+	changeReverted  = "reverted"
+	changeFailed    = "failed"
+
+	defaultChangeDir     = "/var/lib/pi-agent/changes"
+	defaultConfirmSecs   = 120
+	maxConfirmSecs       = 600
+	keepChanges          = 10
+	revertStepTimeout    = 30 * time.Second
+	systemctl            = "systemctl"
+	maxChangeNameLen     = 253
+	changeKindHostname   = "hostname"
+	changeKindTimezone   = "timezone"
+	changeKindNTP        = "ntp"
+	changeKindDNS        = "dns"
+	netbootRefusedReason = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
+)
+
+// undoStep is one thing that puts a step of a change back.
+type undoStep struct {
+	Op      string   `json:"op"`                // file, link or cmd
+	Path    string   `json:"path,omitempty"`    // file and link
+	Content []byte   `json:"content,omitempty"` // file: what it held
+	Absent  bool     `json:"absent,omitempty"`  // file or link: it did not exist
+	Mode    uint32   `json:"mode,omitempty"`    // file
+	Target  string   `json:"target,omitempty"`  // link: where it pointed
+	Argv    []string `json:"argv,omitempty"`    // cmd
+}
+
+// changeRecord is the journal of one change.
+type changeRecord struct {
+	ID       string     `json:"id"`
+	Kind     string     `json:"kind"`
+	Summary  string     `json:"summary"`
+	State    string     `json:"state"`
+	Detail   string     `json:"detail,omitempty"`
+	Started  time.Time  `json:"started"`
+	Deadline time.Time  `json:"deadline,omitempty"`
+	Finished time.Time  `json:"finished,omitempty"`
+	Undo     []undoStep `json:"undo"`
+}
+
+// stepper is how a change records an undo and then does its step.
+type stepper struct {
+	e      sysEnv
+	rec    *changeRecord
+	save   func()
+	failed error
+}
+
+// writeFile replaces a file, remembering what it held. The undo is saved
+// before the file is touched.
+func (s *stepper) writeFile(p string, data []byte, mode os.FileMode) error {
+	full := s.e.fs.path(p)
+	step := undoStep{Op: "file", Path: p}
+	if old, err := os.ReadFile(full); err == nil {
+		step.Content = old
+		if fi, err := os.Stat(full); err == nil {
+			step.Mode = uint32(fi.Mode().Perm())
+		}
+	} else {
+		step.Absent = true
+	}
+	s.rec.Undo = append(s.rec.Undo, step)
+	s.save()
+	return atomicWrite(full, data, mode)
+}
+
+// setLink points a symlink somewhere else, remembering where it pointed.
+func (s *stepper) setLink(p, target string) error {
+	full := s.e.fs.path(p)
+	step := undoStep{Op: "link", Path: p}
+	if old, err := os.Readlink(full); err == nil {
+		step.Target = old
+	} else {
+		step.Absent = true
+	}
+	s.rec.Undo = append(s.rec.Undo, step)
+	s.save()
+	tmp := full + ".pi-new"
+	_ = os.Remove(tmp)
+	if err := os.Symlink(target, tmp); err != nil {
+		return err
+	}
+	return os.Rename(tmp, full)
+}
+
+// run runs a command and remembers the command that undoes it (nil for none).
+func (s *stepper) run(ctx context.Context, undo []string, argv ...string) error {
+	if undo != nil {
+		s.rec.Undo = append(s.rec.Undo, undoStep{Op: "cmd", Argv: undo})
+		s.save()
+	}
+	out, err := s.e.run(ctx, argv[0], argv[1:]...)
+	if err != nil {
+		return fmt.Errorf("%s: %w %s", strings.Join(argv, " "), err, firstLine(string(out), nil))
+	}
+	return nil
+}
+
+// atomicWrite writes a file by writing a new one beside it and renaming.
+func atomicWrite(path string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".pi-new"
+	_ = os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync() // the data is on disk before the name points at it
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// syncDir makes a rename in a folder survive a power cut.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// changeApplier is one kind of change.
+type changeApplier interface {
+	// plan describes the change without making it.
+	plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemChangePlan, error)
+	// apply makes the change, recording every undo before its step.
+	apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *stepper) error
+	// verify checks that the change is in effect and that the node still works.
+	verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error
+}
+
+func applierFor(kind string) (changeApplier, error) {
+	switch kind {
+	case changeKindHostname:
+		return hostnameChange{}, nil
+	case changeKindTimezone:
+		return timezoneChange{}, nil
+	case changeKindNTP:
+		return ntpChange{}, nil
+	case changeKindDNS:
+		return dnsChange{}, nil
+	}
+	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
+}
+
+// changes keeps the journals.
+type changes struct {
+	mu        sync.Mutex
+	dir       string
+	recovered sync.Once
+	timers    map[string]*time.Timer
+}
+
+var agentChanges = &changes{dir: defaultChangeDir, timers: map[string]*time.Timer{}}
+
+func (c *changes) path(id string) string { return filepath.Join(c.dir, id+".json") }
+
+func (c *changes) save(rec *changeRecord) {
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	_ = atomicWrite(c.path(rec.ID), b, 0o600)
+}
+
+// load reads every journal, newest first.
+func (c *changes) load() []*changeRecord {
+	files, _ := filepath.Glob(filepath.Join(c.dir, "*.json"))
+	var recs []*changeRecord
+	for _, f := range files {
+		var r changeRecord
+		if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &r) == nil && r.ID != "" {
+			rr := r
+			recs = append(recs, &rr)
+		}
+	}
+	sort.Slice(recs, func(i, j int) bool { return recs[i].Started.After(recs[j].Started) })
+	return recs
+}
+
+func (c *changes) prune(keep int) {
+	recs := c.load()
+	for i := keep; i < len(recs); i++ {
+		if recs[i].State == changeApplying || recs[i].State == changePending || recs[i].State == changeReverting {
+			continue
+		}
+		_ = os.Remove(c.path(recs[i].ID))
+	}
+}
+
+func status2pb(r *changeRecord) *pb.SystemChangeStatus {
+	st := &pb.SystemChangeStatus{ChangeId: r.ID, Kind: r.Kind, Summary: r.Summary, State: r.State, Detail: r.Detail, StartedAt: timestamppb.New(r.Started)}
+	if !r.Deadline.IsZero() {
+		st.Deadline = timestamppb.New(r.Deadline)
+	}
+	if !r.Finished.IsZero() {
+		st.FinishedAt = timestamppb.New(r.Finished)
+	}
+	return st
+}
+
+// revert puts back what a change did, last step first. It keeps going past a
+// step that fails, because putting back as much as possible is better than
+// stopping, and reports what failed.
+func revert(ctx context.Context, e sysEnv, rec *changeRecord) error {
+	var errs []error
+	for i := len(rec.Undo) - 1; i >= 0; i-- {
+		u := rec.Undo[i]
+		sctx, cancel := context.WithTimeout(ctx, revertStepTimeout)
+		switch u.Op {
+		case "file":
+			full := e.fs.path(u.Path)
+			if u.Absent {
+				if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+					errs = append(errs, err)
+				}
+			} else if err := atomicWrite(full, u.Content, os.FileMode(u.Mode)); err != nil {
+				errs = append(errs, err)
+			}
+		case "link":
+			full := e.fs.path(u.Path)
+			_ = os.Remove(full)
+			if !u.Absent {
+				if err := os.Symlink(u.Target, full); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		case "cmd":
+			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w %s", strings.Join(u.Argv, " "), err, firstLine(string(out), nil)))
+			}
+		}
+		cancel()
+	}
+	return errors.Join(errs...)
+}
+
+// settleRevert rolls a change back and records how that went. c.mu must not be held.
+func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalState string) {
+	err := revert(context.Background(), e, rec)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec.Finished = time.Now()
+	rec.State = finalState
+	rec.Detail = why
+	if err != nil {
+		rec.Detail = why + "; rolling back did not finish cleanly: " + err.Error()
+	}
+	c.save(rec)
+}
+
+// watch rolls the change back at its deadline unless it was confirmed.
+func (c *changes) watch(e sysEnv, rec *changeRecord) {
+	id := rec.ID
+	// The deadline is a wall-clock time, which means nothing after a restart on
+	// a node whose clock starts at an old date. So the wait never exceeds the
+	// longest confirm window, and a timer (which runs on the monotonic clock)
+	// does the waiting.
+	wait := time.Until(rec.Deadline)
+	if wait < 0 {
+		wait = 0
+	}
+	if wait > watchCap {
+		wait = watchCap
+	}
+	t := time.AfterFunc(wait, func() {
+		c.mu.Lock()
+		delete(c.timers, id)
+		cur := c.find(id)
+		pending := cur != nil && cur.State == changePending
+		if pending {
+			// Taken under the lock, so a confirm that arrives from here on is
+			// refused instead of being undone after it was accepted.
+			cur.State = changeReverting
+			c.save(cur)
+		}
+		c.mu.Unlock()
+		if pending {
+			c.settleRevert(e, cur, "it was not confirmed in time, so it was rolled back", changeReverted)
+		}
+	})
+	c.mu.Lock()
+	c.timers[id] = t
+	c.mu.Unlock()
+}
+
+func (c *changes) find(id string) *changeRecord {
+	for _, r := range c.load() {
+		if r.ID == id {
+			return r
+		}
+	}
+	return nil
+}
+
+// recoverAll runs once after a start: a change caught mid-apply is rolled
+// back, and one waiting for its deadline carries on waiting.
+func (c *changes) recoverAll(e sysEnv) {
+	c.recovered.Do(func() {
+		for _, r := range c.load() {
+			switch {
+			case r.State == changeApplying:
+				c.settleRevert(e, r, "the agent stopped while this was being applied, so it was rolled back", changeFailed)
+			case r.State == changeReverting:
+				c.settleRevert(e, r, "the agent stopped while this was being rolled back, so it was rolled back again", changeReverted)
+			case r.State == changePending && time.Now().After(r.Deadline):
+				c.settleRevert(e, r, "it was not confirmed before the agent restarted, so it was rolled back", changeReverted)
+			case r.State == changePending:
+				c.watch(e, r)
+			}
+		}
+	})
+}
+
+// plan works out a change.
+func (c *changes) plan(ctx context.Context, e sysEnv, ch *pb.SystemChange) (*pb.SystemChangePlan, error) {
+	a, err := applierFor(ch.GetKind())
+	if err != nil {
+		return nil, err
+	}
+	return a.plan(ctx, e, ch)
+}
+
+// apply makes a change and leaves it waiting for confirmation.
+func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, confirmSecs int) (*pb.SystemChangeStatus, error) {
+	c.recoverAll(e)
+	a, err := applierFor(ch.GetKind())
+	if err != nil {
+		return nil, err
+	}
+	plan, err := a.plan(ctx, e, ch)
+	if err != nil {
+		return nil, err
+	}
+	if plan.Refused != "" {
+		return nil, status.Error(codes.FailedPrecondition, plan.Refused)
+	}
+	switch {
+	case confirmSecs == 0:
+		confirmSecs = defaultConfirmSecs
+	case confirmSecs < minConfirmSecs || confirmSecs > maxConfirmSecs:
+		return nil, status.Errorf(codes.InvalidArgument, "confirm_seconds must be between %d and %d", minConfirmSecs, maxConfirmSecs)
+	}
+	if err := ensureJobDir(c.dir); err != nil {
+		return nil, status.Errorf(codes.Internal, "cannot keep a record to roll back from: %v", err)
+	}
+	c.mu.Lock()
+	for _, r := range c.load() {
+		if r.State == changeApplying || r.State == changePending || r.State == changeReverting {
+			c.mu.Unlock()
+			return nil, status.Errorf(codes.FailedPrecondition, "another change (%s) is still waiting to be confirmed or rolled back", r.Summary)
+		}
+	}
+	var idb [6]byte
+	_, _ = rand.Read(idb[:])
+	rec := &changeRecord{ID: fmt.Sprintf("%d-%s", time.Now().Unix(), hex.EncodeToString(idb[:])), Kind: ch.GetKind(), Summary: plan.Summary, State: changeApplying, Started: time.Now(), Undo: []undoStep{}}
+	c.prune(keepChanges - 1)
+	c.save(rec)
+	c.mu.Unlock()
+
+	s := &stepper{e: e, rec: rec, save: func() { c.mu.Lock(); c.save(rec); c.mu.Unlock() }}
+	if err := a.apply(ctx, e, ch, s); err != nil {
+		c.settleRevert(e, rec, "applying it failed ("+err.Error()+"), so it was rolled back", changeFailed)
+		return nil, status.Errorf(codes.Internal, "%s", rec.Detail)
+	}
+	// Something that is not there is no use: check the change took, and that the node still works.
+	if err := a.verify(ctx, e, ch); err != nil {
+		c.settleRevert(e, rec, "it did not work ("+err.Error()+"), so it was rolled back", changeFailed)
+		return nil, status.Errorf(codes.FailedPrecondition, "%s", rec.Detail)
+	}
+	c.mu.Lock()
+	rec.State, rec.Deadline = changePending, time.Now().Add(time.Duration(confirmSecs)*time.Second)
+	c.save(rec)
+	c.mu.Unlock()
+	c.watch(e, rec)
+	return status2pb(rec), nil
+}
+
+// confirm keeps a change: the node was reached after it, so it is safe.
+func (c *changes) confirm(e sysEnv, id string) (*pb.SystemChangeStatus, error) {
+	c.recoverAll(e)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec := c.find(id)
+	if rec == nil {
+		return nil, status.Error(codes.NotFound, "no such change")
+	}
+	if rec.State == changeReverting {
+		return nil, status.Error(codes.FailedPrecondition, "this change ran out of time and is being rolled back")
+	}
+	if rec.State != changePending {
+		return nil, status.Errorf(codes.FailedPrecondition, "this change is %s, not waiting to be confirmed", rec.State)
+	}
+	if t := c.timers[id]; t != nil {
+		t.Stop()
+		delete(c.timers, id)
+	}
+	rec.State, rec.Finished = changeDone, time.Now()
+	c.save(rec)
+	return status2pb(rec), nil
+}
+
+// get reports one change, or the latest.
+func (c *changes) get(e sysEnv, id string) (*pb.SystemChangeStatus, error) {
+	c.recoverAll(e)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if id != "" {
+		if r := c.find(id); r != nil {
+			return status2pb(r), nil
+		}
+		return nil, status.Error(codes.NotFound, "no such change")
+	}
+	if recs := c.load(); len(recs) > 0 {
+		return status2pb(recs[0]), nil
+	}
+	return nil, status.Error(codes.NotFound, "no change has been made on this node")
+}
+
+// PlanSystemChange shows what a change would do, changing nothing.
+func (s *AgentService) PlanSystemChange(ctx context.Context, req *pb.SystemChange) (*pb.SystemChangePlan, error) {
+	return agentChanges.plan(ctx, realSysEnv(), req)
+}
+
+// ApplySystemChange applies a change and leaves it to be confirmed.
+func (s *AgentService) ApplySystemChange(ctx context.Context, req *pb.ApplySystemChangeRequest) (*pb.SystemChangeStatus, error) {
+	return agentChanges.apply(ctx, realSysEnv(), req.GetChange(), int(req.GetConfirmSeconds()))
+}
+
+// ConfirmSystemChange keeps an applied change.
+func (s *AgentService) ConfirmSystemChange(_ context.Context, req *pb.ConfirmSystemChangeRequest) (*pb.SystemChangeStatus, error) {
+	return agentChanges.confirm(realSysEnv(), req.GetChangeId())
+}
+
+// GetSystemChange reports a change, or the latest.
+func (s *AgentService) GetSystemChange(_ context.Context, req *pb.GetSystemChangeRequest) (*pb.SystemChangeStatus, error) {
+	return agentChanges.get(realSysEnv(), req.GetChangeId())
+}
+
+// StartChangeRecovery rolls back changes a restart interrupted. It is called as the agent starts.
+func StartChangeRecovery() {
+	go agentChanges.recoverAll(realSysEnv())
+}

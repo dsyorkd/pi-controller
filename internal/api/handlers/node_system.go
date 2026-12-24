@@ -173,6 +173,65 @@ func (h *NodeSystemHandler) PreviewPackageJob(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// PlanSystemChange shows what a change to the node's name, time or DNS would do. Admin only.
+func (h *NodeSystemHandler) PlanSystemChange(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.SystemChangeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send a kind (hostname, timezone, ntp or dns) and its values"})
+		return
+	}
+	out, err := h.service.PlanSystemChange(c.Request.Context(), id, req)
+	if h.fail(c, err, "Failed to plan the change") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// ApplySystemChange applies a change. The node rolls it back by itself unless
+// it is checked and confirmed. Admin only; every attempt is audited.
+func (h *NodeSystemHandler) ApplySystemChange(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.SystemChangeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send a kind (hostname, timezone, ntp or dns) and its values"})
+		return
+	}
+	out, err := h.service.ApplySystemChange(c.Request.Context(), id, req, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to apply the change") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// LatestSystemChange reports the newest change on the node. Admin only.
+func (h *NodeSystemHandler) LatestSystemChange(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.LatestSystemChange(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the change") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // PackageJob returns a package job's state and its output from ?from=N.
 func (h *NodeSystemHandler) PackageJob(c *gin.Context) {
 	if h.unavailable(c) {

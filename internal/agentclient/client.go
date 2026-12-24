@@ -488,6 +488,76 @@ func (c *Client) PreviewPackageJob(ctx context.Context, node *models.Node, actio
 	return resp, nil
 }
 
+// PlanSystemChange asks the node what a change to its time, name or DNS would do.
+func (c *Client) PlanSystemChange(ctx context.Context, node *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PlanSystemChange(ctx, ch)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s plan change: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// ApplySystemChange applies a change; the agent rolls it back unless it is confirmed in time.
+func (c *Client) ApplySystemChange(ctx context.Context, node *models.Node, ch *pb.SystemChange, confirmSeconds int) (*pb.SystemChangeStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ApplySystemChange(ctx, &pb.ApplySystemChangeRequest{Change: ch, ConfirmSeconds: clampInt32(confirmSeconds)})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s apply change: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// ConfirmSystemChange keeps an applied change.
+func (c *Client) ConfirmSystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ConfirmSystemChange(ctx, &pb.ConfirmSystemChangeRequest{ChangeId: id})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s confirm change: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// SystemChange reads a change's state; an empty id means the latest.
+func (c *Client) SystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetSystemChange(ctx, &pb.GetSystemChangeRequest{ChangeId: id})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s read change: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+func clampInt32(n int) int32 {
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if n < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(n)
+}
+
 // PackageJob reads a package job's state and output from a line on.
 func (c *Client) PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
