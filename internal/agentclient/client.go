@@ -672,6 +672,21 @@ func (c *Client) Security(ctx context.Context, node *models.Node) (*pb.GetSecuri
 	return resp, nil
 }
 
+// Sysctl reads the kernel settings the page offers.
+func (c *Client) Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetSysctl(ctx, &pb.GetSysctlRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s sysctl: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ConfirmSystemChange keeps an applied change.
 func (c *Client) ConfirmSystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

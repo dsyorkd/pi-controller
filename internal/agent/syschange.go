@@ -269,6 +269,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return sshChange{}, nil
 	case changeKindSecurity:
 		return securityChange{}, nil
+	case changeKindSysctl:
+		return sysctlChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -894,6 +896,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindSSH
 	case changeKindSecurity:
 		return changeKindSecurity
+	case changeKindSysctl:
+		return changeKindSysctl + ":" + ch.GetSysctlKey()
 	}
 	return ""
 }

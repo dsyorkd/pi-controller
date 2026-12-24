@@ -210,6 +210,22 @@ func (h *NodeSystemHandler) Security(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Sysctl returns the kernel settings the page offers, with their running and saved values. Admin only; read only.
+func (h *NodeSystemHandler) Sysctl(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Sysctl(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's kernel settings") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Firewall returns the node's firewall and what is listening on it. Admin only (it shows what the node exposes); read only.
 func (h *NodeSystemHandler) Firewall(c *gin.Context) {
 	if h.unavailable(c) {

@@ -55,6 +55,11 @@ type SystemChangeRequest struct {
 	// security
 	SecurityAction  string `json:"security_action,omitempty"`  // auto_updates
 	SecurityEnabled string `json:"security_enabled,omitempty"` // yes or no
+	// kernel settings
+	SysctlAction string `json:"sysctl_action,omitempty"` // set or remove
+	SysctlKey    string `json:"sysctl_key,omitempty"`
+	SysctlValue  string `json:"sysctl_value,omitempty"`
+	AckRisk      bool   `json:"ack_risk,omitempty"` // the person read the warning that came with the plan
 }
 
 // SystemChangePlanView is what a change would do, from the node's own check.
@@ -90,7 +95,7 @@ const (
 	changeConfirm  = 120  // seconds the node waits for a confirmation before rolling back
 )
 
-var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true}
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true, "sysctl": true}
 
 // toPB checks a request's shape (the node checks its meaning) so the audit
 // trail and the agent only ever see short, plain values.
@@ -104,7 +109,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		}
 	}
 	// Every value is limited in length and may not hold a line break.
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled}} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue}} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
@@ -119,7 +124,8 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		Interface: r.Interface, Ipv4Method: r.IPv4Method, Ipv4Address: r.IPv4Address, Ipv4Gateway: r.IPv4Gateway, AllowPath: r.AllowPath,
 		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly, AllowShared: r.AllowShared,
 		FirewallAction: r.FirewallAction, FirewallPort: r.FirewallPort, FirewallProtocol: r.FirewallProtocol, FirewallSource: r.FirewallSource, FirewallBackend: r.FirewallBackend,
-		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint, SecurityAction: r.SecurityAction, SecurityEnabled: r.SecurityEnabled}, nil
+		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint, SecurityAction: r.SecurityAction, SecurityEnabled: r.SecurityEnabled,
+		SysctlAction: r.SysctlAction, SysctlKey: r.SysctlKey, SysctlValue: r.SysctlValue, AckRisk: r.AckRisk}, nil
 }
 
 // target is a short description for the audit trail.
@@ -145,6 +151,11 @@ func (r SystemChangeRequest) target() string {
 			t += " from " + r.FirewallSource
 		}
 		return t
+	case "sysctl":
+		if r.SysctlAction == "remove" {
+			return "stop setting " + r.SysctlKey
+		}
+		return "set " + r.SysctlKey + " to " + r.SysctlValue
 	case "security":
 		if r.SecurityEnabled == "yes" {
 			return "turn on automatic security updates"
@@ -324,6 +335,8 @@ func (s *NodeSystemService) verifyChange(ctx context.Context, node *models.Node,
 		return s.verifySSH(ctx, node, req)
 	case "security":
 		return s.verifySecurity(ctx, node, req)
+	case "sysctl":
+		return s.verifySysctl(ctx, node, req)
 	case "dns":
 		// systemd-resolved lists its local stub here, so only a plain resolv.conf can be compared.
 		if inv.GetDns().GetResolver() == "static" {
@@ -485,4 +498,31 @@ func (s *NodeSystemService) verifySecurity(ctx context.Context, node *models.Nod
 		return fmt.Errorf("the node reports automatic updates %s", map[bool]string{true: "on", false: "off"}[au.GetEnabled()])
 	}
 	return nil
+}
+
+// verifySysctl reads the kernel settings again and checks that the one that was changed is as asked.
+func (s *NodeSystemService) verifySysctl(ctx context.Context, node *models.Node, req SystemChangeRequest) error {
+	r, err := s.agent.Sysctl(ctx, node)
+	if err != nil {
+		return fmt.Errorf("the node's kernel settings could not be read: %w", err)
+	}
+	for _, k := range r.GetKeys() {
+		if k.GetKey() != req.SysctlKey {
+			continue
+		}
+		if req.SysctlAction == "remove" {
+			if k.GetSaved() != "" {
+				return fmt.Errorf("%s is still set by Pi Controller", k.GetKey())
+			}
+			return nil
+		}
+		if k.GetLive() != req.SysctlValue {
+			return fmt.Errorf("the node reports %s = %s, not %s", k.GetKey(), k.GetLive(), req.SysctlValue)
+		}
+		if k.GetSaved() != req.SysctlValue {
+			return fmt.Errorf("the node's file does not hold %s = %s", k.GetKey(), req.SysctlValue)
+		}
+		return nil
+	}
+	return fmt.Errorf("the node does not list %s", req.SysctlKey)
 }
