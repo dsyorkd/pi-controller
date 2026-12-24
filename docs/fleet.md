@@ -162,6 +162,19 @@ command (or one that carries more than it used to, such as a join that also stor
 the node) cannot apply it correctly. Upgrade every node to the same version before
 replication is turned on, and keep them in step afterwards.
 
+### The fleet secret
+
+`fleet.secret_file` protects gossip and the secrets the fleet shares (login
+signing key, stored-secrets key, the sealed root of the certificate authority).
+Make one with `pi fleet secret <path>` (32 random bytes, mode 0600) and copy the
+same file to every node. Surrounding whitespace is ignored, so a trailing newline
+no longer matters. Replication refuses a secret shorter than 16 bytes or readable
+by other users; gossip alone only warns. The shared-secrets and CA keys are each
+derived from it with their own label, so one key says nothing about another.
+
+Nodes that already shared keys under the earlier derivation must be set up again
+before replication is turned on; nothing replicated has shipped enabled.
+
 ### Certificate problems are said out loud
 
 When replication starts, the node checks its fleet certificate and logs an error

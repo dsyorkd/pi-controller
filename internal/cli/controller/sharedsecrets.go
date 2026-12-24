@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
+	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/services"
@@ -47,12 +47,11 @@ type sharedSecrets struct {
 // fleetSecretBox seals shared secrets under a key derived from the fleet
 // secret file.
 func fleetSecretBox(secretFile string) (*services.SecretBox, error) {
-	raw, err := os.ReadFile(secretFile)
-	if err != nil || len(raw) == 0 {
-		return nil, fmt.Errorf("fleet.secret_file %q is needed to share secrets and could not be read", secretFile)
+	secret, err := fleetsecret.LoadStrict(secretFile)
+	if err != nil {
+		return nil, fmt.Errorf("fleet.secret_file is needed to share secrets: %w", err)
 	}
-	sum := sha256.Sum256(append([]byte("pi-fleet/shared-secrets/v1\n"), raw...))
-	return services.NewSecretBoxFromKey(sum[:])
+	return services.NewSecretBoxFromKey(fleetsecret.Derive(secret, "pi-fleet/shared-secrets/v2"))
 }
 
 // startSecretSync shares the signing and stored-secrets keys until ctx ends.

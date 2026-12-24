@@ -12,6 +12,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
+	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/storage"
@@ -67,6 +68,9 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 	}
 	if cfg.Fleet.SecretFile == "" {
 		return nil, fmt.Errorf("fleet.secret_file is required for replication: it protects the secrets the fleet shares")
+	}
+	if _, err := fleetsecret.LoadStrict(cfg.Fleet.SecretFile); err != nil {
+		return nil, fmt.Errorf("fleet.secret_file is not good enough for replication: %w (make one with `pi fleet secret`)", err)
 	}
 	id, addr, dir, err := replicationIdentity(cfg)
 	if err != nil {
