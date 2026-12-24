@@ -48,7 +48,7 @@ var errPowerPending = fmt.Errorf("the node is about to restart, so nothing that 
 // that and a plan that changed afterwards has to be read again.
 func planDigest(p *pb.PowerPlan) string {
 	h := sha256.New()
-	for _, f := range append([]string{p.Action, p.Hostname, p.Refused, p.ComesBack, p.ComesBackDetail, fmt.Sprint(p.NeedsHostname)}, p.Warnings...) {
+	for _, f := range append([]string{p.Action, p.Hostname, p.Refused, p.ComesBack, p.ComesBackDetail, fmt.Sprint(p.NeedsHostname), fmt.Sprint(p.Trial)}, p.Warnings...) {
 		fmt.Fprintf(h, "%d:%s\n", len(f), f)
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -123,10 +123,18 @@ func comesBack(ctx context.Context, e sysEnv, action string) (string, string) {
 }
 
 func planPower(ctx context.Context, e sysEnv, action string) (*pb.PowerPlan, error) {
+	return planPowerFor(ctx, e, action, false)
+}
+
+// planPowerFor is planPower, and for a trial the reboot that boots once with a staged kernel command line.
+func planPowerFor(ctx context.Context, e sysEnv, action string, trial bool) (*pb.PowerPlan, error) {
+	if trial && action != powerReboot {
+		return nil, status.Error(codes.InvalidArgument, "a trial boot is a reboot")
+	}
 	if action != powerReboot && action != powerShutdown {
 		return nil, status.Errorf(codes.InvalidArgument, "the action must be %q or %q", powerReboot, powerShutdown)
 	}
-	p := &pb.PowerPlan{Action: action, NeedsHostname: action == powerShutdown}
+	p := &pb.PowerPlan{Action: action, NeedsHostname: action == powerShutdown, Trial: trial}
 	if b, err := os.ReadFile(e.fs.path(bootIDFile)); err == nil {
 		p.BootId = strings.TrimSpace(string(b))
 	}
@@ -149,19 +157,27 @@ func planPower(ctx context.Context, e sysEnv, action string) (*pb.PowerPlan, err
 			p.Refused = msg + ". Wait until it has finished: a restart in the middle of an install can leave packages half installed"
 		}
 	}
+	if trial && p.Refused == "" {
+		if ok, why := trialStaged(ctx, e); !ok {
+			p.Refused = why
+		}
+	}
 	powerMu.Lock()
 	if powerPending != "" {
 		p.Refused = "a " + powerPending + " has already been asked for and is about to start"
 	}
 	powerMu.Unlock()
 	p.Warnings = powerWarnings(ctx, e, action)
+	if trial {
+		p.Warnings = append(p.Warnings, "This reboot starts the node once with the new kernel command line, and keeps the old line as the default. "+trialHangWarning())
+	}
 	p.Digest = planDigest(p)
 	return p, nil
 }
 
 // applyPower checks the request against a fresh plan and schedules the restart.
 func applyPower(ctx context.Context, e sysEnv, req *pb.PowerRequest) (*pb.PowerStatus, error) {
-	p, err := planPower(ctx, e, req.GetAction())
+	p, err := planPowerFor(ctx, e, req.GetAction(), req.GetTrial())
 	if err != nil {
 		return nil, err
 	}
@@ -191,13 +207,25 @@ func applyPower(ctx context.Context, e sysEnv, req *pb.PowerRequest) (*pb.PowerS
 		return nil, status.Error(codes.FailedPrecondition, "a K3s or app install has just started on this node, and a restart now would cut it off")
 	}
 	verb := map[string]string{powerReboot: "reboot", powerShutdown: "poweroff"}[p.Action]
+	argv := []string{systemctl, verb}
+	var disarm func()
+	if p.Trial {
+		var aerr error
+		if argv, disarm, aerr = armTrialReboot(ctx, e); aerr != nil {
+			clearPowerPending()
+			return nil, status.Error(codes.FailedPrecondition, "the trial boot could not be prepared, so nothing restarts: "+aerr.Error())
+		}
+	}
 	delay, ttl := powerDelay, powerPendingTTL
 	go func() {
 		time.Sleep(delay)
 		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if out, err := e.run(cctx, systemctl, verb); err != nil {
-			log.Printf("power: systemctl %s failed: %v %s", verb, err, firstLine(string(out), nil))
+		if out, err := e.run(cctx, argv[0], argv[1:]...); err != nil {
+			log.Printf("power: %s failed: %v %s", strings.Join(argv, " "), err, firstLine(string(out), nil))
+			if disarm != nil {
+				disarm()
+			}
 			clearPowerPending() // it did not start; a new request may be made
 			return
 		}
