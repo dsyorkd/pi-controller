@@ -130,6 +130,28 @@ signing key is yours to set the same on every node and is not shared.)
   certificate still chains to the fleet CA, so anything else that trusts the fleet
   CA must check membership too, not only the certificate.
 
+### Losing most of the fleet (`pi fleet recover`)
+
+Raft needs a majority of voters. If most of them are gone for good (two of three
+destroyed, say), no leader can be elected and nothing can be written. On the
+surviving node, with the controller **stopped**:
+
+```sh
+sudo pi fleet recover --yes
+```
+
+The database is backed up first (see Backup above), then the node's Raft
+membership is rewritten so it is the only voter. Everything the fleet had agreed
+is kept. Start the controller again. It elects itself within a second or two, and
+the readiness check does not hold the user out of a group of one.
+
+Every other node still remembers the old group. For each one you want back:
+delete its Raft folder (and `discard-local.used` if it exists), set
+`fleet.replication.discard_local: true`, enrol it again and admit it from the
+survivor. Its own records are backed up and replaced by the fleet's. If the
+controller is still running the command refuses, and with no Raft state it
+changes nothing.
+
 ### Known limits (this release)
 
 - A node's certificate is not renewed automatically: enrol it again before the

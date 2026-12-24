@@ -93,13 +93,21 @@ or "role:" in the config file).
 		agentcmd.NewCACommand(),
 		agentcmd.NewBootConfigCommand(),
 		agentcmd.NewInstallServerCommand(),
-		agentcmd.NewFleetCommand(),
+		fleetCommand(),
 		agentcmd.NewMaintenanceCommand(),
 		agentcmd.NewUpgradeCommand(),
 		agentcmd.NewUninstallCommand(),
 		controller.NewMigrateCommand(),
 	)
 	return root
+}
+
+// fleetCommand is `fleet`, with the commands that need the controller's own
+// config and database added to the ones for taking part in a fleet.
+func fleetCommand() *cobra.Command {
+	fleet := agentcmd.NewFleetCommand()
+	fleet.AddCommand(controller.NewRecoverCommand())
+	return fleet
 }
 
 // resolveRole picks the role from the flag, then the environment, then the
