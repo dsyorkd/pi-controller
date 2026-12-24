@@ -29,6 +29,7 @@ service PiAgentService {
   // Service control (systemd). Typed: a validated unit name and one action.
   rpc ServiceAction(ServiceActionRequest) returns (ServiceActionResponse);
   rpc GetServiceLogs(GetServiceLogsRequest) returns (GetServiceLogsResponse);
+  rpc GetDiskHealth(GetDiskHealthRequest) returns (GetDiskHealthResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -292,6 +293,34 @@ message GetServiceLogsRequest {
 
 message GetServiceLogsResponse {
   repeated string lines = 1;
+}
+
+message GetDiskHealthRequest {
+  bool refresh = 1;                // skip the cache (the node still reads at most once a minute)
+}
+
+// DiskHealth is what a disk's own SMART data says. A disk that cannot be read
+// says why instead of being left out.
+message DiskHealth {
+  string device = 1;               // /dev/sda
+  string model = 2;
+  string protocol = 3;             // ata, nvme, scsi, usb or empty
+  string verdict = 4;              // ok, warning, failing, asleep or unknown
+  int32 temperature_c = 5;         // 0 when not reported
+  int64 power_on_hours = 6;
+  int32 percent_used = 7;          // NVMe wear, 0 to 100+; -1 when not reported
+  int64 reallocated_sectors = 8;
+  int64 pending_sectors = 9;
+  int64 uncorrectable_sectors = 10;
+  int64 media_errors = 11;
+  repeated string notes = 12;      // why the verdict is what it is
+}
+
+message GetDiskHealthResponse {
+  repeated DiskHealth disks = 1;
+  bool smartctl_installed = 2;
+  string message = 3;              // set when nothing could be read, with the reason
+  int64 age_seconds = 4;           // how old the reading is
 }
 
 message StartPackageJobRequest {

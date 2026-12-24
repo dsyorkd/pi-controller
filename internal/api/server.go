@@ -49,6 +49,7 @@ type Server struct {
 	agentGrace      time.Duration
 	agentLifecycle  *services.AgentLifecycle
 	agentWatcher    *services.AgentWatcher
+	stopAudit       context.CancelFunc
 	kubeFactory     services.KubeInspectorFactory
 	explorerFactory services.KubeExplorerFactory
 	explorer        *services.ClusterExplorer
@@ -273,6 +274,11 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 	}
 	if s.systemAgent != nil {
 		s.nodeSystem = services.NewNodeSystemService(db, s.systemAgent)
+		s.shared(s.nodeSystem)
+		var auditCtx context.Context
+		auditCtx, s.stopAudit = context.WithCancel(context.Background())
+		s.nodeSystem.SetGate(s.leaderGate())
+		s.nodeSystem.ShareActions(auditCtx)
 	}
 	if s.networkAgent != nil {
 		s.networkService = services.NewNetworkService(db, s.networkAgent)
@@ -314,6 +320,7 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.shared(s.agentLifecycle)
 		s.agentLifecycle.SetPublisher(hub)
 		s.agentWatcher = services.NewAgentWatcher(db, log, s.k3sAgent, s.k3sService, s.kubeNodeFactory, s.agentGrace)
+		s.shared(s.agentWatcher)
 		s.agentWatcher.SetPublisher(hub)
 		s.agentWatcher.SetGate(gate)
 		s.agentWatcher.Start()
@@ -538,6 +545,7 @@ func (s *Server) setupRoutes() {
 			nodes.GET("/:id/system", s.requireRole("operator"), sysHandler.Get)
 			// Service logs often hold tokens and passwords: admins only.
 			nodes.GET("/:id/system/services/:unit/logs", s.requireRole("admin"), sysHandler.ServiceLogs)
+			nodes.GET("/:id/system/disks/health", s.requireRole("operator"), sysHandler.DiskHealth)
 			// Changes to a node's system run as root on it: admins only, and audited.
 			nodes.GET("/:id/system/actions", s.requireRole("admin"), sysHandler.Actions)
 			nodes.POST("/:id/system/services/:unit/:action", s.requireRole("admin"), sysHandler.ServiceAction)
@@ -688,6 +696,9 @@ func (s *Server) Start() error {
 // Stop gracefully stops the HTTP server
 func (s *Server) Stop(ctx context.Context) error {
 	s.logger.Info("Shutting down API server")
+	if s.stopAudit != nil {
+		s.stopAudit()
+	}
 	s.hub.Close()
 	if s.agentWatcher != nil {
 		s.agentWatcher.Close()

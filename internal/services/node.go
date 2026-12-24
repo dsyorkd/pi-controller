@@ -623,6 +623,13 @@ func (s *NodeService) saveNode(node *models.Node) error {
 // removeNode deletes a node, from the whole fleet when there is one.
 func (s *NodeService) removeNode(node *models.Node) error {
 	if s.repl != nil {
+		// A note that K3s is still to be removed from this machine ends with its
+		// membership; it must not outlive it.
+		if node.MACAddress != "" {
+			if err := deleteSettings(s.db.DB(), s.repl, cleanupKey(node.MACAddress)); err != nil {
+				return err
+			}
+		}
 		return s.deleteReplicated(node)
 	}
 	return s.db.DB().Delete(&models.Node{}, node.ID).Error
