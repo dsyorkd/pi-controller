@@ -31,6 +31,8 @@ const (
 	TokenExpiryKey = "token_expires_at"
 	// UsernameKey is the context key for the signed-in account name
 	UsernameKey = "username"
+	// SessionAliveKey is the context key for a func() bool reporting whether the session still stands
+	SessionAliveKey = "session_alive"
 )
 
 // Role constants for authorization
@@ -404,6 +406,8 @@ func (am *AuthManager) Auth() gin.HandlerFunc {
 		c.Set(UserIDKey, claims.UserID)
 		c.Set(UserRoleKey, role)
 		c.Set(UsernameKey, claims.Username)
+		// Long-lived connections (WebSockets) ask again from time to time whether the session still stands.
+		c.Set(SessionAliveKey, func() bool { _, ok := am.CheckSession(claims); return ok })
 		c.Set(TokenTypeKey, claims.TokenType)
 		if claims.ExpiresAt != nil {
 			c.Set(TokenExpiryKey, claims.ExpiresAt.Time)

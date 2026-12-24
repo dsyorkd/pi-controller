@@ -177,3 +177,19 @@ func TestRevokingSessionsNotifiesTheHook(t *testing.T) {
 	require.NoError(t, svc.Logout("ops", u.ID))
 	assert.Equal(t, []string{"ops"}, got)
 }
+
+func TestARecreatedAccountDoesNotInheritOldTokens(t *testing.T) {
+	svc, am := newAuthFixture(t)
+	u, err := svc.CreateUser("ops", "long-enough-pw", "operator")
+	require.NoError(t, err)
+	old, err := svc.Login("ops", "long-enough-pw")
+	require.NoError(t, err)
+	require.NoError(t, svc.DeleteUser(u.ID))
+	assert.False(t, alive(t, am, old.AccessToken))
+
+	_, err = svc.CreateUser("ops", "long-enough-pw", "admin")
+	require.NoError(t, err)
+	assert.False(t, alive(t, am, old.AccessToken), "an old token must not work for a new account of the same name")
+	_, err = svc.Refresh(old.RefreshToken)
+	assert.ErrorIs(t, err, ErrUnauthorized)
+}

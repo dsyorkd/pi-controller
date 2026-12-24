@@ -128,6 +128,13 @@ func (h *Hub) Handler() gin.HandlerFunc {
 			}
 		}
 
+		// Revocation can happen on another node, so check back now and then.
+		if alive, ok := c.Get("session_alive"); ok {
+			if check, ok := alive.(func() bool); ok {
+				go cl.watchSession(check)
+			}
+		}
+
 		go cl.writePump()
 		cl.readPump() // returns when the connection ends
 	}
@@ -234,6 +241,28 @@ func (c *client) close() {
 		c.hub.remove(c)
 		_ = c.conn.Close()
 	})
+}
+
+// sessionCheckPeriod is how often an open connection re-checks its session.
+const sessionCheckPeriod = 30 * time.Second
+
+var sessionCheckEvery = sessionCheckPeriod
+
+// watchSession closes the connection once its session has been revoked.
+func (c *client) watchSession(alive func() bool) {
+	t := time.NewTicker(sessionCheckEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-t.C:
+			if !alive() {
+				c.close()
+				return
+			}
+		}
+	}
 }
 
 func (c *client) subscribedTo(topic string) bool {

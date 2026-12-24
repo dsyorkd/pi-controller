@@ -2,6 +2,7 @@ package services
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -192,10 +193,10 @@ func (s *AuthService) EnsureAdmin(initialPassword string) (generated string, err
 		return "", err
 	}
 
-	admin := models.User{Username: DefaultAdminUsername, PasswordHash: string(hash), Role: middleware.RoleAdmin}
+	admin := models.User{Username: DefaultAdminUsername, PasswordHash: string(hash), Role: middleware.RoleAdmin, TokenVersion: newTokenEpoch()}
 	if s.repl != nil {
 		err = s.repl.Replicate(replicated.Command{Type: replicated.CmdUserUpsert, User: &replicated.UserRecord{
-			Username: admin.Username, PasswordHash: admin.PasswordHash, Role: admin.Role,
+			Username: admin.Username, PasswordHash: admin.PasswordHash, Role: admin.Role, TokenVersion: admin.TokenVersion,
 		}})
 	} else {
 		err = s.db.DB().Create(&admin).Error
@@ -364,7 +365,9 @@ func (s *AuthService) CreateUser(username, password, role string) (*models.User,
 	if err != nil {
 		return nil, err
 	}
-	user := &models.User{Username: username, PasswordHash: string(hash), Role: role}
+	// A new account starts at a random version, so tokens of a deleted account
+	// of the same name do not work for it.
+	user := &models.User{Username: username, PasswordHash: string(hash), Role: role, TokenVersion: newTokenEpoch()}
 	if err := s.save(user); err != nil {
 		return nil, err
 	}
@@ -456,4 +459,14 @@ func (s *AuthService) otherAdminExists(id uint) bool {
 	var n int64
 	s.db.DB().Model(&models.User{}).Where("id <> ? AND role = ? AND disabled = ?", id, middleware.RoleAdmin, false).Count(&n)
 	return n > 0
+}
+
+// newTokenEpoch returns a random starting token version for a new account. It
+// fits an int on 32-bit boards.
+func newTokenEpoch() int {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return int(time.Now().UnixNano() & 0x7fffffff)
+	}
+	return int(binary.BigEndian.Uint32(b[:]) & 0x7fffffff)
 }

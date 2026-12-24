@@ -3,6 +3,7 @@ package websocket
 import (
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,4 +120,29 @@ func TestCloseUserDisconnectsOnlyThatAccount(t *testing.T) {
 	assert.Error(t, err)
 	assert.Equal(t, 1, h.ClientCount())
 	_ = kept
+}
+
+func TestOpenConnectionNoticesRevocationOnItsOwn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	old := sessionCheckEvery
+	sessionCheckEvery = 50 * time.Millisecond
+	t.Cleanup(func() { sessionCheckEvery = old })
+
+	var revoked atomic.Bool
+	h := NewHub(logger.Default())
+	r := gin.New()
+	r.GET("/ws", func(c *gin.Context) {
+		c.Set("session_alive", func() bool { return !revoked.Load() })
+		h.Handler()(c)
+	})
+	ts := httptest.NewServer(r)
+	t.Cleanup(ts.Close)
+	t.Cleanup(h.Close)
+
+	conn := dial(t, ts)
+	require.Eventually(t, func() bool { return h.ClientCount() == 1 }, time.Second, 10*time.Millisecond)
+	revoked.Store(true)
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, _, err := conn.ReadMessage()
+	assert.Error(t, err)
 }
