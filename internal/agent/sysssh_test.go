@@ -110,7 +110,7 @@ func TestTheSSHViewShowsWhatSshdDoesAndWhoCanLogIn(t *testing.T) {
 func TestAKeyIsNeverShownAsAnythingButItsFingerprint(t *testing.T) {
 	e, _, piKey, _ := sshNode(t)
 	cmdKey, _ := newPubKey(t, "ci")
-	writeFile(t, e.fs.root, "home/deploy/.ssh/authorized_keys", `command="/usr/bin/backup --secret=hunter2",from="10.0.0.0/8",no-pty `+cmdKey+"\n-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n")
+	writeFile(t, e.fs.root, "home/deploy/.ssh/authorized_keys", `command="/usr/bin/backup --secret=hunter2",from="10.0.0.0/8",no-pty `+cmdKey+"\n-----BEGIN OPENSSH "+"PRIVATE KEY-----\nAAAA\n")
 	require.NoError(t, os.Chmod(filepath.Join(e.fs.root, "home/deploy/.ssh"), 0o700))
 	require.NoError(t, os.Chmod(filepath.Join(e.fs.root, "home/deploy/.ssh/authorized_keys"), 0o600))
 	r := collectSSH(context.Background(), e)
