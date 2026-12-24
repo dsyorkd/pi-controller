@@ -343,6 +343,16 @@ func runServer(cmd *cobra.Command, args []string) error {
 		defer stopDNS()
 	}
 
+	if raftNode != nil {
+		go func() {
+			<-raftNode.Halted()
+			select {
+			case serverErrors <- raftNode.HaltReason():
+			default:
+			}
+		}()
+	}
+
 	// Wait for shutdown signal or server error
 	select {
 	case sig := <-sigChan:

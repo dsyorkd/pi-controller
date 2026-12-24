@@ -167,10 +167,17 @@ another node. To get the UI back, fix the problem or set
 
 ### Upgrade every node before turning replication on
 
-Replicated commands can change between versions. A node that does not know a
-command (or one that carries more than it used to, such as a join that also stores
-the node) cannot apply it correctly. Upgrade every node to the same version before
-replication is turned on, and keep them in step afterwards.
+Replicated commands can change between versions. Upgrade every node to the same
+version before replication is turned on.
+
+Every command in the fleet's log carries the command format version of the node
+that proposed it. A node that finds a command from a newer format than it
+understands stops applying the log, logs which entry it was and that it must be
+upgraded, reports itself not caught up (so it accepts no logins) and exits. It
+applies none of that command and takes no snapshot, so after you upgrade it and
+start it again it carries on from where it stopped. Builds from before this
+check cannot do this, so the first upgrade to a build with it must still reach
+every node before replication is turned on.
 
 ### The fleet secret
 
