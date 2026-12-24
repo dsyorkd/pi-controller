@@ -373,11 +373,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 
 	// Wait for shutdown signal or server error
+	var serverFailure error
 	select {
 	case sig := <-sigChan:
 		log.WithField("signal", sig.String()).Info("Received shutdown signal")
 	case err := <-serverErrors:
 		log.WithError(err).Error("Server error occurred")
+		serverFailure = err // reported by the exit status, so scripts and systemctl see the failure
 	}
 
 	// Graceful shutdown
@@ -412,7 +414,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 
 	log.Info("Pi Controller shutdown complete")
-	return nil
+	return serverFailure
 }
 
 func setupLogger() (*logger.Logger, error) {

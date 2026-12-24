@@ -86,6 +86,22 @@ type dnssdReconciler struct {
 
 	srv     *discovery.Server
 	current string // what srv was started for, to spot changes
+
+	// A start that failed (a port taken for a moment, an address not up yet) is
+	// tried again after dnssdRetryEvery without waiting for a settings change.
+	failedKey string
+	retryAt   time.Time
+	now       func() time.Time // time.Now unless a test sets it
+}
+
+// dnssdRetryEvery is how long to wait before starting again after a failed start.
+const dnssdRetryEvery = time.Minute
+
+func (r *dnssdReconciler) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
 }
 
 func (r *dnssdReconciler) run() {
@@ -147,6 +163,9 @@ func (r *dnssdReconciler) reconcile() {
 	if key == r.current {
 		return
 	}
+	if key == r.failedKey && r.clock().Before(r.retryAt) {
+		return // it failed a moment ago; not every poll
+	}
 	r.halt()
 	if key == "" {
 		r.svc.SetRuntime(services.DNSSDRuntime{})
@@ -157,10 +176,11 @@ func (r *dnssdReconciler) reconcile() {
 	if err := srv.Start(addrs...); err != nil {
 		r.log.WithError(err).Warn("Could not answer DNS-SD for the fleet domain")
 		r.svc.SetRuntime(services.DNSSDRuntime{Error: err.Error()})
-		r.current = key // do not retry every poll; a settings change retries
+		r.current = ""
+		r.failedKey, r.retryAt = key, r.clock().Add(dnssdRetryEvery)
 		return
 	}
-	r.srv, r.current = srv, key
+	r.srv, r.current, r.failedKey = srv, key, ""
 	r.svc.SetRuntime(services.DNSSDRuntime{Running: true, Listening: srv.Addrs()})
 	r.log.WithField("domain", domain).WithField("listen", strings.Join(srv.Addrs(), ",")).Info("Answering DNS-SD for the fleet domain")
 }

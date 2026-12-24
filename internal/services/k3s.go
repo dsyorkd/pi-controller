@@ -142,12 +142,22 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string, ha bool) 
 		return nil, fmt.Errorf("%w: node %q has not joined (no agent token)", ErrInvalidInput, node.Name)
 	}
 
+	// The status checks above can be passed by two calls at once. Only one may
+	// take the cluster: the other must not run, and must not mark it failed.
+	claimed, err := s.claimBootstrap(clusterID)
+	if err != nil {
+		return nil, err
+	}
+	if !claimed {
+		return nil, fmt.Errorf("%w: cluster %q is already being bootstrapped", ErrConflict, cluster.Name)
+	}
 	if err := s.updateCluster(clusterID, map[string]interface{}{
 		"status":         models.ClusterStatusProvisioning,
 		"status_message": "installing K3s server on " + node.Name,
 		"version":        version,
 		"ha":             ha,
 	}); err != nil {
+		s.failBootstrap(clusterID, 0, err.Error())
 		return nil, err
 	}
 	if err := s.updateNode(nodeID, map[string]interface{}{
@@ -155,6 +165,7 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string, ha bool) 
 		"role":       models.NodeRoleMaster,
 		"cluster_id": clusterID,
 	}); err != nil {
+		s.failBootstrap(clusterID, 0, err.Error())
 		return nil, err
 	}
 
@@ -176,6 +187,19 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string, ha bool) 
 	}
 	s.watchBootstrap(clusterID, nodeID)
 	return started, nil
+}
+
+// claimBootstrap takes the cluster for a bootstrap with one conditional update,
+// so of two simultaneous calls only one gets it. It reports false when another
+// call (or an install that is running) already holds it.
+func (s *K3sService) claimBootstrap(clusterID uint) (bool, error) {
+	res := s.db.DB().Model(&models.Cluster{}).
+		Where("id = ? AND status IN ?", clusterID, []models.ClusterStatus{models.ClusterStatusPending, models.ClusterStatusFailed}).
+		Update("status", models.ClusterStatusProvisioning)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
 }
 
 // Join adds the node to the cluster: as a K3s agent for the worker role, or as

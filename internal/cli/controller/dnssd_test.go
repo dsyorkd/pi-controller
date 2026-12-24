@@ -62,6 +62,40 @@ func TestReconcilerFollowsSettings(t *testing.T) {
 	assert.False(t, svc.Runtime().Running, "turning serving off stops the server")
 }
 
+// A start that fails is tried again after a while, not only when settings change.
+func TestReconcilerRetriesAFailedStart(t *testing.T) {
+	scfg := storage.DefaultConfig()
+	scfg.Path = filepath.Join(t.TempDir(), "t.db")
+	db, err := storage.New(scfg, logger.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	svc := services.NewDNSSDService(db)
+
+	taken, err := net.ListenPacket("udp", "127.0.0.1:0") // the port is busy for now
+	require.NoError(t, err)
+	cfg := &config.Config{}
+	cfg.Discovery.DNSSD.Serve.Listen = taken.LocalAddr().String()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	self := discovery.Instance{Name: "pi-03", Host: "pi-03", IPs: []net.IP{net.ParseIP("192.168.4.12")}, Port: 8080, Scheme: "https"}
+	r := &dnssdReconciler{cfg: cfg, svc: svc, self: self, log: logger.Default(), now: func() time.Time { return now }}
+	t.Cleanup(r.halt)
+	_, err = svc.Set(services.DNSSDSettings{Domain: "fleet.home.arpa", Serve: true})
+	require.NoError(t, err)
+
+	r.reconcile()
+	require.False(t, svc.Runtime().Running)
+	assert.NotEmpty(t, svc.Runtime().Error, "the failure is reported")
+
+	require.NoError(t, taken.Close()) // the port frees up
+	now = now.Add(10 * time.Second)
+	r.reconcile()
+	assert.False(t, svc.Runtime().Running, "not tried on every poll")
+
+	now = now.Add(dnssdRetryEvery)
+	r.reconcile()
+	assert.True(t, svc.Runtime().Running, "tried again after the wait, with no settings change")
+}
+
 // Gossip with no secret lets anyone on the network add themselves to the member
 // list, so such members are never published to DNS as controllers.
 func TestUnauthenticatedGossipIsNotPublished(t *testing.T) {

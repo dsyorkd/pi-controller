@@ -774,3 +774,27 @@ func TestK3s_ASilentServerIsBoundedBySavedVersionOrRefused(t *testing.T) {
 	assert.Contains(t, err.Error(), "old-server")
 	assert.Len(t, f.agent.installs, before, "nothing is installed on a guess")
 }
+
+// Two simultaneous bootstraps can both pass the status checks. Only one takes
+// the cluster; the other does not run and does not mark the cluster failed.
+func TestK3s_OnlyOneBootstrapTakesTheCluster(t *testing.T) {
+	f := newK3sFixture(t)
+	first, err := f.k3s.claimBootstrap(f.cluster.ID)
+	require.NoError(t, err)
+	second, err := f.k3s.claimBootstrap(f.cluster.ID)
+	require.NoError(t, err)
+	assert.True(t, first)
+	assert.False(t, second)
+	c, _ := f.reload(t)
+	assert.Equal(t, models.ClusterStatusProvisioning, c.Status)
+
+	// A cluster whose install failed can be taken again; a running one cannot.
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Update("status", models.ClusterStatusFailed).Error)
+	again, err := f.k3s.claimBootstrap(f.cluster.ID)
+	require.NoError(t, err)
+	assert.True(t, again)
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Update("status", models.ClusterStatusActive).Error)
+	running, err := f.k3s.claimBootstrap(f.cluster.ID)
+	require.NoError(t, err)
+	assert.False(t, running)
+}
