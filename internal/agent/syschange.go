@@ -65,7 +65,7 @@ const (
 
 // undoStep is one thing that puts a step of a change back.
 type undoStep struct {
-	Op        string   `json:"op"`                   // file, link or cmd
+	Op        string   `json:"op"`                   // file, link, keyfile or cmd
 	Path      string   `json:"path,omitempty"`       // file and link
 	Content   []byte   `json:"content,omitempty"`    // file: what it held
 	Absent    bool     `json:"absent,omitempty"`     // file or link: it did not exist
@@ -74,6 +74,10 @@ type undoStep struct {
 	Argv      []string `json:"argv,omitempty"`       // cmd
 	Wrote     string   `json:"wrote,omitempty"`      // file: SHA-256 of what this change wrote (journals from older versions, and files a tool wrote), so a later edit is not undone over
 	WroteData []byte   `json:"wrote_data,omitempty"` // file: what this change wrote, compared byte for byte
+	Uid       uint32   `json:"uid,omitempty"`        // keyfile: the owner it gets
+	Gid       uint32   `json:"gid,omitempty"`        // keyfile
+	Made      bool     `json:"made,omitempty"`       // keyfile: this change made the .ssh folder
+	Home      string   `json:"home,omitempty"`       // keyfile: the account's home, from which the file is reached without following links
 }
 
 // changeRecord is the journal of one change.
@@ -398,6 +402,12 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 				}
 			} else if err := atomicWrite(full, u.Content, os.FileMode(u.Mode)); err != nil {
 				errs = append(errs, err)
+			}
+		case "keyfile":
+			if note, err := revertKeyFile(e, u); err != nil {
+				errs = append(errs, err)
+			} else if note != "" {
+				notes = append(notes, note)
 			}
 		case "link":
 			full := e.fs.path(u.Path)
@@ -815,7 +825,7 @@ func overlaps(a, b *changeRecord) bool {
 func undoPaths(r *changeRecord) map[string]bool {
 	m := map[string]bool{}
 	for _, u := range r.Undo {
-		if (u.Op == "file" || u.Op == "link") && u.Path != "" {
+		if (u.Op == "file" || u.Op == "link" || u.Op == "keyfile") && u.Path != "" {
 			m[u.Path] = true
 		}
 	}
