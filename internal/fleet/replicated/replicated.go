@@ -88,9 +88,10 @@ const snapshotVersionKey = "_version"
 type Command struct {
 	// V is the command format version, set when the command is proposed.
 	V int `json:"v,omitempty"`
-	// Need is the command format a change cannot be written without. It is not stored in the log (V is). A proposal
-	// whose Need is newer than the fleet understands is refused with ErrVersionNotReady.
-	Need  int    `json:"-"`
+	// Need is the command format a change cannot be written without. It travels with a forwarded write so the leader can
+	// check it, but is not stored in the log (V is). A proposal whose Need is newer than the fleet understands is
+	// refused with ErrVersionNotReady.
+	Need  int    `json:"need,omitempty"`
 	Type  string `json:"type"`
 	Key   string `json:"key,omitempty"`
 	Value string `json:"value,omitempty"`
@@ -299,6 +300,7 @@ func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 		return 0, ErrVersionNotReady{Need: cmd.Need, Have: have}
 	}
 	cmd.V = have
+	cmd.Need = 0 // checked above; the log records the format actually used
 	data, err := json.Marshal(cmd)
 	if err != nil {
 		return 0, err

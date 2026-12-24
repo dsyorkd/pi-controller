@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/hashicorp/raft"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/dsyorkd/pi-controller/internal/ca"
 )
 
 // reported is what members told the leader they understand, as gossip would.
@@ -157,4 +160,59 @@ func snapshotFormat(t *testing.T, s raft.FSMSnapshot) int {
 	}
 	require.NoError(t, json.Unmarshal(s.(snapshot), &m))
 	return m.V
+}
+
+// A write that starts on a follower is checked by the leader too: the format it
+// needs travels with it, and the refusal comes back as the same typed error.
+func TestAWriteFromAFollowerNeedingANewerFormatIsRefused(t *testing.T) {
+	fleetCA, err := ca.New(t.TempDir(), "test fleet")
+	require.NoError(t, err)
+	root := fleetCA.CACertPEM()
+	var members []*member
+	for i, boot := range []bool{true, false} {
+		id := "pi-0" + strconv.Itoa(i+3)
+		tc := nodeTLS(t, fleetCA, root, id)
+		m := newTLSMember(t, id, addr(19070+i*10), boot, tc)
+		fwd, ferr := ForwardAddr(m.addr)
+		require.NoError(t, ferr)
+		stop, ferr := m.node.ServeForward(fwd, tc)
+		require.NoError(t, ferr)
+		t.Cleanup(stop)
+		if boot {
+			waitLeader(t, m)
+		} else {
+			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
+		}
+		members = append(members, m)
+	}
+	leader, follower := members[0], members[1]
+	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	allBuildsKnowFormat2(leader, follower)
+	rep := &reported{}
+	rep.set(leader.id, 2)
+	leader.node.SetVersionSource(rep.source())
+
+	err = follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "needs2", Value: "v", Need: 2}, 5*time.Second)
+	var notReady ErrVersionNotReady
+	require.True(t, errors.As(err, &notReady), "got %v", err)
+	assert.Equal(t, 2, notReady.Need)
+	assert.Equal(t, 1, notReady.Have, "the follower has not reported 2")
+	_, ok := leader.setting("needs2")
+	assert.False(t, ok, "a refused change was not written")
+
+	// Once the follower reports 2, the same write goes through, and the log
+	// stores the format used, not the format the change asked for.
+	rep.set(follower.id, 2)
+	require.NoError(t, follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "needs2", Value: "v", Need: 2}, 5*time.Second))
+	assert.Equal(t, 2, lastStamp(t, leader))
+	assert.NotContains(t, lastLogJSON(t, leader), `"need"`)
+}
+
+func lastLogJSON(t *testing.T, m *member) string {
+	t.Helper()
+	last, err := m.node.logs.LastIndex()
+	require.NoError(t, err)
+	var l raft.Log
+	require.NoError(t, m.node.logs.GetLog(last, &l))
+	return string(l.Data)
 }

@@ -241,6 +241,10 @@ as format 1 and holds the fleet back. A change that cannot be written in an olde
 format is refused with "not every node in the fleet is known to understand it yet"
 and works once every member has been upgraded and has reported in.
 
+If a member is down for good (a dead board, a node you took away), it holds the
+fleet at format 1 for as long as it stays in the group. Remove it, as described
+under "Removing a node, and replacing one" above. The format rises on its own once the remaining members have all reported it.
+
 A node is not admitted to the group (as voter or non-voter) if it reports a format
 older than one already written to the log, or has not reported one, once the fleet
 is past format 1: it could not read the log. Upgrade it, wait for it to show in the
