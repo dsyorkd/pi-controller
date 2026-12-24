@@ -307,6 +307,13 @@ func (c *Controller) ConfigurePin(config PinConfig, userID string) error {
 	}
 
 	if err := c.impl.ConfigurePin(config); err != nil {
+		// The backend may have released the old line before the new request
+		// failed, so what we recorded no longer holds. Forget it, or asking for
+		// the old configuration again would be skipped as already done.
+		c.mutex.Lock()
+		delete(c.applied, config.Pin)
+		delete(c.activePins, config.Pin)
+		c.mutex.Unlock()
 		c.logger.WithFields(logrus.Fields{
 			"pin":       config.Pin,
 			"direction": config.Direction,
