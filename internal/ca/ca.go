@@ -4,6 +4,7 @@
 package ca
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -212,6 +213,9 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 func (c *CA) Save(dir string) error { return c.save(dir) }
 
 // CACertPEM returns the root certificate in PEM form.
+// SameCertificate reports whether der is this CA's own root certificate.
+func (c *CA) SameCertificate(der []byte) bool { return bytes.Equal(c.cert.Raw, der) }
+
 func (c *CA) CACertPEM() []byte { return append([]byte(nil), c.pem...) }
 
 // Fingerprint returns the SHA-256 of the root certificate as hex pairs, for

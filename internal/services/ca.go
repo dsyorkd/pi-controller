@@ -34,6 +34,7 @@ type CAService struct {
 	secret   []byte
 	legacy   [][]byte
 	warn     func(msg string, err error)
+	holder   *holderState // set when holder keys are on (see ca_holder.go)
 	// joiner is set on a node that must never make a root of its own: with a
 	// shared fleet it takes the fleet's, and until that arrives it has none.
 	joiner bool
@@ -104,6 +105,9 @@ func NewCAService(db *storage.Database, dir string) *CAService {
 
 // Ready reports whether there is a CA this node has or can load.
 func (s *CAService) Ready() bool {
+	if s.holderMode() != nil {
+		return s.IsHolder()
+	}
 	if ca.Exists(s.dir) {
 		return true
 	}
@@ -197,6 +201,15 @@ func (s *CAService) Init(commonName string) (*ca.CA, error) {
 }
 
 func (s *CAService) loadOrCreate(commonName string) (*ca.CA, error) {
+	if h := s.holder; h != nil {
+		return s.loadOrCreateHolder(h, commonName)
+	}
+	if s.fleetUsesHolders() {
+		// This fleet keeps its root on holder nodes. Without the setting this node
+		// would take the old, fleet-secret path: make a root of its own and publish
+		// it over the fleet's, or write the old sealed copy back.
+		return nil, ErrHolderFleet
+	}
 	if ca.Exists(s.dir) {
 		c, err := ca.Load(s.dir)
 		if err != nil {
@@ -226,6 +239,11 @@ func (s *CAService) loadOrCreate(commonName string) (*ca.CA, error) {
 // Get returns the loaded CA, or ErrNotFound when none has been created.
 func (s *CAService) Get() (*ca.CA, error) {
 	if !s.Ready() {
+		if s.holderMode() != nil {
+			if _, shared := s.SharedRootCertPEM(); shared {
+				return nil, ErrNotHolder
+			}
+		}
 		return nil, ErrNotFound
 	}
 	return s.Init("")

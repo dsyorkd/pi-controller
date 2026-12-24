@@ -170,6 +170,15 @@ func shareCA(cfg *config.Config, svc *services.CAService, repl services.Replicat
 		legacy = append(legacy, old)
 	}
 	svc.SetSealingSecret(fleetsecret.Derive(secret, "pi-fleet/ca-seal/v2"), legacy...)
+	if rc := cfg.Fleet.Replication; rc.CAHolderKeys {
+		id, _, _, ierr := replicationIdentity(cfg)
+		if ierr != nil {
+			return ierr
+		}
+		if err := svc.EnableHolderKeys(id, filepath.Join(cfg.App.DataDir, "ca-holder"), rc.Bootstrap || rc.CAHolder); err != nil {
+			return fmt.Errorf("fleet.replication.ca_holder_keys: %w", err)
+		}
+	}
 	if cfg.Fleet.Replication.Bootstrap {
 		_, err = svc.Init("")
 		return err
