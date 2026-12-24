@@ -43,16 +43,22 @@ var protectedPackages = map[string]bool{
 	"coreutils": true, "base-files": true, "raspberrypi-sys-mods": true, "raspi-firmware": true, "pi-agent": true,
 }
 
+const (
+	aptGet         = "apt-get"
+	nonInteractive = "--non-interactive"
+	noConfirm      = "--noconfirm"
+)
+
 // pkgCommand builds the command for an action on a package manager. Nothing
 // goes through a shell; names are validated before this is called.
 func pkgCommand(mgr, action string, pkgs []string) ([]string, error) {
 	type verbs struct{ refresh, install, remove, upgrade []string }
 	table := map[string]verbs{
-		"apt":    {[]string{"apt-get", "update"}, []string{"apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confold"}, []string{"apt-get", "remove", "-y"}, []string{"apt-get", "upgrade", "-y", "-o", "Dpkg::Options::=--force-confold"}},
+		"apt":    {[]string{aptGet, "update"}, []string{aptGet, "install", "-y", "-o", "Dpkg::Options::=--force-confold"}, []string{aptGet, "remove", "-y"}, []string{aptGet, "upgrade", "-y", "-o", "Dpkg::Options::=--force-confold"}},
 		"dnf":    {[]string{"dnf", "-y", "makecache"}, []string{"dnf", "-y", "install"}, []string{"dnf", "-y", "remove"}, []string{"dnf", "-y", "upgrade"}},
 		"apk":    {[]string{"apk", "update"}, []string{"apk", "add"}, []string{"apk", "del"}, []string{"apk", "upgrade"}},
-		"pacman": {nil, []string{"pacman", "-S", "--noconfirm", "--needed"}, []string{"pacman", "-R", "--noconfirm"}, []string{"pacman", "-Syu", "--noconfirm"}},
-		"zypper": {[]string{"zypper", "--non-interactive", "refresh"}, []string{"zypper", "--non-interactive", "install"}, []string{"zypper", "--non-interactive", "remove"}, []string{"zypper", "--non-interactive", "update"}},
+		"pacman": {nil, []string{"pacman", "-S", noConfirm, "--needed"}, []string{"pacman", "-R", noConfirm}, []string{"pacman", "-Syu", noConfirm}},
+		"zypper": {[]string{"zypper", nonInteractive, "refresh"}, []string{"zypper", nonInteractive, "install"}, []string{"zypper", nonInteractive, "remove"}, []string{"zypper", nonInteractive, "update"}},
 	}
 	v, ok := table[mgr]
 	if !ok {
