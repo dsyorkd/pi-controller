@@ -882,6 +882,9 @@ func bootAction(ctx context.Context, e sysEnv, req *pb.BootLineRequest) (*pb.Boo
 			return nil, bootRefuse("%s: %s Say that you have read this to go on.", s.id, s.risk)
 		}
 		permanent := req.GetAction() == "set_permanent"
+		if st := loadPiCfgState(e); st.Staged {
+			return nil, bootRefuse("a config.txt change is staged; keep or discard it first, because only one change can be tried at a time")
+		}
 		if permanent {
 			if oneTime {
 				return nil, bootRefuse("a one-time boot is available here, so the change is staged and tried first instead of being made for good")
@@ -1022,6 +1025,9 @@ func validLine(line string) error {
 
 // trialArmed is called by the power code for a trial reboot: it gets the state ready and returns the command.
 func armTrialReboot(ctx context.Context, e sysEnv) (argv []string, disarm func(), err error) {
+	if st := loadPiCfgState(e); st.Staged {
+		return piCfgArm(ctx, e)
+	}
 	bootMu.Lock()
 	defer bootMu.Unlock()
 	ld, why := detectBootLoader(e)
@@ -1058,6 +1064,9 @@ func armTrialReboot(ctx context.Context, e sysEnv) (argv []string, disarm func()
 
 // trialStaged says whether a trial reboot can be offered, for the power plan.
 func trialStaged(ctx context.Context, e sysEnv) (bool, string) {
+	if st := loadPiCfgState(e); st.Staged {
+		return piCfgStaged(ctx, e)
+	}
 	ld, why := detectBootLoader(e)
 	if ld == nil {
 		return false, "no supported boot loader: " + why

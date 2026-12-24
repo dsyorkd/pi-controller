@@ -171,7 +171,7 @@ func planPowerFor(ctx context.Context, e sysEnv, action string, trial bool) (*pb
 	powerMu.Unlock()
 	p.Warnings = powerWarnings(ctx, e, action)
 	if trial {
-		p.Warnings = append(p.Warnings, "This reboot starts the node once with the new kernel command line, and keeps the old line as the default. "+trialHangWarning())
+		p.Warnings = append(p.Warnings, "This reboot starts the node once with the staged boot change (a kernel command line or config.txt setting), and keeps the old one as the default. "+trialHangWarning())
 	}
 	p.Digest = planDigest(p)
 	return p, nil

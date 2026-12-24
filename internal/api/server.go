@@ -564,6 +564,8 @@ func (s *Server) setupRoutes() {
 			nodes.POST("/:id/system/packages/preview", s.requireRole("admin"), sysHandler.PreviewPackageJob)
 			nodes.GET("/:id/system/bootline", s.requireRole("admin"), sysHandler.BootLine)
 			nodes.POST("/:id/system/bootline", s.requireRole("admin"), sysHandler.BootLineAction)
+			nodes.GET("/:id/system/piconfig", s.requireRole("admin"), sysHandler.PiConfig)
+			nodes.POST("/:id/system/piconfig", s.requireRole("admin"), sysHandler.PiConfigAction)
 			nodes.POST("/:id/system/power/plan", s.requireRole("admin"), sysHandler.PlanPower)
 			nodes.POST("/:id/system/power", s.requireRole("admin"), sysHandler.ApplyPower)
 			nodes.GET("/:id/system/power", s.requireRole("admin"), sysHandler.PowerState)

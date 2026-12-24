@@ -150,6 +150,22 @@ func (f *fakeSystemAgent) BootLineAction(_ context.Context, _ *models.Node, req 
 	return &pb.BootLineView{Loader: "raspberrypi", State: "staged", Before: "quiet", After: "quiet loglevel=3"}, nil
 }
 
+func (f *fakeSystemAgent) GetPiConfig(context.Context, *models.Node) (*pb.PiConfigView, error) {
+	f.calls = append(f.calls, "piconfig")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.PiConfigView{Supported: true, OneTime: true, State: "none", Settings: []*pb.PiConfigSetting{{Id: "i2c", File: "off", Running: "no"}}}, nil
+}
+
+func (f *fakeSystemAgent) PiConfigAction(_ context.Context, _ *models.Node, req *pb.PiConfigRequest) (*pb.PiConfigView, error) {
+	f.calls = append(f.calls, "piconfig "+req.Action+" "+req.Setting+"="+req.Value)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.PiConfigView{Supported: true, State: "staged", Diff: []string{"+ dtparam=i2c_arm=on"}}, nil
+}
+
 func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlResponse, error) {
 	f.calls = append(f.calls, "sysctl")
 	if f.err != nil {
@@ -371,6 +387,9 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/bootline", "viewer", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/piconfig", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/piconfig", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/piconfig", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "operator", http.StatusForbidden},
@@ -899,6 +918,27 @@ func TestKernelLineWritesAreRecordedButAReadAndADryRunAreNot(t *testing.T) {
 	assert.Equal(t, models.NodeActionOK, act.Result)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/bootline", "", `{"action":"reformat"}`).Code)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/bootline", "", `{"action":"stage","setting":"loglevel","value":"`+strings.Repeat("9", 200)+`"}`).Code)
+}
+
+func TestConfigTxtWritesAreRecordedButAReadAndADryRunAreNot(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	require.Equal(t, http.StatusOK, rawCall(srv, "GET", "/api/v1/nodes/1/system/piconfig", "", "").Code)
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/piconfig", "", `{"action":"stage","setting":"i2c","value":"on","dry_run":true}`).Code)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/piconfig", "", `{"action":"stage","setting":"i2c","value":"on"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "boot", act.Area)
+	assert.Equal(t, "i2c", act.Target)
+	assert.Contains(t, act.Detail, "i2c = on")
+	assert.Equal(t, models.NodeActionOK, act.Result)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/piconfig", "", `{"action":"reformat"}`).Code)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/piconfig", "", `{"action":"stage","setting":"i2c","value":"`+strings.Repeat("9", 200)+`"}`).Code)
 }
 
 func TestATrialBootIsARebootAndTheRequestSaysSo(t *testing.T) {
