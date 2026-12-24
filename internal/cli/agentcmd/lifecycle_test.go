@@ -431,6 +431,20 @@ func TestUninstall_RemoveServerOnASymlinkedDataDirectoryDeletesNothingInTheTarge
 	}
 }
 
+func TestUninstall_RemoveServerWithADanglingDataLinkDeletesNothing(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	require.NoError(t, os.RemoveAll(n.dataDir))
+	require.NoError(t, os.Symlink(filepath.Join(n.root, "mnt/gone"), n.dataDir))
+
+	err := removeServerData(n.sys)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "nothing was deleted")
+	_, lerr := os.Lstat(n.dataDir)
+	assert.NoError(t, lerr, "the link is kept")
+}
+
 func TestNothingInstalledSeesLeftoverData(t *testing.T) {
 	cp := newStubController(t)
 	n := newTestNode(t, cp)

@@ -12,13 +12,19 @@ import (
 
 // SystemChangeRequest is one typed change to a node's name, time or DNS.
 type SystemChangeRequest struct {
-	Kind         string   `json:"kind"` // hostname, timezone, ntp or dns
+	Kind         string   `json:"kind"` // hostname, timezone, ntp, dns or network
 	Hostname     string   `json:"hostname,omitempty"`
 	Timezone     string   `json:"timezone,omitempty"`
 	NTPServers   []string `json:"ntp_servers,omitempty"`
 	DNSServers   []string `json:"dns_servers,omitempty"`
 	DNSSearch    []string `json:"dns_search,omitempty"`
 	AllowNetboot bool     `json:"allow_netboot,omitempty"`
+	// network (and, optionally, dns on a node whose DNS belongs to a connection)
+	Interface   string `json:"interface,omitempty"`
+	IPv4Method  string `json:"ipv4_method,omitempty"` // dhcp or static
+	IPv4Address string `json:"ipv4_address,omitempty"`
+	IPv4Gateway string `json:"ipv4_gateway,omitempty"`
+	AllowPath   bool   `json:"allow_path,omitempty"` // the person accepted that the node could lose its connection
 }
 
 // SystemChangePlanView is what a change would do, from the node's own check.
@@ -49,7 +55,7 @@ const (
 	changeConfirm  = 120 // seconds the node waits for a confirmation before rolling back
 )
 
-var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true}
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true}
 
 // toPB checks a request's shape (the node checks its meaning) so the audit
 // trail and the agent only ever see short, plain values.
@@ -57,7 +63,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 	if !changeKinds[r.Kind] {
 		return nil, fmt.Errorf("%w: unknown change %q", ErrInvalidInput, r.Kind)
 	}
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone}} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway}} {
 		if len(list) > maxChangeList {
 			return nil, fmt.Errorf("%w: too many values", ErrInvalidInput)
 		}
@@ -68,7 +74,8 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		}
 	}
 	return &pb.SystemChange{Kind: r.Kind, Hostname: r.Hostname, Timezone: r.Timezone, NtpServers: r.NTPServers,
-		DnsServers: r.DNSServers, DnsSearch: r.DNSSearch, AllowNetboot: r.AllowNetboot}, nil
+		DnsServers: r.DNSServers, DnsSearch: r.DNSSearch, AllowNetboot: r.AllowNetboot,
+		Interface: r.Interface, Ipv4Method: r.IPv4Method, Ipv4Address: r.IPv4Address, Ipv4Gateway: r.IPv4Gateway, AllowPath: r.AllowPath}, nil
 }
 
 // target is a short description for the audit trail.
@@ -80,6 +87,12 @@ func (r SystemChangeRequest) target() string {
 		return r.Timezone
 	case "ntp":
 		return strings.Join(r.NTPServers, " ")
+	case "network":
+		t := r.Interface + " " + r.IPv4Method
+		if r.IPv4Address != "" {
+			t += " " + r.IPv4Address
+		}
+		return t
 	}
 	return strings.Join(r.DNSServers, " ")
 }

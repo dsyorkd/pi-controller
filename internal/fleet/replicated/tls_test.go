@@ -419,7 +419,7 @@ func TestAJoiningNodeTalksOnlyToTheNodeThatAdmitsIt(t *testing.T) {
 	other := nodeTLS(t, fleetCA, root, "pi-09")
 	pool, err := other.pool()
 	require.NoError(t, err)
-	c, err := tls.Dial("tcp", joiner.addr, other.clientConfig(pool, "127.0.0.1"))
+	c, err := tls.Dial("tcp", joiner.addr, other.clientConfig(pool, "127.0.0.1", joiner.addr))
 	if err == nil {
 		defer c.Close()
 		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
@@ -432,7 +432,7 @@ func TestAJoiningNodeTalksOnlyToTheNodeThatAdmitsIt(t *testing.T) {
 	leaderTLS := nodeTLS(t, fleetCA, root, "pi-03")
 	pool, err = leaderTLS.pool()
 	require.NoError(t, err)
-	c2, err := tls.Dial("tcp", joiner.addr, leaderTLS.clientConfig(pool, "127.0.0.1"))
+	c2, err := tls.Dial("tcp", joiner.addr, leaderTLS.clientConfig(pool, "127.0.0.1", joiner.addr))
 	require.NoError(t, err)
 	defer c2.Close()
 	_ = c2.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
@@ -457,7 +457,7 @@ func TestARevokedCertificateIsRefusedNewAndOpenConnections(t *testing.T) {
 	require.NoError(t, err)
 	host, _, err := net.SplitHostPort(leader.addr)
 	require.NoError(t, err)
-	conn, err := tls.Dial("tcp", leader.addr, ftc.clientConfig(pool, host))
+	conn, err := tls.Dial("tcp", leader.addr, ftc.clientConfig(pool, host, leader.addr))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
@@ -501,7 +501,7 @@ func TestAFailedRevokedLookupRefusesNewConnectionsButKeepsOpenOnes(t *testing.T)
 	require.NoError(t, err)
 	host, _, err := net.SplitHostPort(leader.addr)
 	require.NoError(t, err)
-	conn, err := tls.Dial("tcp", leader.addr, ftc.clientConfig(pool, host))
+	conn, err := tls.Dial("tcp", leader.addr, ftc.clientConfig(pool, host, leader.addr))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
@@ -516,4 +516,43 @@ func TestAFailedRevokedLookupRefusesNewConnectionsButKeepsOpenOnes(t *testing.T)
 	_, rerr := conn.Read(make([]byte, 1))
 	var ne net.Error
 	assert.True(t, errors.As(rerr, &ne) && ne.Timeout(), "the open connection is still there: %v", rerr)
+}
+
+// A member's certificate names its node id, and the group knows which id lives at
+// which address. A server that answers at a member's address with another
+// member's identity is refused, even though its certificate is valid.
+func TestADialedServerMustBeTheMemberThatLivesAtThatAddress(t *testing.T) {
+	leader, follower, fleetCA := pair(t, 18890)
+	impostor := nodeTLS(t, fleetCA, fleetCA.CACertPEM(), "pi-09") // a valid fleet certificate, for another id
+	ipool, err := impostor.pool()
+	require.NoError(t, err)
+	spare := addr(18920)
+	ln, err := tls.Listen("tcp", spare, impostor.serverConfig(ipool, func(string) bool { return true }))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go func() { _ = c.(*tls.Conn).Handshake(); time.Sleep(time.Second); _ = c.Close() }()
+		}
+	}()
+
+	// The group says pi-07 lives at the spare address.
+	require.NoError(t, leader.node.AddNonvoter("pi-07", spare))
+	require.Eventually(t, func() bool { id, ok := follower.node.idAt(spare); return ok && id == "pi-07" },
+		10*time.Second, 50*time.Millisecond)
+
+	ftc := follower.node.forward.Load().tls
+	pool, err := ftc.pool()
+	require.NoError(t, err)
+	_, err = tls.Dial("tcp", spare, ftc.clientConfig(pool, "127.0.0.1", spare))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "belongs to", "pi-09's identity answered at pi-07's address")
+
+	c, err := tls.Dial("tcp", leader.addr, ftc.clientConfig(pool, "127.0.0.1", leader.addr))
+	require.NoError(t, err, "the member that lives at its own address is accepted")
+	_ = c.Close()
 }

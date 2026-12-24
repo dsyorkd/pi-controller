@@ -429,6 +429,9 @@ func pidFileAlive(p string) bool {
 	return err == nil && pid > 0 && syscall.Kill(pid, 0) == nil
 }
 
+// changeInFlight is a variable so the job tests do not depend on the real journal folder.
+var changeInFlight = func() string { return agentChanges.inFlight() }
+
 func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs []string, allowNetboot bool) (string, error) {
 	pc := newProtectCtx(e)
 	if err := checkPackageJob(action, pkgs, pc); err != nil {
@@ -453,6 +456,9 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 		return "", status.Error(codes.FailedPrecondition, busy)
 	}
 	j.mu.Unlock()
+	if msg := changeInFlight(); msg != "" {
+		return "", status.Error(codes.FailedPrecondition, msg+"; wait for it to finish before changing packages")
+	}
 	if mgr == "dnf" {
 		prot := installedProtected(ctx, e, pc)
 		argv, sim = withDnfProtection(argv, prot), withDnfProtection(sim, prot)

@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -160,7 +161,13 @@ func (t *TLS) serverConfig(pool *x509.CertPool, allow func(id string) bool) *tls
 
 // clientConfig is used when this node connects to a peer; host is the peer's
 // address, which its certificate must name.
-func (t *TLS) clientConfig(pool *x509.CertPool, host string) *tls.Config {
+//
+// dialed is the address being connected to. A member's certificate names its
+// node id, and the fleet knows which id lives at which address, so the server
+// that answers must be that node: a certificate for another member, or one
+// reachable at a recycled address, is refused. Where the address is not known
+// to the group yet (a node still joining), only the address check applies.
+func (t *TLS) clientConfig(pool *x509.CertPool, host, dialed string) *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		RootCAs:    pool,
@@ -170,7 +177,17 @@ func (t *TLS) clientConfig(pool *x509.CertPool, host string) *tls.Config {
 			if err := requireRootIssued(cs); err != nil {
 				return err
 			}
-			return t.checkRevoked(cs.PeerCertificates[0], false)
+			if err := t.checkRevoked(cs.PeerCertificates[0], false); err != nil {
+				return err
+			}
+			if n := t.bound(); n != nil {
+				if want, ok := n.idAt(dialed); ok {
+					if got, _ := ca.NodeID(cs.PeerCertificates[0]); got != want {
+						return fmt.Errorf("replicated: the server at %s presented the identity of %q, but that address belongs to %q", dialed, got, want)
+					}
+				}
+			}
+			return nil
 		},
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			return t.Cert()
@@ -213,7 +230,7 @@ func (l *tlsLayer) Dial(addr raft.ServerAddress, timeout time.Duration) (net.Con
 		return nil, err
 	}
 	d := &net.Dialer{Timeout: timeout}
-	return tls.DialWithDialer(d, "tcp", string(addr), l.tls.clientConfig(l.pool, host))
+	return tls.DialWithDialer(d, "tcp", string(addr), l.tls.clientConfig(l.pool, host, string(addr)))
 }
 
 // recheckEvery is how often connections that are already open are checked again

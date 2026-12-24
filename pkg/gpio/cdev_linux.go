@@ -203,10 +203,14 @@ func (g *cdevGPIO) ListConfiguredPins() ([]PinState, error) {
 	return states, nil
 }
 
+// maxSoftwarePWMHz caps software PWM: each edge is a timer wake-up and a
+// syscall, so higher rates only burn CPU and cannot be kept accurate.
+const maxSoftwarePWMHz = 1000
+
 // SetPWM runs software PWM on an output pin configured with a PWM frequency.
 func (g *cdevGPIO) SetPWM(pin, frequency, dutyCycle int) error {
-	if frequency <= 0 || frequency > 40000 {
-		return fmt.Errorf("frequency %d Hz out of range (1-40000)", frequency)
+	if frequency <= 0 || frequency > maxSoftwarePWMHz {
+		return fmt.Errorf("frequency %d Hz out of range (1-%d)", frequency, maxSoftwarePWMHz)
 	}
 	if dutyCycle < 0 || dutyCycle > 100 {
 		return fmt.Errorf("duty cycle %d%% out of range (0-100)", dutyCycle)
