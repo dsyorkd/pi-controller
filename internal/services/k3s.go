@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +82,13 @@ func (s *K3sService) Close() {
 // Wait blocks until all running watchers have finished (used by tests).
 func (s *K3sService) Wait() { s.wg.Wait() }
 
+// DefaultK3sVersion is the K3s a new cluster gets when nobody chooses one, so a
+// cluster does not start on whatever the "stable" channel is on the day. It sits
+// inside the Kubernetes range cert-manager's pinned chart supports (1.34 to
+// 1.38), and its server was started and reached Ready on a test machine. A
+// release newer than this is chosen with the cluster's version setting.
+const DefaultK3sVersion = "v1.34.13+k3s1"
+
 // Bootstrap installs a K3s server on the node and makes it the cluster's
 // control plane. It returns once the agent has accepted the install; the
 // cluster turns active, or failed, when the watcher sees the outcome.
@@ -101,6 +110,14 @@ func (s *K3sService) Bootstrap(clusterID, nodeID uint, version string, ha bool) 
 		nodeID = id
 	}
 	ha = ha || cluster.HA
+	// A version chosen when the cluster was defined wins over the default; one
+	// given now wins over both.
+	if version == "" {
+		version = cluster.Version
+	}
+	if version == "" {
+		version = DefaultK3sVersion
+	}
 	var node models.Node
 	if err := s.db.DB().First(&node, nodeID).Error; err != nil {
 		return nil, notFoundOr(err, "node")
@@ -179,9 +196,13 @@ func (s *K3sService) Join(node *models.Node, cluster *models.Cluster, role model
 	if role == models.NodeRoleMaster {
 		k3sRole = pb.K3SRole_K3S_ROLE_SERVER
 	}
+	version, err := s.versionToJoin(cluster)
+	if err != nil {
+		return err
+	}
 	req := &pb.InstallK3SRequest{
 		Role:      k3sRole,
-		Version:   cluster.Version,
+		Version:   version,
 		ServerUrl: cluster.MasterEndpoint,
 		Token:     cluster.NodeToken,
 	}
@@ -193,6 +214,75 @@ func (s *K3sService) Join(node *models.Node, cluster *models.Cluster, role model
 	}
 	s.watchWorker(node.ID)
 	return nil
+}
+
+// versionToJoin picks the K3s a joining node installs: what the cluster's
+// servers run now, the lowest when they differ, so a node that joins months
+// later is never newer than its servers (Kubernetes does not support that), and
+// not whatever the stable channel is that day. It is saved on the cluster, so a
+// cluster from before versions were recorded gets one the first time a node
+// joins. If no server answers, the join stops rather than guess.
+func (s *K3sService) versionToJoin(cluster *models.Cluster) (string, error) {
+	var servers []models.Node
+	if err := s.db.DB().Where("cluster_id = ? AND role = ?", cluster.ID, models.NodeRoleMaster).Find(&servers).Error; err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, versionProbeTimeout)
+	defer cancel()
+	lowest := ""
+	for i := range servers {
+		st, err := s.agent.K3sStatus(ctx, &servers[i], false)
+		if err != nil || st.GetPhase() != pb.K3SPhase_K3S_PHASE_INSTALLED {
+			continue
+		}
+		if v := st.GetVersion(); v != "" && (lowest == "" || compareK3sVersions(v, lowest) < 0) {
+			lowest = v
+		}
+	}
+	if lowest == "" {
+		return "", fmt.Errorf("%w: none of cluster %q's servers reported the K3s version they run, so the node was not started on a guess (a worker newer than its servers is not supported); try again once a server is up", ErrConflict, cluster.Name)
+	}
+	if lowest != cluster.Version {
+		if err := s.updateCluster(cluster.ID, map[string]interface{}{"version": lowest}); err != nil {
+			s.logger.WithError(err).Warn("Could not record the cluster's K3s version")
+		} else {
+			cluster.Version = lowest
+		}
+	}
+	return lowest, nil
+}
+
+// versionProbeTimeout bounds asking the servers which K3s they run.
+var versionProbeTimeout = 20 * time.Second
+
+var k3sVersionParts = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:\+k3s(\d+))?`)
+
+// compareK3sVersions orders K3s releases such as v1.34.13+k3s1. A version that
+// cannot be read sorts as the oldest, so it is the one that gets used (the
+// safe choice when mixing).
+func compareK3sVersions(a, b string) int {
+	va, vb := k3sVersionNumbers(a), k3sVersionNumbers(b)
+	for i := range va {
+		if va[i] != vb[i] {
+			if va[i] < vb[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+func k3sVersionNumbers(v string) [4]int {
+	var out [4]int
+	m := k3sVersionParts.FindStringSubmatch(v)
+	if m == nil {
+		return out
+	}
+	for i := 0; i < 4; i++ {
+		out[i], _ = strconv.Atoi(m[i+1])
+	}
+	return out
 }
 
 // applyNetwork copies the cluster's networking onto a server install request.

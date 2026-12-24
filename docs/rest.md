@@ -56,8 +56,10 @@ through that node's agent:
 
 ```
 POST /api/v1/clusters/{id}/bootstrap
-{"node_id": 3, "version": "v1.31.4+k3s1"}     # version is optional
+{"node_id": 3, "version": "v1.34.13+k3s1"}    # version is optional
 ```
+
+**Which K3s a cluster runs.** With no `version` (and none set when the cluster was defined) a new cluster gets the release this controller was tested with (`v1.34.13+k3s1` at the time of writing), not whatever K3s's stable channel is that day; give `version` to choose another. The cluster then records the version its first server reports. A node that joins later, a worker or another server, is installed at the version the cluster's servers run now (the lowest, if they differ, so a node is never newer than its servers), even if someone upgraded K3s by hand since. A cluster from before versions were recorded gets its version the first time a node joins. If no server can report its version, the join stops with a message instead of guessing.
 
 The call answers `202` with the cluster in `provisioning`. The controller then
 watches the agent; when K3s is up the cluster turns `active` (and its node

@@ -24,6 +24,9 @@ type fakeK3sAgent struct {
 	status     *pb.GetK3SStatusResponse
 	installs   []*pb.InstallK3SRequest
 	uninstalls int
+	// versions says which K3s a server node runs; those nodes answer as installed
+	// servers whatever the shared status is.
+	versions map[uint]string
 }
 
 func (f *fakeK3sAgent) InstallK3s(_ context.Context, _ *models.Node, req *pb.InstallK3SRequest) error {
@@ -40,9 +43,12 @@ func (f *fakeK3sAgent) UninstallK3s(context.Context, *models.Node) error {
 	return nil
 }
 
-func (f *fakeK3sAgent) K3sStatus(context.Context, *models.Node, bool) (*pb.GetK3SStatusResponse, error) {
+func (f *fakeK3sAgent) K3sStatus(_ context.Context, node *models.Node, _ bool) (*pb.GetK3SStatusResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if v, ok := f.versions[node.ID]; ok {
+		return &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLED, Version: v}, nil
+	}
 	return f.status, nil
 }
 
@@ -124,7 +130,18 @@ func bootstrapped(t *testing.T, f *k3sFixture) *models.Node {
 	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "", false)
 	require.NoError(t, err)
 	f.k3s.Wait()
+	f.runs(master, "v1.31.4+k3s1")
 	return master
+}
+
+// runs makes the node answer as a running K3s server of that version.
+func (f *k3sFixture) runs(n *models.Node, version string) {
+	f.agent.mu.Lock()
+	defer f.agent.mu.Unlock()
+	if f.agent.versions == nil {
+		f.agent.versions = map[uint]string{}
+	}
+	f.agent.versions[n.ID] = version
 }
 
 func TestK3s_BootstrapSuccess(t *testing.T) {
@@ -342,6 +359,7 @@ func TestK3s_HABootstrapAndServerJoin(t *testing.T) {
 	f.k3s.Wait()
 	require.Len(t, f.agent.installs, 1)
 	assert.True(t, f.agent.installs[0].ClusterInit, "the first server starts etcd")
+	f.runs(first, "v1.31.4+k3s1")
 	c, _ := f.reload(t)
 	assert.True(t, c.HA)
 	assert.Equal(t, models.ClusterStatusActive, c.Status)
@@ -559,6 +577,7 @@ func TestK3s_PlannedNodeNotStartedAfterClusterDeleted(t *testing.T) {
 	_, err := f.k3s.Bootstrap(f.cluster.ID, first.ID, "", true)
 	require.NoError(t, err)
 	f.k3s.Wait()
+	f.runs(first, "v1.31.4+k3s1")
 
 	s2 := f.addNode(t, "server2", "10.0.0.11", "02:00:00:00:00:11")
 	s3 := f.addNode(t, "server3", "10.0.0.12", "02:00:00:00:00:12")
@@ -586,4 +605,95 @@ func TestK3s_PlannedNodeNotStartedAfterClusterDeleted(t *testing.T) {
 	var got models.Node
 	require.NoError(t, f.db.DB().First(&got, s3.ID).Error)
 	assert.Nil(t, got.ClusterID)
+}
+
+func TestK3s_NewClusterGetsTheTestedDefaultVersion(t *testing.T) {
+	f := newK3sFixture(t)
+	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+	f.installed(true)
+	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "", false)
+	require.NoError(t, err)
+	f.k3s.Wait()
+	assert.Equal(t, DefaultK3sVersion, f.agent.installs[0].Version, "no version chosen: the tested one, not whatever stable is today")
+
+	// One chosen when the cluster was defined, or now, wins.
+	f2 := newK3sFixture(t)
+	m2 := f2.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+	f2.installed(true)
+	require.NoError(t, f2.db.DB().Model(&models.Cluster{}).Where("id = ?", f2.cluster.ID).Update("version", "v1.35.12+k3s1").Error)
+	_, err = f2.k3s.Bootstrap(f2.cluster.ID, m2.ID, "", false)
+	require.NoError(t, err)
+	f2.k3s.Wait()
+	assert.Equal(t, "v1.35.12+k3s1", f2.agent.installs[0].Version)
+}
+
+// A node that joins later gets what the servers run now, not what was saved and
+// not whatever stable is today; the lowest when the servers differ.
+func TestK3s_JoiningNodesUseWhatTheServersRunNow(t *testing.T) {
+	f := newK3sFixture(t)
+	master := bootstrapped(t, f)
+	f.runs(master, "v1.34.13+k3s1") // upgraded by hand since it was saved
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Updates(map[string]interface{}{"ha": true}).Error)
+	second := f.addNode(t, "server2", "10.0.0.11", "02:00:00:00:00:11")
+	require.NoError(t, f.db.DB().Model(second).Updates(map[string]interface{}{"cluster_id": f.cluster.ID, "role": models.NodeRoleMaster}).Error)
+	f.runs(second, "v1.34.9+k3s1") // not upgraded yet: the lowest
+
+	worker := f.addNode(t, "worker", "10.0.0.20", "02:00:00:00:00:20")
+	f.agent.mu.Lock()
+	f.agent.status = &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLING}
+	f.agent.mu.Unlock()
+	require.NoError(t, f.nodes.Provision(worker.ID, f.cluster.ID))
+	f.installed(false)
+	f.k3s.Wait()
+
+	assert.Equal(t, "v1.34.9+k3s1", f.agent.installs[len(f.agent.installs)-1].Version)
+	c, _ := f.reload(t)
+	assert.Equal(t, "v1.34.9+k3s1", c.Version, "and the cluster remembers it")
+}
+
+// A cluster from before versions were recorded has none saved: it is read from a
+// live server when the first node joins.
+func TestK3s_AClusterWithNoSavedVersionGetsOneAtJoin(t *testing.T) {
+	f := newK3sFixture(t)
+	master := bootstrapped(t, f)
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Update("version", "").Error)
+	f.runs(master, "v1.35.1+k3s1")
+	worker := f.addNode(t, "worker", "10.0.0.20", "02:00:00:00:00:20")
+	f.agent.mu.Lock()
+	f.agent.status = &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLING}
+	f.agent.mu.Unlock()
+	require.NoError(t, f.nodes.Provision(worker.ID, f.cluster.ID))
+	f.installed(false)
+	f.k3s.Wait()
+	assert.Equal(t, "v1.35.1+k3s1", f.agent.installs[len(f.agent.installs)-1].Version)
+	c, _ := f.reload(t)
+	assert.Equal(t, "v1.35.1+k3s1", c.Version)
+}
+
+// If no server answers, the join stops with a clear message and starts nothing.
+func TestK3s_JoinStopsWhenNoServerReportsItsVersion(t *testing.T) {
+	f := newK3sFixture(t)
+	master := bootstrapped(t, f)
+	f.agent.mu.Lock()
+	delete(f.agent.versions, master.ID)
+	f.agent.status = &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_NOT_INSTALLED}
+	f.agent.mu.Unlock()
+	worker := f.addNode(t, "worker", "10.0.0.20", "02:00:00:00:00:20")
+	before := len(f.agent.installs)
+
+	err := f.nodes.Provision(worker.ID, f.cluster.ID)
+	require.Error(t, err)
+	assert.True(t, IsConflict(err))
+	assert.Contains(t, err.Error(), "none of cluster")
+	assert.Len(t, f.agent.installs, before, "nothing was installed on a guess")
+	got, _ := f.nodes.GetByID(worker.ID, false)
+	assert.Nil(t, got.ClusterID, "the node is not left half-assigned")
+}
+
+func TestCompareK3sVersions(t *testing.T) {
+	assert.Equal(t, -1, compareK3sVersions("v1.34.9+k3s1", "v1.34.13+k3s1"), "9 is older than 13, not newer as text")
+	assert.Equal(t, 1, compareK3sVersions("v1.35.0+k3s1", "v1.34.13+k3s2"))
+	assert.Equal(t, -1, compareK3sVersions("v1.34.13+k3s1", "v1.34.13+k3s2"))
+	assert.Equal(t, 0, compareK3sVersions("v1.34.13+k3s1", "v1.34.13+k3s1"))
+	assert.Equal(t, -1, compareK3sVersions("garbage", "v1.34.13+k3s1"), "an unreadable version counts as the oldest")
 }
