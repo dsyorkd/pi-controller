@@ -46,3 +46,34 @@ func TestOperatorsCannotRepointOrReassignANode(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, post(srv, "POST", "/api/v1/nodes", operator,
 		`{"name":"pi-2","ip_address":"192.0.2.12","mac_address":"aa:bb:cc:00:00:02"}`).Code)
 }
+
+func TestAnOperatorKeepsTheClusterIDWhileEditingADescriptiveField(t *testing.T) {
+	srv, _ := plainAuthServer(t)
+	am := srv.authManager
+	for i, role := range []string{"admin", "viewer", "operator"} {
+		require.NoError(t, srv.database.DB().Create(&models.User{ID: uint(i + 1), Username: role, PasswordHash: "x", Role: role}).Error)
+	}
+	admin, err := am.GenerateSessionToken("1", "admin", "admin", "access", 0)
+	require.NoError(t, err)
+	operator, err := am.GenerateSessionToken("3", "operator", "operator", "access", 0)
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusCreated, post(srv, "POST", "/api/v1/clusters", admin, `{"name":"lab"}`).Code)
+	require.Equal(t, http.StatusCreated, post(srv, "POST", "/api/v1/nodes", admin,
+		`{"name":"pi-1","ip_address":"192.0.2.10","mac_address":"aa:bb:cc:00:00:01","role":"worker","cluster_id":1}`).Code)
+
+	// The node is in cluster 1; sending that id back unchanged with a new
+	// descriptive field is allowed, and does not move the node.
+	rec := post(srv, "PUT", "/api/v1/nodes/1", operator, `{"cluster_id":1,"model":"Pi 5"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var got models.Node
+	require.NoError(t, srv.database.DB().First(&got, 1).Error)
+	assert.Equal(t, "Pi 5", got.Model)
+	require.NotNil(t, got.ClusterID)
+	assert.Equal(t, uint(1), *got.ClusterID)
+
+	// A different cluster is still an admin decision.
+	assert.Equal(t, http.StatusForbidden, post(srv, "PUT", "/api/v1/nodes/1", operator, `{"cluster_id":2,"model":"Pi 5"}`).Code)
+	// And so is renaming a node that is in a cluster.
+	assert.Equal(t, http.StatusForbidden, post(srv, "PUT", "/api/v1/nodes/1", operator, `{"name":"renamed"}`).Code)
+}

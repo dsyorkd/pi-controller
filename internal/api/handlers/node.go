@@ -125,6 +125,8 @@ func (h *NodeHandler) Update(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden", "message": "Changing a node's address, MAC address, status, role or cluster needs the admin role"})
 			return
 		}
+		// Unchanged is fine, but the write must not carry those fields at all.
+		req = req.WithoutIdentity(current)
 	}
 
 	node, err := h.service.Update(id, req)

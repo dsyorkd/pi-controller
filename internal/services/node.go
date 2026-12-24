@@ -103,6 +103,18 @@ func (r UpdateNodeRequest) ChangesIdentity(n *models.Node) bool {
 	return false
 }
 
+// WithoutIdentity returns the request with the fields ChangesIdentity looks at
+// removed. A caller who may not change them sends the stripped request, so a
+// change made between the check and the write cannot be overwritten by values
+// that were only "unchanged" when they were compared.
+func (r UpdateNodeRequest) WithoutIdentity(n *models.Node) UpdateNodeRequest {
+	r.IPAddress, r.MACAddress, r.Status, r.Role, r.ClusterID, r.NodeName = nil, nil, nil, nil, nil, nil
+	if n.ClusterID != nil {
+		r.Name = nil // a clustered node's name is part of its identity
+	}
+	return r
+}
+
 // NodeListOptions represents options for listing nodes
 type NodeListOptions struct {
 	ClusterID   *uint
