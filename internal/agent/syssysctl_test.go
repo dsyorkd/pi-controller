@@ -302,3 +302,56 @@ func TestAFailedKernelWriteLeavesNothingBehind(t *testing.T) {
 	assert.True(t, os.IsNotExist(statErr), "the file is put back when the kernel refuses")
 	assert.Equal(t, "60", strings.TrimSpace(mustRead(t, e, "proc/sys/vm/swappiness")))
 }
+
+func TestTurningIPv6OffIsRefusedWhereTheNodeDependsOnIt(t *testing.T) {
+	v6 := "ipv6_route"
+	defaultV6 := "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000064 00000001 00000000 00000003 eth0\n"
+	rejectLo := "00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200 lo\n"
+	cases := map[string]func(t *testing.T, e sysEnv) context.Context{
+		"the controller calls over IPv6": func(t *testing.T, e sysEnv) context.Context {
+			return fromController(context.Background(), "2001:db8::5")
+		},
+		"the controller calls over a mapped IPv6 address": func(t *testing.T, e sysEnv) context.Context {
+			return fromController(context.Background(), "[2001:db8::5]")
+		},
+		"the default route is IPv6": func(t *testing.T, e sysEnv) context.Context {
+			writeFile(t, e.fs.root, "proc/net/"+v6, rejectLo+defaultV6)
+			return context.Background()
+		},
+		"K3s uses an IPv6 node address": func(t *testing.T, e sysEnv) context.Context {
+			writeFile(t, e.fs.root, "etc/rancher/k3s/config.yaml", "node-ip: 10.0.0.5,fd00::5\n")
+			return context.Background()
+		},
+		"the root is on NFS over IPv6": func(t *testing.T, e sysEnv) context.Context {
+			writeFile(t, e.fs.root, "proc/self/mounts", "[fd00::1]:/pi / nfs4 rw 0 0\n")
+			return context.Background()
+		},
+	}
+	for name, setup := range cases {
+		e, log := sysctlNode(t)
+		ctx := setup(t, e)
+		req := sysctlReq("set", "net.ipv6.conf.all.disable_ipv6", "1")
+		req.AckRisk, req.AllowNetboot = true, true
+		p, err := sysctlChange{}.plan(ctx, e, req)
+		require.NoError(t, err, name)
+		assert.Contains(t, p.Refused, "cut this node off", name)
+		_, err = newChanges(t).apply(ctx, e, req, 60)
+		assert.Error(t, err, name)
+		assert.NotContains(t, strings.Join(*log, "\n"), "sysctl -w", name)
+	}
+
+	// An IPv4 caller, an IPv4 default route and a reject route on lo do not stop it; turning IPv6 on never does.
+	e, _ := sysctlNode(t)
+	writeFile(t, e.fs.root, "proc/net/"+v6, rejectLo)
+	req := sysctlReq("set", "net.ipv6.conf.all.disable_ipv6", "1")
+	p, err := sysctlChange{}.plan(fromController(context.Background(), "10.0.0.2"), e, req)
+	require.NoError(t, err)
+	assert.Empty(t, p.Refused)
+	assert.Contains(t, strings.Join(p.Warnings, "\n"), "do not come back by themselves")
+	e, _ = sysctlNode(t)
+	writeFile(t, e.fs.root, "proc/net/"+v6, defaultV6)
+	writeFile(t, e.fs.root, "proc/sys/net/ipv6/conf/all/disable_ipv6", "1\n")
+	p, err = sysctlChange{}.plan(fromController(context.Background(), "2001:db8::5"), e, sysctlReq("set", "net.ipv6.conf.all.disable_ipv6", "0"))
+	require.NoError(t, err)
+	assert.Empty(t, p.Refused)
+}

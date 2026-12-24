@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -40,6 +41,62 @@ type sysctlDef struct {
 	guard func(ctx context.Context, e sysEnv, v int64) string
 }
 
+// ipv6Reliance says what this node depends on IPv6 for, or "" when nothing was found: the address the controller
+// calls from, the default route, the address K3s was told to use, or a root filesystem on the network.
+func ipv6Reliance(ctx context.Context, e sysEnv) string {
+	isV6 := func(h string) bool {
+		a, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(h), "[]"))
+		return err == nil && !a.Unmap().Is4()
+	}
+	if h := peerHost(ctx); h != "" && isV6(h) {
+		return "the controller reaches it over IPv6 (" + h + ")"
+	}
+	if dev := ipv6DefaultRouteDev(e.fs); dev != "" {
+		return "its default route is IPv6 (through " + dev + ")"
+	}
+	_, ips := k3sConfigIfaces(ctx, e)
+	for _, ip := range ips {
+		if isV6(ip) {
+			return "K3s is set to use the IPv6 address " + strings.TrimSpace(ip)
+		}
+	}
+	if entries, err := parseMounts(e.fs); err == nil {
+		for _, m := range entries {
+			if m.target == "/" && networkFS[m.fstype] && (strings.Contains(m.source, "[") || strings.Count(m.source, ":") > 1) {
+				return "its root filesystem is on the network over IPv6 (" + m.source + ")"
+			}
+		}
+	}
+	if b, err := os.ReadFile(e.fs.path("/proc/cmdline")); err == nil {
+		for _, f := range strings.Fields(string(b)) {
+			if (strings.HasPrefix(f, "nfsroot=") || strings.HasPrefix(f, "netroot=")) && strings.Contains(f, "[") {
+				return "its root filesystem is on the network over IPv6 (" + f + ")"
+			}
+		}
+	}
+	return ""
+}
+
+// ipv6DefaultRouteDev finds the interface of an IPv6 default route in /proc/net/ipv6_route (the kernel's reject
+// routes on lo are not one).
+func ipv6DefaultRouteDev(fs netFS) string {
+	b, err := os.ReadFile(fs.path("/proc/net/ipv6_route"))
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		// destination, prefix length, source, prefix length, next hop, metric, refcount, use, flags, device
+		if len(f) < 10 || f[0] != "00000000000000000000000000000000" || f[1] != "00" || f[9] == "lo" {
+			continue
+		}
+		if fl, err := strconv.ParseUint(f[8], 16, 32); err == nil && fl&0x1 != 0 && fl&0x200 == 0 { // RTF_UP, not a reject route
+			return f[9]
+		}
+	}
+	return ""
+}
+
 func unitActiveNow(ctx context.Context, e sysEnv, unit string) bool {
 	out, _ := e.run(ctx, systemctl, "is-active", unit)
 	return strings.TrimSpace(string(out)) == "active"
@@ -72,9 +129,18 @@ var sysctlDefs = []sysctlDef{
 			return ""
 		}},
 	{key: "net.ipv6.conf.all.disable_ipv6", desc: "Turns IPv6 off on every interface (1) or leaves it on (0).", min: 0, max: 1,
+		guard: func(ctx context.Context, e sysEnv, v int64) string {
+			if v != 1 {
+				return ""
+			}
+			if why := ipv6Reliance(ctx, e); why != "" {
+				return "turning IPv6 off would cut this node off, because " + why + ", and putting the setting back later does not bring static IPv6 addresses back"
+			}
+			return ""
+		},
 		risky: func(v int64) string {
 			if v == 1 {
-				return "Turning IPv6 off removes every IPv6 address at once. If you reach this node, or it reaches the controller, over IPv6, the connection is lost; the node then puts the setting back by itself when it is not confirmed from a new connection."
+				return "Turning IPv6 off removes every IPv6 address on every interface at once, static ones included. If the change is rolled back, the setting goes back to what it was, but static and DHCPv6 addresses do not come back by themselves: they return when the network is reapplied or the node restarts. Anything that reaches this node over IPv6 is cut off until then."
 			}
 			return ""
 		}},

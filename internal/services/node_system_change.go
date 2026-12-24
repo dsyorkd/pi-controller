@@ -502,6 +502,10 @@ func (s *NodeSystemService) verifySecurity(ctx context.Context, node *models.Nod
 
 // verifySysctl reads the kernel settings again and checks that the one that was changed is as asked.
 func (s *NodeSystemService) verifySysctl(ctx context.Context, node *models.Node, req SystemChangeRequest) error {
+	// The node reads "08", "+5" and " 5" as the number they are and reports it as 8 or 5, so compare numbers.
+	if n, err := strconv.ParseInt(strings.TrimSpace(req.SysctlValue), 10, 64); err == nil {
+		req.SysctlValue = strconv.FormatInt(n, 10)
+	}
 	r, err := s.agent.Sysctl(ctx, node)
 	if err != nil {
 		return fmt.Errorf("the node's kernel settings could not be read: %w", err)

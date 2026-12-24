@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -139,7 +140,11 @@ func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlRe
 	}
 	keys := []*pb.SysctlKey{{Key: "vm.swappiness", Live: "60", Present: true, Range: "0 to 100"}}
 	if c := f.lastChange; c != nil && c.Kind == "sysctl" && c.SysctlAction == "set" {
-		keys = append(keys, &pb.SysctlKey{Key: c.SysctlKey, Live: c.SysctlValue, Saved: c.SysctlValue, Present: true}) // the node did what it was asked
+		v := strings.TrimSpace(c.SysctlValue)
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			v = strconv.FormatInt(n, 10) // a real node reads "08" and "+5" as numbers and reports 8 and 5
+		}
+		keys = append(keys, &pb.SysctlKey{Key: c.SysctlKey, Live: v, Saved: v, Present: true}) // the node did what it was asked
 	}
 	return &pb.GetSysctlResponse{CanChange: true, Keys: keys}, nil
 }
@@ -883,4 +888,16 @@ func TestAKernelSettingChangeCarriesTheKeyTheValueAndTheConfirmedWarning(t *test
 	require.NoError(t, db.DB().First(&act).Error)
 	assert.Equal(t, "set net.ipv6.conf.all.disable_ipv6 to 1", act.Target)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"sysctl","sysctl_action":"set","sysctl_key":"vm.swappiness","sysctl_value":"1\n2"}`).Code)
+}
+
+func TestAKernelSettingTypedWithALeadingZeroOrSignIsStillSeenAsDone(t *testing.T) {
+	for _, typed := range []string{"08", "+5", " 5"} {
+		agent := &fakeSystemAgent{}
+		srv, db := systemServer(t, agent)
+		addNode(t, db)
+		body := `{"kind":"sysctl","sysctl_action":"set","sysctl_key":"net.core.somaxconn","sysctl_value":"` + typed + `"}`
+		rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+		require.Less(t, rec.Code, 300, typed+": "+rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "not ", typed)
+	}
 }
