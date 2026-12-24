@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -74,6 +75,9 @@ type appSpec struct {
 	validate func(v map[string]string) error
 	// cmd, when set, is appended after the image: the command the container runs.
 	cmd func(v map[string]string) []string
+	// uid, when not zero, is the user the container runs as; the app's data
+	// directory is handed to it before the container starts.
+	uid int
 	// endpoints lists the ports the app listens on, given its main port.
 	endpoints func(port int) []*pb.AppEndpoint
 }
@@ -251,11 +255,64 @@ func prometheusConfig(targets string) string {
 // grafanaScript writes Grafana's provisioning files from the environment, then starts Grafana as usual.
 // The datasource points at Prometheus; the dashboard, when given, is loaded from a folder.
 func grafanaScript(v map[string]string) string {
-	return "mkdir -p /etc/grafana/provisioning/datasources /etc/grafana/provisioning/dashboards /var/lib/grafana-dashboards\n" +
+	return "mkdir -p /etc/grafana/provisioning/datasources /etc/grafana/provisioning/dashboards /var/lib/grafana/dashboards\n" +
 		"printf '%s' \"$GF_DATASOURCE\" > /etc/grafana/provisioning/datasources/prometheus.yaml\n" +
-		"printf 'apiVersion: 1\\nproviders:\\n  - name: nodes\\n    type: file\\n    options:\\n      path: /var/lib/grafana-dashboards\\n' > /etc/grafana/provisioning/dashboards/nodes.yaml\n" +
-		"[ -n \"$GF_DASHBOARD\" ] && printf '%s' \"$GF_DASHBOARD\" > /var/lib/grafana-dashboards/nodes.json\n" +
+		"printf 'apiVersion: 1\\nproviders:\\n  - name: nodes\\n    type: file\\n    options:\\n      path: /var/lib/grafana/dashboards\\n' > /etc/grafana/provisioning/dashboards/nodes.yaml\n" +
+		"[ -n \"$GF_DASHBOARD\" ] && printf '%s' \"$GF_DASHBOARD\" > /var/lib/grafana/dashboards/nodes.json\n" +
 		"exec /run.sh\n"
+}
+
+// bindSetting says which address of the node an app listens on. The monitoring
+// apps have no login (node-exporter, Prometheus) or are meant for the node's own
+// network, so by default they listen on this node's own address only, not on
+// every interface (a VPN, a second network card, Docker's bridge).
+//   - "auto": the node's own address, the one it uses to reach its network.
+//   - "all": every interface, as before.
+//   - an IP address: that one, such as 127.0.0.1 to keep it on the node.
+func bindSetting() setting {
+	return setting{name: "bind_address", def: "auto", check: func(v string) error {
+		if v == "auto" || v == "all" || net.ParseIP(v) != nil {
+			return nil
+		}
+		return fmt.Errorf("must be auto, all, or an IP address")
+	}}
+}
+
+// primaryAddress finds the node's own address: the one the kernel would use to
+// reach the network. It is a variable so tests can fix it. It sends nothing.
+var primaryAddress = func() string {
+	c, err := net.Dial("udp4", "192.0.2.1:9") // a documentation address; UDP connect only picks a route
+	if err != nil {
+		return "127.0.0.1"
+	}
+	defer c.Close()
+	if a, ok := c.LocalAddr().(*net.UDPAddr); ok && !a.IP.IsUnspecified() {
+		return a.IP.String()
+	}
+	return "127.0.0.1"
+}
+
+// bindIP turns the bind_address setting into the address to listen on; "" means every interface.
+func bindIP(v map[string]string) string {
+	switch b := v["bind_address"]; b {
+	case "all":
+		return ""
+	case "auto":
+		return primaryAddress()
+	default:
+		return b
+	}
+}
+
+// publish builds a docker -p value that listens on the chosen address only.
+func publish(v map[string]string, hostPort, containerPort string) string {
+	if ip := bindIP(v); ip != "" {
+		if strings.Contains(ip, ":") {
+			ip = "[" + ip + "]"
+		}
+		return ip + ":" + hostPort + ":" + containerPort
+	}
+	return hostPort + ":" + containerPort
 }
 
 var webPortSetting = func(def string) setting {
@@ -340,13 +397,13 @@ var appCatalog = map[string]*appSpec{
 	},
 	"nodeexporter": {
 		name: "nodeexporter", container: "nodeexporter", image: "prom/node-exporter:v1.8.2", port: "web_port",
-		settings: []setting{webPortSetting("19100")}, // 9100 is often taken, so this stays clear of it
+		settings: []setting{webPortSetting("19100"), bindSetting()}, // 9100 is often taken, so this stays clear of it
 		run: func(v map[string]string, dir string) []string {
 			// On the host's network and process list, so it reports the node and not the container.
 			return []string{"--network", "host", "--pid", "host", "-v", "/:/host:ro,rslave"}
 		},
 		cmd: func(v map[string]string) []string {
-			return []string{"--path.rootfs=/host", "--web.listen-address=:" + v["web_port"]}
+			return []string{"--path.rootfs=/host", "--web.listen-address=" + net.JoinHostPort(bindIP(v), v["web_port"])}
 		},
 		endpoints: func(web int) []*pb.AppEndpoint {
 			return []*pb.AppEndpoint{{Name: "metrics", Port: int32(web), Protocol: "tcp"}}
@@ -354,10 +411,11 @@ var appCatalog = map[string]*appSpec{
 	},
 	"prometheus": {
 		name: "prometheus", container: "prometheus", image: "prom/prometheus:v2.55.1", port: "web_port",
-		settings: []setting{{name: "targets", required: true, check: checkTargets}, webPortSetting("9090")},
+		settings: []setting{{name: "targets", required: true, check: checkTargets}, webPortSetting("9090"), bindSetting()},
+		uid:      65534, // nobody, as the image runs it
 		run: func(v map[string]string, dir string) []string {
 			return []string{
-				"-p", v["web_port"] + ":9090/tcp", "--user", "0",
+				"-p", publish(v, v["web_port"], "9090/tcp"), "--user", "65534",
 				"-e", "PROM_CONF=" + prometheusConfig(v["targets"]),
 				"-v", filepath.Join(dir, "data") + ":/prometheus",
 				"--entrypoint", "sh",
@@ -377,11 +435,13 @@ var appCatalog = map[string]*appSpec{
 			{name: "password", required: true, secretEnv: "GF_SECURITY_ADMIN_PASSWORD", check: passwordCheck},
 			{name: "dashboard", def: "", check: checkDashboard},
 			webPortSetting("3000"),
+			bindSetting(),
 		},
+		uid: 472, // grafana, as the image runs it
 		run: func(v map[string]string, dir string) []string {
 			ds := fmt.Sprintf("apiVersion: 1\ndatasources:\n  - name: Prometheus\n    type: prometheus\n    access: proxy\n    url: %s\n    isDefault: true\n", v["prometheus_url"])
 			return []string{
-				"-p", v["web_port"] + ":3000/tcp", "--user", "0",
+				"-p", publish(v, v["web_port"], "3000/tcp"), "--user", "472",
 				"-e", "GF_USERS_ALLOW_SIGN_UP=false",
 				"-e", "GF_DATASOURCE=" + ds,
 				"-e", "GF_DASHBOARD=" + v["dashboard"],

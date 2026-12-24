@@ -239,38 +239,12 @@ func canSudo(e sysEnv, u passwdEntry, groups []string) bool {
 			return true
 		}
 	}
-	files := []string{"/etc/sudoers"}
-	if ents, err := os.ReadDir(e.fs.path("/etc/sudoers.d")); err == nil {
-		for _, ent := range ents {
-			if !ent.IsDir() && !strings.ContainsAny(ent.Name(), ".~") {
-				files = append(files, "/etc/sudoers.d/"+ent.Name())
-			}
-		}
+	rules, complete := readSudoRules(e)
+	if !complete {
+		return false // a rule may have been missed or misread, so nobody is counted on it
 	}
-	for _, f := range files {
-		b, err := os.ReadFile(e.fs.path(f))
-		if err != nil {
-			continue
-		}
-		for _, l := range lines(b) {
-			if strings.HasPrefix(l, "#") || strings.HasPrefix(l, "Defaults") {
-				continue
-			}
-			first := strings.Fields(l)
-			if len(first) == 0 {
-				continue
-			}
-			if first[0] == u.name || first[0] == "%"+u.name {
-				return true
-			}
-			for _, g := range groups {
-				if first[0] == "%"+g && g != "" && strings.Contains(l, "ALL") {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	full, _ := sudoFullFor(e, rules, u.name, groups)
+	return full
 }
 
 // sshMatchName is how sshd matches a user or group against a pattern list: * and ? only.
