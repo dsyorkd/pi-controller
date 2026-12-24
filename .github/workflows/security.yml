@@ -1,0 +1,78 @@
+name: Security scans
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly, because a new advisory can make an unchanged tree fail
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    name: Known vulnerabilities in Go dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Fails only for a vulnerable function the code can actually reach
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  gosec:
+    name: gosec (rules with no open findings)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Only rules that report nothing today, so the job fails on a new finding. The noisy rules
+      # (file paths, integer conversions, subprocess arguments) are left out until they are triaged.
+      - name: gosec
+        run: >
+          go run github.com/securego/gosec/v2/cmd/gosec@v2.31.0 -quiet -exclude-generated
+          -include=G102,G107,G108,G110,G111,G201,G202,G203,G401,G403,G404,G405,G406,G407,G501,G502,G503,G504,G505,G506,G507,G601
+          ./...
+
+  npm-audit:
+    name: Known vulnerabilities in the desktop app's packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: npm audit
+        working-directory: desktop
+        run: npm audit --omit=dev --audit-level=high
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The files as they are now. History is not scanned: old commits hold findings that are handled
+      # in the security plan, and rewriting history is not part of this job.
+      - name: gitleaks
+        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 dir --no-banner --redact -c .gitleaks.toml .
