@@ -37,6 +37,8 @@ type Client struct {
 	conns      map[string]*agentConn
 	configured map[string]pinSetup
 	pinLocks   sync.Map // pin key to *sync.Mutex
+	swept      time.Time
+	clock      func() time.Time // time.Now unless a test sets it
 }
 
 // New creates a Client that reaches agents on the given port.
@@ -149,6 +151,30 @@ type agentConn struct {
 	// legacy marks a plaintext connection to an agent that has no pin yet.
 	legacy bool
 	at     time.Time
+	used   time.Time // last time a call asked for this connection
+}
+
+// idleAfter is how long a connection can go unused before it is closed, so a
+// node that was removed (or whose address changed) does not keep its connection,
+// pin state and locks for the life of the controller.
+const idleAfter = 10 * time.Minute
+
+// sweepIdle closes connections nobody has used for idleAfter. c.mu is held.
+func (c *Client) sweepIdle(now time.Time) {
+	if now.Sub(c.swept) < time.Minute {
+		return
+	}
+	c.swept = now
+	for k, ac := range c.conns {
+		if now.Sub(ac.used) > idleAfter {
+			oc := ac.conn
+			time.AfterFunc(c.timeout, func() { _ = oc.Close() }) // calls still running get time to finish
+			delete(c.conns, k)
+			if i := strings.Index(k, "@"); i >= 0 {
+				c.dropPins(k[i+1:])
+			}
+		}
+	}
 }
 
 // agent returns the agent's address and a stub, dialing lazily. Agents are
@@ -166,6 +192,11 @@ func (c *Client) agent(node *models.Node, nodeAddr string) (string, pb.PiAgentSe
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	now := time.Now()
+	if c.clock != nil {
+		now = c.clock()
+	}
+	c.sweepIdle(now)
 	ac, ok := c.conns[key]
 	if ok && ac.legacy && time.Since(ac.at) > legacyRecheck {
 		_ = ac.conn.Close()
@@ -192,6 +223,7 @@ func (c *Client) agent(node *models.Node, nodeAddr string) (string, pb.PiAgentSe
 		}
 		c.conns[key] = ac
 	}
+	ac.used = now
 	return addr, pb.NewPiAgentServiceClient(ac.conn), nil
 }
 
@@ -447,6 +479,36 @@ func (c *Client) SystemInventory(ctx context.Context, node *models.Node) (*pb.Ge
 	resp, err := stub.GetSystemInventory(ctx, &pb.GetSystemInventoryRequest{})
 	if err != nil {
 		return nil, fmt.Errorf("agent %s system inventory: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// PlanPower asks what a reboot or shutdown would interrupt.
+func (c *Client) PlanPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerPlan, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PlanPower(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s plan power: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// ApplyPower schedules a reboot or shutdown.
+func (c *Client) ApplyPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ApplyPower(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s power: %w", node.IPAddress, err)
 	}
 	return resp, nil
 }
