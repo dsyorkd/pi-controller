@@ -470,8 +470,10 @@ message SystemChange {
   string ssh_user = 28;          // add_key and remove_key: the account
   string ssh_key = 29;           // add_key: one public key line (never a private key)
   string ssh_fingerprint = 30;   // remove_key: SHA256:... of the key to take away
-  string security_action = 31;  // kind "security": auto_updates
+  string security_action = 31;  // kind "security": auto_updates, fail2ban_ban or fail2ban_unban
   string security_enabled = 32;  // yes or no
+  string security_jail = 37;     // security action fail2ban_ban or fail2ban_unban: the jail
+  string security_ip = 38;       // the one address to ban or let back in
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -857,6 +859,7 @@ message SecurityJail {
   int32 currently_banned = 2;
   int32 total_banned = 3;
   int32 currently_failed = 4;
+  repeated string banned_ips = 5;  // the addresses banned now (at most 100)
 }
 
 message SecurityFail2ban {

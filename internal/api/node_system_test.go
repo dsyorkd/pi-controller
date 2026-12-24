@@ -34,6 +34,7 @@ type fakeSystemAgent struct {
 	calls    []string
 	jobState string
 	jobErr   string
+	security *pb.SystemChange // the last security change the node was asked to apply
 	power    *fakePower
 	format   *fakeFormat // when set, the node's one data disk
 }
@@ -137,7 +138,17 @@ func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecuri
 	if f.err != nil {
 		return nil, f.err
 	}
+	banned := []string{"203.0.113.7"}
+	if c := f.security; c != nil {
+		switch c.SecurityAction {
+		case "fail2ban_ban":
+			banned = append(banned, c.SecurityIp) // the node did what it was asked
+		case "fail2ban_unban":
+			banned = nil
+		}
+	}
 	return &pb.GetSecurityResponse{AutoUpdates: &pb.SecurityAutoUpdates{Tool: "unattended-upgrades", Installed: true, Enabled: true, Known: true},
+		Fail2Ban: &pb.SecurityFail2Ban{Installed: true, Active: true, Known: true, Jails: []*pb.SecurityJail{{Name: "sshd", BannedIps: banned}}},
 		Accounts: []*pb.SecurityAccount{{Name: "pi", Uid: 1000, CanLogin: true, State: "ok", NeverExpires: true}}, AccountsKnown: true,
 		Warnings: []string{"the account test has an empty password"}}, nil
 }
@@ -165,6 +176,9 @@ func (f *fakeSystemAgent) PlanSystemChange(_ context.Context, _ *models.Node, ch
 
 func (f *fakeSystemAgent) ApplySystemChange(_ context.Context, _ *models.Node, ch *pb.SystemChange, secs int) (*pb.SystemChangeStatus, error) {
 	f.calls = append(f.calls, fmt.Sprintf("apply %s %d", ch.Kind, secs))
+	if ch.Kind == "security" {
+		f.security = ch
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -836,4 +850,29 @@ func TestAutomaticUpdatesCanBePlannedAndABadValueIsRefused(t *testing.T) {
 	addNode(t, db)
 	assert.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"security","security_action":"auto_updates","security_enabled":"yes"}`).Code)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"security","security_action":"auto_updates","security_enabled":"`+strings.Repeat("y", 300)+`"}`).Code)
+}
+
+func TestBanningAndLettingBackInAnAddressCarriesTheJailAndIsRecorded(t *testing.T) {
+	for _, tc := range []struct{ action, ip, target string }{
+		{"fail2ban_ban", "203.0.113.50", "ban 203.0.113.50 in sshd"},
+		{"fail2ban_unban", "203.0.113.7", "let 203.0.113.7 back in to sshd"},
+	} {
+		agent := &fakeSystemAgent{}
+		srv, db := systemServer(t, agent)
+		addNode(t, db)
+		body := `{"kind":"security","security_action":"` + tc.action + `","security_jail":"sshd","security_ip":"` + tc.ip + `"}`
+		rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+		require.Less(t, rec.Code, 300, rec.Body.String())
+		require.NotNil(t, agent.security)
+		assert.Equal(t, "sshd", agent.security.SecurityJail)
+		assert.Equal(t, tc.ip, agent.security.SecurityIp)
+		var act models.NodeAction
+		require.NoError(t, db.DB().Order("id desc").First(&act).Error)
+		assert.Equal(t, tc.target, act.Target)
+	}
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	long := `{"kind":"security","security_action":"fail2ban_ban","security_jail":"sshd","security_ip":"` + strings.Repeat("1", 300) + `"}`
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", long).Code)
 }
