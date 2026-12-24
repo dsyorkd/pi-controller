@@ -292,16 +292,17 @@ func TestDeployLoadBalancerSpreadsOverTheBackends(t *testing.T) {
 	assert.Contains(t, joined, "proxy_set_header Host $http_host;")
 	assert.NotContains(t, joined, "Host $host;")
 	// The image comes before the command that writes the config and starts nginx.
-	image := indexOf(run.args, "nginx:alpine")
+	image := indexOf(run.args, "nginx:alpine@sha256:") // the readable tag stays beside the digest
 	require.GreaterOrEqual(t, image, 0)
 	assert.Equal(t, "-c", run.args[image+1])
 	assert.Contains(t, run.args[image+2], "exec nginx")
 	assert.Empty(t, run.env)
 }
 
+// indexOf finds the first element that starts with want.
 func indexOf(list []string, want string) int {
 	for i, v := range list {
-		if v == want {
+		if strings.HasPrefix(v, want) {
 			return i
 		}
 	}
