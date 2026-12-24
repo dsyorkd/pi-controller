@@ -571,7 +571,7 @@ func (s *Server) setupRoutes() {
 			nodes.POST("", s.requireRole("admin"), nodeHandler.Create)
 			nodes.PUT("/:id", s.requireRole("operator"), nodeHandler.Update)
 			nodes.POST("/:id/provision", s.requireRole("operator"), nodeHandler.Provision)
-			nodes.POST("/:id/deprovision", s.requireRole("operator"), nodeHandler.Deprovision)
+			nodes.POST("/:id/deprovision", s.requireRole("operator"), s.requireRoleWhen(removesServer, "admin"), nodeHandler.Deprovision)
 			if s.agentLifecycle != nil {
 				lifecycle := handlers.NewAgentLifecycleHandler(s.agentLifecycle, s.logger)
 				nodes.POST("/:id/maintenance", s.requireRole("operator"), lifecycle.StartMaintenance)
@@ -723,6 +723,22 @@ func (s *Server) Stop(ctx context.Context) error {
 // Router returns the underlying Gin router for testing
 func (s *Server) Router() *gin.Engine {
 	return s.router
+}
+
+// removesServer says the request takes a control plane server out of its
+// cluster, which is an admin action (the ordinary deprovision stays an operator's).
+func removesServer(c *gin.Context) bool { return c.Query("server") == "remove" }
+
+// requireRoleWhen requires role only for requests where cond holds.
+func (s *Server) requireRoleWhen(cond func(*gin.Context) bool, role string) gin.HandlerFunc {
+	mw := s.requireRole(role)
+	return func(c *gin.Context) {
+		if cond(c) {
+			mw(c)
+			return
+		}
+		c.Next()
+	}
 }
 
 // requireRole creates a middleware that requires a specific role, only if auth is enabled

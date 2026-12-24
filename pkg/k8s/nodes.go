@@ -157,3 +157,48 @@ func (c *Client) NodeExists(ctx context.Context, nodeName string) (bool, error) 
 	}
 	return true, nil
 }
+
+// ServerNode is a Kubernetes Node that is a control plane or etcd member.
+type ServerNode struct {
+	Name       string
+	InternalIP string
+	// Ready is true when the Ready condition is True. A node with no Ready
+	// condition is not ready.
+	Ready bool
+	// ReadySince is when the Ready condition last changed (zero if unknown).
+	ReadySince time.Time
+}
+
+// ListServerNodes returns the Nodes labelled as control plane, etcd or master, so
+// the caller can count the members the cluster itself believes it has.
+func (c *Client) ListServerNodes(ctx context.Context) ([]ServerNode, error) {
+	list, err := c.clientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list nodes: %w", err)
+	}
+	var out []ServerNode
+	for i := range list.Items {
+		n := &list.Items[i]
+		_, cp := n.Labels["node-role.kubernetes.io/control-plane"]
+		_, et := n.Labels["node-role.kubernetes.io/etcd"]
+		_, ms := n.Labels["node-role.kubernetes.io/master"]
+		if !cp && !et && !ms {
+			continue
+		}
+		sn := ServerNode{Name: n.Name}
+		for _, a := range n.Status.Addresses {
+			if a.Type == corev1.NodeInternalIP {
+				sn.InternalIP = a.Address
+				break
+			}
+		}
+		for _, cond := range n.Status.Conditions {
+			if cond.Type == corev1.NodeReady {
+				sn.Ready = cond.Status == corev1.ConditionTrue
+				sn.ReadySince = cond.LastTransitionTime.Time
+			}
+		}
+		out = append(out, sn)
+	}
+	return out, nil
+}

@@ -213,7 +213,8 @@ func (h *NodeHandler) Deprovision(c *gin.Context) {
 	}
 
 	if c.Query("server") == "remove" {
-		res, err := h.service.RemoveServer(c.Request.Context(), id, c.Query("force") == "true")
+		res, err := h.service.RemoveServer(c.Request.Context(), id, services.RemoveServerOptions{
+			Actor: middleware.GetUsername(c), Confirm: c.Query("confirm"), Force: c.Query("force") == "true"})
 		if err != nil {
 			h.fail(c, err, "Failed to remove server")
 			return

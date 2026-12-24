@@ -204,3 +204,31 @@ func TestNodeExists_FollowsTheNodeObject(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok, "gone once deleted")
 }
+
+func TestListServerNodes_ReturnsOnlyServersWithTheirAddressAndReadiness(t *testing.T) {
+	since := metav1.NewTime(time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC))
+	node := func(name, ip string, labels map[string]string, ready corev1.ConditionStatus) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
+			Status: corev1.NodeStatus{
+				Addresses:  []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: ip}},
+				Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: ready, LastTransitionTime: since}},
+			}}
+	}
+	cs := fake.NewSimpleClientset(
+		node("s1", "10.0.0.1", map[string]string{"node-role.kubernetes.io/control-plane": "true", "node-role.kubernetes.io/etcd": "true"}, corev1.ConditionTrue),
+		node("s2", "10.0.0.2", map[string]string{"node-role.kubernetes.io/etcd": "true"}, corev1.ConditionUnknown),
+		node("w1", "10.0.0.3", nil, corev1.ConditionTrue),
+	)
+	c := NewClientWithClientset(cs, nil, logrus.New())
+	got, err := c.ListServerNodes(context.Background())
+	require.NoError(t, err)
+	require.Len(t, got, 2, "the worker is not a server")
+	byName := map[string]ServerNode{}
+	for _, n := range got {
+		byName[n.Name] = n
+	}
+	assert.True(t, byName["s1"].Ready)
+	assert.Equal(t, "10.0.0.1", byName["s1"].InternalIP)
+	assert.False(t, byName["s2"].Ready, "unknown is not ready")
+	assert.Equal(t, since.Time, byName["s2"].ReadySince)
+}

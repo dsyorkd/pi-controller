@@ -20,6 +20,8 @@ type KubeNodeManager interface {
 	DeleteNode(ctx context.Context, nodeName string) error
 	// NodeNotReady reports whether Kubernetes sees the node as not serving.
 	NodeNotReady(ctx context.Context, nodeName string) (bool, error)
+	// ServerNodes lists the control plane and etcd nodes Kubernetes has.
+	ListServerNodes(ctx context.Context) ([]k8s.ServerNode, error)
 	// NodeExists reports whether the Node object is still there.
 	NodeExists(ctx context.Context, nodeName string) (bool, error)
 	EnsurePiNodeCRD(ctx context.Context) error

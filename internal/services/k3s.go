@@ -48,6 +48,7 @@ type K3sService struct {
 	kube          KubeNodeFactory
 	gate          LeaderGate
 	running       leases
+	now           func() time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -64,6 +65,7 @@ func NewK3sService(db *storage.Database, log logger.Interface, agent K3sAgent) *
 		pollInterval:  defaultK3sPollInterval,
 		timeout:       defaultK3sTimeout,
 		uninstallWait: defaultUninstallWait,
+		now:           time.Now,
 		ctx:           ctx,
 		cancel:        cancel,
 	}

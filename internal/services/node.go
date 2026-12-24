@@ -596,11 +596,11 @@ func (s *NodeService) Deprovision(id uint) error {
 
 // RemoveServer takes a control plane server out of an HA cluster. The cluster
 // must keep quorum without it; see K3sService.RemoveServer.
-func (s *NodeService) RemoveServer(ctx context.Context, id uint, force bool) (RemoveServerResult, error) {
+func (s *NodeService) RemoveServer(ctx context.Context, id uint, o RemoveServerOptions) (RemoveServerResult, error) {
 	if s.k3s == nil {
 		return RemoveServerResult{}, errors.Wrapf(ErrConflict, "K3s is not managed here")
 	}
-	res, err := s.k3s.RemoveServer(ctx, id, RemoveServerOptions{Force: force})
+	res, err := s.k3s.RemoveServer(ctx, id, o)
 	if err != nil {
 		return res, err
 	}

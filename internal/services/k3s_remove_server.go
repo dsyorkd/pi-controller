@@ -12,16 +12,31 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/pkg/k8s"
 )
 
 const (
-	removeServerLeaseTTL = 5 * time.Minute
+	// The lease covers the whole call: the wait for the Node to go (2 minutes) and
+	// an uninstall (up to uninstallWait) with margin.
+	removeServerLeaseTTL = 15 * time.Minute
 	removeServerTimeout  = 2 * time.Minute
 	removeServerPoll     = time.Second
+	// A server counts as dead only after Kubernetes has seen it not ready for this
+	// long: a missed lease or a network blip must not qualify.
+	removeServerDeadAfter = 10 * time.Minute
+	// A "removal started" marker is believed for this long.
+	removeServerMarkerTTL = 6 * time.Hour
+
+	// RemoveServerUntested is part of every reply until a real cluster has been run.
+	RemoveServerNote = "After removal, wipe or reinstall the machine before it is used again: K3s and its data stay on it until its agent is reached."
 )
 
 // RemoveServerOptions says how a control plane server may be removed.
 type RemoveServerOptions struct {
+	// Actor is who asked, for the audit record.
+	Actor string
+	// Confirm must be the server's name, so a stray call cannot remove one.
+	Confirm string
 	// Force removes a server that still looks alive (its agent answers, or
 	// Kubernetes sees it ready). Without it only a dead server is removed.
 	Force bool
@@ -39,14 +54,16 @@ type RemoveServerResult struct {
 // the node. Every step before the unlink leaves the node linked, so a failure is
 // safe to retry. A cluster that has lost quorum is refused: that needs K3s's own
 // cluster-reset procedure.
-func (s *K3sService) RemoveServer(ctx context.Context, nodeID uint, o RemoveServerOptions) (RemoveServerResult, error) {
-	var res RemoveServerResult
+func (s *K3sService) RemoveServer(ctx context.Context, nodeID uint, o RemoveServerOptions) (res RemoveServerResult, err error) {
 	var node models.Node
 	if err := s.db.DB().First(&node, nodeID).Error; err != nil {
 		return res, notFoundOr(err, "node")
 	}
 	if node.ClusterID == nil || !node.IsMaster() {
 		return res, fmt.Errorf("%w: node %q is not a server of a cluster", ErrConflict, node.Name)
+	}
+	if strings.TrimSpace(o.Confirm) != node.Name {
+		return res, fmt.Errorf("%w: to remove server %q, confirm its name (confirm=%s)", ErrInvalidInput, node.Name, node.Name)
 	}
 	cluster, err := s.cluster(*node.ClusterID)
 	if err != nil {
@@ -59,8 +76,13 @@ func (s *K3sService) RemoveServer(ctx context.Context, nodeID uint, o RemoveServ
 	if err := checkRemovable(cluster, &node, servers); err != nil {
 		return res, err
 	}
+	res.Warnings = append(res.Warnings, RemoveServerNote,
+		"This removal has been run on three K3s servers in containers but not yet on real nodes; check the cluster's other servers afterwards.")
 	if len(servers)-1 == 2 {
 		res.Warnings = append(res.Warnings, "Two servers are left, and a cluster of two cannot lose either: its etcd needs both to keep quorum. Add a third server.")
+	}
+	if o.Force {
+		res.Warnings = append(res.Warnings, "A server that was still running may have re-created its Kubernetes Node before K3s was removed from it; check that it is gone.")
 	}
 
 	// One removal per cluster at a time, here and across the fleet.
@@ -70,52 +92,45 @@ func (s *K3sService) RemoveServer(ctx context.Context, nodeID uint, o RemoveServ
 	}
 	defer s.running.end(key)
 	owner := processOwner + "/" + uuid.NewString()
-	if err := claimLease(s.repl, key, owner, removeServerLeaseTTL); err != nil {
-		if errors.Is(err, ErrClaimed) {
+	if cerr := claimLease(s.repl, key, owner, removeServerLeaseTTL); cerr != nil {
+		if errors.Is(cerr, ErrClaimed) {
 			return res, fmt.Errorf("%w: a server of cluster %q is already being removed", ErrConflict, cluster.Name)
 		}
-		return res, err
+		return res, cerr
 	}
 	defer func() { _ = claimLease(s.repl, key, owner, 0) }()
+
+	// Every attempt is on record: written now, settled when it ends.
+	settle := s.auditRemoveServer(&node, cluster, o)
+	defer func() { settle(err) }()
 
 	name := node.NodeName
 	if name == "" {
 		name = node.Name
 	}
-	others := serverNames(servers, node.ID)
 	var agentUp bool
 	if _, aerr := s.agent.K3sStatus(ctx, &node, false); aerr == nil {
 		agentUp = true
 	}
-	// Decided against a live server other than the target: the stored endpoint
-	// may be the dead one.
+	markerKey := removalMarkerKey(&node)
 	err = s.withKubeAvoiding(cluster, &node, func(m KubeNodeManager) error {
-		live := 0
-		for _, n := range others {
-			if notReady, qerr := m.NodeNotReady(ctx, n); qerr != nil {
-				return qerr
-			} else if !notReady {
-				live++
-			}
+		members, lerr := m.ListServerNodes(ctx)
+		if lerr != nil {
+			return lerr
 		}
-		if live < quorum(len(servers)) {
-			return fmt.Errorf("%w: cluster %q has lost quorum (%d of %d servers answer without %q; %d are needed). Removing a member now cannot work: K3s's cluster-reset procedure is needed instead",
-				ErrConflict, cluster.Name, live, len(servers)-1, node.Name, quorum(len(servers)))
+		if derr := s.decideRemoval(&node, name, cluster, servers, members, agentUp, o, markerKey); derr != nil {
+			return derr
 		}
-		if !o.Force {
-			notReady, qerr := m.NodeNotReady(ctx, name)
-			if qerr != nil {
-				return qerr
-			}
-			if agentUp || !notReady {
-				return fmt.Errorf("%w: server %q still looks alive (its agent answers or Kubernetes sees it ready); to remove it anyway, ask with force", ErrConflict, node.Name)
-			}
+		// Written before the delete, to the fleet: a retry after the Node is gone
+		// may only accept "not found" because this says the removal was decided.
+		if perr := putSetting(s.db.DB(), s.repl, markerKey, time.Now().UTC().Format(time.RFC3339)); perr != nil {
+			return perr
 		}
-		if err := m.DeleteNode(ctx, name); err != nil {
-			return err
+		if derr := m.DeleteNode(ctx, name); derr != nil {
+			return derr
 		}
-		if err := m.DeletePiNode(ctx, name); err != nil {
-			return err
+		if derr := m.DeletePiNode(ctx, name); derr != nil {
+			return derr
 		}
 		return s.waitNodeGone(ctx, m, name)
 	})
@@ -135,8 +150,110 @@ func (s *K3sService) RemoveServer(ctx context.Context, nodeID uint, o RemoveServ
 	if err := s.unlinkNode(&node, cluster.ID, reachable); err != nil {
 		return res, err
 	}
+	if err := deleteSettings(s.db.DB(), s.repl, markerKey); err != nil {
+		s.logger.WithError(err).Warn("Could not clear the server removal marker")
+	}
 	s.publishCluster(cluster.ID)
 	return res, nil
+}
+
+func removalMarkerKey(node *models.Node) string {
+	id := node.MACAddress
+	if id == "" {
+		id = fmt.Sprintf("id%d", node.ID)
+	}
+	return "server.remove." + strings.ToLower(id)
+}
+
+// decideRemoval checks, against what Kubernetes says, that this is the server it
+// is thought to be, that the cluster would keep quorum and that the server is
+// dead (or forced). It changes nothing.
+func (s *K3sService) decideRemoval(node *models.Node, name string, cluster *models.Cluster, servers []models.Node, members []k8s.ServerNode, agentUp bool, o RemoveServerOptions, markerKey string) error {
+	started := s.removalStarted(markerKey)
+	var target *k8s.ServerNode
+	var others []k8s.ServerNode
+	for i := range members {
+		if members[i].Name == name {
+			target = &members[i]
+		} else {
+			others = append(others, members[i])
+		}
+	}
+	switch {
+	case target == nil && !started:
+		return fmt.Errorf("%w: Kubernetes has no server called %q, so it cannot be told which server this is; nothing was changed", ErrConflict, name)
+	case target != nil && node.IPAddress != "" && target.InternalIP != node.IPAddress:
+		return fmt.Errorf("%w: Kubernetes has a server called %q at %s, but this node is at %s; nothing was changed", ErrConflict, name, target.InternalIP, node.IPAddress)
+	}
+	// The cluster's own count of control plane members must be the one pi has,
+	// or the quorum arithmetic is wrong (a hand-joined server, a missing record).
+	want := len(servers)
+	if target == nil {
+		want-- // already deleted by an earlier attempt
+	}
+	if len(members) != want {
+		return fmt.Errorf("%w: Kubernetes lists %d control plane servers for cluster %q but pi has %d; fix the difference first (a server joined by hand, or one missing here)", ErrConflict, len(members), cluster.Name, want)
+	}
+	live := 0
+	for _, m := range others {
+		if m.Ready {
+			live++
+		}
+	}
+	if live < quorum(len(servers)) {
+		return fmt.Errorf("%w: cluster %q has lost quorum (%d of %d servers are ready without %q; %d are needed). Removing a member now cannot work: K3s's cluster-reset procedure is needed instead",
+			ErrConflict, cluster.Name, live, len(others), node.Name, quorum(len(servers)))
+	}
+	if o.Force || target == nil {
+		return nil
+	}
+	if agentUp || target.Ready {
+		return fmt.Errorf("%w: server %q still looks alive (its agent answers or Kubernetes sees it ready); to remove it anyway, ask with force", ErrConflict, node.Name)
+	}
+	if target.ReadySince.IsZero() {
+		return fmt.Errorf("%w: Kubernetes does not say how long %q has been not ready, so it is not treated as dead; ask with force if it is", ErrConflict, node.Name)
+	}
+	if left := removeServerDeadAfter - s.now().Sub(target.ReadySince); left > 0 {
+		return fmt.Errorf("%w: server %q has been not ready only since %s; it counts as dead after %s, so try again in %s (or ask with force)",
+			ErrConflict, node.Name, target.ReadySince.Format(time.RFC3339), removeServerDeadAfter, left.Round(time.Second))
+	}
+	return nil
+}
+
+// removalStarted says an earlier attempt decided to remove this server.
+func (s *K3sService) removalStarted(key string) bool {
+	var row models.Setting
+	if s.db.DB().Where("key = ?", key).First(&row).Error != nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, row.Value)
+	return err == nil && s.now().Sub(at) < removeServerMarkerTTL
+}
+
+// auditRemoveServer writes the record of the attempt and returns what settles it.
+func (s *K3sService) auditRemoveServer(node *models.Node, c *models.Cluster, o RemoveServerOptions) func(error) {
+	action := "remove-server"
+	if o.Force {
+		action = "remove-server (force)"
+	}
+	actor := o.Actor
+	if actor == "" {
+		actor = "unknown"
+	}
+	rec := &models.NodeAction{Actor: actor, NodeID: node.ID, NodeName: node.Name, Area: "cluster", Action: action, Target: c.Name, Result: models.NodeActionStarted}
+	if err := s.db.DB().Create(rec).Error; err != nil {
+		s.logger.WithError(err).Warn("Could not record a server removal")
+		return func(error) {}
+	}
+	return func(err error) {
+		cols := map[string]any{"result": models.NodeActionOK}
+		if err != nil {
+			cols = map[string]any{"result": models.NodeActionFailed, "detail": err.Error()}
+		}
+		if uerr := s.db.DB().Model(rec).Updates(cols).Error; uerr != nil {
+			s.logger.WithError(uerr).Warn("Could not settle the record of a server removal")
+		}
+	}
 }
 
 // checkRemovable refuses what cannot be done before anything is touched.
@@ -162,21 +279,6 @@ func (s *K3sService) clusterServers(clusterID uint) ([]models.Node, error) {
 	var servers []models.Node
 	err := s.db.DB().Where("cluster_id = ? AND role = ?", clusterID, models.NodeRoleMaster).Find(&servers).Error
 	return servers, err
-}
-
-func serverNames(servers []models.Node, except uint) []string {
-	var out []string
-	for _, n := range servers {
-		if n.ID == except {
-			continue
-		}
-		name := n.NodeName
-		if name == "" {
-			name = n.Name
-		}
-		out = append(out, name)
-	}
-	return out
 }
 
 // withKubeAvoiding runs fn against the cluster's API through a server other than
