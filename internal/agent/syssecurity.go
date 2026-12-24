@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"net/netip"
 	"os"
@@ -68,9 +69,38 @@ func fileHas(e sysEnv, path string, re *regexp.Regexp) (found, readable bool) {
 }
 
 var (
-	reAptUnattended = regexp.MustCompile(`(?m)^\s*APT::Periodic::Unattended-Upgrade\s+"?([1-9][0-9]*)"?\s*;`)
-	reDnfUpgrade    = regexp.MustCompile(`(?m)^\s*upgrade_type\s*=\s*(\w+)`)
+	reAptDumpUnattended = regexp.MustCompile(`^APT::Periodic::Unattended-Upgrade\s+"([^"]*)"\s*;`)
+	reAptDumpOrigin     = regexp.MustCompile(`^Unattended-Upgrade::(?:Allowed-Origins|Origins-Pattern)::?\s+"([^"]*)"\s*;`)
+	reDnfUpgrade        = regexp.MustCompile(`(?m)^\s*upgrade_type\s*=\s*(\w+)`)
 )
+
+// aptSettings asks apt itself what it will do. apt-config dump prints the merged result of every file apt reads
+// (apt.conf, apt.conf.d with its own skip rules, comments, nested forms), so the last setting wins exactly as it does
+// when the daily job runs. known is false when apt-config is missing or fails: the caller reports "could not tell".
+func aptSettings(ctx context.Context, e sysEnv) (on, known bool, origins []string) {
+	if !e.has("apt-config") {
+		return false, false, nil
+	}
+	out, err := fwRun(ctx, e, "apt-config", "dump")
+	if err != nil || !bytes.Contains(out, []byte("APT::")) {
+		return false, false, nil
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if m := reAptDumpUnattended.FindStringSubmatch(line); m != nil {
+			on = strings.TrimSpace(m[1]) != "0" && strings.TrimSpace(m[1]) != ""
+		}
+		if m := reAptDumpOrigin.FindStringSubmatch(line); m != nil && len(origins) < 20 {
+			origins = append(origins, clip(m[1], 120))
+		}
+	}
+	return on, true, origins
+}
+
+// dnfApplies reports whether /etc/dnf/automatic.conf lets the plain dnf-automatic timer install updates.
+func dnfApplies(e sysEnv) bool {
+	conf, _ := os.ReadFile(e.fs.path("/etc/dnf/automatic.conf"))
+	return regexp.MustCompile(`(?m)^\s*apply_updates\s*=\s*(yes|true|1|on)`).Match(conf)
+}
 
 func securityAutoUpdates(ctx context.Context, e sysEnv) *pb.SecurityAutoUpdates {
 	a := &pb.SecurityAutoUpdates{Tool: "none"}
@@ -78,15 +108,29 @@ func securityAutoUpdates(ctx context.Context, e sysEnv) *pb.SecurityAutoUpdates 
 	switch {
 	case exists("/usr/bin/unattended-upgrade") || exists("/etc/apt/apt.conf.d/50unattended-upgrades"):
 		a.Tool, a.Installed = "unattended-upgrades", true
-		on, readable := fileHas(e, "/etc/apt/apt.conf.d/20auto-upgrades", reAptUnattended)
+		on, readable, origins := aptSettings(ctx, e)
 		timer, tknown := unitEnabled(ctx, e, "apt-daily-upgrade.timer")
 		a.Known = readable && tknown
 		a.Enabled = on && timer
+		a.Origins = origins
+		a.Installs = "listed"
+		if readable && len(origins) > 0 {
+			a.Installs = "security"
+			for _, o := range origins {
+				if !strings.Contains(strings.ToLower(o), "security") {
+					a.Installs = "listed"
+				}
+			}
+		} else if readable {
+			a.Installs = "unknown"
+		}
 		switch {
-		case !a.Known:
-			a.Detail = "could not read whether it is switched on"
+		case !readable:
+			a.Detail = "apt did not say whether it is switched on (apt-config dump failed)"
+		case !tknown:
+			a.Detail = "could not read whether the apt-daily-upgrade timer is enabled"
 		case !on:
-			a.Detail = "installed, but APT::Periodic::Unattended-Upgrade is not set to 1"
+			a.Detail = "installed, but apt does not have APT::Periodic::Unattended-Upgrade set to 1"
 		case !timer:
 			a.Detail = "set to 1, but the apt-daily-upgrade timer is not enabled"
 		default:
@@ -94,15 +138,29 @@ func securityAutoUpdates(ctx context.Context, e sysEnv) *pb.SecurityAutoUpdates 
 		}
 	case exists("/usr/bin/dnf-automatic") || exists("/etc/dnf/automatic.conf"):
 		a.Tool, a.Installed = "dnf-automatic", true
-		on, known := unitEnabled(ctx, e, "dnf-automatic.timer", "dnf-automatic-install.timer", "dnf-automatic-notifyonly.timer", "dnf-automatic-download.timer")
-		a.Known, a.Enabled = known, on
-		if b, err := os.ReadFile(e.fs.path("/etc/dnf/automatic.conf")); err == nil {
-			if m := reDnfUpgrade.FindSubmatch(b); m != nil {
-				a.Detail = "upgrade_type = " + clip(string(m[1]), 20)
+		// Only the timers that install count: "notifyonly" and "download" never apply an update.
+		inst, known := unitEnabled(ctx, e, "dnf-automatic-install.timer")
+		plain, k2 := unitEnabled(ctx, e, "dnf-automatic.timer")
+		a.Known = known || k2
+		conf, cerr := os.ReadFile(e.fs.path("/etc/dnf/automatic.conf"))
+		a.Enabled = inst || (plain && dnfApplies(e))
+		a.Installs = "unknown"
+		if cerr == nil {
+			a.Installs = "all" // dnf-automatic's default upgrade_type is "default": every update
+		}
+		if m := reDnfUpgrade.FindSubmatch(conf); m != nil {
+			a.Detail = "upgrade_type = " + clip(string(m[1]), 20)
+			switch string(m[1]) {
+			case "security":
+				a.Installs = "security"
+			case "default":
+				a.Installs = "all"
+			default:
+				a.Installs = "unknown"
 			}
 		}
-		if !on && known {
-			a.Detail = strings.TrimSpace("the timer is not enabled. " + a.Detail)
+		if !a.Enabled && a.Known {
+			a.Detail = strings.TrimSpace("no timer that installs updates is enabled. " + a.Detail)
 		}
 	case exists("/etc/yum/yum-cron.conf"):
 		a.Tool, a.Installed = "yum-cron", true

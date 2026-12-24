@@ -52,6 +52,9 @@ type SystemChangeRequest struct {
 	SSHUser         string `json:"ssh_user,omitempty"`        // add_key and remove_key: the account
 	SSHKey          string `json:"ssh_key,omitempty"`         // add_key: one public key line, never a private key
 	SSHFingerprint  string `json:"ssh_fingerprint,omitempty"` // remove_key: SHA256:...
+	// security
+	SecurityAction  string `json:"security_action,omitempty"`  // auto_updates
+	SecurityEnabled string `json:"security_enabled,omitempty"` // yes or no
 }
 
 // SystemChangePlanView is what a change would do, from the node's own check.
@@ -87,7 +90,7 @@ const (
 	changeConfirm  = 120  // seconds the node waits for a confirmation before rolling back
 )
 
-var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true}
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true}
 
 // toPB checks a request's shape (the node checks its meaning) so the audit
 // trail and the agent only ever see short, plain values.
@@ -101,7 +104,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		}
 	}
 	// Every value is limited in length and may not hold a line break.
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint}} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled}} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
@@ -116,7 +119,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		Interface: r.Interface, Ipv4Method: r.IPv4Method, Ipv4Address: r.IPv4Address, Ipv4Gateway: r.IPv4Gateway, AllowPath: r.AllowPath,
 		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly, AllowShared: r.AllowShared,
 		FirewallAction: r.FirewallAction, FirewallPort: r.FirewallPort, FirewallProtocol: r.FirewallProtocol, FirewallSource: r.FirewallSource, FirewallBackend: r.FirewallBackend,
-		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint}, nil
+		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint, SecurityAction: r.SecurityAction, SecurityEnabled: r.SecurityEnabled}, nil
 }
 
 // target is a short description for the audit trail.
@@ -142,6 +145,11 @@ func (r SystemChangeRequest) target() string {
 			t += " from " + r.FirewallSource
 		}
 		return t
+	case "security":
+		if r.SecurityEnabled == "yes" {
+			return "turn on automatic security updates"
+		}
+		return "turn off automatic security updates"
 	case "ssh":
 		switch r.SSHAction {
 		case "add_key":
@@ -314,6 +322,8 @@ func (s *NodeSystemService) verifyChange(ctx context.Context, node *models.Node,
 		}
 	case "ssh":
 		return s.verifySSH(ctx, node, req)
+	case "security":
+		return s.verifySecurity(ctx, node, req)
 	case "dns":
 		// systemd-resolved lists its local stub here, so only a plain resolv.conf can be compared.
 		if inv.GetDns().GetResolver() == "static" {
@@ -459,4 +469,20 @@ func publicKeyFingerprint(line string) string {
 		return ""
 	}
 	return ssh.FingerprintSHA256(pub)
+}
+
+// verifySecurity reads the node's security view again and checks that automatic security updates are as asked.
+func (s *NodeSystemService) verifySecurity(ctx context.Context, node *models.Node, req SystemChangeRequest) error {
+	r, err := s.agent.Security(ctx, node)
+	if err != nil {
+		return fmt.Errorf("the node's security settings could not be read: %w", err)
+	}
+	au := r.GetAutoUpdates()
+	if !au.GetKnown() {
+		return fmt.Errorf("the node could not say whether automatic updates are on")
+	}
+	if au.GetEnabled() != (req.SecurityEnabled == "yes") {
+		return fmt.Errorf("the node reports automatic updates %s", map[bool]string{true: "on", false: "off"}[au.GetEnabled()])
+	}
+	return nil
 }

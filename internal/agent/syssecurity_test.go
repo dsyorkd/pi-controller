@@ -75,17 +75,17 @@ func TestTheSecurityViewSaysWhenShadowOrSudoersCannotBeRead(t *testing.T) {
 }
 
 func TestTheSecurityViewReadsAutomaticUpdatesPerFamily(t *testing.T) {
-	e := fakeEnv(t, []string{"systemctl"}, map[string]string{"systemctl is-enabled apt-daily-upgrade.timer": "enabled\n"})
+	e := fakeEnv(t, []string{"systemctl", "apt-config"}, map[string]string{"systemctl is-enabled apt-daily-upgrade.timer": "enabled\n", "apt-config dump": "APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n"})
 	writeFile(t, e.fs.root, "etc/apt/apt.conf.d/50unattended-upgrades", "x")
-	writeFile(t, e.fs.root, "etc/apt/apt.conf.d/20auto-upgrades", "APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n")
 	a := securityAutoUpdates(context.Background(), e)
 	assert.Equal(t, "unattended-upgrades", a.Tool)
 	assert.True(t, a.Enabled && a.Known)
 
-	writeFile(t, e.fs.root, "etc/apt/apt.conf.d/20auto-upgrades", "APT::Periodic::Unattended-Upgrade \"0\";\n")
+	e = fakeEnv(t, []string{"systemctl", "apt-config"}, map[string]string{"systemctl is-enabled apt-daily-upgrade.timer": "enabled\n", "apt-config dump": "APT::Periodic::Unattended-Upgrade \"0\";\n"})
+	writeFile(t, e.fs.root, "etc/apt/apt.conf.d/50unattended-upgrades", "x")
 	a = securityAutoUpdates(context.Background(), e)
 	assert.False(t, a.Enabled)
-	assert.Contains(t, a.Detail, "not set to 1")
+	assert.Contains(t, a.Detail, "does not have")
 
 	d := fakeEnv(t, []string{"systemctl"}, map[string]string{"systemctl is-enabled dnf-automatic.timer": "disabled\n", "systemctl is-enabled dnf-automatic-install.timer": "disabled\n", "systemctl is-enabled dnf-automatic-notifyonly.timer": "disabled\n", "systemctl is-enabled dnf-automatic-download.timer": "disabled\n"})
 	writeFile(t, d.fs.root, "etc/dnf/automatic.conf", "[commands]\nupgrade_type = security\n")
