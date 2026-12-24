@@ -365,18 +365,6 @@ func (c *Client) SetNodeInfo(nodeInfo *NodeInfo) {
 	c.nodeInfo = nodeInfo
 }
 
-// GetNodeInfo returns the current node information
-func (c *Client) GetNodeInfo() *NodeInfo {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.nodeInfo == nil {
-		return nil
-	}
-	// Return a copy to avoid race conditions
-	info := *c.nodeInfo
-	return &info
-}
-
 // createCallContext creates a context with timeout for gRPC calls
 func (c *Client) createCallContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, c.config.RequestTimeout)
