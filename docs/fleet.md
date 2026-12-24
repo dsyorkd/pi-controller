@@ -59,10 +59,22 @@ signing key is yours to set the same on every node and is not shared.)
 
 - **First node** (`bootstrap: true`): starts a new fleet and shares everything it
   already holds, so nothing is lost.
-- **Other nodes**: set `enabled: true` and leave `bootstrap` off. They must start
+- **Other nodes**: set `enabled: true` and leave `bootstrap` off. They should start
   with an **empty database**; a node that already has nodes, clusters or users
-  refuses to start rather than have them silently replaced. Move the old database
-  aside first.
+  refuses to start rather than have them silently replaced. To let the fleet's
+  records replace them (for example a machine that used to be a control plane
+  itself), set `fleet.replication.discard_local: true`. A certificate authority
+  the node made for itself is moved aside next to the original
+  (`ca.pre-fleet-<time>`), so the fleet keeps one root. Accounts take the fleet's
+  version, so every session the old local account had ends and everyone signs in
+  once more.
+- **Backup.** The first time replication starts on a node, before anything is
+  changed, the database is copied to `<data_dir>/backups/pre-fleet-<time>.db`
+  (SQLite's `VACUUM INTO`, mode 0600) and the copy is checked with
+  `PRAGMA integrity_check`. If either step fails, replication does not start and
+  nothing is changed. To go back: stop the service, put the backup in place of
+  the database, delete `<data_dir>/raft` and `raft-tls`, and set
+  `fleet.replication.enabled: false`.
 - **Enrol a node first.** Raft and forwarded writes run over mutual TLS, and a
   node is only accepted if its certificate was issued directly by the fleet's CA
   and carries a node identity, and the node is a member of the group. (A

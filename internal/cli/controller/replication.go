@@ -62,13 +62,28 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 	if dir == "" {
 		dir = filepath.Join(cfg.App.DataDir, "raft")
 	}
-	if !rc.Bootstrap && !hasRaftState(dir) {
-		if err := refuseLocalData(cfg, db); err != nil {
+	first := !hasRaftState(dir)
+	if first && !rc.Bootstrap {
+		if err := refuseLocalData(cfg, db, rc.DiscardLocal); err != nil {
 			return nil, err
 		}
 	}
-	if !rc.Bootstrap && !hasRaftState(dir) && rc.JoinVia == "" {
+	if !rc.Bootstrap && first && rc.JoinVia == "" {
 		return nil, fmt.Errorf("fleet.replication.join_via is required for a node that is joining: it is the id of the node that will admit this one")
+	}
+	if first {
+		// The way back if the fleet is not what the operator meant. Nothing has
+		// been changed yet, and nothing is if this fails.
+		backup, berr := backupBeforeFleet(db, cfg.App.DataDir, time.Now())
+		if berr != nil {
+			return nil, fmt.Errorf("replication was not started and nothing was changed: %w", berr)
+		}
+		log.WithField("backup", backup).Info("Backed up the database before joining the fleet's shared state")
+		if !rc.Bootstrap && rc.DiscardLocal {
+			if err := setAsideLocalCA(cfg, time.Now()); err != nil {
+				return nil, err
+			}
+		}
 	}
 	tc, err := fleetTLS(cfg, id, addr)
 	if err != nil {
@@ -102,15 +117,34 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 	return node, nil
 }
 
+// setAsideLocalCA moves a certificate authority this node made for itself out of
+// the way, so a node that joins does not keep a second root. It is kept next to
+// the original, not deleted.
+func setAsideLocalCA(cfg *config.Config, now time.Time) error {
+	dir := filepath.Join(cfg.App.DataDir, "ca")
+	if !ca.Exists(dir) {
+		return nil
+	}
+	aside := dir + ".pre-fleet-" + now.UTC().Format("20060102T150405Z")
+	if err := os.Rename(dir, aside); err != nil {
+		return fmt.Errorf("move this node's own certificate authority aside: %w", err)
+	}
+	return nil
+}
+
 func hasRaftState(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, "raft.db"))
 	return err == nil
 }
 
-// refuseLocalData stops a joining node that already holds shared records.
-func refuseLocalData(cfg *config.Config, db *storage.Database) error {
+// refuseLocalData stops a joining node that already holds shared records, unless
+// the operator allowed the fleet's records to replace them (discard_local).
+func refuseLocalData(cfg *config.Config, db *storage.Database, discard bool) error {
+	if discard {
+		return nil
+	}
 	if ca.Exists(filepath.Join(cfg.App.DataDir, "ca")) {
-		return fmt.Errorf("this node already has a certificate authority of its own in %s; joining would leave the fleet with two roots. Move it aside first", filepath.Join(cfg.App.DataDir, "ca"))
+		return fmt.Errorf("this node already has a certificate authority of its own in %s; joining would leave the fleet with two roots. Move it aside first, or set fleet.replication.discard_local", filepath.Join(cfg.App.DataDir, "ca"))
 	}
 	for _, m := range []interface{}{&models.Node{}, &models.Cluster{}, &models.User{}} {
 		var n int64
@@ -119,7 +153,8 @@ func refuseLocalData(cfg *config.Config, db *storage.Database) error {
 		}
 		if n > 0 {
 			return fmt.Errorf("this node already has nodes, clusters or users of its own; joining the fleet would replace them. " +
-				"Start it with a fresh database (move the old one aside), or make it the first node with fleet.replication.bootstrap")
+				"Start it with a fresh database (move the old one aside), make it the first node with fleet.replication.bootstrap, " +
+				"or set fleet.replication.discard_local to back it up and let the fleet's records replace its own")
 		}
 	}
 	return nil

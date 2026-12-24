@@ -172,6 +172,11 @@ type ReplicationConfig struct {
 	// Bootstrap makes this node the first of a new fleet. Every other node
 	// leaves it false and is added by the leader.
 	Bootstrap bool `yaml:"bootstrap"`
+	// DiscardLocal lets a node that already holds nodes, clusters or users join
+	// a fleet anyway. Its database is backed up first, and the fleet's records
+	// replace its own. Without it such a node refuses to join, so one fleet's
+	// data is never replaced by another's by accident.
+	DiscardLocal bool `yaml:"discard_local"`
 	// DataDir holds the Raft log (default <data_dir>/raft).
 	DataDir string `yaml:"data_dir"`
 	// NodeID names this node in the group (default: the hostname).
