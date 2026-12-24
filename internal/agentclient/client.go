@@ -451,6 +451,36 @@ func (c *Client) SystemInventory(ctx context.Context, node *models.Node) (*pb.Ge
 	return resp, nil
 }
 
+// PlanPower asks what a reboot or shutdown would interrupt.
+func (c *Client) PlanPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerPlan, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PlanPower(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s plan power: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// ApplyPower schedules a reboot or shutdown.
+func (c *Client) ApplyPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ApplyPower(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s power: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ServiceAction runs one validated systemd action on the node.
 func (c *Client) ServiceAction(ctx context.Context, node *models.Node, unit, action string) (*pb.ServiceInfo, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)

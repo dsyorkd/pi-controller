@@ -37,6 +37,8 @@ const (
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
 	PiAgentService_GetPackageJob_FullMethodName             = "/pi_agent.PiAgentService/GetPackageJob"
 	PiAgentService_PreviewPackageJob_FullMethodName         = "/pi_agent.PiAgentService/PreviewPackageJob"
+	PiAgentService_PlanPower_FullMethodName                 = "/pi_agent.PiAgentService/PlanPower"
+	PiAgentService_ApplyPower_FullMethodName                = "/pi_agent.PiAgentService/ApplyPower"
 	PiAgentService_PlanSystemChange_FullMethodName          = "/pi_agent.PiAgentService/PlanSystemChange"
 	PiAgentService_ApplySystemChange_FullMethodName         = "/pi_agent.PiAgentService/ApplySystemChange"
 	PiAgentService_ConfirmSystemChange_FullMethodName       = "/pi_agent.PiAgentService/ConfirmSystemChange"
@@ -84,6 +86,8 @@ type PiAgentServiceClient interface {
 	StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error)
 	GetPackageJob(ctx context.Context, in *GetPackageJobRequest, opts ...grpc.CallOption) (*PackageJobStatus, error)
 	PreviewPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*PackagePreview, error)
+	PlanPower(ctx context.Context, in *PowerRequest, opts ...grpc.CallOption) (*PowerPlan, error)
+	ApplyPower(ctx context.Context, in *PowerRequest, opts ...grpc.CallOption) (*PowerStatus, error)
 	PlanSystemChange(ctx context.Context, in *SystemChange, opts ...grpc.CallOption) (*SystemChangePlan, error)
 	ApplySystemChange(ctx context.Context, in *ApplySystemChangeRequest, opts ...grpc.CallOption) (*SystemChangeStatus, error)
 	ConfirmSystemChange(ctx context.Context, in *ConfirmSystemChangeRequest, opts ...grpc.CallOption) (*SystemChangeStatus, error)
@@ -292,6 +296,26 @@ func (c *piAgentServiceClient) PreviewPackageJob(ctx context.Context, in *StartP
 	return out, nil
 }
 
+func (c *piAgentServiceClient) PlanPower(ctx context.Context, in *PowerRequest, opts ...grpc.CallOption) (*PowerPlan, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PowerPlan)
+	err := c.cc.Invoke(ctx, PiAgentService_PlanPower_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) ApplyPower(ctx context.Context, in *PowerRequest, opts ...grpc.CallOption) (*PowerStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PowerStatus)
+	err := c.cc.Invoke(ctx, PiAgentService_ApplyPower_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) PlanSystemChange(ctx context.Context, in *SystemChange, opts ...grpc.CallOption) (*SystemChangePlan, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SystemChangePlan)
@@ -463,6 +487,8 @@ type PiAgentServiceServer interface {
 	StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error)
 	GetPackageJob(context.Context, *GetPackageJobRequest) (*PackageJobStatus, error)
 	PreviewPackageJob(context.Context, *StartPackageJobRequest) (*PackagePreview, error)
+	PlanPower(context.Context, *PowerRequest) (*PowerPlan, error)
+	ApplyPower(context.Context, *PowerRequest) (*PowerStatus, error)
 	PlanSystemChange(context.Context, *SystemChange) (*SystemChangePlan, error)
 	ApplySystemChange(context.Context, *ApplySystemChangeRequest) (*SystemChangeStatus, error)
 	ConfirmSystemChange(context.Context, *ConfirmSystemChangeRequest) (*SystemChangeStatus, error)
@@ -544,6 +570,12 @@ func (UnimplementedPiAgentServiceServer) GetPackageJob(context.Context, *GetPack
 }
 func (UnimplementedPiAgentServiceServer) PreviewPackageJob(context.Context, *StartPackageJobRequest) (*PackagePreview, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method PreviewPackageJob not implemented")
+}
+func (UnimplementedPiAgentServiceServer) PlanPower(context.Context, *PowerRequest) (*PowerPlan, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PlanPower not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ApplyPower(context.Context, *PowerRequest) (*PowerStatus, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApplyPower not implemented")
 }
 func (UnimplementedPiAgentServiceServer) PlanSystemChange(context.Context, *SystemChange) (*SystemChangePlan, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method PlanSystemChange not implemented")
@@ -929,6 +961,42 @@ func _PiAgentService_PreviewPackageJob_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_PlanPower_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PowerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).PlanPower(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_PlanPower_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).PlanPower(ctx, req.(*PowerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_ApplyPower_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PowerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ApplyPower(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ApplyPower_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ApplyPower(ctx, req.(*PowerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_PlanSystemChange_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(SystemChange)
 	if err := dec(in); err != nil {
@@ -1234,6 +1302,14 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "PreviewPackageJob",
 			Handler:    _PiAgentService_PreviewPackageJob_Handler,
+		},
+		{
+			MethodName: "PlanPower",
+			Handler:    _PiAgentService_PlanPower_Handler,
+		},
+		{
+			MethodName: "ApplyPower",
+			Handler:    _PiAgentService_ApplyPower_Handler,
 		},
 		{
 			MethodName: "PlanSystemChange",

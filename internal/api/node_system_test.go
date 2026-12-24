@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,6 +34,43 @@ type fakeSystemAgent struct {
 	calls    []string
 	jobState string
 	jobErr   string
+	power    *fakePower // when set, what the node says about a restart
+}
+
+// fakePower is a node that restarts: its boot id changes once a reboot was asked for.
+type fakePower struct {
+	mu       sync.Mutex
+	warnings []string
+	boot     string
+	down     bool // the node no longer answers
+	applied  *pb.PowerRequest
+}
+
+func (f *fakeSystemAgent) PlanPower(_ context.Context, _ *models.Node, req *pb.PowerRequest) (*pb.PowerPlan, error) {
+	f.calls = append(f.calls, "planpower "+req.Action)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.power == nil {
+		f.power = &fakePower{boot: "boot-1"}
+	}
+	f.power.mu.Lock()
+	defer f.power.mu.Unlock()
+	if f.power.down {
+		return nil, fmt.Errorf("agent unreachable")
+	}
+	return &pb.PowerPlan{Action: req.Action, Hostname: "pi-04", BootId: f.power.boot, Warnings: f.power.warnings, ComesBack: "yes", NeedsHostname: req.Action == "shutdown"}, nil
+}
+
+func (f *fakeSystemAgent) ApplyPower(_ context.Context, _ *models.Node, req *pb.PowerRequest) (*pb.PowerStatus, error) {
+	f.calls = append(f.calls, "applypower "+req.Action)
+	if f.err != nil {
+		return nil, f.err
+	}
+	f.power.mu.Lock()
+	defer f.power.mu.Unlock()
+	f.power.applied = req
+	return &pb.PowerStatus{Action: req.Action, BootId: f.power.boot}, nil
 }
 
 func (f *fakeSystemAgent) ServiceAction(_ context.Context, _ *models.Node, unit, action string) (*pb.ServiceInfo, error) {
