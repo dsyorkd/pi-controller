@@ -177,7 +177,10 @@ func (s *JoinService) ApproveRequest(id uint, replace bool) (*Approval, error) {
 	if err != nil {
 		return nil, err
 	}
-	cleared := s.recordPin(node.ID, fingerprint, !isNew)
+	cleared, err := s.recordPin(node.ID, fingerprint, !isNew)
+	if err != nil {
+		return nil, err
+	}
 	s.log.WithFields(map[string]interface{}{"request_id": id, "node_id": node.ID, "node": node.Name, "replaced": replace && !isNew}).Info("Join request approved")
 	if isNew {
 		s.publish(TopicNodes, EventNodeCreated, node)

@@ -496,7 +496,7 @@ func canonicalizeNodeMACs(db *gorm.DB) error {
 		ID         uint
 		MACAddress string
 	}
-	if err := db.Raw("SELECT id, mac_address FROM nodes WHERE mac_address IS NOT NULL AND mac_address <> ''").Scan(&rows).Error; err != nil {
+	if err := db.Raw("SELECT id, mac_address FROM nodes WHERE mac_address IS NOT NULL AND mac_address <> '' AND deleted_at IS NULL").Scan(&rows).Error; err != nil {
 		return err
 	}
 	taken := make(map[string]uint, len(rows))
@@ -513,6 +513,11 @@ func canonicalizeNodeMACs(db *gorm.DB) error {
 		if other, clash := taken[want]; clash {
 			log.Printf("migration: node %d keeps MAC %q: its normal form %q is already node %d", r.ID, r.MACAddress, want, other)
 			continue
+		}
+		// A removed node's row still holds its MAC; drop it so the live one can
+		// take the normal spelling (the same cleanup a re-join does).
+		if err := db.Exec("DELETE FROM nodes WHERE deleted_at IS NOT NULL AND mac_address = ?", want).Error; err != nil {
+			return err
 		}
 		if err := db.Exec("UPDATE nodes SET mac_address = ? WHERE id = ?", want, r.ID).Error; err != nil {
 			return err

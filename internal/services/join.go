@@ -143,7 +143,7 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		return s.finishJoin(result, isNew, req.AgentCertFingerprint), nil
+		return s.finishJoin(result, isNew, req.AgentCertFingerprint)
 	}
 	err = s.db.DB().Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
@@ -177,19 +177,23 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.finishJoin(result, isNew, req.AgentCertFingerprint), nil
+	return s.finishJoin(result, isNew, req.AgentCertFingerprint)
 }
 
 // finishJoin logs and announces a node that has joined.
-func (s *JoinService) finishJoin(result *JoinResult, isNew bool, fingerprint string) *JoinResult {
-	result.PinCleared = s.recordPin(result.Node.ID, fingerprint, !isNew)
+func (s *JoinService) finishJoin(result *JoinResult, isNew bool, fingerprint string) (*JoinResult, error) {
+	cleared, err := s.recordPin(result.Node.ID, fingerprint, !isNew)
+	if err != nil {
+		return nil, err
+	}
+	result.PinCleared = cleared
 	s.log.WithFields(map[string]interface{}{"node_id": result.Node.ID, "node": result.Node.Name}).Info("Node joined")
 	if isNew {
 		s.publish(TopicNodes, EventNodeCreated, result.Node)
 	} else {
 		s.publish(TopicNodes, EventNodeUpdated, result.Node)
 	}
-	return result
+	return result, nil
 }
 
 // upsertNode registers the node, or re-registers it when its MAC address is

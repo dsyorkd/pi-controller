@@ -63,6 +63,7 @@ func (s NodeStore) Apply(cmd Command) error {
 // upsertIdentity creates the node or updates its identity fields, leaving its
 // local runtime fields alone.
 func upsertIdentity(tx *gorm.DB, id NodeIdentity) error {
+	id.MACAddress = models.CanonicalMAC(id.MACAddress)
 	// A removed node's row still holds the unique name and MAC; purge it so
 	// the machine, or a replacement under the same name, can come back.
 	if err := tx.Unscoped().
@@ -127,7 +128,7 @@ func (s NodeStore) Restore(data []byte) error {
 			if id.MACAddress == "" || id.Name == "" {
 				return errors.New("snapshot has a node without a name or MAC address")
 			}
-			keep = append(keep, id.MACAddress)
+			keep = append(keep, models.CanonicalMAC(id.MACAddress))
 		}
 		q := tx.Where("mac_address <> ''")
 		if len(keep) > 0 {

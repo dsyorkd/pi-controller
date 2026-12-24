@@ -108,31 +108,34 @@ func (s *JoinService) replacesNode(db *gorm.DB, mac, offered string) *models.Rep
 // registered node was replaced by a machine that offered none, the old pin
 // would make the new machine fail its certificate check with no explanation,
 // so it is cleared (the node stays TLS-only) and the caller is told.
-func (s *JoinService) recordPin(nodeID uint, fingerprint string, replaced bool) (cleared bool) {
+func (s *JoinService) recordPin(nodeID uint, fingerprint string, replaced bool) (cleared bool, err error) {
 	if s.pins == nil {
-		return false
+		return false, nil
 	}
 	if fingerprint != "" {
 		if err := s.pins.SetPin(nodeID, fingerprint); err != nil {
 			s.log.WithError(err).WithField("node_id", nodeID).Error("Could not record the agent certificate of a node that joined")
 		}
-		return false
+		return false, nil
 	}
 	if !replaced {
-		return false
+		return false, nil
 	}
 	// A replaced node is TLS-only from now on, pinned or not.
+	// If this cannot be stored the replacement is reported as failed: the node
+	// would otherwise stay eligible for the plaintext fallback.
 	if err := s.pins.MarkTLSOnly(nodeID); err != nil {
 		s.log.WithError(err).WithField("node_id", nodeID).Error("Could not mark a replaced node as TLS-only")
+		return false, fmt.Errorf("the node was replaced but could not be marked TLS-only; approve or join again: %w", err)
 	}
 	if _, had := s.pins.Pin(nodeID); !had {
-		return false
+		return false, nil
 	}
 	if err := s.pins.ClearPin(nodeID); err != nil {
 		s.log.WithError(err).WithField("node_id", nodeID).Error("Could not clear the old agent certificate of a replaced node")
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 // liveToken says whether the join token exists, is unused and has not expired,

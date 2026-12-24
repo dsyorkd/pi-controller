@@ -12,7 +12,7 @@ import (
 func TestCanonicalizeNodeMACsSkipsCollisions(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.Exec("CREATE TABLE nodes (id INTEGER PRIMARY KEY, mac_address TEXT)").Error)
+	require.NoError(t, db.Exec("CREATE TABLE nodes (id INTEGER PRIMARY KEY, mac_address TEXT, deleted_at DATETIME)").Error)
 	for _, m := range []string{"AA-BB-CC-00-00-01", "aa:bb:cc:00:00:02", "AA:BB:CC:00:00:02", ""} {
 		require.NoError(t, db.Exec("INSERT INTO nodes (mac_address) VALUES (?)", m).Error)
 	}
