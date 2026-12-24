@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,6 +42,7 @@ func fakeEnv(t *testing.T, bins []string, cmds map[string]string) sysEnv {
 		},
 		has:      func(b string) bool { return has[b] },
 		statfs:   func(string) (int64, int64, int64, error) { return 1000, 400, 600, nil },
+		statWait: time.Second,
 		hostname: func() (string, error) { return "pi-04", nil },
 		arch:     "arm64",
 	}
@@ -92,7 +96,7 @@ func TestMountsFilterPseudoAndFlagNetwork(t *testing.T) {
 	e := fakeEnv(t, nil, nil)
 	writeFile(t, e.fs.root, "proc/self/mounts", "/dev/sda2 / ext4 rw,relatime 0 0\nproc /proc proc rw 0 0\ntmpfs /run tmpfs rw 0 0\n"+
 		"192.168.4.214:/export/data /mnt/my\\040data nfs4 rw 0 0\n/dev/sda1 /boot/firmware vfat rw 0 0\n")
-	ms, err := collectMounts(e)
+	ms, _, err := collectMounts(e)
 	require.NoError(t, err)
 	require.Len(t, ms, 3)
 	assert.Equal(t, "/", ms[0].Target)
@@ -194,4 +198,77 @@ func TestFallbackTimezone(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root2, "etc"), 0o755))
 	require.NoError(t, os.Symlink("/somewhere/else", filepath.Join(root2, "etc/localtime")))
 	assert.Empty(t, fallbackTimezone(netFS{root2}), "a link that is not a zoneinfo path must not panic or guess")
+}
+
+func TestStalledMountDoesNotHangTheInventory(t *testing.T) {
+	e := fakeEnv(t, nil, nil)
+	e.statWait = 50 * time.Millisecond
+	release := make(chan struct{})
+	var calls atomic.Int32
+	e.statfs = func(p string) (int64, int64, int64, error) {
+		if strings.HasSuffix(p, "/mnt/nas") {
+			calls.Add(1)
+			<-release // a stale NFS mount never answers
+		}
+		return 1000, 400, 600, nil
+	}
+	defer close(release)
+	writeFile(t, e.fs.root, "proc/self/mounts", "/dev/sda2 / ext4 rw 0 0\n10.0.0.9:/vol /mnt/nas nfs4 rw 0 0\n")
+
+	start := time.Now()
+	ms, slow, err := collectMounts(e)
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), 2*time.Second)
+	require.Len(t, ms, 2)
+	assert.Equal(t, []string{"/mnt/nas"}, slow)
+	assert.Equal(t, int64(1000), ms[0].TotalBytes, "the healthy mount keeps its sizes")
+	assert.Zero(t, ms[1].TotalBytes)
+
+	// Asking again must not start a second stuck call.
+	_, slow, _ = collectMounts(e)
+	assert.Equal(t, []string{"/mnt/nas"}, slow)
+	assert.Equal(t, int32(1), calls.Load())
+}
+
+func TestRunCommandStopsAtTheOutputLimit(t *testing.T) {
+	old := maxCmdOutput
+	maxCmdOutput = 1000
+	defer func() { maxCmdOutput = old }()
+	out, err := runCommand(context.Background(), "yes")
+	assert.ErrorIs(t, err, errOutputTruncated)
+	assert.Len(t, out, 1000)
+
+	out, err = runCommand(context.Background(), "echo", "hi")
+	require.NoError(t, err)
+	assert.Equal(t, "hi\n", string(out))
+}
+
+func TestInventoryWarnsWhenOutputIsCutOff(t *testing.T) {
+	e := fakeEnv(t, []string{"apk"}, nil)
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("musl-1.2.4-r2 < 1.2.4-r3\n"), errOutputTruncated
+	}
+	inv := collectInventory(context.Background(), e)
+	assert.Len(t, inv.Updates, 1)
+	found := false
+	for _, w := range inv.Warnings {
+		found = found || strings.Contains(w, "truncated")
+	}
+	assert.True(t, found, inv.Warnings)
+}
+
+func TestMountSecretsAreRedacted(t *testing.T) {
+	assert.Equal(t, "rw,username=bob,password=<hidden>,vers=3.0", redactOptions("rw,username=bob,password=hunter2,vers=3.0"))
+	assert.Equal(t, "credentials=<hidden>,token=<hidden>,sec=ntlmssp", redactOptions("credentials=/root/.smb,token=abc,sec=ntlmssp"))
+	assert.Equal(t, "rw,relatime", redactOptions("rw,relatime"))
+	assert.Equal(t, "//nas/share", redactSource("//bob:hunter2@nas/share"))
+	assert.Equal(t, "nas:/export", redactSource("bob@nas:/export"))
+	assert.Equal(t, "10.0.0.9:/vol", redactSource("10.0.0.9:/vol"))
+	assert.Equal(t, "/dev/sda1", redactSource("/dev/sda1"))
+
+	e := fakeEnv(t, nil, nil)
+	writeFile(t, e.fs.root, "proc/self/mounts", "//bob:hunter2@nas/share /mnt/s cifs rw,password=hunter2 0 0\n")
+	ms, _, err := collectMounts(e)
+	require.NoError(t, err)
+	assert.NotContains(t, ms[0].Source+ms[0].Options, "hunter2")
 }

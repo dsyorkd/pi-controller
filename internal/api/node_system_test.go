@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/dsyorkd/pi-controller/internal/config"
@@ -75,6 +77,12 @@ func TestNodeSystemInventoryAgentDownAndMissing(t *testing.T) {
 	srv, db := systemServer(t, &fakeSystemAgent{err: errors.New("connection refused")})
 	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
 	assert.Equal(t, http.StatusBadGateway, agentCall(srv, "GET", "/api/v1/nodes/1/system", "", "", nil).Code)
+
+	srvOld, dbOld := systemServer(t, &fakeSystemAgent{err: status.Error(codes.Unimplemented, "unknown method GetSystemInventory")})
+	require.NoError(t, dbOld.DB().Create(&models.Node{Name: "pi-05", IPAddress: "10.0.0.5", MACAddress: "02:00:00:00:00:05", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+	rec := agentCall(srvOld, "GET", "/api/v1/nodes/1/system", "", "", nil)
+	assert.Equal(t, http.StatusNotImplemented, rec.Code)
+	assert.Contains(t, rec.Body.String(), "too old")
 
 	noAgent, _ := systemServer(t, nil)
 	assert.Equal(t, http.StatusNotImplemented, agentCall(noAgent, "GET", "/api/v1/nodes/1/system", "", "", nil).Code)

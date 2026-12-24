@@ -3,16 +3,20 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,6 +27,12 @@ import (
 
 // cmdTimeout bounds every command the inventory runs.
 const cmdTimeout = 15 * time.Second
+
+// inventoryTimeout bounds one whole GetSystemInventory call.
+const inventoryTimeout = 30 * time.Second
+
+// statTimeout is how long one mount may take to answer before it is skipped.
+const statTimeout = 2 * time.Second
 
 // runFunc runs a command and returns its standard output. Tests replace it
 // with a fake; the inventory only ever runs fixed, read-only commands.
@@ -38,6 +48,7 @@ type sysEnv struct {
 	run      runFunc
 	has      func(binary string) bool
 	statfs   statfsFunc
+	statWait time.Duration
 	hostname func() (string, error)
 	arch     string
 }
@@ -56,9 +67,35 @@ func realSysEnv() sysEnv {
 			total := int64(st.Blocks) * bs
 			return total, total - int64(st.Bfree)*bs, int64(st.Bavail) * bs, nil
 		},
+		statWait: statTimeout,
 		hostname: os.Hostname,
 		arch:     runtime.GOARCH,
 	}
+}
+
+// maxCmdOutput caps what one command may print; a variable so tests can lower it.
+var maxCmdOutput = 4 << 20
+
+// errOutputTruncated is returned with the first maxCmdOutput bytes when a
+// command printed more. The command is stopped.
+var errOutputTruncated = errors.New("command output was cut off")
+
+// limitedBuffer keeps the first limit bytes and stops the command after that.
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	cancel    context.CancelFunc
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if room := l.limit - l.buf.Len(); len(p) > room {
+		l.buf.Write(p[:max(room, 0)])
+		l.truncated = true
+		l.cancel()
+		return len(p), nil
+	}
+	return l.buf.Write(p)
 }
 
 // runCommand runs name with args and no shell. A non-zero exit still returns
@@ -69,15 +106,22 @@ func runCommand(ctx context.Context, name string, args ...string) ([]byte, error
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
 	cmd.WaitDelay = 2 * time.Second
-	var out bytes.Buffer
-	cmd.Stdout = &out
+	out := &limitedBuffer{limit: maxCmdOutput, cancel: cancel}
+	cmd.Stdout = out
 	err := cmd.Run()
-	return out.Bytes(), err
+	if out.truncated {
+		return out.buf.Bytes(), errOutputTruncated
+	}
+	return out.buf.Bytes(), err
 }
 
 // GetSystemInventory reports the node's disks, mounts, services, pending
 // updates, time sync and DNS. It only reads; nothing on the node changes.
 func (s *AgentService) GetSystemInventory(ctx context.Context, _ *pb.GetSystemInventoryRequest) (*pb.GetSystemInventoryResponse, error) {
+	// One deadline for the whole call: the collectors run one after another
+	// and must not outlast the controller's own timeout.
+	ctx, cancel := context.WithTimeout(ctx, inventoryTimeout)
+	defer cancel()
 	return collectInventory(ctx, realSysEnv()), nil
 }
 
@@ -85,6 +129,16 @@ func collectInventory(ctx context.Context, e sysEnv) *pb.GetSystemInventoryRespo
 	resp := &pb.GetSystemInventoryResponse{Architecture: e.arch, Timestamp: timestamppb.Now()}
 	warn := func(area string, err error) {
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("%s: %v", area, err))
+	}
+	// A command whose output was cut off still answers, with a warning.
+	raw := e.run
+	e.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		out, err := raw(ctx, name, args...)
+		if errors.Is(err, errOutputTruncated) {
+			warn(name, fmt.Errorf("output truncated at %d bytes", maxCmdOutput))
+			return out, nil
+		}
+		return out, err
 	}
 	if h, err := e.hostname(); err == nil {
 		resp.Hostname = h
@@ -95,11 +149,14 @@ func collectInventory(ctx context.Context, e sysEnv) *pb.GetSystemInventoryRespo
 		resp.InitSystem = "systemd"
 	}
 
-	mounts, err := collectMounts(e)
+	mounts, slow, err := collectMounts(e)
 	if err != nil {
 		warn("mounts", err)
 	}
 	resp.Mounts = mounts
+	if len(slow) > 0 {
+		warn("mounts", fmt.Errorf("no answer in time, sizes left empty for: %s", strings.Join(slow, ", ")))
+	}
 	resp.Netboot, resp.NetbootReason = detectNetboot(e.fs)
 
 	if e.has("lsblk") {
@@ -212,24 +269,98 @@ func unescapeMount(s string) string {
 	return b.String()
 }
 
-func collectMounts(e sysEnv) ([]*pb.MountInfo, error) {
+// statInflight holds the paths whose statfs is still running. A hung mount
+// leaves one goroutine stuck in the kernel; remembering it means repeated
+// inventory calls skip that path instead of piling up more stuck goroutines.
+var statInflight sync.Map
+
+var errStatBusy = errors.New("an earlier size check is still stuck")
+
+// statWithTimeout runs statfs but gives up after wait. Neither a network nor a
+// local mount (iSCSI, a pulled disk) can hang the caller.
+func statWithTimeout(e sysEnv, path string) (total, used, avail int64, err error) {
+	if _, busy := statInflight.LoadOrStore(path, true); busy {
+		return 0, 0, 0, errStatBusy
+	}
+	type result struct {
+		total, used, avail int64
+		err                error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		defer statInflight.Delete(path)
+		var r result
+		r.total, r.used, r.avail, r.err = e.statfs(path)
+		ch <- r
+	}()
+	select {
+	case r := <-ch:
+		return r.total, r.used, r.avail, r.err
+	case <-time.After(cmp.Or(e.statWait, statTimeout)):
+		return 0, 0, 0, fmt.Errorf("no answer after %s", cmp.Or(e.statWait, statTimeout))
+	}
+}
+
+// collectMounts lists real mounts with their usage. Mounts that do not answer
+// in time are listed without sizes and named in the second result.
+func collectMounts(e sysEnv) (mounts []*pb.MountInfo, slow []string, err error) {
 	entries, err := parseMounts(e.fs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []*pb.MountInfo
+	var wg sync.WaitGroup
+	slowFlags := map[string]bool{}
+	var mu sync.Mutex
 	for _, m := range entries {
 		if pseudoFS[m.fstype] || (m.fstype == "tmpfs" && !strings.HasPrefix(m.target, "/tmp") && m.target != "/dev/shm") {
 			continue
 		}
-		mi := &pb.MountInfo{Source: m.source, Target: m.target, Fstype: m.fstype, Options: m.options, Network: networkFS[m.fstype]}
-		if total, used, avail, err := e.statfs(e.fs.path(m.target)); err == nil {
+		mi := &pb.MountInfo{Source: redactSource(m.source), Target: m.target, Fstype: m.fstype, Options: redactOptions(m.options), Network: networkFS[m.fstype]}
+		mounts = append(mounts, mi)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			total, used, avail, err := statWithTimeout(e, e.fs.path(mi.Target))
+			if err != nil {
+				mu.Lock()
+				slowFlags[mi.Target] = true
+				mu.Unlock()
+				return
+			}
 			mi.TotalBytes, mi.UsedBytes, mi.AvailBytes = total, used, avail
-		}
-		out = append(out, mi)
+		}()
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Target < out[j].Target })
-	return out, nil
+	wg.Wait()
+	for t := range slowFlags {
+		slow = append(slow, t)
+	}
+	sort.Strings(slow)
+	sort.Slice(mounts, func(i, j int) bool { return mounts[i].Target < mounts[j].Target })
+	return mounts, slow, nil
+}
+
+var (
+	secretOption = regexp.MustCompile(`(?i)pass|secret|token|cred|key`)
+	sourceUserRe = regexp.MustCompile(`^((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)?[^/@\s]*@`)
+)
+
+// redactOptions hides the value of every mount option that looks like a
+// secret (password=, credentials=, token=...), so a share's login never leaves
+// the node.
+func redactOptions(opts string) string {
+	parts := strings.Split(opts, ",")
+	for i, o := range parts {
+		if k, _, ok := strings.Cut(o, "="); ok && secretOption.MatchString(k) {
+			parts[i] = k + "=<hidden>"
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// redactSource strips user:password@ from a mount source such as
+// //user:pw@host/share or user@host:/path.
+func redactSource(src string) string {
+	return sourceUserRe.ReplaceAllString(src, "$1")
 }
 
 // detectNetboot reports whether the root filesystem lives on the network (NFS

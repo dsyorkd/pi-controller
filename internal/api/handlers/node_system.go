@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -32,6 +33,10 @@ func (h *NodeSystemHandler) Get(c *gin.Context) {
 		return
 	}
 	inv, err := h.service.Inventory(c.Request.Context(), id)
+	if errors.Is(err, services.ErrAgentTooOld) {
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "This node's agent is too old for this view. Update the agent on the node."})
+		return
+	}
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Node", "Failed to read the node's system inventory")
 		return

@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
+
+// ErrAgentTooOld means the node's agent does not know the request yet.
+var ErrAgentTooOld = errors.New("the node's agent is too old for this view")
 
 // SystemAgent is what NodeSystemService needs from a node's agent.
 type SystemAgent interface {
@@ -48,6 +53,9 @@ func (s *NodeSystemService) Inventory(ctx context.Context, nodeID uint) (*NodeSy
 		return nil, fmt.Errorf("load node: %w", err)
 	}
 	inv, err := s.agent.SystemInventory(ctx, &node)
+	if status.Code(err) == codes.Unimplemented {
+		return nil, ErrAgentTooOld
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrAgentUnavailable, err)
 	}
