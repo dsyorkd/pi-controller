@@ -324,7 +324,9 @@ func (m *K3sManager) install(req *pb.InstallK3SRequest) error {
 
 	// An install script runs package managers: on a timeout it is asked to stop
 	// (SIGTERM) and left to finish its step, not killed in the middle of a package.
+	endInstaller := trackInstaller()
 	out, err := m.runner.Run(withStopGrace(ctx, killGraceDefault), env, "sh", args...)
+	endInstaller()
 	if err != nil {
 		return fmt.Errorf("install script failed: %w: %s", err, tail(string(out)))
 	}
@@ -354,7 +356,9 @@ func (m *K3sManager) Uninstall() error {
 		defer close(done)
 		ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 		defer cancel()
+		endInstaller := trackInstaller()
 		out, err := m.runner.Run(withStopGrace(ctx, killGraceDefault), nil, "sh", script)
+		endInstaller()
 
 		m.mu.Lock()
 		defer m.mu.Unlock()

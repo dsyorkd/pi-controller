@@ -173,6 +173,16 @@ func (s *Server) Stop() error {
 		<-done
 	}
 
+	// An install that is running (apt, dpkg, the K3s installer) is not cut off:
+	// stay alive until it ends, up to the same wait the installers themselves get.
+	// The service unit has KillMode=mixed, so systemd does not touch them first.
+	if n := installersRunning(); n > 0 {
+		s.logger.WithField("installers", n).Info("Waiting for running installers to finish before exiting")
+		if !WaitForInstallers(killGraceDefault) {
+			s.logger.Warn("Installers still running after the wait; exiting anyway")
+		}
+	}
+
 	// Close agent service
 	if err := s.agentService.Close(); err != nil {
 		s.logger.WithError(err).Error("Failed to close agent service")
