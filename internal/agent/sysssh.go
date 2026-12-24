@@ -173,6 +173,7 @@ func sshdBinary(e sysEnv) string {
 // passwdEntry is one line of /etc/passwd.
 type passwdEntry struct {
 	name, home, shell string
+	comment           string
 	uid, gid          uint32
 }
 
@@ -192,7 +193,7 @@ func readPasswd(e sysEnv) []passwdEntry {
 		if e1 != nil || e2 != nil {
 			continue
 		}
-		out = append(out, passwdEntry{name: f[0], uid: uint32(uid), gid: uint32(gid), home: f[5], shell: f[6]})
+		out = append(out, passwdEntry{name: f[0], uid: uint32(uid), gid: uint32(gid), comment: f[4], home: f[5], shell: f[6]})
 	}
 	return out
 }
