@@ -51,6 +51,8 @@ type PowerRequest struct {
 	Acknowledge     bool   `json:"acknowledge,omitempty"`
 	// PlanDigest is the digest of the plan the person read. An acknowledgement covers that plan only.
 	PlanDigest string `json:"plan_digest,omitempty"`
+	// Trial makes the reboot a one-time boot with the staged kernel command line (reboot only).
+	Trial bool `json:"trial,omitempty"`
 }
 
 // PowerPlanView is what a restart would interrupt, from the node and from what the controller knows of its cluster.
@@ -62,6 +64,7 @@ type PowerPlanView struct {
 	ComesBack       string   `json:"comes_back"`
 	ComesBackDetail string   `json:"comes_back_detail"`
 	NeedsHostname   bool     `json:"needs_hostname"`
+	Trial           bool     `json:"trial,omitempty"`
 	Digest          string   `json:"digest"`
 }
 
@@ -122,6 +125,14 @@ func (s *NodeSystemService) clusterPowerWarnings(node *models.Node) []string {
 
 // PlanPower says what a reboot or shutdown would interrupt.
 func (s *NodeSystemService) PlanPower(ctx context.Context, nodeID uint, action string) (*PowerPlanView, error) {
+	return s.PlanPowerFor(ctx, nodeID, action, false)
+}
+
+// PlanPowerFor is PlanPower, and for a trial the reboot that boots once with a staged kernel command line.
+func (s *NodeSystemService) PlanPowerFor(ctx context.Context, nodeID uint, action string, trial bool) (*PowerPlanView, error) {
+	if trial && action != "reboot" {
+		return nil, fmt.Errorf("%w: a trial boot is a reboot", ErrInvalidInput)
+	}
 	if action != "reboot" && action != "shutdown" {
 		return nil, fmt.Errorf("%w: the action must be reboot or shutdown", ErrInvalidInput)
 	}
@@ -129,11 +140,11 @@ func (s *NodeSystemService) PlanPower(ctx context.Context, nodeID uint, action s
 	if err != nil {
 		return nil, err
 	}
-	p, err := s.agent.PlanPower(ctx, node, &pb.PowerRequest{Action: action})
+	p, err := s.agent.PlanPower(ctx, node, &pb.PowerRequest{Action: action, Trial: trial})
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
-	v := &PowerPlanView{Action: p.Action, Hostname: p.Hostname, Refused: p.Refused, Warnings: append([]string{}, p.Warnings...),
+	v := &PowerPlanView{Trial: p.Trial, Action: p.Action, Hostname: p.Hostname, Refused: p.Refused, Warnings: append([]string{}, p.Warnings...),
 		ComesBack: p.ComesBack, ComesBackDetail: p.ComesBackDetail, NeedsHostname: p.NeedsHostname}
 	cluster := s.clusterPowerWarnings(node)
 	v.Warnings = append(v.Warnings, cluster...)
@@ -150,7 +161,7 @@ func (s *NodeSystemService) PlanPower(ctx context.Context, nodeID uint, action s
 // ApplyPower reboots or shuts a node down. It is audited, and the controller then watches for the node to go away
 // and come back, so the person can see whether it did.
 func (s *NodeSystemService) ApplyPower(ctx context.Context, nodeID uint, req PowerRequest, actor string) (*PowerStateView, error) {
-	plan, err := s.PlanPower(ctx, nodeID, req.Action)
+	plan, err := s.PlanPowerFor(ctx, nodeID, req.Action, req.Trial)
 	if err != nil {
 		return nil, err
 	}
@@ -174,10 +185,13 @@ func (s *NodeSystemService) ApplyPower(ctx context.Context, nodeID uint, req Pow
 		return nil, err
 	}
 	rec := &models.NodeAction{Actor: actor, NodeID: node.ID, NodeName: node.Name, Area: "power", Action: req.Action, Target: node.Name, Result: models.NodeActionStarted}
+	if req.Trial {
+		rec.Detail = "one-time boot with the staged kernel command line"
+	}
 	if err := s.db.DB().Create(rec).Error; err != nil {
 		return nil, fmt.Errorf("record the action: %w", err)
 	}
-	st, err := s.agent.ApplyPower(ctx, node, &pb.PowerRequest{Action: req.Action, ConfirmHostname: req.ConfirmHostname, Acknowledge: req.Acknowledge, PlanDigest: agentDigest})
+	st, err := s.agent.ApplyPower(ctx, node, &pb.PowerRequest{Action: req.Action, ConfirmHostname: req.ConfirmHostname, Acknowledge: req.Acknowledge, PlanDigest: agentDigest, Trial: req.Trial})
 	if err != nil {
 		result, detail := models.NodeActionFailed, ""
 		if timedOut(err) {
@@ -193,7 +207,7 @@ func (s *NodeSystemService) ApplyPower(ctx context.Context, nodeID uint, req Pow
 	started := time.Now()
 	view := &PowerStateView{Action: req.Action, State: "waiting", StartedAt: started, Detail: "the node was told to " + map[string]string{"reboot": "restart", "shutdown": "shut down"}[req.Action]}
 	powerTrack.set(nodeID, view)
-	_ = s.db.DB().Model(rec).Updates(map[string]any{"result": models.NodeActionOK, "detail": "scheduled; waiting to see the node " + map[string]string{"reboot": "come back", "shutdown": "go down"}[req.Action]}).Error
+	_ = s.db.DB().Model(rec).Updates(map[string]any{"result": models.NodeActionOK, "detail": rec.Detail + "; scheduled; waiting to see the node " + map[string]string{"reboot": "come back", "shutdown": "go down"}[req.Action]}).Error
 	limit := powerRebootWait
 	if req.Action == "shutdown" {
 		limit = powerShutdownWait

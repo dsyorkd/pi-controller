@@ -100,7 +100,7 @@ func (h *NodeSystemHandler) PlanPower(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action (reboot or shutdown)"})
 		return
 	}
-	out, err := h.service.PlanPower(c.Request.Context(), id, req.Action)
+	out, err := h.service.PlanPowerFor(c.Request.Context(), id, req.Action, req.Trial)
 	if h.fail(c, err, "Failed to plan the restart") {
 		return
 	}
@@ -451,6 +451,43 @@ func (h *NodeSystemHandler) RetryRollback(c *gin.Context) {
 	}
 	out, err := h.service.RetryRollback(c.Request.Context(), id, c.Param("change_id"), middleware.GetUsername(c))
 	if h.fail(c, err, "Failed to try the roll back again") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// BootLine shows the kernel command line and what can be changed. Admin only.
+func (h *NodeSystemHandler) BootLine(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.BootLine(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the kernel command line") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// BootLineAction stages, keeps, discards or restores a change of the kernel command line. Admin only; audited.
+func (h *NodeSystemHandler) BootLineAction(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.BootLineRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action"})
+		return
+	}
+	out, err := h.service.BootLineAction(c.Request.Context(), id, req, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to change the kernel command line") {
 		return
 	}
 	c.JSON(http.StatusOK, out)

@@ -89,6 +89,9 @@ func TestDeployMovesOldDataAsideAndNeverDeletesIt(t *testing.T) {
 	require.Len(t, kept, 1)
 	assert.FileExists(t, filepath.Join(kept[0], "data", "ibdata1"), "the old data is kept, with its content")
 	assert.NoFileExists(t, filepath.Join(dir, "data", "ibdata1"), "the new deploy starts without the old data")
+	st, err := m.Status(t.Context(), "mariadb")
+	require.NoError(t, err)
+	assert.Contains(t, st.Message, kept[0], "the status says where the old data went")
 }
 
 func TestMovingAsideNeverOverwritesAnEarlierMove(t *testing.T) {
@@ -136,3 +139,64 @@ func TestARefusedPortMovesNothingAside(t *testing.T) {
 }
 
 func testNow() time.Time { return time.Date(2026, 12, 24, 19, 45, 0, 0, time.UTC) }
+
+// Where the old data went is a note on the message. It is not a failure and never changes the phase.
+func TestTheNoteAboutMovedDataNeverChangesThePhase(t *testing.T) {
+	d := &dockerState{hasDocker: true, bind: "all"}
+	runner := &fakeRunner{hook: d.hook}
+	m := newTestApps(t, runner)
+	dir := withOldData(t, m)
+	ctx := t.Context()
+
+	require.NoError(t, m.Deploy(dbRequest(map[string]string{SettingExistingData: "move_aside"})))
+	m.Wait()
+	kept, err := filepath.Glob(dir + ".old-*")
+	require.NoError(t, err)
+	require.Len(t, kept, 1)
+
+	st, err := m.Status(ctx, "mariadb")
+	require.NoError(t, err)
+	assert.Equal(t, pb.AppPhase_APP_PHASE_RUNNING, st.Phase)
+	assert.Contains(t, st.Message, "Listening on every network interface", "the usual message is still there")
+	assert.Contains(t, st.Message, kept[0], "and so is the note")
+
+	// Removing the app: it is simply not deployed. The note is gone and the phase is not "failed".
+	require.NoError(t, m.Remove(&pb.RemoveAppRequest{App: "mariadb"}))
+	m.Wait()
+	st, err = m.Status(ctx, "mariadb")
+	require.NoError(t, err)
+	assert.Equal(t, pb.AppPhase_APP_PHASE_NOT_DEPLOYED, st.Phase)
+	assert.Empty(t, st.Message)
+}
+
+func TestAFailedDeployAfterMovingDataAsideSaysBothThings(t *testing.T) {
+	d := &dockerState{hasDocker: true, runErr: errors.New("exit 125")}
+	m := newTestApps(t, &fakeRunner{hook: d.hook})
+	dir := withOldData(t, m)
+
+	require.NoError(t, m.Deploy(dbRequest(map[string]string{SettingExistingData: "move_aside"})))
+	m.Wait()
+	kept, err := filepath.Glob(dir + ".old-*")
+	require.NoError(t, err)
+	require.Len(t, kept, 1)
+	st, err := m.Status(t.Context(), "mariadb")
+	require.NoError(t, err)
+	assert.Equal(t, pb.AppPhase_APP_PHASE_FAILED, st.Phase)
+	assert.Contains(t, st.Message, "docker run failed")
+	assert.Contains(t, st.Message, kept[0])
+}
+
+func TestANewDeployForgetsTheLastNote(t *testing.T) {
+	d := &dockerState{hasDocker: true}
+	m := newTestApps(t, &fakeRunner{hook: d.hook})
+	withOldData(t, m)
+	require.NoError(t, m.Deploy(dbRequest(map[string]string{SettingExistingData: "move_aside"})))
+	m.Wait()
+	require.NoError(t, m.Remove(&pb.RemoveAppRequest{App: "mariadb"}))
+	m.Wait()
+	require.NoError(t, m.Deploy(dbRequest(nil))) // nothing to move this time
+	m.Wait()
+	st, err := m.Status(t.Context(), "mariadb")
+	require.NoError(t, err)
+	assert.NotContains(t, st.Message, "Earlier data")
+}

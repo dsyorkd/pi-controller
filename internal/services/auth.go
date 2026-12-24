@@ -469,8 +469,11 @@ func (s *AuthService) DeleteUser(id uint) error {
 	} else {
 		err = s.db.DB().Unscoped().Delete(user).Error
 	}
-	if err == nil && s.OnRevoked != nil {
-		s.OnRevoked(user.Username)
+	if err == nil {
+		s.dropSessions(user.Username) // the account is gone, so its sessions are
+		if s.OnRevoked != nil {
+			s.OnRevoked(user.Username)
+		}
 	}
 	return err
 }

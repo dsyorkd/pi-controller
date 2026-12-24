@@ -830,3 +830,34 @@ func deviceNode(dev *models.GPIODevice) *models.Node {
 	}
 	return &n
 }
+
+// GetBootLine reads the kernel command line and what can be changed.
+func (c *Client) GetBootLine(ctx context.Context, node *models.Node) (*pb.BootLineView, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetBootLine(ctx, &pb.GetBootLineRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s boot line: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// BootLineAction stages, keeps, discards or restores a change of the kernel command line. Rebuilding GRUB's menu
+// can take a while, so it has a longer wait.
+func (c *Client) BootLineAction(ctx context.Context, node *models.Node, req *pb.BootLineRequest) (*pb.BootLineView, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 3*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.BootLineAction(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s boot line change: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}

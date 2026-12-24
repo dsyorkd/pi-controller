@@ -43,6 +43,7 @@ type AppManager struct {
 	mu      sync.Mutex
 	busy    map[string]pb.AppPhase
 	failure map[string]string
+	keptAt  map[string]string // where the last deploy moved an app's earlier data, so a status can say where it is
 	done    chan struct{}
 }
 
@@ -57,6 +58,7 @@ func NewAppManager(log logger.Interface) *AppManager {
 		k3sBinary: DefaultK3sPaths().Binary,
 		busy:      map[string]pb.AppPhase{},
 		failure:   map[string]string{},
+		keptAt:    map[string]string{},
 	}
 }
 
@@ -119,6 +121,9 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	}
 	// Data from an earlier deploy keeps the password it was made with, so a new password would not open it: the
 	// caller must say whether to reuse it or start fresh. Nothing is moved before every other check has passed.
+	m.mu.Lock()
+	delete(m.keptAt, spec.name) // a new deploy starts without the last one's note
+	m.mu.Unlock()
 	if has, err := hasContent(appDir); err != nil {
 		m.release(spec.name)
 		return err
@@ -132,6 +137,9 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 				return err
 			}
 			m.logger.WithFields(map[string]interface{}{"app": spec.name, "kept_at": moved}).Info("Earlier app data moved aside, not deleted")
+			m.mu.Lock()
+			m.keptAt[spec.name] = moved
+			m.mu.Unlock()
 		default:
 			m.release(spec.name)
 			return existingDataError{app: spec.name, dir: appDir}
@@ -290,6 +298,7 @@ func (m *AppManager) Remove(req *pb.RemoveAppRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.failure, spec.name)
+	delete(m.keptAt, spec.name) // once the app is removed, a note about where its old data went no longer belongs to it
 	m.done = make(chan struct{})
 	go func(done chan struct{}) {
 		defer close(done)
@@ -328,12 +337,24 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 	}
 
 	m.mu.Lock()
-	busy, failure := m.busy[spec.name], m.failure[spec.name]
+	busy, failure, kept := m.busy[spec.name], m.failure[spec.name], m.keptAt[spec.name]
 	m.mu.Unlock()
+	// After a move aside the old data is only findable by its new name, so a status says where it went. The note is
+	// only ever added to the message, after the phase is decided: it is not a failure, and it must not change the phase.
+	note := func(msg string) string {
+		if kept == "" {
+			return msg
+		}
+		if msg != "" {
+			msg += ". "
+		}
+		return msg + "Earlier data was kept at " + kept
+	}
 
 	resp := &pb.GetAppStatusResponse{Message: failure, Image: spec.image}
 	if busy != pb.AppPhase_APP_PHASE_UNSPECIFIED {
 		resp.Phase = busy
+		resp.Message = note(resp.Message)
 		return resp, nil
 	}
 	format := `{{.State.Status}} {{index .Config.Labels "` + portLabel + `"}} {{index .Config.Labels "` + bindLabel + `"}}`
@@ -342,6 +363,7 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 		resp.Phase = pb.AppPhase_APP_PHASE_NOT_DEPLOYED
 		if failure != "" {
 			resp.Phase = pb.AppPhase_APP_PHASE_FAILED
+			resp.Message = note(resp.Message)
 		}
 		return resp, nil
 	}
@@ -364,6 +386,7 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 			resp.Message = "Listening on " + fields[2] + " only."
 		}
 	}
+	resp.Message = note(resp.Message)
 	return resp, nil
 }
 
