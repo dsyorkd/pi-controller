@@ -162,3 +162,7 @@ func TestClusterDomainsOutsideTheRootsLimitsFallBackOrSayWhatToDo(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"lab.fleet.home.arpa"}, got, "a fleet domain inside the limits is used as before")
 }
+
+func TestCertManagerChartIsPinned(t *testing.T) {
+	assert.Regexp(t, `^v\d+\.\d+\.\d+$`, CertManagerVersion, "the chart must not float to whatever is newest")
+}

@@ -120,7 +120,7 @@ func runRunner(t *testing.T, curlOK bool) (boot, out string, err error) {
 	curl := "#!/bin/sh\necho \"curl $*\" >> \"$CALLS\"\n" +
 		"[ \"$CURL_OK\" = 1 ] || exit 22\n" +
 		"while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\n" +
-		"printf '#!/bin/sh\\necho \"install $*\" >> \"$CALLS\"\\n' > \"$out\"\n"
+		"printf '#!/bin/sh\\necho \"install $*\" >> \"$CALLS\"\\necho \"token-in-env=$PI_JOIN_TOKEN\" >> \"$CALLS\"\\n' > \"$out\"\n"
 	require.NoError(t, os.WriteFile(filepath.Join(stubs, "curl"), []byte(curl), 0o755))
 
 	cmd := exec.Command("sh", filepath.Join(boot, RunnerName))
@@ -143,7 +143,9 @@ func TestRunnerJoinsAndConsumesToken(t *testing.T) {
 	boot, out, err := runRunner(t, true)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "--pinnedpubkey "+goodPin)
-	assert.Contains(t, out, "install --server https://cp.lan:8080 --token pij_abcdef0123456789 --pin "+goodPin+" --name rack-1")
+	assert.Contains(t, out, "install --server https://cp.lan:8080 --pin "+goodPin+" --name rack-1")
+	assert.NotContains(t, out, "--token", "the token is not on the command line, where ps shows it")
+	assert.Contains(t, out, "token-in-env=pij_abcdef0123456789", "it goes in the environment")
 	assert.NoFileExists(t, filepath.Join(boot, ConfName))
 	assert.NoFileExists(t, filepath.Join(boot, RunnerName))
 }

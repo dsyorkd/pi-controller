@@ -17,8 +17,11 @@ const (
 	clusterCASecret    = "pi-controller-ca"
 )
 
-// CertManagerVersion pins the cert-manager chart. Empty installs the latest.
-var CertManagerVersion = ""
+// CertManagerVersion pins the cert-manager chart, so installing a cluster CA
+// does not take whatever the chart repository publishes next. It is a variable
+// so a test or a deliberate upgrade can change it; Renovate-style bumps belong in
+// a reviewed change. The chart's own `crds.enabled` value needs v1.15 or later.
+var CertManagerVersion = "v1.16.2"
 
 // ClusterWorker is the part of the cluster explorer that cluster certificates need.
 type ClusterWorker interface {

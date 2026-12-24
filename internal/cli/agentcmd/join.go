@@ -189,7 +189,7 @@ func finishJoin(respBody []byte, tokenFile string) error {
 	if err := os.MkdirAll(filepath.Dir(tokenFile), 0o700); err != nil {
 		return fmt.Errorf("create token directory: %w", err)
 	}
-	if err := os.WriteFile(tokenFile, []byte(out.AgentToken+"\n"), 0o600); err != nil {
+	if err := writeTokenFile(tokenFile, out.AgentToken+"\n"); err != nil {
 		return fmt.Errorf("write agent token: %w", err)
 	}
 	// Remember where the control plane is, so `pi upgrade` and `pi uninstall`
@@ -261,4 +261,28 @@ func refusal(what string, status int, body []byte) error {
 		return fmt.Errorf("the control plane refused the %s (HTTP %d): %s", what, status, parsed.Message)
 	}
 	return fmt.Errorf("the control plane refused the %s (HTTP %d): %s", what, status, strings.TrimSpace(string(body)))
+}
+
+// writeTokenFile writes the agent token with mode 0600 whatever an older file
+// had: os.WriteFile keeps the mode of a file that exists, so a token file left
+// readable by everyone would stay that way. The new file is written beside it
+// and renamed over it.
+func writeTokenFile(path, token string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".token-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(token); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
