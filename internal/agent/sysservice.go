@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
 
@@ -19,38 +20,101 @@ var unitName = regexp.MustCompile(`^[A-Za-z0-9:_.@\\][A-Za-z0-9:_.@\\-]{0,200}\.
 
 var serviceActions = map[string]bool{"start": true, "stop": true, "restart": true, "enable": true, "disable": true}
 
-// lockoutUnits keep the node reachable and managed. They can be restarted but
-// not stopped or disabled from the UI, because that would cut the node off
-// from everything that could undo it.
-const whyNetwork = "the network"
-
-var lockoutUnits = map[string]string{
-	"pi-agent.service":         "the agent that this very action runs through",
-	"pi-controller.service":    "the service that runs the UI and API",
-	"ssh.service":              "remote login",
-	"sshd.service":             "remote login",
-	"networking.service":       whyNetwork,
-	"NetworkManager.service":   whyNetwork,
-	"systemd-networkd.service": whyNetwork,
-	"dhcpcd.service":           whyNetwork,
-	"wpa_supplicant.service":   "the Wi-Fi connection",
-	"systemd-resolved.service": "name lookups",
-	"systemd-journald.service": "system logging",
-	"dbus.service":             "the system message bus",
-	"systemd-logind.service":   "login sessions",
-	"systemd-udevd.service":    "device handling",
+// guard is a family of units a UI action must not take away.
+type guard struct {
+	pattern string // path.Match pattern, tested against the lower-case unit name
+	why     string
 }
 
-// checkServiceAction validates a request before anything runs.
+// keepRunning units keep the node reachable and managed. They can be started,
+// enabled and restarted but not stopped or disabled from the UI: that would
+// cut the node off from everything that could undo it. Patterns catch
+// instances (wpa_supplicant@wlan0), alternatives (dbus-broker) and the
+// versions each distribution uses; every name a unit goes by is tested.
+var keepRunning = []guard{
+	{"pi-agent*", "the agent that this very action runs through"},
+	{"pi-controller*", "the service that runs the UI and API"},
+	{"ssh*", "remote login"},
+	{"openssh*", "remote login"},
+	{"networkmanager*", whyNetwork},
+	{"network-manager*", whyNetwork},
+	{"networking*", whyNetwork},
+	{"network.service", whyNetwork},
+	{"systemd-network*", whyNetwork},
+	{"ifup@*", whyNetwork},
+	{"ifupdown*", whyNetwork},
+	{"dhcpcd*", whyNetwork},
+	{"connman*", whyNetwork},
+	{"netplan*", whyNetwork},
+	{"wpa_supplicant*", "the Wi-Fi connection"},
+	{"systemd-resolved*", "name lookups"},
+	{"systemd-journald*", "system logging"},
+	{"dbus*", "the system message bus"},
+	{"systemd-logind*", "login sessions"},
+	{"systemd-udevd*", "device handling"},
+	{"k3s*", "Kubernetes on this node"},
+	{"*iscsi*", "network storage"},
+	{"rpcbind*", "network storage"},
+}
+
+// netbootCritical units carry a network-booted node's root filesystem, so on
+// such a node even a restart can freeze it.
+var netbootCritical = []guard{
+	{"*iscsi*", "the network disk this node boots from"},
+	{"multipath*", "the network disk this node boots from"},
+	{"rpc*", "the network filesystem this node boots from"},
+	{"nfs*", "the network filesystem this node boots from"},
+	{"remote-fs*", "network mounts"},
+	{"autofs*", "network mounts"},
+	{"systemd-network*", whyNetwork},
+	{"networkmanager*", whyNetwork},
+	{"network-manager*", whyNetwork},
+	{"networking*", whyNetwork},
+	{"ifup@*", whyNetwork},
+	{"ifupdown*", whyNetwork},
+	{"dhcpcd*", whyNetwork},
+	{"connman*", whyNetwork},
+	{"wpa_supplicant*", whyNetwork},
+	{"systemd-resolved*", "name lookups"},
+}
+
+func matchGuard(guards []guard, names []string) (string, string, bool) {
+	for _, n := range names {
+		ln := strings.ToLower(n)
+		for _, g := range guards {
+			if ok, _ := path.Match(g.pattern, ln); ok {
+				return n, g.why, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// guardService decides whether an action may touch a unit, given every name
+// systemd knows it by.
+func guardService(names []string, action string, netboot bool) error {
+	if action == "stop" || action == "disable" {
+		if n, why, hit := matchGuard(keepRunning, names); hit {
+			return status.Errorf(codes.FailedPrecondition, "%s is kept running because it provides %s", n, why)
+		}
+	}
+	if netboot && (action == "stop" || action == "disable" || action == "restart") {
+		if n, why, hit := matchGuard(netbootCritical, names); hit {
+			return status.Errorf(codes.FailedPrecondition, "%s cannot be %s on a node that boots from the network: it provides %s", n, map[string]string{"stop": "stopped", "disable": "disabled", "restart": "restarted"}[action], why)
+		}
+	}
+	return nil
+}
+
+const whyNetwork = "the network"
+
+// checkServiceAction validates the shape of a request before anything runs.
 func checkServiceAction(unit, action string) error {
 	if !unitName.MatchString(unit) {
 		return status.Error(codes.InvalidArgument, "that is not a valid service name")
 	}
 	if !serviceActions[action] {
 		return status.Errorf(codes.InvalidArgument, "unknown action %q", action)
-	}
-	if why, locked := lockoutUnits[unit]; locked && (action == "stop" || action == "disable") {
-		return status.Errorf(codes.FailedPrecondition, "%s is kept running because it provides %s", unit, why)
 	}
 	return nil
 }
@@ -68,13 +132,23 @@ func doServiceAction(ctx context.Context, e sysEnv, unit, action string) (*pb.Se
 	if !e.has("systemctl") || !pathExists(e.fs.path("/run/systemd/system")) {
 		return nil, status.Error(codes.FailedPrecondition, "this node does not use systemd")
 	}
-	if state, _ := showUnit(ctx, e, unit); state["LoadState"] == "not-found" || state["LoadState"] == "" {
+	state, err := showUnit(ctx, e, unit)
+	if err != nil || state["Id"] == "" {
+		// If systemd cannot say what this unit really is, it cannot be checked, so it is not touched.
+		return nil, status.Errorf(codes.FailedPrecondition, "could not look up %s, so it was left alone", unit)
+	}
+	if state["LoadState"] == "not-found" {
 		return nil, status.Errorf(codes.NotFound, "service %s does not exist on this node", unit)
+	}
+	names := append([]string{unit, state["Id"]}, strings.Fields(state["Names"])...)
+	netboot, _ := detectNetboot(e.fs)
+	if err := guardService(names, action, netboot); err != nil {
+		return nil, err
 	}
 	if out, err := e.run(ctx, "systemctl", action, "--", unit); err != nil {
 		return nil, status.Errorf(codes.Internal, "systemctl %s %s failed: %v %s", action, unit, err, strings.TrimSpace(string(out)))
 	}
-	state, err := showUnit(ctx, e, unit)
+	state, err = showUnit(ctx, e, unit)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "read %s state: %v", unit, err)
 	}
@@ -85,7 +159,7 @@ func doServiceAction(ctx context.Context, e sysEnv, unit, action string) (*pb.Se
 }
 
 func showUnit(ctx context.Context, e sysEnv, unit string) (map[string]string, error) {
-	out, err := e.run(ctx, "systemctl", "show", "--property=Description,LoadState,ActiveState,SubState,UnitFileState", "--", unit)
+	out, err := e.run(ctx, "systemctl", "show", "--property=Id,Names,Description,LoadState,ActiveState,SubState,UnitFileState", "--", unit)
 	if err != nil && len(out) == 0 {
 		return nil, fmt.Errorf("systemctl show: %w", err)
 	}

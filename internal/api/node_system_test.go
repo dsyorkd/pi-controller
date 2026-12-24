@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -128,7 +130,7 @@ func TestServiceActionIsAuditedAndGuardErrorsMapToHTTP(t *testing.T) {
 
 	var acts []models.NodeAction
 	require.NoError(t, db.DB().Order("id").Find(&acts).Error)
-	require.Len(t, acts, 4, "every attempt on an existing node is on record, including refused ones")
+	require.Len(t, acts, 3, "every attempt the agent was asked about is on record, including refused ones; a malformed name never is")
 	assert.Equal(t, models.NodeActionOK, acts[0].Result)
 	assert.Equal(t, "restart", acts[0].Action)
 	assert.Equal(t, "nginx.service", acts[0].Target)
@@ -170,7 +172,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system", "operator", http.StatusOK},
 		{"GET", "/api/v1/nodes/1/system/services/nginx.service/logs", "viewer", http.StatusForbidden},
-		{"GET", "/api/v1/nodes/1/system/services/nginx.service/logs", "operator", http.StatusOK},
+		{"GET", "/api/v1/nodes/1/system/services/nginx.service/logs", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/services/nginx.service/logs", "admin", http.StatusOK},
 		{"POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "viewer", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "admin", http.StatusOK},
@@ -180,4 +183,50 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		assert.Equal(t, c.want, post(srv, c.method, c.path, tokens[c.role], "").Code, c.method+" "+c.path+" as "+c.role)
 	}
 	assert.Equal(t, []string{"restart nginx.service"}, agent.calls, "only the admin's request reached the agent")
+}
+
+func TestBadServiceRequestsAreNotRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+	assert.Equal(t, http.StatusBadRequest, agentCall(srv, "POST", "/api/v1/nodes/1/system/services/not-a-unit/restart", "", "", nil).Code)
+	assert.Equal(t, http.StatusBadRequest, agentCall(srv, "POST", "/api/v1/nodes/1/system/services/nginx.service/mask", "", "", nil).Code)
+	assert.Equal(t, http.StatusBadRequest, agentCall(srv, "POST", "/api/v1/nodes/1/system/services/%3Bid.service/start", "", "", nil).Code)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "nothing from a bad request is stored")
+	assert.Empty(t, agent.calls, "and nothing reaches the agent")
+}
+
+func TestTimeoutIsRecordedAsUnknownNotFailed(t *testing.T) {
+	agent := &fakeSystemAgent{err: status.Error(codes.DeadlineExceeded, "context deadline exceeded")}
+	srv, db := systemServer(t, agent)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+	agentCall(srv, "POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "", "", nil)
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, models.NodeActionUnknown, act.Result)
+	assert.Contains(t, act.Detail, "may have run")
+}
+
+func TestStartUpSettlesRecordsLeftStarted(t *testing.T) {
+	_, db := systemServer(t, &fakeSystemAgent{})
+	old := time.Now().Add(-3 * time.Hour)
+	fresh := time.Now().Add(-5 * time.Minute)
+	rows := []models.NodeAction{
+		{NodeID: 1, Area: "services", Action: "restart", Result: models.NodeActionStarted},
+		{NodeID: 1, Area: "packages", Action: "install", Result: models.NodeActionStarted, CreatedAt: old},
+		{NodeID: 1, Area: "packages", Action: "install", Result: models.NodeActionStarted, CreatedAt: fresh},
+		{NodeID: 1, Area: "services", Action: "stop", Result: models.NodeActionOK},
+	}
+	for i := range rows {
+		require.NoError(t, db.DB().Create(&rows[i]).Error)
+	}
+	services.NewNodeSystemService(db, &fakeSystemAgent{})
+	var got []models.NodeAction
+	require.NoError(t, db.DB().Order("id").Find(&got).Error)
+	assert.Equal(t, models.NodeActionInterrupted, got[0].Result)
+	assert.Equal(t, models.NodeActionUnknown, got[1].Result)
+	assert.Equal(t, models.NodeActionStarted, got[2].Result, "a recent package job may still be running and is settled when polled")
+	assert.Equal(t, models.NodeActionOK, got[3].Result)
 }

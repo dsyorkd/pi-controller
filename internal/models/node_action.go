@@ -7,6 +7,10 @@ const (
 	NodeActionStarted = "started"
 	NodeActionOK      = "ok"
 	NodeActionFailed  = "failed"
+	// NodeActionInterrupted: the controller stopped while the action was in flight.
+	NodeActionInterrupted = "interrupted"
+	// NodeActionUnknown: no answer came in time; the action may have run.
+	NodeActionUnknown = "unknown"
 )
 
 // NodeAction is the audit record of one change an admin made to a node's

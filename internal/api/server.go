@@ -504,7 +504,8 @@ func (s *Server) setupRoutes() {
 			// services, disks and mounts, which a read-only viewer does not need.
 			sysHandler := handlers.NewNodeSystemHandler(s.nodeSystem, s.logger)
 			nodes.GET("/:id/system", s.requireRole("operator"), sysHandler.Get)
-			nodes.GET("/:id/system/services/:unit/logs", s.requireRole("operator"), sysHandler.ServiceLogs)
+			// Service logs often hold tokens and passwords: admins only.
+			nodes.GET("/:id/system/services/:unit/logs", s.requireRole("admin"), sysHandler.ServiceLogs)
 			// Changes to a node's system run as root on it: admins only, and audited.
 			nodes.GET("/:id/system/actions", s.requireRole("admin"), sysHandler.Actions)
 			nodes.POST("/:id/system/services/:unit/:action", s.requireRole("admin"), sysHandler.ServiceAction)
