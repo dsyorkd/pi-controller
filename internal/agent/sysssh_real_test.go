@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -148,4 +149,50 @@ func TestRealSSHPortAndFirewall(t *testing.T) {
 	p, err = c.plan(ctx, e, cl)
 	require.NoError(t, err)
 	assert.Empty(t, p.Refused)
+}
+
+// Adds and removes keys on a real account (PI_SSH_REAL=1, in the container): the file keeps its owner and mode,
+// sshd lists the key, the last working key cannot be removed.
+func TestRealSSHKeys(t *testing.T) {
+	if os.Getenv("PI_SSH_REAL") != "1" {
+		t.Skip("runs only inside a container with sshd (PI_SSH_REAL=1)")
+	}
+	ctx := context.Background()
+	e := realSysEnv()
+	c := newChanges(t)
+	peer := context.WithValue(ctx, peerAddrKey, "192.0.2.9:50000")
+	// An earlier test in this run left passwords on and sshd on one port: start from the container's own setup.
+	_ = os.Remove(sshDropIn)
+	require.NoError(t, exec.Command("sh", "-c", "pkill -x sshd; sleep 1; /usr/sbin/sshd; sleep 1").Run())
+	r := collectSSH(ctx, e)
+	alice := userNamed(r, "alice")
+	require.NotNil(t, alice)
+	require.Len(t, alice.Keys, 1)
+	first := alice.Keys[0].Fingerprint
+	_, err := c.plan(ctx, e, removeKey("alice", first))
+	require.NoError(t, err)
+	p, _ := c.plan(ctx, e, removeKey("alice", first))
+	assert.Contains(t, p.Refused, "last working key", "passwords are off in the container")
+
+	line, fp := newPubKey(t, "second@laptop")
+	st, err := c.apply(ctx, e, addKey("alice", line), 60)
+	require.NoError(t, err)
+	require.NoError(t, sshChange{}.verify(ctx, e, addKey("alice", line)))
+	fi, err := os.Stat("/home/alice/.ssh/authorized_keys")
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	assert.Equal(t, uint32(alice.Uid), fi.Sys().(*syscall.Stat_t).Uid, "still owned by alice")
+	assert.Len(t, userNamed(collectSSH(ctx, e), "alice").Keys, 2)
+	_, err = c.confirmFrom(peer, e, st.ChangeId)
+	require.NoError(t, err)
+
+	st, err = c.apply(ctx, e, removeKey("alice", first), 3)
+	require.NoError(t, err)
+	require.NoError(t, sshChange{}.verify(ctx, e, removeKey("alice", first)))
+	ks := userNamed(collectSSH(ctx, e), "alice").Keys
+	require.Len(t, ks, 1)
+	assert.Equal(t, fp, ks[0].Fingerprint)
+	// Not confirmed: the first key comes back.
+	require.Eventually(t, func() bool { g, _ := c.get(e, st.ChangeId); return g != nil && g.State == changeReverted }, 20*time.Second, 100*time.Millisecond)
+	assert.Len(t, userNamed(collectSSH(ctx, e), "alice").Keys, 2)
 }

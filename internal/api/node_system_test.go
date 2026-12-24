@@ -728,3 +728,28 @@ func TestClosingTheOldSSHPortIsItsOwnAuditedChangeCheckedOnTheKeptPort(t *testin
 	require.NoError(t, db.DB().First(&act).Error)
 	assert.Equal(t, "close the old SSH port, keep 2222", act.Target)
 }
+
+func TestAKeyChangeIsAuditedByFingerprintNeverByTheKeyAndTooLongOrMultiLineKeysAreRefused(t *testing.T) {
+	old := services.SSHBannerCheck
+	services.SSHBannerCheck = func(context.Context, string) error { return nil }
+	t.Cleanup(func() { services.SSHBannerCheck = old })
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	fp := "SHA256:" + strings.Repeat("a", 43)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"ssh","ssh_action":"remove_key","ssh_user":"alice","ssh_fingerprint":"`+fp+`"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "remove key "+fp+" from alice", act.Target)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"ssh","ssh_action":"add_key","ssh_user":"alice","ssh_key":"ssh-ed25519 AAAA\nssh-ed25519 BBBB"}`).Code)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"ssh","ssh_action":"add_key","ssh_user":"alice","ssh_key":"`+strings.Repeat("A", 9000)+`"}`).Code)
+	n := 0
+	for _, c := range agent.calls {
+		if strings.HasPrefix(c, "plan") {
+			n++
+		}
+	}
+	assert.Zero(t, n, "a refused request never reaches the node")
+	assert.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"ssh","ssh_action":"add_key","ssh_user":"alice","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM"}`).Code)
+}

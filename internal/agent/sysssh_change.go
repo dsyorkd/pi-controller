@@ -6,11 +6,11 @@ import (
 	"net"
 	"os"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -31,19 +31,36 @@ const (
 )
 
 type sshWanted struct {
+	action              string
 	password, rootLogin string
 	port                int
-	closeOld            bool // keep only port, and stop listening on the others this page left open
+	closeOld            bool   // keep only port, and stop listening on the others this page left open
+	user, key           string // add_key and remove_key
+	fingerprint         string // remove_key
 }
 
 func cleanSSH(c *pb.SystemChange) (sshWanted, error) {
 	var w sshWanted
-	switch a := strings.TrimSpace(c.GetSshAction()); a {
+	w.action = strings.TrimSpace(c.GetSshAction())
+	switch w.action {
 	case "set":
 	case sshCloseOld:
 		w.closeOld = true
+	case sshKeyAdd, sshKeyRemove:
+		w.user, w.key, w.fingerprint = strings.TrimSpace(c.GetSshUser()), strings.TrimSpace(c.GetSshKey()), strings.TrimSpace(c.GetSshFingerprint())
+		if !sshUserName.MatchString(w.user) {
+			return w, status.Errorf(codes.InvalidArgument, "give the account's user name")
+		}
+		if w.action == sshKeyAdd {
+			if _, _, err := parseNewKey(w.key); err != nil {
+				return w, err
+			}
+		} else if !fingerprintRe.MatchString(w.fingerprint) {
+			return w, status.Errorf(codes.InvalidArgument, "give the key's fingerprint, as SHA256:...")
+		}
+		return w, nil
 	default:
-		return w, status.Errorf(codes.InvalidArgument, "the SSH action must be set or close_old_ports")
+		return w, status.Errorf(codes.InvalidArgument, "the SSH action must be set, close_old_ports, add_key or remove_key")
 	}
 	switch v := strings.TrimSpace(c.GetSshPasswordAuth()); v {
 	case "":
@@ -165,6 +182,9 @@ func (sshChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.Sy
 	w, err := cleanSSH(c)
 	if err != nil {
 		return nil, err
+	}
+	if isKeyAction(w.action) {
+		return planKeys(ctx, e, w).plan, nil
 	}
 	return planSSH(ctx, e, w).plan, nil
 }
@@ -577,6 +597,13 @@ func (sshChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *ste
 	if err != nil {
 		return err
 	}
+	if isKeyAction(w.action) {
+		kp := planKeys(ctx, e, w)
+		if kp.plan.Refused != "" {
+			return fmt.Errorf("%s", kp.plan.Refused)
+		}
+		return kp.apply(e, s)
+	}
 	pl := planSSH(ctx, e, w)
 	if pl.plan.Refused != "" {
 		return fmt.Errorf("%s", pl.plan.Refused)
@@ -627,6 +654,14 @@ func (sshChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error
 	w, err := cleanSSH(c)
 	if err != nil {
 		return err
+	}
+	if isKeyAction(w.action) {
+		fp := w.fingerprint
+		if w.action == sshKeyAdd {
+			pub, _, _ := parseNewKey(w.key)
+			fp = ssh.FingerprintSHA256(pub)
+		}
+		return verifyKeys(ctx, e, w, fp)
 	}
 	bin := sshdBinary(e)
 	if out, err := fwRun(ctx, e, bin, "-t"); err != nil {
@@ -707,8 +742,6 @@ func containsPort(ports []int32, p int) bool {
 	}
 	return false
 }
-
-var _ = sort.Strings
 
 type sshReservedPort struct {
 	lo, hi int

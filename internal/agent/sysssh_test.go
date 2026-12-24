@@ -49,7 +49,7 @@ func sshNode(t *testing.T) (sysEnv, map[string]string, string, string) {
 	}
 	e := fakeEnv(t, []string{"sshd", "systemctl", "ss"}, cmds)
 	root := e.fs.root
-	writeFile(t, root, "etc/passwd", fmt.Sprintf("root:x:0:0:root:/root:/bin/bash\npi:x:%d:1000:pi:/home/pi:/bin/bash\ndeploy:x:%d:1001::/home/deploy:/bin/sh\nwww:x:33:33::/var/www:/usr/sbin/nologin\n", uid, uid))
+	writeFile(t, root, "etc/passwd", fmt.Sprintf("root:x:0:0:root:/root:/bin/bash\npi:x:%d:%d:pi:/home/pi:/bin/bash\ndeploy:x:%d:%d::/home/deploy:/bin/sh\nwww:x:33:33::/var/www:/usr/sbin/nologin\n", uid, os.Getgid(), uid, os.Getgid()))
 	writeFile(t, root, "etc/group", "root:x:0:\nsudo:x:27:pi\npi:x:1000:\ndeploy:x:1001:\n")
 	writeFile(t, root, "etc/shadow", "root:*:19000:0:99999:7:::\npi:$6$salt$hash:19000:0:99999:7:::\ndeploy:*:19000:0:99999:7:::\nwww:*:19000:0:99999:7:::\n")
 	writeFile(t, root, "etc/ssh/sshd_config", sshMain)

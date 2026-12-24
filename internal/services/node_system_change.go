@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/dsyorkd/pi-controller/internal/models"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -47,6 +49,9 @@ type SystemChangeRequest struct {
 	SSHPasswordAuth string `json:"ssh_password_auth,omitempty"` // yes or no
 	SSHRootLogin    string `json:"ssh_root_login,omitempty"`    // no or prohibit-password
 	SSHPort         string `json:"ssh_port,omitempty"`
+	SSHUser         string `json:"ssh_user,omitempty"`        // add_key and remove_key: the account
+	SSHKey          string `json:"ssh_key,omitempty"`         // add_key: one public key line, never a private key
+	SSHFingerprint  string `json:"ssh_fingerprint,omitempty"` // remove_key: SHA256:...
 }
 
 // SystemChangePlanView is what a change would do, from the node's own check.
@@ -78,7 +83,8 @@ type SystemChangeView struct {
 const (
 	maxChangeList  = 10
 	maxChangeValue = 253
-	changeConfirm  = 120 // seconds the node waits for a confirmation before rolling back
+	maxChangeKey   = 8192 // a public key line (a 4096-bit RSA key is about 750 characters)
+	changeConfirm  = 120  // seconds the node waits for a confirmation before rolling back
 )
 
 var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true}
@@ -95,19 +101,22 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		}
 	}
 	// Every value is limited in length and may not hold a line break.
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort}} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint}} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
 			}
 		}
 	}
+	if len(r.SSHKey) > maxChangeKey || strings.ContainsAny(r.SSHKey, "\r\n\x00") {
+		return nil, fmt.Errorf("%w: give one public key on one line", ErrInvalidInput)
+	}
 	return &pb.SystemChange{Kind: r.Kind, Hostname: r.Hostname, Timezone: r.Timezone, NtpServers: r.NTPServers,
 		DnsServers: r.DNSServers, DnsSearch: r.DNSSearch, AllowNetboot: r.AllowNetboot,
 		Interface: r.Interface, Ipv4Method: r.IPv4Method, Ipv4Address: r.IPv4Address, Ipv4Gateway: r.IPv4Gateway, AllowPath: r.AllowPath,
 		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly, AllowShared: r.AllowShared,
 		FirewallAction: r.FirewallAction, FirewallPort: r.FirewallPort, FirewallProtocol: r.FirewallProtocol, FirewallSource: r.FirewallSource, FirewallBackend: r.FirewallBackend,
-		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort}, nil
+		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint}, nil
 }
 
 // target is a short description for the audit trail.
@@ -134,6 +143,15 @@ func (r SystemChangeRequest) target() string {
 		}
 		return t
 	case "ssh":
+		switch r.SSHAction {
+		case "add_key":
+			if fp := publicKeyFingerprint(r.SSHKey); fp != "" {
+				return "add key " + fp + " for " + r.SSHUser
+			}
+			return "add a key for " + r.SSHUser
+		case "remove_key":
+			return "remove key " + r.SSHFingerprint + " from " + r.SSHUser
+		}
 		if r.SSHAction == "close_old_ports" {
 			return "close the old SSH port, keep " + r.SSHPort
 		}
@@ -427,4 +445,18 @@ func (s *NodeSystemService) verifySSH(ctx context.Context, node *models.Node, re
 	}
 	// A new connection to the port the node now uses; any one of its ports answering is not enough when a new one was asked for.
 	return SSHBannerCheck(ctx, net.JoinHostPort(node.IPAddress, strconv.Itoa(port)))
+}
+
+// publicKeyFingerprint is the SHA256 fingerprint of a pasted public key, or "" when the text is not exactly one
+// public key (a private key or anything else is never repeated). A fingerprint is public, so the audit may hold it.
+func publicKeyFingerprint(line string) string {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.ContainsAny(line, "\r\n") {
+		return ""
+	}
+	pub, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(line))
+	if err != nil || len(strings.TrimSpace(string(rest))) > 0 {
+		return ""
+	}
+	return ssh.FingerprintSHA256(pub)
 }
