@@ -126,6 +126,9 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to listen on %s: %w", s.address, err)
 	}
 
+	if tcp, ok := listener.Addr().(*net.TCPAddr); ok {
+		SetAgentPort(tcp.Port) // the firewall guard never lets this port be closed
+	}
 	s.logger.WithField("address", s.address).Info("Starting Pi Agent gRPC server")
 
 	// Start server in a goroutine so it doesn't block

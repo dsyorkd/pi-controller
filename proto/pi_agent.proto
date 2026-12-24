@@ -431,7 +431,7 @@ message PackageRemoval {
 
 // SystemChange is one typed change to a node's time, name or DNS settings.
 message SystemChange {
-  string kind = 1;                 // hostname, timezone, ntp, dns, network or mount
+  string kind = 1;                 // hostname, timezone, ntp, dns, network, mount or firewall
   string hostname = 2;
   string timezone = 3;
   repeated string ntp_servers = 4;
@@ -449,6 +449,11 @@ message SystemChange {
   bool persist = 16;               // kind "mount": also keep (or stop keeping) it in /etc/fstab
   bool read_only = 17;             // kind "mount", mount: mount it read-only
   bool allow_shared = 18;          // kind "mount": the person confirmed no other machine writes to this shared disk
+  string firewall_action = 19;     // kind "firewall": allow, deny, remove, enable or disable
+  string firewall_port = 20;       // kind "firewall": 8080 or 8000:8100
+  string firewall_protocol = 21;   // kind "firewall": tcp or udp
+  string firewall_source = 22;     // kind "firewall": an address or network the rule is limited to; empty for anyone
+  string firewall_backend = 23;    // kind "firewall": the tool the person saw in control (ufw, firewalld or nftables)
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -461,6 +466,7 @@ message SystemChangePlan {
   string refused = 6;              // why it would not be applied, empty when it can be
   bool in_fstab = 7;               // an unmount: the mount has a line in /etc/fstab, so it comes back at boot
   string shared_kind = 8;          // a mount: the disk is reached over iSCSI, Fibre Channel or NBD, so another machine may use it
+  repeated string kept_open = 9;   // a firewall change: what the node keeps reachable whatever the rule says, and why
 }
 
 message ApplySystemChangeRequest {

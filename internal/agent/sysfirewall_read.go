@@ -176,7 +176,7 @@ func readFirewalld(ctx context.Context, e sysEnv) *firewallRead {
 			r.both(famState{state: stUnknown, detail: "the zone " + n + " of firewalld could not be read", layers: []string{"firewalld: zone " + n + " could not be read"}})
 			return r
 		}
-		z := parseZone(n, list, r)
+		z := parseZone(ctx, e, n, list, r)
 		zones = append(zones, z)
 	}
 	var layers []string
@@ -211,13 +211,23 @@ func ternary(c bool, a, b string) string {
 	return b
 }
 
-func parseZone(name string, list []byte, r *firewallRead) fdZone {
+func parseZone(ctx context.Context, e sysEnv, name string, list []byte, r *firewallRead) fdZone {
 	z := fdZone{name: name, target: "default"}
 	for _, l := range lines(list) {
 		r.raw = append(r.raw, l)
 		t := strings.TrimSpace(l)
 		if strings.HasPrefix(t, "rule ") { // the rich rules are listed one to a line under "rich rules:"
-			r.rules = append(r.rules, &pb.FirewallRule{Text: t, Action: richAction(t), Direction: "in", Zone: name})
+			rule := &pb.FirewallRule{Text: t, Action: richAction(t), Direction: "in", Zone: name}
+			if m := richPort.FindStringSubmatch(t); m != nil {
+				rule.Port, rule.Protocol = m[1], m[2]
+			}
+			if m := richSource.FindStringSubmatch(t); m != nil {
+				rule.Source = m[1]
+			}
+			if m := richFamily.FindStringSubmatch(t); m != nil {
+				rule.Family = m[1]
+			}
+			r.rules = append(r.rules, rule)
 			continue
 		}
 		key, val, ok := strings.Cut(t, ":")
@@ -240,7 +250,15 @@ func parseZone(name string, list []byte, r *firewallRead) fdZone {
 			z.sources = strings.Fields(val)
 		case "services":
 			for _, s := range strings.Fields(val) {
-				r.rules = append(r.rules, &pb.FirewallRule{Text: "service " + s, Action: "allow", Port: s, Direction: "in", Zone: name})
+				ports := serviceRules(ctx, e, s)
+				if len(ports) == 0 { // could not be resolved: keep the name
+					r.rules = append(r.rules, &pb.FirewallRule{Text: "service " + s, Action: "allow", Port: s, Direction: "in", Zone: name})
+					continue
+				}
+				for _, pp := range ports {
+					port, proto := splitPortProto(pp)
+					r.rules = append(r.rules, &pb.FirewallRule{Text: "service " + s, Action: "allow", Port: port, Protocol: proto, Direction: "in", Zone: name})
+				}
 			}
 		case "ports":
 			for _, p := range strings.Fields(val) {
@@ -259,6 +277,21 @@ func parseZone(name string, list []byte, r *firewallRead) fdZone {
 		}
 	}
 	return z
+}
+
+var (
+	richPort   = regexp.MustCompile(`port port="([^"]+)" protocol="(tcp|udp)"`)
+	richSource = regexp.MustCompile(`source address="([^"]+)"`)
+	richFamily = regexp.MustCompile(`family="(ipv4|ipv6)"`)
+)
+
+// serviceRules says which ports a firewalld service opens ("22/tcp").
+func serviceRules(ctx context.Context, e sysEnv, name string) []string {
+	out, err := fwRun(ctx, e, "firewall-cmd", "--permanent", "--service="+name, "--get-ports")
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(out))
 }
 
 func richAction(t string) string {
