@@ -158,6 +158,8 @@ func (s *Server) Stop() error {
 
 	// Stop gRPC server
 	// A client that never finishes a call must not stop the agent from exiting.
+	// Installs (K3s, apps, packages) do not run inside a call: the call starts a
+	// job and returns, so cutting calls off here does not interrupt one.
 	done := make(chan struct{})
 	go func() {
 		s.server.GracefulStop()
