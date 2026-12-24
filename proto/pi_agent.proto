@@ -463,6 +463,8 @@ message SystemChange {
   string ssh_user = 28;          // add_key and remove_key: the account
   string ssh_key = 29;           // add_key: one public key line (never a private key)
   string ssh_fingerprint = 30;   // remove_key: SHA256:... of the key to take away
+  string security_action = 31;  // kind "security": auto_updates
+  string security_enabled = 32;  // yes or no
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.

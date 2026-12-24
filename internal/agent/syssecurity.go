@@ -68,9 +68,37 @@ func fileHas(e sysEnv, path string, re *regexp.Regexp) (found, readable bool) {
 }
 
 var (
-	reAptUnattended = regexp.MustCompile(`(?m)^\s*APT::Periodic::Unattended-Upgrade\s+"?([1-9][0-9]*)"?\s*;`)
+	reAptUnattended = regexp.MustCompile(`(?m)^\s*APT::Periodic::Unattended-Upgrade\s+"?(\d+)"?\s*;`)
 	reDnfUpgrade    = regexp.MustCompile(`(?m)^\s*upgrade_type\s*=\s*(\w+)`)
 )
+
+// aptUnattendedOn reads every apt.conf.d file in the order apt does (by name; the last setting wins) and says
+// whether unattended upgrades are switched on. readable is false when a file could not be read.
+func aptUnattendedOn(e sysEnv) (on, readable bool) {
+	ents, err := os.ReadDir(e.fs.path("/etc/apt/apt.conf.d"))
+	if err != nil {
+		return false, os.IsNotExist(err)
+	}
+	names := make([]string, 0, len(ents))
+	for _, ent := range ents {
+		if !ent.IsDir() && !strings.ContainsAny(ent.Name(), "~") && !strings.HasSuffix(ent.Name(), ".dpkg-old") && !strings.HasSuffix(ent.Name(), ".dpkg-dist") && !strings.HasSuffix(ent.Name(), ".bak") {
+			names = append(names, ent.Name())
+		}
+	}
+	sort.Strings(names)
+	readable = true
+	for _, n := range names {
+		b, err := os.ReadFile(e.fs.path("/etc/apt/apt.conf.d/" + n))
+		if err != nil {
+			readable = false
+			continue
+		}
+		for _, m := range reAptUnattended.FindAllSubmatch(b, -1) {
+			on = string(m[1]) != "0"
+		}
+	}
+	return on, readable
+}
 
 func securityAutoUpdates(ctx context.Context, e sysEnv) *pb.SecurityAutoUpdates {
 	a := &pb.SecurityAutoUpdates{Tool: "none"}
@@ -78,7 +106,7 @@ func securityAutoUpdates(ctx context.Context, e sysEnv) *pb.SecurityAutoUpdates 
 	switch {
 	case exists("/usr/bin/unattended-upgrade") || exists("/etc/apt/apt.conf.d/50unattended-upgrades"):
 		a.Tool, a.Installed = "unattended-upgrades", true
-		on, readable := fileHas(e, "/etc/apt/apt.conf.d/20auto-upgrades", reAptUnattended)
+		on, readable := aptUnattendedOn(e)
 		timer, tknown := unitEnabled(ctx, e, "apt-daily-upgrade.timer")
 		a.Known = readable && tknown
 		a.Enabled = on && timer
@@ -94,15 +122,18 @@ func securityAutoUpdates(ctx context.Context, e sysEnv) *pb.SecurityAutoUpdates 
 		}
 	case exists("/usr/bin/dnf-automatic") || exists("/etc/dnf/automatic.conf"):
 		a.Tool, a.Installed = "dnf-automatic", true
-		on, known := unitEnabled(ctx, e, "dnf-automatic.timer", "dnf-automatic-install.timer", "dnf-automatic-notifyonly.timer", "dnf-automatic-download.timer")
-		a.Known, a.Enabled = known, on
-		if b, err := os.ReadFile(e.fs.path("/etc/dnf/automatic.conf")); err == nil {
-			if m := reDnfUpgrade.FindSubmatch(b); m != nil {
-				a.Detail = "upgrade_type = " + clip(string(m[1]), 20)
-			}
+		// Only the timers that install count: "notifyonly" and "download" never apply an update.
+		inst, known := unitEnabled(ctx, e, "dnf-automatic-install.timer")
+		plain, k2 := unitEnabled(ctx, e, "dnf-automatic.timer")
+		a.Known = known || k2
+		conf, _ := os.ReadFile(e.fs.path("/etc/dnf/automatic.conf"))
+		applies := regexp.MustCompile(`(?m)^\s*apply_updates\s*=\s*(yes|true|1|on)`).Match(conf)
+		a.Enabled = inst || (plain && applies)
+		if m := reDnfUpgrade.FindSubmatch(conf); m != nil {
+			a.Detail = "upgrade_type = " + clip(string(m[1]), 20)
 		}
-		if !on && known {
-			a.Detail = strings.TrimSpace("the timer is not enabled. " + a.Detail)
+		if !a.Enabled && a.Known {
+			a.Detail = strings.TrimSpace("no timer that installs updates is enabled. " + a.Detail)
 		}
 	case exists("/etc/yum/yum-cron.conf"):
 		a.Tool, a.Installed = "yum-cron", true

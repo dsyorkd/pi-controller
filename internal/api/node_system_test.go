@@ -786,3 +786,10 @@ func TestAKeyChangeIsAuditedByFingerprintNeverByTheKeyAndTooLongOrMultiLineKeysA
 	assert.Zero(t, n, "a refused request never reaches the node")
 	assert.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"ssh","ssh_action":"add_key","ssh_user":"alice","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM"}`).Code)
 }
+
+func TestAutomaticUpdatesCanBePlannedAndABadValueIsRefused(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	assert.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"security","security_action":"auto_updates","security_enabled":"yes"}`).Code)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"security","security_action":"auto_updates","security_enabled":"`+strings.Repeat("y", 300)+`"}`).Code)
+}
