@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"time"
 
 	"gorm.io/gorm"
@@ -25,6 +26,7 @@ type NodeService struct {
 type NodeK3s interface {
 	Join(node *models.Node, cluster *models.Cluster, role models.NodeRole) error
 	Remove(node models.Node, clusterID uint)
+	RemoveServer(ctx context.Context, nodeID uint, o RemoveServerOptions) (RemoveServerResult, error)
 }
 
 // SetK3s makes Provision and Deprovision act on the node's agent too.
@@ -552,7 +554,7 @@ func (s *NodeService) Deprovision(id uint) error {
 	oldClusterID := node.ClusterID
 
 	if s.k3s != nil && node.IsMaster() && node.Cluster != nil && node.Cluster.MayHaveServer() {
-		return errors.Wrapf(ErrConflict, "node %q is a server of cluster %q; removing control plane servers is not supported yet", node.Name, node.Cluster.Name)
+		return errors.Wrapf(ErrConflict, "node %q is a server of cluster %q; removing a server needs server=remove, and is only possible in a high-availability cluster that keeps at least two other servers", node.Name, node.Cluster.Name)
 	}
 	inCluster := oldClusterID != nil
 
@@ -590,6 +592,20 @@ func (s *NodeService) Deprovision(id uint) error {
 
 	s.publishCurrent(id)
 	return nil
+}
+
+// RemoveServer takes a control plane server out of an HA cluster. The cluster
+// must keep quorum without it; see K3sService.RemoveServer.
+func (s *NodeService) RemoveServer(ctx context.Context, id uint, force bool) (RemoveServerResult, error) {
+	if s.k3s == nil {
+		return RemoveServerResult{}, errors.Wrapf(ErrConflict, "K3s is not managed here")
+	}
+	res, err := s.k3s.RemoveServer(ctx, id, RemoveServerOptions{Force: force})
+	if err != nil {
+		return res, err
+	}
+	s.publishCurrent(id)
+	return res, nil
 }
 
 // publishCurrent publishes node.updated with the node as now stored.

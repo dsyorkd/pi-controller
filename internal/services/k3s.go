@@ -458,7 +458,7 @@ func (s *K3sService) Decommission(ctx context.Context, nodeID uint, o Decommissi
 		if err := s.db.DB().First(&c, clusterID).Error; err != nil && !IsNotFound(notFoundOr(err, "cluster")) {
 			return notFoundOr(err, "cluster")
 		} else if err == nil && node.IsMaster() && c.MayHaveServer() {
-			return fmt.Errorf("%w: node %q is a server of cluster %q; removing control plane servers is not supported yet", ErrConflict, node.Name, c.Name)
+			return fmt.Errorf("%w: node %q is a server of cluster %q; removing a server needs server=remove, and is only possible in a high-availability cluster that keeps at least two other servers", ErrConflict, node.Name, c.Name)
 		}
 		if err := s.leaveKubernetes(ctx, &node, clusterID); err != nil {
 			return err
@@ -469,13 +469,21 @@ func (s *K3sService) Decommission(ctx context.Context, nodeID uint, o Decommissi
 			return err
 		}
 	}
+	return s.unlinkNode(&node, clusterID, o.AgentReachable)
+}
+
+// unlinkNode records that the node is out of its cluster so it can join one
+// again. When its agent could not be asked to remove K3s, the node is flagged
+// so K3s is removed as soon as the agent answers, before it can start again.
+func (s *K3sService) unlinkNode(node *models.Node, clusterID uint, agentReachable bool) error {
+	nodeID := node.ID
 	cols := map[string]interface{}{
 		"status":              models.NodeStatusDiscovered,
 		"cluster_id":          nil,
 		"node_name":           "",
 		"kube_version":        "",
 		"maintenance_until":   nil,
-		"k3s_cleanup_pending": clusterID != 0 && !o.AgentReachable,
+		"k3s_cleanup_pending": clusterID != 0 && !agentReachable,
 	}
 	// Written first, to the fleet: if this leader is lost before the node's agent
 	// answers again, the next one still knows K3s is to be removed from it.

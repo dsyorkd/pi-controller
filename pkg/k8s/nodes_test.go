@@ -190,3 +190,17 @@ func TestDrainNode_WaitsForTerminatingPodsWithoutEvictingThemAgain(t *testing.T)
 	assert.Contains(t, err.Error(), "1 pods still on pi4")
 	assert.Empty(t, *evicted)
 }
+
+func TestNodeExists_FollowsTheNodeObject(t *testing.T) {
+	cs := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "pi4"}})
+	c := NewClientWithClientset(cs, nil, logrus.New())
+	ctx := context.Background()
+
+	ok, err := c.NodeExists(ctx, "pi4")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	require.NoError(t, c.DeleteNode(ctx, "pi4"))
+	ok, err = c.NodeExists(ctx, "pi4")
+	require.NoError(t, err)
+	assert.False(t, ok, "gone once deleted")
+}

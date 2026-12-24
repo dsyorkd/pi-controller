@@ -212,6 +212,16 @@ func (h *NodeHandler) Deprovision(c *gin.Context) {
 		return
 	}
 
+	if c.Query("server") == "remove" {
+		res, err := h.service.RemoveServer(c.Request.Context(), id, c.Query("force") == "true")
+		if err != nil {
+			h.fail(c, err, "Failed to remove server")
+			return
+		}
+		h.logger.WithField("node_id", id).Info("Removed server from its cluster")
+		c.JSON(http.StatusOK, gin.H{"message": "Server removed", "node_id": id, "warnings": res.Warnings})
+		return
+	}
 	if err := h.service.Deprovision(id); err != nil {
 		h.fail(c, err, "Failed to deprovision node")
 		return

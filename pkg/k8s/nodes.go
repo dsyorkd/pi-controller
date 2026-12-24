@@ -145,3 +145,15 @@ func (c *Client) NodeNotReady(ctx context.Context, nodeName string) (bool, error
 	}
 	return true, nil
 }
+
+// NodeExists reports whether Kubernetes still has a Node object called nodeName.
+func (c *Client) NodeExists(ctx context.Context, nodeName string) (bool, error) {
+	_, err := c.clientset.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("get node %s: %w", nodeName, err)
+	}
+	return true, nil
+}
