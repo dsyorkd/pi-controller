@@ -69,6 +69,9 @@ func (s *AgentLifecycle) StartMaintenance(nodeID uint, d time.Duration) (time.Ti
 		Updates(map[string]interface{}{"maintenance_until": until, "agent_state": AgentStateUpgrading}).Error; err != nil {
 		return time.Time{}, err
 	}
+	if err := s.shareMaintenance(nodeID, &until); err != nil {
+		return time.Time{}, err
+	}
 	s.publishNode(nodeID)
 	return until, nil
 }
@@ -78,6 +81,9 @@ func (s *AgentLifecycle) StartMaintenance(nodeID uint, d time.Duration) (time.Ti
 func (s *AgentLifecycle) EndMaintenance(nodeID uint) error {
 	if err := s.db.DB().Model(&models.Node{}).Where("id = ?", nodeID).
 		Updates(map[string]interface{}{"maintenance_until": nil, "agent_seen_at": s.now(), "agent_state": AgentStateHealthy}).Error; err != nil {
+		return err
+	}
+	if err := s.shareMaintenance(nodeID, nil); err != nil {
 		return err
 	}
 	s.publishNode(nodeID)
@@ -127,4 +133,45 @@ func (s *AgentLifecycle) removeNodeRecords(nodeID uint) error {
 		return err
 	}
 	return s.repl.Replicate(replicated.Command{Type: replicated.CmdNodeDelete, Key: n.MACAddress})
+}
+
+// maintenanceKeyPrefix starts the shared setting that tells every serving node
+// a node is in upgrade mode. Whichever node the person talked to records it,
+// but the node that watches agents may be another one, and it must not remove a
+// node that is being upgraded.
+const maintenanceKeyPrefix = "node.maintenance."
+
+// shareMaintenance records, in the fleet, that the node is in upgrade mode
+// until the given time, or that it left it. Without replication it does nothing:
+// the node's own row already says it.
+func (s *AgentLifecycle) shareMaintenance(nodeID uint, until *time.Time) error {
+	if s.repl == nil {
+		return nil
+	}
+	var n models.Node
+	if err := s.db.DB().Select("mac_address").First(&n, nodeID).Error; err != nil || n.MACAddress == "" {
+		return err
+	}
+	key := maintenanceKeyPrefix + models.CanonicalMAC(n.MACAddress)
+	if until == nil {
+		return deleteSettings(s.db.DB(), s.repl, key)
+	}
+	return putSetting(s.db.DB(), s.repl, key, until.UTC().Format(time.RFC3339))
+}
+
+// sharedMaintenance returns the upgrade-mode end time the fleet recorded for a
+// node, if any.
+func sharedMaintenance(db *gorm.DB, mac string) *time.Time {
+	if mac == "" {
+		return nil
+	}
+	var st models.Setting
+	if db.Where("key = ?", maintenanceKeyPrefix+models.CanonicalMAC(mac)).First(&st).Error != nil {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339, st.Value)
+	if err != nil {
+		return nil
+	}
+	return &t
 }

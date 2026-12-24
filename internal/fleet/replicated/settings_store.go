@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -13,6 +16,37 @@ import (
 
 // SettingsStore keeps the shared settings in a node's SQLite database.
 type SettingsStore struct{ DB *gorm.DB }
+
+// ErrClaimed is the answer to setting.claim when another owner holds a live lease.
+var ErrClaimed = errors.New("another node holds this claim")
+
+// ClaimValue builds the value of a claim: who holds it, for how long without a
+// renewal, and a number that changes on every renewal so others can see it did.
+func ClaimValue(owner string, ttl time.Duration, nonce string) string {
+	return owner + "|" + strconv.FormatInt(ttl.Milliseconds(), 10) + "|" + nonce
+}
+
+func parseClaim(v string) (owner string, ttl time.Duration, ok bool) {
+	parts := strings.Split(v, "|")
+	if len(parts) < 3 {
+		return "", 0, false
+	}
+	ms, err := strconv.ParseInt(parts[len(parts)-2], 10, 64)
+	if err != nil || ms < 0 {
+		return "", 0, false
+	}
+	return strings.Join(parts[:len(parts)-2], "|"), time.Duration(ms) * time.Millisecond, true
+}
+
+// Setting reads one shared setting.
+func (s SettingsStore) Setting(key string) (string, bool, error) {
+	var cur models.Setting
+	err := s.DB.Where("key = ?", key).First(&cur).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", false, nil
+	}
+	return cur.Value, err == nil, err
+}
 
 // ErrSettingGone is the answer to setting.consume when the setting is not there.
 var ErrSettingGone = errors.New("setting is already gone")
@@ -33,6 +67,8 @@ func (s SettingsStore) Apply(cmd Command) error {
 			return fmt.Errorf("setting.delete needs a key")
 		}
 		return s.DB.Where("key = ?", cmd.Key).Delete(&models.Setting{}).Error
+	case CmdClaimSetting:
+		return s.claim(cmd)
 	case CmdConsumeSetting:
 		if cmd.Key == "" {
 			return fmt.Errorf("setting.consume needs a key")
@@ -74,4 +110,25 @@ func (s SettingsStore) Restore(data []byte) error {
 		}
 		return tx.Create(&all).Error
 	})
+}
+
+// claim is a compare-and-set: it replaces the claim the leader saw (Expect), or
+// creates one when the leader saw none.
+func (s SettingsStore) claim(cmd Command) error {
+	owner, _, ok := parseClaim(cmd.Value)
+	if cmd.Key == "" || !ok || owner == "" {
+		return fmt.Errorf("setting.claim needs a key and a value of the form owner|ttl|nonce")
+	}
+	cur, exists, err := s.Setting(cmd.Key)
+	if err != nil {
+		return err
+	}
+	switch {
+	case cmd.Expect == nil && exists, cmd.Expect != nil && (!exists || cur != *cmd.Expect):
+		return ErrClaimed
+	}
+	return s.DB.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "key"}},
+		DoUpdates: clause.AssignmentColumns([]string{"value"}),
+	}).Create(&models.Setting{Key: cmd.Key, Value: cmd.Value}).Error
 }

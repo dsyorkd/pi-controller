@@ -34,8 +34,15 @@ const (
 	// CmdConsumeSetting deletes a setting and fails if it was already gone, so of
 	// several callers racing to use something up exactly one succeeds.
 	CmdConsumeSetting = "setting.consume"
-	CmdNodeUpsert     = "node.upsert"
-	CmdNodeDelete     = "node.delete"
+	// CmdClaimSetting takes a lease on a key. Value is "owner|ttl|nonce" (see
+	// ClaimValue). No clock is involved: the leader decides whether the current
+	// holder's lease ran out by how long ITS OWN monotonic clock has seen the
+	// stored value unchanged, and puts what it saw in Expect. Applying the command
+	// is then a plain compare-and-set on that value, the same on every node. A
+	// node with a wrong clock can neither steal a live lease nor lose its own.
+	CmdClaimSetting = "setting.claim"
+	CmdNodeUpsert   = "node.upsert"
+	CmdNodeDelete   = "node.delete"
 
 	CmdNodeAssign    = "node.assign"
 	CmdClusterUpsert = "cluster.upsert"
@@ -97,6 +104,9 @@ type Command struct {
 	// Now is the time the proposer decided on. Expiry checks use it, never the
 	// local clock, so every node reaches the same answer from the same log.
 	Now time.Time `json:"now,omitempty"`
+	// Expect is the value a claim replaces: nil for "no claim exists". Set by the
+	// leader, never by the caller.
+	Expect *string `json:"expect,omitempty"`
 }
 
 // Store is where a node keeps the shared records. Apply must be deterministic:
@@ -262,6 +272,11 @@ func (n *Node) Apply(cmd Command, timeout time.Duration) error {
 func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 	if n.r.State() != raft.Leader {
 		return 0, ErrNotLeader{Leader: string(n.r.Leader())}
+	}
+	if cmd.Type == CmdClaimSetting {
+		if err := n.prepareClaim(&cmd); err != nil {
+			return 0, err
+		}
 	}
 	if cmd.Now.IsZero() {
 		// Decided here, once, and carried in the log: every node applies the same time.
@@ -469,8 +484,9 @@ func (n *Node) Close() error {
 
 // fsm applies committed commands to the Store.
 type fsm struct {
-	mu    sync.Mutex
-	store Store
+	claims claimBook
+	mu     sync.Mutex
+	store  Store
 	// applied is the last log position whose command the store has finished
 	// applying. (Raft's own applied index only says the entry was handed over.)
 	applied atomic.Uint64
@@ -522,7 +538,11 @@ func (f *fsm) Apply(l *raft.Log) interface{} {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	defer f.applied.Store(l.Index)
-	return f.store.Apply(cmd)
+	err := f.store.Apply(cmd)
+	if err == nil && cmd.Type == CmdClaimSetting {
+		f.claims.observe(cmd.Key, cmd.Value)
+	}
+	return err
 }
 
 func (f *fsm) Snapshot() (raft.FSMSnapshot, error) {

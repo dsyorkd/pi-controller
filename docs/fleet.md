@@ -263,3 +263,41 @@ away. A node whose address changes must be enrolled again with the new address.
   year is up.
 - The Raft port and the port above it (forwarded writes) must both be open between nodes.
 - Renaming a cluster is refused while state is shared.
+
+## Work that happens on one node only
+
+Some background work must not run on every serving node at once: resuming a K3s
+install after a restart, starting a cluster's planned nodes, removing a node
+whose agent has been silent, and polling cluster health. With replication on,
+these run only on the Raft leader, and only once it has applied the log it
+inherited. If a node cannot say whether it leads, it does none of them. The
+leader looks again about every 30 seconds, so an install started from a follower
+that then restarted is picked up.
+
+Calls to agents are not replicated, so the leader checks that it still leads
+before each node it starts and before each removal, and stops when it does not.
+Three leases, taken through the log and judged without anyone's wall clock, keep two nodes from doing the same thing
+when the lead changes: one per install watcher (renewed while it runs, lost if
+another node takes it), one per planned node being started, and a record that a
+node was started, which later leaders read. Starting from a follower is still
+allowed: that follower holds the watcher's lease while it runs, and the leader
+leaves that install alone until the lease runs out. Two serving nodes enrolling
+the same node id at the same moment are told apart the same way, by a lease on
+the id.
+
+A lease is judged by the leader, on its own monotonic clock: it counts how long
+it has seen the stored claim without a renewal, and only a claim it has seen
+unrenewed for a full lease can be replaced. No time is sent by the caller, so a
+board whose clock is hours off (before NTP syncs) cannot steal a live lease or
+lose its own, and a new leader waits one lease before it believes any has run
+out. A holder that cannot renew for a lease less one renewal interval (a network
+split, an unknown outcome) stops its work, so it is not still running when
+another node takes over.
+
+What each node records about agents (when it last answered, upgrade-mode end,
+whether K3s cleanup is pending) stays on that node, so a new leader starts
+without it. It therefore waits one full grace period after taking over before it
+removes any node, and upgrade mode is also written to a shared setting so a node
+being upgraded is kept whichever node the person asked. A removal that still
+needs K3s cleaned off the machine is remembered only on the leader that made it;
+if the lead changes before the node comes back, the cleanup is not retried.
