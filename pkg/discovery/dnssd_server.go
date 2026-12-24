@@ -161,14 +161,34 @@ func (s *Server) Start(addrs ...string) error {
 	return nil
 }
 
-func (s *Server) listen(addr string, mux *dns.ServeMux, ready chan<- struct{}) error {
-	pc, err := net.ListenPacket("udp", addr)
-	if err != nil {
-		return fmt.Errorf("listen for DNS on %s: %w", addr, err)
+// listenBoth opens UDP and TCP on the same port. With port 0 the system picks
+// the UDP port, and the same number may already be taken for TCP by another
+// process; that is not an error then, so it picks again.
+func listenBoth(addr string) (net.PacketConn, net.Listener, error) {
+	_, port, _ := net.SplitHostPort(addr)
+	tries := 1
+	if port == "0" {
+		tries = 20
 	}
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
+	var err error
+	for i := 0; i < tries; i++ {
+		var pc net.PacketConn
+		pc, err = net.ListenPacket("udp", addr)
+		if err != nil {
+			return nil, nil, err
+		}
+		var ln net.Listener
+		if ln, err = net.Listen("tcp", pc.LocalAddr().String()); err == nil {
+			return pc, ln, nil
+		}
 		_ = pc.Close()
+	}
+	return nil, nil, err
+}
+
+func (s *Server) listen(addr string, mux *dns.ServeMux, ready chan<- struct{}) error {
+	pc, ln, err := listenBoth(addr)
+	if err != nil {
 		return fmt.Errorf("listen for DNS on %s: %w", addr, err)
 	}
 	notify := func() { ready <- struct{}{} }
