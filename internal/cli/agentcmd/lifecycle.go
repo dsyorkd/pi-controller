@@ -419,8 +419,9 @@ func within(path, dir string) bool {
 // ownTopLevelFiles are the files the server and agent keep at the top of their
 // data directory.
 var ownTopLevelFiles = []string{
-	"pi-controller.db", "pi-controller.db-wal", "pi-controller.db-shm", "pi-controller.db.before-wal",
+	"pi-controller.db", "pi-controller.db-wal", "pi-controller.db-shm", "pi-controller.db.before-wal", "pi-controller.db.before-wal.tmp",
 	"secrets.key", "jwt.secret", "initial-admin-password", "agent.token", linkFileName,
+	"agent-tls.crt", "agent-tls.key", "ca.pem", "node.pem",
 }
 
 // ownSubdirs are directories pi creates in its data directory; everything in
@@ -487,6 +488,18 @@ func removeOwnTree(root string, rm func(string), errs *[]error) {
 // not, and prints what was removed and what was left.
 func removeServerData(s *system) error {
 	def := s.path(serverDataDir)
+	defs := []string{def}
+	if r, err := filepath.EvalSymlinks(def); err == nil && r != def {
+		defs = append(defs, r) // data on another disk, reached through a link
+	}
+	inDefault := func(path string) bool {
+		for _, d := range defs {
+			if within(path, d) {
+				return true
+			}
+		}
+		return false
+	}
 	var errs []error
 	var removed, left []string
 	rm := func(path string) {
@@ -506,7 +519,7 @@ func removeServerData(s *system) error {
 			return fmt.Errorf("read the server config %s to find its data (nothing was deleted): %w", s.path(installedConfig), err)
 		}
 		dataDir := sp.App.DataDir
-		if dataDir != "" && !within(dataDir, def) {
+		if dataDir != "" && !inDefault(dataDir) {
 			for _, f := range serverSecretFiles {
 				rm(filepath.Join(dataDir, f))
 			}
@@ -532,7 +545,7 @@ func removeServerData(s *system) error {
 			_ = os.Remove(filepath.Join(dataDir, "raft-tls"))
 			left = append(left, dataDir+" (anything else in it)")
 		}
-		if t := sp.Fleet.Replication.TLSDir; t != "" && !within(t, def) {
+		if t := sp.Fleet.Replication.TLSDir; t != "" && !inDefault(t) {
 			left = append(left, t+" (a TLS directory set in the config: certificates and keys there may be yours, so none were deleted)")
 		}
 		if p := sp.Database.Path; p != "" || dataDir != "" {
@@ -542,16 +555,16 @@ func removeServerData(s *system) error {
 			if !filepath.IsAbs(p) && dataDir != "" {
 				p = filepath.Join(dataDir, p)
 			}
-			if filepath.IsAbs(p) && !within(p, def) {
+			if filepath.IsAbs(p) && !inDefault(p) {
 				for _, suffix := range []string{"", "-wal", "-shm", ".before-wal"} {
 					rm(p + suffix)
 				}
 				rm(filepath.Join(filepath.Dir(p), "secrets.key"))
 			}
 		}
-		if d := sp.Fleet.Replication.DataDir; d != "" && !within(d, def) {
+		if d := sp.Fleet.Replication.DataDir; d != "" && !inDefault(d) {
 			left = append(left, d+" (the Raft log, which holds fleet secrets: delete it yourself)")
-		} else if d == "" && dataDir != "" && !within(dataDir, def) {
+		} else if d == "" && dataDir != "" && !inDefault(dataDir) {
 			left = append(left, filepath.Join(dataDir, "raft")+" (the Raft log, if replication was on: delete it yourself)")
 		}
 	case !os.IsNotExist(err):
@@ -565,13 +578,19 @@ func removeServerData(s *system) error {
 		if err != nil {
 			errs = append(errs, err)
 		} else {
+			before := len(errs)
 			removeOwnServerFiles(target, rm, &errs)
-			if err := os.Remove(def); err != nil {
-				errs = append(errs, err)
+			if len(errs) == before {
+				if err := os.Remove(def); err != nil {
+					errs = append(errs, err)
+				} else {
+					removed = append(removed, def+" (the link)")
+				}
+				left = append(left, target+" (anything that is not pi's own, and the folder itself)")
 			} else {
-				removed = append(removed, def+" (the link)")
+				// Keep the link so a retry finds the same target again.
+				errs = append(errs, fmt.Errorf("some of pi's files in %s could not be removed; the link %s was kept", target, def))
 			}
-			left = append(left, target+" (anything that is not pi's own, and the folder itself)")
 		}
 	}
 	if fi, err := os.Lstat(def); err == nil && fi.Mode()&os.ModeSymlink == 0 {

@@ -406,7 +406,7 @@ func TestUninstall_RemoveServerOnASymlinkedDataDirectoryKeepsUnrelatedFiles(t *t
 	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/systemd/system", serverServiceName), []byte("[Unit]"), 0o644))
 	require.NoError(t, os.RemoveAll(n.dataDir))
 	real := filepath.Join(n.root, "mnt/bigdisk")
-	for _, f := range []string{"pi-controller.db", "jwt.secret", "ca/ca.key", "raft/raft.db", "raft-tls/node.key", "photos/me.jpg"} {
+	for _, f := range []string{"pi-controller.db", "jwt.secret", "ca/ca.key", "raft/raft.db", "raft-tls/node.key", "agent-tls.key", "pi-controller.db.before-wal.tmp", "photos/me.jpg"} {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(real, f)), 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(real, f), []byte("x"), 0o600))
 	}
@@ -414,7 +414,7 @@ func TestUninstall_RemoveServerOnASymlinkedDataDirectoryKeepsUnrelatedFiles(t *t
 
 	require.NoError(t, removeServerData(n.sys))
 
-	for _, f := range []string{"pi-controller.db", "jwt.secret", "ca/ca.key", "raft/raft.db", "raft-tls/node.key"} {
+	for _, f := range []string{"pi-controller.db", "jwt.secret", "ca/ca.key", "raft/raft.db", "raft-tls/node.key", "agent-tls.key", "pi-controller.db.before-wal.tmp"} {
 		assert.NoFileExists(t, filepath.Join(real, f), f)
 	}
 	assert.FileExists(t, filepath.Join(real, "photos/me.jpg"), "an unrelated file on the disk survives")
