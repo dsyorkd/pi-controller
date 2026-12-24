@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -103,7 +104,7 @@ func openKeyDir(e sysEnv, u passwdEntry, create bool) (fd int, created bool, err
 		if d, err = unix.Openat(hfd, keyDirName, sshOpenDir, 0); err != nil {
 			return -1, created, err
 		}
-		if err := unix.Fchown(d, int(u.uid), int(u.gid)); err != nil { //nolint:gosec // ids come from /etc/passwd and are 32-bit
+		if err := unix.Fchown(d, ownerID(u.uid), ownerID(u.gid)); err != nil {
 			_ = unix.Close(d)
 			return -1, created, err
 		}
@@ -170,7 +171,7 @@ func writeKeyFileAt(dfd int, u passwdEntry, data []byte) error {
 		_ = unix.Unlinkat(dfd, tmp, 0)
 		return err
 	}
-	if err := unix.Fchown(fd, int(u.uid), int(u.gid)); err != nil { //nolint:gosec // ids come from /etc/passwd and are 32-bit
+	if err := unix.Fchown(fd, ownerID(u.uid), ownerID(u.gid)); err != nil {
 		return fail(err)
 	}
 	if err := unix.Fchmod(fd, 0o600); err != nil {
@@ -471,3 +472,13 @@ func verifyKeys(ctx context.Context, e sysEnv, w sshWanted, fp string) error {
 }
 
 func isKeyAction(a string) bool { return a == sshKeyAdd || a == sshKeyRemove }
+
+// ownerID turns an id read from /etc/passwd into the int chown wants. An id above the largest int on this platform
+// is not a real account, so it becomes -1, which chown reads as "leave unchanged"; the later ownership check then
+// refuses the file.
+func ownerID(id uint32) int {
+	if uint64(id) > uint64(math.MaxInt32) {
+		return -1
+	}
+	return int(id)
+}
