@@ -349,6 +349,7 @@ func (s *Server) setupRoutes() {
 	if s.authManager != nil {
 		authService := services.NewAuthService(s.database, s.authManager, s.logger)
 		s.shared(authService)
+		authService.OnRevoked = func(username string) { s.hub.CloseUser(username) }
 		authHandler = handlers.NewAuthHandler(authService, s.logger)
 		authGroup := v1.Group("/auth")
 		// Passwords and refresh tokens never travel over plain HTTP when HTTPS is required

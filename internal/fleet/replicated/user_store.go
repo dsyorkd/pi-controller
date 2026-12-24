@@ -30,15 +30,56 @@ func (s UserStore) Apply(cmd Command) error {
 		if cmd.User == nil || cmd.User.Username == "" || cmd.User.PasswordHash == "" {
 			return errors.New("user.upsert needs a username and a password hash")
 		}
-		return s.DB.Transaction(func(tx *gorm.DB) error { return upsertUser(tx, *cmd.User) })
+		return s.DB.Transaction(func(tx *gorm.DB) error {
+			r := *cmd.User
+			if r.Role != "admin" || r.Disabled {
+				if err := keepAnAdmin(tx, r.Username); err != nil {
+					return err
+				}
+			}
+			return upsertUser(tx, r)
+		})
 	case CmdUserDelete:
 		if cmd.Key == "" {
 			return errors.New("user.delete needs the username")
 		}
-		return s.DB.Where("username = ?", cmd.Key).Delete(&models.User{}).Error
+		return s.DB.Transaction(func(tx *gorm.DB) error {
+			if err := keepAnAdmin(tx, cmd.Key); err != nil {
+				return err
+			}
+			return tx.Where("username = ?", cmd.Key).Delete(&models.User{}).Error
+		})
 	default:
 		return fmt.Errorf("unknown user command %q", cmd.Type)
 	}
+}
+
+// ErrLastAdmin is returned when a change would leave no enabled admin.
+var ErrLastAdmin = errors.New("this would leave no enabled admin")
+
+// keepAnAdmin refuses to demote, disable or delete the account named, if it is
+// an enabled admin and no other enabled admin exists. Every node applies the
+// same log in the same order, so two admins removing each other at once cannot
+// both succeed.
+func keepAnAdmin(tx *gorm.DB, username string) error {
+	var u models.User
+	if err := tx.Where("username = ?", username).First(&u).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	if u.Role != "admin" || u.Disabled {
+		return nil
+	}
+	var others int64
+	if err := tx.Model(&models.User{}).Where("username <> ? AND role = ? AND disabled = ?", username, "admin", false).Count(&others).Error; err != nil {
+		return err
+	}
+	if others == 0 {
+		return ErrLastAdmin
+	}
+	return nil
 }
 
 func upsertUser(tx *gorm.DB, r UserRecord) error {
@@ -50,7 +91,11 @@ func upsertUser(tx *gorm.DB, r UserRecord) error {
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
-	u.Username, u.PasswordHash, u.Role, u.Disabled, u.TokenVersion = r.Username, r.PasswordHash, r.Role, r.Disabled, r.TokenVersion
+	u.Username, u.PasswordHash, u.Role, u.Disabled = r.Username, r.PasswordHash, r.Role, r.Disabled
+	// A replayed or older record must not bring revoked sessions back to life.
+	if r.TokenVersion > u.TokenVersion {
+		u.TokenVersion = r.TokenVersion
+	}
 	if u.Role == "" {
 		u.Role = "viewer"
 	}

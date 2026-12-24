@@ -8,6 +8,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -36,9 +37,17 @@ func mustHash(password string) []byte {
 	return h
 }
 
+// accountMu serialises every account read-check-write in this process, so two
+// admins cannot demote each other at once and leave no admin. It is shared by
+// every AuthService because the REST server and the controller each make one.
+var accountMu sync.Mutex
+
 // AuthService handles user accounts and token issuing.
 type AuthService struct {
 	replication
+	// OnRevoked, when set, is called with the account name after its sessions
+	// are ended, so open connections can be closed.
+	OnRevoked func(username string)
 	db     *storage.Database
 	tokens *middleware.AuthManager
 	log    logger.Interface
@@ -55,19 +64,27 @@ func NewAuthService(db *storage.Database, tokens *middleware.AuthManager, log lo
 
 // sessionAlive is the check the auth middleware runs on every access token:
 // the account must exist, be enabled, and still be on the token's version.
-func (s *AuthService) sessionAlive(userID string, version int) (string, bool) {
-	id, err := strconv.ParseUint(userID, 10, 32)
-	if err != nil {
-		return "", false
-	}
-	var user models.User
-	if err := s.db.DB().Select("id", "role", "disabled", "token_version").First(&user, uint(id)).Error; err != nil {
-		return "", false
-	}
-	if user.Disabled || user.TokenVersion != version {
+func (s *AuthService) sessionAlive(claims *middleware.JWTClaims) (string, bool) {
+	user, err := s.accountFor(claims)
+	if err != nil || user.Disabled || user.TokenVersion != claims.Version {
 		return "", false
 	}
 	return user.Role, true
+}
+
+// accountFor finds the account a token was issued to. Tokens name the account
+// because numeric IDs differ from node to node; older tokens fall back to the ID.
+func (s *AuthService) accountFor(claims *middleware.JWTClaims) (*models.User, error) {
+	var user models.User
+	q := s.db.DB()
+	if claims.Username != "" {
+		return &user, q.Where("username = ?", claims.Username).First(&user).Error
+	}
+	id, err := strconv.ParseUint(claims.UserID, 10, 32)
+	if err != nil {
+		return nil, ErrUnauthorized
+	}
+	return &user, q.First(&user, uint(id)).Error
 }
 
 // TokenPair is the result of a successful login or refresh.
@@ -112,14 +129,9 @@ func (s *AuthService) Refresh(refreshToken string) (*TokenPair, error) {
 		return nil, ErrUnauthorized
 	}
 
-	id, err := strconv.ParseUint(claims.UserID, 10, 32)
+	user, err := s.accountFor(claims)
 	if err != nil {
-		return nil, ErrUnauthorized
-	}
-
-	var user models.User
-	if err := s.db.DB().First(&user, uint(id)).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrUnauthorized) {
 			return nil, ErrUnauthorized
 		}
 		return nil, err
@@ -128,17 +140,17 @@ func (s *AuthService) Refresh(refreshToken string) (*TokenPair, error) {
 		return nil, ErrUnauthorized
 	}
 
-	return s.issue(&user)
+	return s.issue(user)
 }
 
 func (s *AuthService) issue(user *models.User) (*TokenPair, error) {
 	uid := strconv.FormatUint(uint64(user.ID), 10)
 
-	access, err := s.tokens.GenerateSessionToken(uid, user.Role, middleware.TokenTypeAccess, user.TokenVersion)
+	access, err := s.tokens.GenerateSessionToken(uid, user.Username, user.Role, middleware.TokenTypeAccess, user.TokenVersion)
 	if err != nil {
 		return nil, err
 	}
-	refresh, err := s.tokens.GenerateSessionToken(uid, user.Role, middleware.TokenTypeRefresh, user.TokenVersion)
+	refresh, err := s.tokens.GenerateSessionToken(uid, user.Username, user.Role, middleware.TokenTypeRefresh, user.TokenVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -221,31 +233,78 @@ func (s *AuthService) userByID(id uint) (*models.User, error) {
 	return &user, nil
 }
 
+// lastAdminError turns the replicated store's refusal into a conflict.
+func lastAdminError(err error) error {
+	if err != nil && strings.Contains(err.Error(), replicated.ErrLastAdmin.Error()) {
+		return fmt.Errorf("%w: this is the last enabled admin", ErrConflict)
+	}
+	return err
+}
+
 // save writes an account through the replicator when there is one.
 func (s *AuthService) save(user *models.User) error {
 	if s.repl != nil {
-		return s.repl.Replicate(replicated.Command{Type: replicated.CmdUserUpsert, User: &replicated.UserRecord{
+		return lastAdminError(s.repl.Replicate(replicated.Command{Type: replicated.CmdUserUpsert, User: &replicated.UserRecord{
 			Username: user.Username, PasswordHash: user.PasswordHash, Role: user.Role,
 			Disabled: user.Disabled, TokenVersion: user.TokenVersion,
-		}})
+		}}))
 	}
 	return s.db.DB().Save(user).Error
 }
 
+// caller finds the signed-in account: by name when the token names one (IDs
+// differ between nodes), otherwise by ID.
+func (s *AuthService) caller(username string, id uint) (*models.User, error) {
+	if username == "" {
+		return s.userByID(id)
+	}
+	var user models.User
+	if err := s.db.DB().Where("username = ?", username).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &user, nil
+}
+
+// revise changes the fields in set on user and ends all its sessions. Locally
+// it updates only those columns and bumps the version in the database, so a
+// concurrent change to other columns is not written back over. With
+// replication the whole record goes through the log, and an upsert never
+// lowers the version.
+func (s *AuthService) revise(user *models.User, set map[string]interface{}) error {
+	var err error
+	if s.repl != nil {
+		user.TokenVersion++
+		err = s.save(user)
+	} else {
+		set["token_version"] = gorm.Expr("token_version + 1")
+		err = s.db.DB().Model(&models.User{}).Where("id = ?", user.ID).Updates(set).Error
+	}
+	if err == nil && s.OnRevoked != nil {
+		s.OnRevoked(user.Username)
+	}
+	return err
+}
+
 // Logout ends every session of the user, on every device.
-func (s *AuthService) Logout(userID uint) error {
-	user, err := s.userByID(userID)
+func (s *AuthService) Logout(username string, id uint) error {
+	accountMu.Lock()
+	defer accountMu.Unlock()
+	user, err := s.caller(username, id)
 	if err != nil {
 		return err
 	}
-	user.TokenVersion++
-	return s.save(user)
+	return s.revise(user, map[string]interface{}{})
 }
 
 // ChangePassword checks the current password, sets a new one and ends every
 // session, so a stolen token stops working. The caller gets a fresh pair.
-func (s *AuthService) ChangePassword(userID uint, current, next string) (*TokenPair, error) {
-	user, err := s.userByID(userID)
+func (s *AuthService) ChangePassword(username string, id uint, current, next string) (*TokenPair, error) {
+	accountMu.Lock()
+	defer accountMu.Unlock()
+	user, err := s.caller(username, id)
 	if err != nil {
 		return nil, err
 	}
@@ -260,11 +319,14 @@ func (s *AuthService) ChangePassword(userID uint, current, next string) (*TokenP
 		return nil, err
 	}
 	user.PasswordHash = string(hash)
-	user.TokenVersion++
-	if err := s.save(user); err != nil {
+	if err := s.revise(user, map[string]interface{}{"password_hash": user.PasswordHash}); err != nil {
 		return nil, err
 	}
-	return s.issue(user)
+	fresh, err := s.byUsername(user.Username)
+	if err != nil {
+		return nil, err
+	}
+	return s.issue(fresh)
 }
 
 // ListUsers returns every account.
@@ -279,6 +341,8 @@ func validRole(role string) bool {
 
 // CreateUser adds an account.
 func (s *AuthService) CreateUser(username, password, role string) (*models.User, error) {
+	accountMu.Lock()
+	defer accountMu.Unlock()
 	username = strings.TrimSpace(username)
 	if err := checkName("username", username); err != nil {
 		return nil, err
@@ -326,19 +390,24 @@ type UserChanges struct {
 // enabled admin cannot be demoted or disabled, so the controller cannot lock
 // itself out.
 func (s *AuthService) UpdateUser(id uint, ch UserChanges) (*models.User, error) {
+	accountMu.Lock()
+	defer accountMu.Unlock()
 	user, err := s.userByID(id)
 	if err != nil {
 		return nil, err
 	}
 	wasAdmin := user.Role == middleware.RoleAdmin && !user.Disabled
+	set := map[string]interface{}{}
 	if ch.Role != nil {
 		if !validRole(*ch.Role) {
 			return nil, invalid("role must be admin, operator or viewer")
 		}
 		user.Role = *ch.Role
+		set["role"] = user.Role
 	}
 	if ch.Disabled != nil {
 		user.Disabled = *ch.Disabled
+		set["disabled"] = user.Disabled
 	}
 	if ch.Password != nil {
 		if err := checkPassword(*ch.Password); err != nil {
@@ -349,19 +418,21 @@ func (s *AuthService) UpdateUser(id uint, ch UserChanges) (*models.User, error) 
 			return nil, err
 		}
 		user.PasswordHash = string(hash)
+		set["password_hash"] = user.PasswordHash
 	}
 	if wasAdmin && (user.Role != middleware.RoleAdmin || user.Disabled) && !s.otherAdminExists(user.ID) {
 		return nil, fmt.Errorf("%w: this is the last enabled admin", ErrConflict)
 	}
-	user.TokenVersion++
-	if err := s.save(user); err != nil {
+	if err := s.revise(user, set); err != nil {
 		return nil, err
 	}
-	return user, nil
+	return s.byUsername(user.Username)
 }
 
 // DeleteUser removes an account, refusing to remove the last enabled admin.
 func (s *AuthService) DeleteUser(id uint) error {
+	accountMu.Lock()
+	defer accountMu.Unlock()
 	user, err := s.userByID(id)
 	if err != nil {
 		return err
@@ -370,9 +441,14 @@ func (s *AuthService) DeleteUser(id uint) error {
 		return fmt.Errorf("%w: this is the last enabled admin", ErrConflict)
 	}
 	if s.repl != nil {
-		return s.repl.Replicate(replicated.Command{Type: replicated.CmdUserDelete, Key: user.Username})
+		err = lastAdminError(s.repl.Replicate(replicated.Command{Type: replicated.CmdUserDelete, Key: user.Username}))
+	} else {
+		err = s.db.DB().Delete(user).Error
 	}
-	return s.db.DB().Delete(user).Error
+	if err == nil && s.OnRevoked != nil {
+		s.OnRevoked(user.Username)
+	}
+	return err
 }
 
 // otherAdminExists reports whether an enabled admin other than id remains.

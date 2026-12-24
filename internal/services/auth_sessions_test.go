@@ -1,6 +1,7 @@
 package services
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -39,12 +40,12 @@ func TestChangePasswordEndsOtherSessions(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, alive(t, am, old.AccessToken))
 
-	_, err = svc.ChangePassword(old.User.ID, "wrong", "a-new-password-1")
+	_, err = svc.ChangePassword(old.User.Username, old.User.ID, "wrong", "a-new-password-1")
 	assert.ErrorIs(t, err, ErrUnauthorized)
-	_, err = svc.ChangePassword(old.User.ID, "initial-admin-pw", "short")
+	_, err = svc.ChangePassword(old.User.Username, old.User.ID, "initial-admin-pw", "short")
 	assert.ErrorIs(t, err, ErrInvalidInput)
 
-	fresh, err := svc.ChangePassword(old.User.ID, "initial-admin-pw", "a-new-password-1")
+	fresh, err := svc.ChangePassword(old.User.Username, old.User.ID, "initial-admin-pw", "a-new-password-1")
 	require.NoError(t, err)
 	assert.False(t, alive(t, am, old.AccessToken), "old access token must stop working")
 	_, err = svc.Refresh(old.RefreshToken)
@@ -60,7 +61,7 @@ func TestLogoutEndsEverySession(t *testing.T) {
 	require.NoError(t, err)
 	b, err := svc.Login("admin", "initial-admin-pw")
 	require.NoError(t, err)
-	require.NoError(t, svc.Logout(a.User.ID))
+	require.NoError(t, svc.Logout(a.User.Username, a.User.ID))
 	assert.False(t, alive(t, am, a.AccessToken))
 	assert.False(t, alive(t, am, b.AccessToken))
 	_, err = svc.Refresh(b.RefreshToken)
@@ -108,4 +109,71 @@ func TestUserManagement(t *testing.T) {
 	assert.ErrorIs(t, err, ErrConflict)
 
 	require.NoError(t, svc.DeleteUser(ops.ID))
+}
+
+func TestAdminsDemotingEachOtherNeverLeavesNoAdmin(t *testing.T) {
+	svc, _ := newAuthFixture(t)
+	a, err := svc.Login("admin", "initial-admin-pw")
+	require.NoError(t, err)
+	b, err := svc.CreateUser("admin2", "long-enough-pw", "admin")
+	require.NoError(t, err)
+
+	viewer := "viewer"
+	for round := 0; round < 20; round++ {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); _, _ = svc.UpdateUser(a.User.ID, UserChanges{Role: &viewer}) }()
+		go func() { defer wg.Done(); _, _ = svc.UpdateUser(b.ID, UserChanges{Role: &viewer}) }()
+		wg.Wait()
+
+		users, err := svc.ListUsers()
+		require.NoError(t, err)
+		admins := 0
+		for _, u := range users {
+			if u.Role == "admin" && !u.Disabled {
+				admins++
+			}
+		}
+		require.GreaterOrEqual(t, admins, 1, "round %d left no admin", round)
+
+		// Put both back for the next round.
+		admin := "admin"
+		for _, id := range []uint{a.User.ID, b.ID} {
+			_, err := svc.UpdateUser(id, UserChanges{Role: &admin})
+			require.NoError(t, err)
+		}
+	}
+}
+
+func TestOwnPasswordChangeAndLogoutDoNotUndoADisable(t *testing.T) {
+	svc, _ := newAuthFixture(t)
+	u, err := svc.CreateUser("ops", "long-enough-pw", "operator")
+	require.NoError(t, err)
+	login, err := svc.Login("ops", "long-enough-pw")
+	require.NoError(t, err)
+
+	disabled := true
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); _, _ = svc.UpdateUser(u.ID, UserChanges{Disabled: &disabled}) }()
+	go func() {
+		defer wg.Done()
+		_, _ = svc.ChangePassword("ops", login.User.ID, "long-enough-pw", "another-long-pw-1")
+	}()
+	go func() { defer wg.Done(); _ = svc.Logout("ops", login.User.ID) }()
+	wg.Wait()
+
+	after, err := svc.userByID(u.ID)
+	require.NoError(t, err)
+	assert.True(t, after.Disabled, "the disable must survive the user's own writes")
+}
+
+func TestRevokingSessionsNotifiesTheHook(t *testing.T) {
+	svc, _ := newAuthFixture(t)
+	var got []string
+	svc.OnRevoked = func(name string) { got = append(got, name) }
+	u, err := svc.CreateUser("ops", "long-enough-pw", "operator")
+	require.NoError(t, err)
+	require.NoError(t, svc.Logout("ops", u.ID))
+	assert.Equal(t, []string{"ops"}, got)
 }

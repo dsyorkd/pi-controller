@@ -67,6 +67,9 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 
 // callerID is the numeric ID of the signed-in user.
 func callerID(c *gin.Context) (uint, bool) {
+	if middleware.GetUsername(c) != "" {
+		return 0, true // the account is found by name
+	}
 	id, err := strconv.ParseUint(middleware.GetUserID(c), 10, 32)
 	return uint(id), err == nil
 }
@@ -78,7 +81,7 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized", "message": "Invalid credentials"})
 		return
 	}
-	if err := h.service.Logout(id); err != nil {
+	if err := h.service.Logout(middleware.GetUsername(c), id); err != nil {
 		respondServiceError(c, h.logger, err, "User", "Logout failed")
 		return
 	}
@@ -104,7 +107,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
 		return
 	}
-	pair, err := h.service.ChangePassword(id, req.CurrentPassword, req.NewPassword)
+	pair, err := h.service.ChangePassword(middleware.GetUsername(c), id, req.CurrentPassword, req.NewPassword)
 	if err != nil {
 		if services.IsUnauthorized(err) {
 			// A wrong current password is a 403, not a 401, so the UI does not log the user out.

@@ -90,3 +90,33 @@ func TestConnectionEndsWhenItsTokenExpires(t *testing.T) {
 	assert.Error(t, err, "the server closes the connection when the token expires")
 	require.Eventually(t, func() bool { return h.ClientCount() == 0 }, time.Second, 10*time.Millisecond)
 }
+
+func TestCloseUserDisconnectsOnlyThatAccount(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := NewHub(logger.Default())
+	r := gin.New()
+	r.GET("/ws", func(c *gin.Context) {
+		c.Set("username", c.Query("u"))
+		h.Handler()(c)
+	})
+	ts := httptest.NewServer(r)
+	t.Cleanup(ts.Close)
+	t.Cleanup(h.Close)
+
+	dialAs := func(u string) *gws.Conn {
+		conn, _, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws?u="+u, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	gone := dialAs("ops")
+	kept := dialAs("admin")
+	require.Eventually(t, func() bool { return h.ClientCount() == 2 }, time.Second, 10*time.Millisecond)
+
+	assert.Equal(t, 1, h.CloseUser("ops"))
+	_ = gone.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err := gone.ReadMessage()
+	assert.Error(t, err)
+	assert.Equal(t, 1, h.ClientCount())
+	_ = kept
+}

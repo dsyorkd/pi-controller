@@ -29,6 +29,8 @@ const (
 	TokenTypeKey = "token_type"
 	// TokenExpiryKey is the context key for the time the access token expires
 	TokenExpiryKey = "token_expires_at"
+	// UsernameKey is the context key for the signed-in account name
+	UsernameKey = "username"
 )
 
 // Role constants for authorization
@@ -52,6 +54,9 @@ type JWTClaims struct {
 	TokenType string `json:"token_type"`
 	// Version is the user's TokenVersion when the token was issued.
 	Version int `json:"ver,omitempty"`
+	// Username names the account. User IDs are local to a node, so anything
+	// that must hold across a fleet looks the account up by name.
+	Username string `json:"usr,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -114,7 +119,7 @@ type AuthManager struct {
 // SessionCheck decides whether a signed token still stands for a live session.
 // It returns the user's current role, so a role change or a disabled account
 // takes effect at once rather than when the token expires.
-type SessionCheck func(userID string, version int) (role string, ok bool)
+type SessionCheck func(claims *JWTClaims) (role string, ok bool)
 
 // SetSessionCheck installs the check Auth runs on every access token.
 func (am *AuthManager) SetSessionCheck(f SessionCheck) {
@@ -131,7 +136,7 @@ func (am *AuthManager) CheckSession(claims *JWTClaims) (string, bool) {
 	if check == nil || claims.TokenType != TokenTypeAccess {
 		return claims.Role, true
 	}
-	return check(claims.UserID, claims.Version)
+	return check(claims)
 }
 
 func (am *AuthManager) currentSessionCheck() SessionCheck {
@@ -187,7 +192,7 @@ func (am *AuthManager) loadSecret() error {
 			return fmt.Errorf("failed to read JWT secret file: %w", err)
 		}
 		if len(data) < MinJWTSecretBytes {
-			return fmt.Errorf("JWT secret file must hold at least %d bytes", MinJWTSecretBytes)
+			return fmt.Errorf("JWT secret file %s holds %d bytes; at least %d are needed (generate one with `openssl rand -hex 32`). Changing the secret logs everyone out", am.config.JWTSecretFromFile, len(data), MinJWTSecretBytes)
 		}
 		am.secret = data
 		am.logger.Info("JWT secret loaded from file")
@@ -197,7 +202,7 @@ func (am *AuthManager) loadSecret() error {
 	// Use provided secret
 	if len(am.config.JWTSecret) > 0 {
 		if len(am.config.JWTSecret) < MinJWTSecretBytes {
-			return fmt.Errorf("JWT secret must be at least %d bytes", MinJWTSecretBytes)
+			return fmt.Errorf("the JWT secret (PI_CONTROLLER_JWT_SECRET) is %d bytes; at least %d are needed (generate one with `openssl rand -hex 32`). Changing the secret logs everyone out", len(am.config.JWTSecret), MinJWTSecretBytes)
 		}
 		am.secret = am.config.JWTSecret
 		am.logger.Info("JWT secret loaded from config")
@@ -224,12 +229,12 @@ func (am *AuthManager) AccessTokenTTL() time.Duration {
 
 // GenerateToken generates a JWT token for the given user
 func (am *AuthManager) GenerateToken(userID, role, tokenType string) (string, error) {
-	return am.GenerateSessionToken(userID, role, tokenType, 0)
+	return am.GenerateSessionToken(userID, "", role, tokenType, 0)
 }
 
 // GenerateSessionToken is GenerateToken for a user session: the token carries
 // the user's current token version so it can be revoked.
-func (am *AuthManager) GenerateSessionToken(userID, role, tokenType string, version int) (string, error) {
+func (am *AuthManager) GenerateSessionToken(userID, username, role, tokenType string, version int) (string, error) {
 	now := time.Now().UTC()
 	var expiry time.Duration
 
@@ -249,6 +254,7 @@ func (am *AuthManager) GenerateSessionToken(userID, role, tokenType string, vers
 		Role:      role,
 		TokenType: tokenType,
 		Version:   version,
+		Username:  username,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    "pi-controller",
 			Subject:   userID,
@@ -397,6 +403,7 @@ func (am *AuthManager) Auth() gin.HandlerFunc {
 		// Set context values
 		c.Set(UserIDKey, claims.UserID)
 		c.Set(UserRoleKey, role)
+		c.Set(UsernameKey, claims.Username)
 		c.Set(TokenTypeKey, claims.TokenType)
 		if claims.ExpiresAt != nil {
 			c.Set(TokenExpiryKey, claims.ExpiresAt.Time)
@@ -692,4 +699,14 @@ func requestIDOf(c *gin.Context) string {
 		}
 	}
 	return c.GetHeader("X-Request-ID")
+}
+
+// GetUsername returns the signed-in account name, empty for tokens without one.
+func GetUsername(c *gin.Context) string {
+	if v, ok := c.Get(UsernameKey); ok {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
 }

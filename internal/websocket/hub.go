@@ -110,7 +110,7 @@ func (h *Hub) Handler() gin.HandlerFunc {
 			return
 		}
 
-		cl := &client{hub: h, conn: conn, send: make(chan []byte, sendBufferSize), done: make(chan struct{}), topics: map[string]bool{}}
+		cl := &client{username: c.GetString("username"), hub: h, conn: conn, send: make(chan []byte, sendBufferSize), done: make(chan struct{}), topics: map[string]bool{}}
 		h.mu.Lock()
 		if h.closed {
 			h.mu.Unlock()
@@ -168,6 +168,26 @@ func (h *Hub) Publish(topic, event string, payload interface{}) {
 	}
 }
 
+// CloseUser disconnects every connection opened by the named account, for when
+// its sessions are revoked. It returns how many it closed.
+func (h *Hub) CloseUser(username string) int {
+	if username == "" {
+		return 0
+	}
+	h.mu.RLock()
+	var match []*client
+	for cl := range h.clients {
+		if cl.username == username {
+			match = append(match, cl)
+		}
+	}
+	h.mu.RUnlock()
+	for _, cl := range match {
+		cl.close()
+	}
+	return len(match)
+}
+
 // ClientCount returns the number of connected clients.
 func (h *Hub) ClientCount() int {
 	h.mu.RLock()
@@ -196,6 +216,7 @@ func (h *Hub) remove(cl *client) {
 }
 
 type client struct {
+	username string
 	hub  *Hub
 	conn *websocket.Conn
 	send chan []byte
