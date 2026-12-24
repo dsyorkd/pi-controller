@@ -48,6 +48,7 @@ type AgentWatcher struct {
 	agent  K3sAgent
 	decm   Decommissioner
 	kube   KubeNodeFactory
+	gate   LeaderGate
 
 	interval time.Duration
 	grace    time.Duration
@@ -71,6 +72,9 @@ func NewAgentWatcher(db *storage.Database, log logger.Interface, agent K3sAgent,
 		interval: defaultWatchInterval, grace: grace, now: time.Now, crdReady: map[uint]bool{},
 	}
 }
+
+// SetGate makes the watcher act only where g is open (the fleet leader).
+func (w *AgentWatcher) SetGate(g LeaderGate) { w.gate = g }
 
 // Start watches in the background until Close.
 func (w *AgentWatcher) Start() {
@@ -148,6 +152,9 @@ func isLocalNode(n *models.Node) bool {
 // CheckAll probes every node with an agent, records the outcome and acts on
 // agents that have been silent too long.
 func (w *AgentWatcher) CheckAll(ctx context.Context) {
+	if !w.gate.Open() {
+		return // only the fleet's leader probes and removes, so a node is not removed twice
+	}
 	var nodes []models.Node
 	if err := w.db.DB().Where("agent_token <> ''").Find(&nodes).Error; err != nil {
 		w.logger.WithError(err).Warn("Could not list nodes to watch")

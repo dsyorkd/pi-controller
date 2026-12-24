@@ -45,6 +45,7 @@ type K3sService struct {
 	timeout       time.Duration
 	uninstallWait time.Duration
 	kube          KubeNodeFactory
+	gate          LeaderGate
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -493,12 +494,18 @@ func k3sGone(st *pb.GetK3SStatusResponse) bool {
 	return p == pb.K3SPhase_K3S_PHASE_NOT_INSTALLED || p == pb.K3SPhase_K3S_PHASE_UNSPECIFIED
 }
 
+// SetGate makes Resume and the planned-node starts run only where g is open.
+func (s *K3sService) SetGate(g LeaderGate) { s.gate = g }
+
+// ResumeWhenLeader resumes interrupted installs now, or, with a gate, each time
+// this node becomes the leader. Only the leader resumes, so two serving nodes
+// never start the same planned node twice.
+func (s *K3sService) ResumeWhenLeader() {
+	onLeadership(s.ctx, s.gate, gateWatchEvery, s.Resume)
+}
+
 // Resume restarts watchers for installs that were in flight when the
-// controller last stopped.
-//
-// Before replication is enabled this must run only on the Raft leader, or take
-// a per-cluster lease: otherwise two serving nodes would each resume the same
-// cluster and could start the same planned node twice (plan item F-028).
+// controller last stopped. Call it through ResumeWhenLeader on a serving node.
 func (s *K3sService) Resume() {
 	var clusters []models.Cluster
 	if err := s.db.DB().Where("status = ?", models.ClusterStatusProvisioning).Find(&clusters).Error; err != nil {

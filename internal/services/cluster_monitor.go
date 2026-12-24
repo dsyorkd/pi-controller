@@ -46,6 +46,7 @@ type ClusterMonitor struct {
 	db      *storage.Database
 	logger  logger.Interface
 	factory KubeInspectorFactory
+	gate    LeaderGate
 
 	interval time.Duration
 	cancel   context.CancelFunc
@@ -59,6 +60,9 @@ func NewClusterMonitor(db *storage.Database, log logger.Interface, factory KubeI
 	}
 	return &ClusterMonitor{db: db, logger: log.WithField("service", "cluster-monitor"), factory: factory, interval: defaultMonitorInterval}
 }
+
+// SetGate makes the monitor act only where g is open (the fleet leader).
+func (m *ClusterMonitor) SetGate(g LeaderGate) { m.gate = g }
 
 // Start polls in the background until Close.
 func (m *ClusterMonitor) Start() {
@@ -90,6 +94,9 @@ func (m *ClusterMonitor) Close() {
 
 // CheckAll checks every cluster that is expected to be running.
 func (m *ClusterMonitor) CheckAll(ctx context.Context) {
+	if !m.gate.Open() {
+		return
+	}
 	var clusters []models.Cluster
 	if err := m.db.DB().Where("status IN ?", []models.ClusterStatus{models.ClusterStatusActive, models.ClusterStatusDegraded}).
 		Find(&clusters).Error; err != nil {

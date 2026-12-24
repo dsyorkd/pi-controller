@@ -161,6 +161,18 @@ func WithReplication(r services.Replicator, voters handlers.VoterAdmitter) Optio
 	return func(s *Server) { s.replicator, s.raftNode = r, voters }
 }
 
+// leaderGate lets work that must happen on one node of the fleet run only on
+// the Raft leader. Without replication, or when the node cannot say, it is open.
+func (s *Server) leaderGate() services.LeaderGate {
+	if s.replicator == nil {
+		return nil
+	}
+	if l, ok := s.raftNode.(interface{ IsLeader() bool }); ok {
+		return l.IsLeader
+	}
+	return nil
+}
+
 // shared points a service at the fleet's replicator, when there is one.
 func (s *Server) shared(svc interface{ SetReplicator(services.Replicator) }) {
 	if s.replicator != nil {
@@ -274,9 +286,12 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.shared(s.k3sService)
 		s.k3sService.SetPublisher(hub)
 		s.nodeService.SetK3s(s.k3sService)
-		s.k3sService.Resume()
+		gate := s.leaderGate()
+		s.k3sService.SetGate(gate)
+		s.k3sService.ResumeWhenLeader()
 
 		s.monitor = services.NewClusterMonitor(db, log, s.kubeFactory)
+		s.monitor.SetGate(gate)
 		s.monitor.SetPublisher(hub)
 		s.monitor.Start()
 
@@ -293,6 +308,7 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.agentLifecycle.SetPublisher(hub)
 		s.agentWatcher = services.NewAgentWatcher(db, log, s.k3sAgent, s.k3sService, s.kubeNodeFactory, s.agentGrace)
 		s.agentWatcher.SetPublisher(hub)
+		s.agentWatcher.SetGate(gate)
 		s.agentWatcher.Start()
 	}
 

@@ -263,3 +263,14 @@ away. A node whose address changes must be enrolled again with the new address.
   year is up.
 - The Raft port and the port above it (forwarded writes) must both be open between nodes.
 - Renaming a cluster is refused while state is shared.
+
+## Work that happens on one node only
+
+Some background work must not run on every serving node at once: resuming a K3s
+install after a restart, starting a cluster's planned nodes, removing a node
+whose agent has been silent, and polling cluster health. With replication on,
+these run only on the Raft leader. A node that becomes the leader later picks up
+interrupted installs then; a node that loses the lead stops starting new work,
+and the writes of anything still running are refused by the fleet. Without
+replication there is one node and everything runs as before. Replication is
+still not ready to enable; see the list of open items.
