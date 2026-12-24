@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,12 +43,34 @@ func EnsureSelfSigned(dir string) (certFile, keyFile, fingerprint string, err er
 		if !os.IsNotExist(cerr) {
 			return "", "", "", cerr
 		}
-		if err := writeSelfSigned(certFile, keyFile); err != nil {
+		if err := writeSelfSigned(certFile, keyFile, nil, nil); err != nil {
 			return "", "", "", err
 		}
 	}
 	fingerprint, err = FingerprintFile(certFile)
 	return certFile, keyFile, fingerprint, err
+}
+
+// EnsureServerCert is EnsureSelfSigned for a certificate that people reach by
+// name, such as the web UI: it also names the host names and addresses in the
+// certificate, so a browser that accepts it once is not also told the name is
+// wrong. It makes certFile and keyFile (and their directory) unless both exist,
+// and returns the pin of the certificate.
+func EnsureServerCert(certFile, keyFile string, names []string, ips []net.IP) (fingerprint string, err error) {
+	if err := os.MkdirAll(filepath.Dir(certFile), 0o700); err != nil {
+		return "", err
+	}
+	_, cerr := os.Stat(certFile)
+	_, kerr := os.Stat(keyFile)
+	if cerr != nil || kerr != nil {
+		if (cerr != nil && !os.IsNotExist(cerr)) || (kerr != nil && !os.IsNotExist(kerr)) {
+			return "", errors.New("agent: cannot read the TLS certificate files")
+		}
+		if err := writeSelfSigned(certFile, keyFile, names, ips); err != nil {
+			return "", err
+		}
+	}
+	return FingerprintFile(certFile)
 }
 
 // FingerprintFile returns the pin of the first certificate in a PEM file.
@@ -76,7 +99,7 @@ func NormalizeFingerprint(fp string) string {
 	return strings.ToLower(strings.NewReplacer(":", "", " ", "").Replace(fp))
 }
 
-func writeSelfSigned(certFile, keyFile string) error {
+func writeSelfSigned(certFile, keyFile string, names []string, ips []net.IP) error {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err
@@ -96,6 +119,8 @@ func writeSelfSigned(certFile, keyFile string) error {
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
+		DNSNames:              names,
+		IPAddresses:           ips,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
