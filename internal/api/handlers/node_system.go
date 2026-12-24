@@ -123,6 +123,22 @@ func (h *NodeSystemHandler) DiskHealth(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"disks": out.GetDisks(), "smartctl_installed": out.GetSmartctlInstalled(), "message": out.GetMessage(), "age_seconds": out.GetAgeSeconds()})
 }
 
+// SSH returns how the node's sshd is set up and who can log in. Admin only: it lists accounts and key fingerprints. Read only.
+func (h *NodeSystemHandler) SSH(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.SSH(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's SSH setup") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Firewall returns the node's firewall and what is listening on it. Admin only (it shows what the node exposes); read only.
 func (h *NodeSystemHandler) Firewall(c *gin.Context) {
 	if h.unavailable(c) {

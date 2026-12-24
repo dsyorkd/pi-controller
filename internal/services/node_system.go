@@ -28,6 +28,7 @@ type SystemAgent interface {
 	ServiceLogs(ctx context.Context, node *models.Node, unit string, lines int) ([]string, error)
 	DiskHealth(ctx context.Context, node *models.Node, refresh bool) (*pb.GetDiskHealthResponse, error)
 	Firewall(ctx context.Context, node *models.Node) (*pb.GetFirewallResponse, error)
+	SSH(ctx context.Context, node *models.Node) (*pb.GetSSHResponse, error)
 	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
 	PreviewPackageJob(ctx context.Context, node *models.Node, action string, packages []string) (*pb.PackagePreview, error)
@@ -184,6 +185,19 @@ func (s *NodeSystemService) DiskHealth(ctx context.Context, nodeID uint, refresh
 		return nil, err
 	}
 	out, err := s.agent.DiskHealth(ctx, node, refresh)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// SSH reads how a node's sshd is set up and who can log in. It only reads, so it is not recorded.
+func (s *NodeSystemService) SSH(ctx context.Context, nodeID uint) (*pb.GetSSHResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.SSH(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}

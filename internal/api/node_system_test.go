@@ -88,6 +88,16 @@ func (f *fakeSystemAgent) Firewall(context.Context, *models.Node) (*pb.GetFirewa
 		Listening: []*pb.ListeningPort{{Protocol: "tcp", Address: "0.0.0.0", Port: 22, Process: "sshd"}}}, nil
 }
 
+func (f *fakeSystemAgent) SSH(context.Context, *models.Node) (*pb.GetSSHResponse, error) {
+	f.calls = append(f.calls, "ssh")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetSSHResponse{Installed: true, Service: "ssh.service", ServiceState: "active", Ports: []int32{22}, DropinsRead: true, ConfigValid: true, SettingsKnown: true,
+		Settings: []*pb.SSHSetting{{Name: "passwordauthentication", Value: "no", Source: "/etc/ssh/sshd_config.d/10-pi.conf:1"}},
+		Users:    []*pb.SSHUser{{Name: "alice", CanLogin: true, Sudo: true, Allowed: true, Keys: []*pb.SSHKey{{Type: "ssh-ed25519", Fingerprint: "SHA256:abc", Comment: "alice@laptop"}}}}}, nil
+}
+
 func (f *fakeSystemAgent) PlanSystemChange(_ context.Context, _ *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error) {
 	f.calls = append(f.calls, "plan "+ch.Kind)
 	if f.err != nil {
@@ -267,6 +277,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 	}{
 		{"GET", "/api/v1/nodes/1/system/firewall", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/firewall", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/ssh", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/ssh", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system", "operator", http.StatusOK},
 		{"GET", "/api/v1/nodes/1/system/services/nginx.service/logs", "viewer", http.StatusForbidden},
@@ -646,4 +658,25 @@ func TestAFirewallPlanShowsWhatTheNodeKeepsOpen(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), `"kept_open":[]`)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"firewall","firewall_port":"`+strings.Repeat("9", 300)+`"}`).Code)
+}
+
+func TestTheSSHViewIsAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/ssh", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"fingerprint":"SHA256:abc"`)
+	assert.Contains(t, rec.Body.String(), `"source":"/etc/ssh/sshd_config.d/10-pi.conf:1"`)
+	assert.Equal(t, []string{"ssh"}, agent.calls)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "reading is not an action")
+}
+
+func TestTheSSHViewSaysWhenTheAgentIsTooOld(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{err: status.Error(codes.Unimplemented, "unknown method GetSSH")})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/ssh", "", "")
+	assert.GreaterOrEqual(t, rec.Code, 400)
 }

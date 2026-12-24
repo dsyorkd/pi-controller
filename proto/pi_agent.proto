@@ -31,6 +31,7 @@ service PiAgentService {
   rpc GetServiceLogs(GetServiceLogsRequest) returns (GetServiceLogsResponse);
   rpc GetDiskHealth(GetDiskHealthRequest) returns (GetDiskHealthResponse);
   rpc GetFirewall(GetFirewallRequest) returns (GetFirewallResponse);
+  rpc GetSSH(GetSSHRequest) returns (GetSSHResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -718,4 +719,69 @@ message GetAppStatusResponse {
   string message = 2;  // last error or progress note
   string image = 3;
   repeated AppEndpoint endpoints = 4;
+}
+
+// ---- SSH (read only) ----
+
+message GetSSHRequest {}
+
+// SSHSetting is one effective sshd setting and where it comes from.
+message SSHSetting {
+  string name = 1;
+  string value = 2;
+  string source = 3;  // "/etc/ssh/sshd_config.d/50-x.conf:3", "default" or "Match block"
+  string note = 4;    // for example another file also sets it but an earlier one wins
+}
+
+message SSHKey {
+  string type = 1;         // ssh-ed25519, ssh-rsa, ...
+  string fingerprint = 2;  // SHA256:...
+  string comment = 3;
+  string restrictions = 4; // the option names, and the address of from=, never a command
+  string file = 5;
+  int32 line = 6;
+}
+
+message SSHUser {
+  string name = 1;
+  uint32 uid = 2;
+  string home = 3;
+  bool can_login = 4;          // a real shell and an account that is not locked
+  bool sudo = 5;               // in sudo, wheel or admin, or named in sudoers
+  repeated SSHKey keys = 6;
+  string password_auth = 7;    // sshd's effective setting for this user (Match blocks included)
+  string pubkey_auth = 8;
+  string root_login = 9;       // only for root
+  bool allowed = 10;           // AllowUsers, DenyUsers and the group lists let this user in
+  repeated string warnings = 11;
+}
+
+message SSHHostKey {
+  string type = 1;
+  string fingerprint = 2;
+  string path = 3;
+}
+
+message GetSSHResponse {
+  bool installed = 1;
+  string version = 2;
+  string service = 3;           // the unit that runs sshd
+  string service_state = 4;
+  bool socket_activated = 5;    // ssh.socket owns the port
+  repeated int32 ports = 6;     // what sshd listens on
+  repeated string listen_addresses = 7;
+  repeated SSHSetting settings = 8;
+  repeated string config_files = 9;   // read in order
+  bool dropins_read = 10;       // the main file includes the drop-in directory
+  string dropin_dir = 11;
+  bool config_valid = 12;
+  string config_error = 13;
+  bool match_blocks = 14;
+  repeated SSHUser users = 15;
+  repeated SSHHostKey host_keys = 16;
+  int32 sessions = 17;
+  string selinux = 18;          // enforcing, permissive, disabled or empty
+  repeated string warnings = 19;
+  bool truncated = 20;
+  bool settings_known = 21;     // sshd -T answered
 }
