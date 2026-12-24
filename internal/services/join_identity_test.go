@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
 )
 
@@ -236,4 +237,21 @@ func TestARefusedReplacementLeavesTheNodeReachableInPlaintext(t *testing.T) {
 	require.NoError(t, s.db.DB().First(&n, first.Node.ID).Error)
 	assert.False(t, n.TLSOnly, "a refused replacement does not mark the node")
 	assert.True(t, pins.IsLegacy(&n), "an older node stays reachable")
+}
+
+func TestAnEditMadeBeforeAReplacementCannotClearTLSOnly(t *testing.T) {
+	s := newJoinFixture(t)
+	first := joinOnce(t, s, "pi", "aa:bb:cc:00:00:b0")
+	stale := *first.Node // an editor read the node before the replacement
+
+	_, jr, err := s.CreateRequest(askToJoin("pi", "aa:bb:cc:00:00:b0"), "203.0.113.2")
+	require.NoError(t, err)
+	_, err = s.ApproveRequest(jr.ID, true)
+	require.NoError(t, err)
+
+	stale.Name = "renamed"
+	require.NoError(t, NewNodeService(s.db, logger.Default()).saveNode(&stale))
+	var n models.Node
+	require.NoError(t, s.db.DB().First(&n, first.Node.ID).Error)
+	assert.True(t, n.TLSOnly, "the stale write did not clear the marker")
 }
