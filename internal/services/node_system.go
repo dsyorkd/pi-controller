@@ -28,6 +28,7 @@ type SystemAgent interface {
 	ServiceLogs(ctx context.Context, node *models.Node, unit string, lines int) ([]string, error)
 	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
+	PreviewPackageJob(ctx context.Context, node *models.Node, action string, packages []string) (*pb.PackagePreview, error)
 }
 
 // NodeSystemInventory is a node's operating system inventory as the API
@@ -267,6 +268,46 @@ func (s *NodeSystemService) StartPackageJob(ctx context.Context, nodeID uint, ac
 	}
 	_ = s.db.DB().Model(rec).Update("detail", "job "+id).Error
 	return id, nil
+}
+
+// PackagePreviewView is what a package request would do, from the package
+// manager's own dry run.
+type PackagePreviewView struct {
+	Simulated bool                 `json:"simulated"`
+	Removals  []PackageRemovalView `json:"removals"`
+	Output    []string             `json:"output"`
+	Refused   string               `json:"refused,omitempty"`
+}
+
+// PackageRemovalView is one package a change would remove.
+type PackageRemovalView struct {
+	Name       string `json:"name"`
+	Version    string `json:"version,omitempty"`
+	KeptReason string `json:"kept_reason,omitempty"`
+}
+
+// PreviewPackageJob shows what a package request would do on a node, without
+// doing it or recording an action.
+func (s *NodeSystemService) PreviewPackageJob(ctx context.Context, nodeID uint, action string, pkgs []string) (*PackagePreviewView, error) {
+	if err := checkPackageRequest(action, pkgs); err != nil {
+		return nil, err
+	}
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := s.agent.PreviewPackageJob(ctx, node, action, pkgs)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	v := &PackagePreviewView{Simulated: p.Simulated, Removals: []PackageRemovalView{}, Output: p.Output, Refused: p.Refused}
+	if v.Output == nil {
+		v.Output = []string{}
+	}
+	for _, r := range p.Removals {
+		v.Removals = append(v.Removals, PackageRemovalView{Name: r.Name, Version: r.Version, KeptReason: r.KeptReason})
+	}
+	return v, nil
 }
 
 // PackageJob reports a job's state and output from a line on. When it sees

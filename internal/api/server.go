@@ -519,6 +519,7 @@ func (s *Server) setupRoutes() {
 			nodes.GET("/:id/system/actions", s.requireRole("admin"), sysHandler.Actions)
 			nodes.POST("/:id/system/services/:unit/:action", s.requireRole("admin"), sysHandler.ServiceAction)
 			nodes.POST("/:id/system/packages/jobs", s.requireRole("admin"), sysHandler.StartPackageJob)
+			nodes.POST("/:id/system/packages/preview", s.requireRole("admin"), sysHandler.PreviewPackageJob)
 			nodes.GET("/:id/system/packages/jobs/:job", s.requireRole("admin"), sysHandler.PackageJob)
 			nodes.GET("/:id/apps/:app", s.requireRole("viewer"), appHandler.Status)
 

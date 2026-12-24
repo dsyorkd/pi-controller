@@ -34,6 +34,7 @@ service PiAgentService {
   // time whose output the controller polls.
   rpc StartPackageJob(StartPackageJobRequest) returns (StartPackageJobResponse);
   rpc GetPackageJob(GetPackageJobRequest) returns (PackageJobStatus);
+  rpc PreviewPackageJob(StartPackageJobRequest) returns (PackagePreview);
   
   // System metrics
   rpc GetSystemMetrics(GetSystemMetricsRequest) returns (GetSystemMetricsResponse);
@@ -314,6 +315,21 @@ message PackageJobStatus {
   string error = 8;
   google.protobuf.Timestamp started_at = 9;
   google.protobuf.Timestamp finished_at = 10;
+}
+
+// PackagePreview is a package manager's own dry run of a request: what it
+// would remove, and its output, so a person can see the whole effect first.
+message PackagePreview {
+  bool simulated = 1;                        // false when this package manager cannot simulate the request
+  repeated PackageRemoval removals = 2;      // everything the change would remove, including dependants
+  repeated string output = 3;                // the dry run's own output, capped
+  string refused = 4;                        // why the request would be refused, empty when it can run
+}
+
+message PackageRemoval {
+  string name = 1;
+  string version = 2;
+  string kept_reason = 3;                    // set when this package is protected and the job would be refused
 }
 
 // System metrics requests and responses

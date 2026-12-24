@@ -1,0 +1,10 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following packages will be REMOVED:
+  perl-base
+WARNING: The following essential packages will be removed.
+This should NOT be done unless you know exactly what you are doing!
+  perl-base
+0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded.
+Remv perl-base [5.36.0-7+deb12u4]

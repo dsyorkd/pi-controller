@@ -1,0 +1,9 @@
+Package      Arch   Version           Repository                            Size
+Removing:
+ vim-minimal x86_64 2:9.1.1914-1.fc41 41adaccd76f948bbb2cf005b0fa39984   1.7 MiB
+Removing unused dependencies:
+ vim-data    noarch 2:9.1.1914-1.fc41 41adaccd76f948bbb2cf005b0fa39984  10.2 KiB
+
+Transaction Summary:
+ Removing:           2 packages
+

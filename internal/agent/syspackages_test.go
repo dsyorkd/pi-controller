@@ -7,7 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -305,19 +308,23 @@ func TestAJobRunningWhenTheAgentStoppedIsMarkedInterrupted(t *testing.T) {
 }
 
 func TestSystemdJobSurvivesAgentRestart(t *testing.T) {
-	pollEvery = 10 * time.Millisecond
-	defer func() { pollEvery = 2 * time.Second }()
-	e := fakeEnv(t, []string{"apt-get", "systemd-run", "systemctl"}, nil)
+	pollEveryNs.Store(int64(10 * time.Millisecond))
+	defer pollEveryNs.Store(int64(2 * time.Second))
+	e := fakeEnv(t, []string{"apt-get", "systemd-run", "systemctl", "awk", "sort"}, nil)
 	writeFile(t, e.fs.root, "run/systemd/system/.keep", "")
+	var startedMu sync.Mutex
 	var started []string
-	active := true
+	var active atomic.Bool
+	active.Store(true)
 	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		switch {
 		case name == "systemd-run":
+			startedMu.Lock()
 			started = append([]string{name}, args...)
+			startedMu.Unlock()
 			return nil, nil
 		case name == "systemctl":
-			if active {
+			if active.Load() {
 				return []byte("active\n"), nil
 			}
 			return []byte("inactive\n"), nil
@@ -329,13 +336,16 @@ func TestSystemdJobSurvivesAgentRestart(t *testing.T) {
 	require.NoError(t, err)
 
 	// It runs as its own unit, away from the agent's process tree, with the safe settings.
-	joined := strings.Join(started, " ")
+	startedMu.Lock()
+	got := append([]string(nil), started...)
+	startedMu.Unlock()
+	joined := strings.Join(got, " ")
 	assert.Contains(t, joined, "--unit pi-pkg-"+id)
 	assert.Contains(t, joined, "NEEDRESTART_MODE=l")
 	assert.Contains(t, joined, "StandardOutput=append:"+j.logPath(id))
 	assert.Contains(t, joined, "RuntimeMaxSec=")
 	assert.NotContains(t, joined, "SIGKILL")
-	assert.Equal(t, j.scriptPath(id), started[len(started)-1], "the job is a script in the jobs folder, not a shell string")
+	assert.Equal(t, j.scriptPath(id), got[len(got)-1], "the job is a script in the jobs folder, not a shell string")
 	assert.Contains(t, joined, "TimeoutStopSec=1800", "systemd waits as long as the direct mode does before SIGKILL")
 	script, err := os.ReadFile(j.scriptPath(id))
 	require.NoError(t, err)
@@ -351,11 +361,11 @@ func TestSystemdJobSurvivesAgentRestart(t *testing.T) {
 	// The unit finishes; the wrapper wrote the exit code.
 	require.NoError(t, os.WriteFile(restarted.logPath(id), []byte("$ apt-get install htop\nSetting up htop\n"), 0o600))
 	require.NoError(t, os.WriteFile(restarted.exitPath(id), []byte("0\n"), 0o600))
-	active = false
+	active.Store(false)
 	assert.Equal(t, jobSucceeded, waitState(t, restarted, e, id))
 
 	// A job whose unit vanished without an exit code was lost, not failed or succeeded.
-	e2 := fakeEnv(t, []string{"apt-get", "systemd-run", "systemctl"}, nil)
+	e2 := fakeEnv(t, []string{"apt-get", "systemd-run", "systemctl", "awk", "sort"}, nil)
 	writeFile(t, e2.fs.root, "run/systemd/system/.keep", "")
 	e2.run = e.run
 	j2 := newJobs(t, nil)
@@ -408,7 +418,7 @@ func TestJobScriptStopsWhenThePlanChangedAfterTheCheck(t *testing.T) {
 	job := &pkgJob{ID: "9-1"}
 	argv, sim, err := pkgCommand("apt", "install", []string{"htop"})
 	require.NoError(t, err)
-	plan := planLines("apt", "Inst htop\n") // what the first dry run showed: nothing removed
+	plan := planNames("apt", "Inst htop\n") // what the first dry run showed: nothing removed
 	require.NoError(t, os.WriteFile(j.planPath(job.ID), []byte(plan), 0o600))
 	require.NoError(t, os.WriteFile(j.scriptPath(job.ID), []byte(j.jobScript(job, "apt", argv, sim)), 0o700))
 	run := func() (string, error) {
@@ -440,10 +450,9 @@ func TestDirectJobStopsWhenThePlanChanged(t *testing.T) {
 	ran := false
 	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { ran = true; return 0, nil })
 	e := fakeEnv(t, []string{"apt-get"}, nil)
-	calls := 0
+	var calls atomic.Int32
 	e.run = func(context.Context, string, ...string) ([]byte, error) {
-		calls++
-		if calls == 1 {
+		if calls.Add(1) == 1 {
 			return []byte("Inst htop\n"), nil
 		}
 		return []byte("Inst htop\nRemv libfoo1 [1]\n"), nil // changed after the first check
@@ -581,4 +590,295 @@ func TestOldJobsArePrunedAndBigLogsAreReadFromTheEnd(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, clampInt32(n), s.NextLine)
 	assert.LessOrEqual(t, len(s.Lines), maxJobLines)
+}
+
+// The files in testdata/dryrun are the real output of each package manager's
+// own dry run, captured in debian:12, fedora:41, opensuse/leap:15.6,
+// archlinux and alpine:3.20 containers (apt-get -s, dnf --assumeno,
+// zypper --dry-run, pacman -Rp, apk --simulate). dnf-remove1 and -remove2 are
+// the same dry run on two occasions: stdout and stderr came out in a
+// different order.
+func fixture(t *testing.T, name string) string {
+	b, err := os.ReadFile(filepath.Join("testdata", "dryrun", name))
+	require.NoError(t, err)
+	return string(b)
+}
+
+func TestRealDryRunOutputIsUnderstood(t *testing.T) {
+	cases := []struct {
+		mgr, file string
+		names     []string
+	}{
+		{"apt", "apt-remove1.txt", []string{"perl-base"}},
+		{"dnf", "dnf-remove1.txt", []string{"vim-data", "vim-minimal"}},
+		{"dnf", "dnf-remove2.txt", []string{"vim-data", "vim-minimal"}},
+		{"zypper", "zypper-remove1.txt", []string{"libzypp", "zypper"}},
+		{"pacman", "pacman-remove1.txt", []string{"base"}},
+		{"apk", "apk-remove1.txt", []string{"apk-tools", "ca-certificates-bundle", "libcrypto3", "libssl3", "ssl_client", "zlib"}},
+	}
+	for _, c := range cases {
+		out := fixture(t, c.file)
+		rems, ok := parseRemovals(c.mgr, []byte(out), nil)
+		require.True(t, ok, c.file)
+		var got []string
+		for _, r := range rems {
+			got = append(got, r.name)
+		}
+		sort.Strings(got)
+		assert.Equal(t, c.names, got, c.file)
+		assert.Equal(t, strings.Join(c.names, "\n")+"\n", planNames(c.mgr, out), c.file)
+	}
+	// What the real tools refuse to plan is not a plan.
+	_, ok := parseRemovals("dnf", []byte("Failed to resolve the transaction:\nProblem: installed package x requires y\n"), errors.New("exit 1"))
+	assert.False(t, ok)
+	_, ok = parseRemovals("pacman", []byte("error: failed to prepare transaction (could not satisfy dependencies)\n:: removing bash breaks dependency 'bash' required by audit\n"), errors.New("exit 1"))
+	assert.False(t, ok)
+	_, ok = parseRemovals("apt", []byte("E: Essential packages were removed and -y was used without --allow-remove-essential.\n"), errors.New("exit 100"))
+	assert.False(t, ok)
+}
+
+// The job's script uses awk and sort; Go uses parseRemovals. They must agree on real output.
+func TestScriptExtractionAgreesWithGoOnRealOutput(t *testing.T) {
+	for _, p := range []string{"awk", "sort", "sh"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip("no " + p)
+		}
+	}
+	files := map[string]string{"apt": "apt-remove1.txt", "dnf": "dnf-remove1.txt", "zypper": "zypper-remove1.txt", "pacman": "pacman-remove1.txt", "apk": "apk-remove1.txt"}
+	for mgr, file := range files {
+		cmd := exec.Command("sh", "-c", "awk "+shQuote(planAwk[mgr])+" "+shQuote(filepath.Join("testdata", "dryrun", file))+" | sort -u")
+		out, err := cmd.Output()
+		require.NoError(t, err, mgr)
+		assert.Equal(t, planNames(mgr, fixture(t, file)), string(out), mgr)
+	}
+	// And on dnf's reordered output, the removals are still the same.
+	a, b := fixture(t, "dnf-remove1.txt"), fixture(t, "dnf-remove2.txt")
+	assert.NotEqual(t, a, b, "the two real runs differ as text")
+	assert.Equal(t, planNames("dnf", a), planNames("dnf", b))
+}
+
+func TestPlanIgnoresNoiseButNotRemovals(t *testing.T) {
+	zy := fixture(t, "zypper-remove1.txt")
+	noisy := strings.Replace(zy, "-18.5 MiB", "-18.7 MiB", -1) + "Download speed 1.2 MiB/s, 13:42:07\n"
+	assert.Equal(t, planNames("zypper", zy), planNames("zypper", noisy))
+	more := strings.Replace(zy, "libzypp zypper", "libzypp openssh zypper", 1)
+	assert.NotEqual(t, planNames("zypper", zy), planNames("zypper", more))
+	pac := fixture(t, "pacman-remove1.txt")
+	assert.Equal(t, planNames("pacman", pac), planNames("pacman", "warning: database file for 'core' does not exist\n"+pac))
+}
+
+func TestScriptCapsTheLogButNeverStopsThePackageManager(t *testing.T) {
+	for _, p := range []string{"awk", "sort", "sh"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip("no " + p)
+		}
+	}
+	maxLogWrite = 2000
+	defer func() { maxLogWrite = 64 << 20 }()
+	j := newJobs(t, nil)
+	bin := t.TempDir()
+	done := filepath.Join(t.TempDir(), "done")
+	fake := "#!/bin/sh\ni=0; while [ $i -lt 3000 ]; do echo \"line $i of output\"; i=$((i+1)); done\necho finished > " + done + "\nexit 7\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "pacman"), []byte(fake), 0o755))
+	job := &pkgJob{ID: "8-1"}
+	require.NoError(t, os.WriteFile(j.scriptPath(job.ID), []byte(j.jobScript(job, "pacman", []string{"pacman", "-S", "x"}, nil)), 0o700))
+	cmd := exec.Command("sh", j.scriptPath(job.ID))
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, _ := cmd.CombinedOutput()
+	assert.FileExists(t, done, "the package manager ran to the end")
+	assert.Less(t, len(out), 4000)
+	assert.Contains(t, string(out), "output cut here")
+	assert.Contains(t, string(out), "line 0 of output")
+	b, _ := os.ReadFile(j.exitPath(job.ID))
+	assert.Equal(t, "7", strings.TrimSpace(string(b)), "its exit code is kept")
+
+	var sb strings.Builder
+	cw := &cappedWriter{w: &sb, left: 10}
+	n, err := cw.Write([]byte("0123456789abcdef"))
+	require.NoError(t, err)
+	assert.Equal(t, 16, n)
+	n, err = cw.Write([]byte("more"))
+	require.NoError(t, err)
+	assert.Equal(t, 4, n)
+	assert.Contains(t, sb.String(), "0123456789")
+	assert.NotContains(t, sb.String(), "abcdef")
+	assert.Contains(t, sb.String(), "output cut here")
+}
+
+// Runs the job's script inside each real package manager's container: the
+// plan check must pass when nothing changed and stop the job when it did.
+// Needs docker and network access to the images, so it only runs when
+// PI_PKG_CONTAINERS=1 (go test ./internal/agent -run RealPackageManagers).
+func TestScriptInRealPackageManagers(t *testing.T) {
+	if os.Getenv("PI_PKG_CONTAINERS") != "1" {
+		t.Skip("set PI_PKG_CONTAINERS=1 to run against docker images")
+	}
+	cases := []struct {
+		image, mgr string
+		sim        []string
+	}{
+		{"debian:12", "apt", []string{"apt-get", "-s", "remove", "--allow-remove-essential", "-y", "perl-base"}},
+		{"fedora:41", "dnf", []string{"dnf", "--assumeno", "remove", "vim-minimal"}},
+		{"opensuse/leap:15.6", "zypper", []string{"zypper", "--non-interactive", "remove", "--dry-run", "zypper", "libzypp"}},
+		{"archlinux:latest", "pacman", []string{"pacman", "-Rp", "--print-format", "%n %v", "base"}},
+		{"alpine:3.20", "apk", []string{"apk", "del", "--simulate", "apk-tools"}},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		j := &packageJobs{dir: "/s"}
+		job := &pkgJob{ID: c.mgr}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, c.mgr+".sh"), []byte(j.jobScript(job, c.mgr, []string{"echo", "REAL-RAN"}, c.sim)), 0o755))
+		// The first plan is made by the same awk the agent's Go code is tested against.
+		first := "sh -c " + shQuote(shJoin(c.sim)+" 2>&1 | awk "+shQuote(planAwk[c.mgr])+" | sort -u > /s/"+c.mgr+".plan")
+		run := func(cmd string) string {
+			out, _ := exec.Command("docker", "run", "--rm", "-e", "LC_ALL=C", "-v", dir+":/s", c.image, "sh", "-c", cmd).CombinedOutput()
+			return string(out)
+		}
+		out := run(first + "; sh /s/" + c.mgr + ".sh; echo exit=$?")
+		assert.Contains(t, out, "REAL-RAN", c.image+": "+out)
+		assert.Contains(t, out, "exit=0", c.image)
+		out = run("echo somethingelse > /s/" + c.mgr + ".plan; sh /s/" + c.mgr + ".sh; echo exit=$?")
+		assert.Contains(t, out, planChangedLine, c.image)
+		assert.NotContains(t, out, "REAL-RAN", c.image)
+		assert.Contains(t, out, "exit=75", c.image)
+	}
+}
+
+func TestPreviewListsEverythingTheChangeWouldRemove(t *testing.T) {
+	e := fakeEnv(t, []string{"apt-get"}, nil)
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("Reading package lists...\nRemv libfoo1 [1.2]\nRemv openssh-server [1:9.2]\nRemv htop [3]\n"), nil
+	}
+	j := newJobs(t, nil)
+	p, err := j.preview(context.Background(), e, "remove", []string{"libfoo1"})
+	require.NoError(t, err)
+	assert.True(t, p.Simulated)
+	require.Len(t, p.Removals, 3)
+	assert.Equal(t, "libfoo1", p.Removals[0].Name)
+	assert.Empty(t, p.Removals[0].KeptReason)
+	assert.NotEmpty(t, p.Removals[1].KeptReason, "the protected one is marked")
+	assert.Contains(t, p.Refused, "openssh-server")
+	assert.Contains(t, p.Output, "Remv htop [3]")
+
+	// A dry run that fails is reported, not shown as an empty change.
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("E: Unable to locate package nosuch\n"), errors.New("exit 100")
+	}
+	p, err = j.preview(context.Background(), e, "install", []string{"nosuch"})
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "could not work out")
+
+	// Requests that are never allowed are refused before anything runs.
+	_, err = j.preview(context.Background(), e, "remove", []string{"openssh-server"})
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	_, err = j.preview(context.Background(), e, "install", []string{"--force"})
+	assert.Equal(t, codes.InvalidArgument, code(err))
+
+	// A manager that cannot simulate says so.
+	pe := fakeEnv(t, []string{"pacman"}, nil)
+	p, err = j.preview(context.Background(), pe, "install", []string{"htop"})
+	require.NoError(t, err)
+	assert.False(t, p.Simulated)
+}
+
+const dnf4Wrapped = `Dependencies resolved.
+================================================================================
+ Package                    Arch        Version             Repository     Size
+================================================================================
+Removing:
+ libfoo                     x86_64      1.0-1.fc40          @fedora       1.0 M
+Removing dependent packages:
+ openssh-server-with-a-really-long-package-name-that-wraps
+                            x86_64      9.6-1.fc40          @fedora       2.0 M
+ htop                       x86_64      3.3-1.fc40          @fedora       1.0 M
+
+Transaction Summary
+================================================================================
+Remove  3 Packages
+
+Operation aborted.
+`
+
+func TestDnf4WrappedNamesDoNotShowTheArchitectureAsAPackage(t *testing.T) {
+	rems, ok := parseRemovals("dnf", []byte(dnf4Wrapped), errors.New("exit 1"))
+	require.True(t, ok)
+	var names []string
+	for _, r := range rems {
+		names = append(names, r.name)
+	}
+	assert.Equal(t, []string{"libfoo", "openssh-server-with-a-really-long-package-name-that-wraps", "htop"}, names)
+	assert.Equal(t, "9.6-1.fc40", rems[1].version)
+	assert.Equal(t, planNames("dnf", dnf4Wrapped), "htop\nlibfoo\nopenssh-server-with-a-really-long-package-name-that-wraps\n")
+
+	// The long, protected name is still caught.
+	e := simEnv(t, dnf4Wrapped, errors.New("exit 1"))
+	err := simulate(context.Background(), e, "dnf", []string{"dnf", "--assumeno", "remove", "libfoo"}, protectCtx{})
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "openssh-server-with-a-really-long")
+
+	// The script's awk reads it the same way.
+	if _, err := exec.LookPath("awk"); err == nil {
+		cmd := exec.Command("sh", "-c", "awk "+shQuote(planAwk["dnf"])+" | sort -u")
+		cmd.Stdin = strings.NewReader(dnf4Wrapped)
+		out, err := cmd.Output()
+		require.NoError(t, err)
+		assert.Equal(t, planNames("dnf", dnf4Wrapped), string(out))
+	}
+}
+
+func TestScriptWithoutAwkRunsNothing(t *testing.T) {
+	j := newJobs(t, nil)
+	bin := t.TempDir() // a PATH with nothing in it: no awk, no sort
+	ran := filepath.Join(t.TempDir(), "ran")
+	job := &pkgJob{ID: "7-7"}
+	argv, sim, err := pkgCommand("apk", "remove", []string{"htop"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(j.scriptPath(job.ID), []byte(j.jobScript(job, "apk", []string{"touch", ran}, sim)), 0o700))
+	_ = argv
+	cmd := exec.Command("/bin/sh", j.scriptPath(job.ID))
+	cmd.Env = []string{"PATH=" + bin}
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "awk and sort are needed")
+	assert.NoFileExists(t, ran)
+	b, _ := os.ReadFile(j.exitPath(job.ID))
+	assert.Equal(t, "76", strings.TrimSpace(string(b)))
+
+	// A start on such a node is refused the same way, before anything is created.
+	e := fakeEnv(t, []string{"apk", "systemd-run", "systemctl"}, nil)
+	writeFile(t, e.fs.root, "run/systemd/system/.keep", "")
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("(1/1) Purging htop (1)\n"), nil
+	}
+	_, err = j.start(context.Background(), e, "remove", []string{"htop"}, false)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "awk and sort")
+}
+
+func TestAnEmptyExitCodeFileCountsAsAFailure(t *testing.T) {
+	j := newJobs(t, nil)
+	bin := t.TempDir()
+	job := &pkgJob{ID: "6-6"}
+	// A manager that leaves no exit code behind: the shell is killed before it can write it.
+	script := j.jobScript(job, "pacman", []string{"sh", "-c", "exit 0"}, nil)
+	script = strings.Replace(script, `echo "$?" >`, `: >`, 1) // writes an empty code file
+	require.NoError(t, os.WriteFile(j.scriptPath(job.ID), []byte(script), 0o700))
+	cmd := exec.Command("/bin/sh", j.scriptPath(job.ID))
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH") + ":" + bin}
+	_, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	b, _ := os.ReadFile(j.exitPath(job.ID))
+	assert.Equal(t, "1", strings.TrimSpace(string(b)))
+}
+
+func TestPreviewAnswersAtOnceWhileAnotherPackageManagerHoldsTheLock(t *testing.T) {
+	e := fakeEnv(t, []string{"pacman"}, nil)
+	writeFile(t, e.fs.root, "var/lib/pacman/db.lck", "")
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		t.Fatal("the dry run must not wait for the lock")
+		return nil, nil
+	}
+	_, err := newJobs(t, nil).preview(context.Background(), e, "remove", []string{"htop"})
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "another package manager")
 }

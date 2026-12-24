@@ -50,6 +50,15 @@ func (f *fakeSystemAgent) StartPackageJob(_ context.Context, _ *models.Node, act
 	return "7-1", nil
 }
 
+func (f *fakeSystemAgent) PreviewPackageJob(_ context.Context, _ *models.Node, action string, pkgs []string) (*pb.PackagePreview, error) {
+	f.calls = append(f.calls, "preview "+action+" "+strings.Join(pkgs, ","))
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.PackagePreview{Simulated: true, Output: []string{"Remv libfoo1 [1]", "Remv openssh-server [1]"}, Refused: "this change would also remove openssh-server, which is kept installed",
+		Removals: []*pb.PackageRemoval{{Name: "libfoo1", Version: "1"}, {Name: "openssh-server", Version: "1", KeptReason: "it is needed"}}}, nil
+}
+
 func (f *fakeSystemAgent) PackageJob(_ context.Context, _ *models.Node, id string, from int) (*pb.PackageJobStatus, error) {
 	if f.err != nil {
 		return nil, f.err
@@ -201,6 +210,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "admin", http.StatusOK},
 		{"POST", "/api/v1/nodes/1/system/packages/jobs", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/packages/jobs", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/preview", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/preview", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "admin", http.StatusOK},
@@ -328,4 +339,32 @@ func TestPackageJobsAreAuditedAndSettled(t *testing.T) {
 	var last models.NodeAction
 	require.NoError(t, db.DB().Order("id DESC").First(&last).Error)
 	assert.Equal(t, models.NodeActionFailed, last.Result)
+}
+
+func TestPackagePreviewShowsTheWholeEffectAndRecordsNothing(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/preview", "", `{"action":"remove","packages":["libfoo1"]}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var out struct {
+		Simulated bool
+		Removals  []struct {
+			Name       string
+			KeptReason string `json:"kept_reason"`
+		}
+		Refused string
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	assert.True(t, out.Simulated)
+	require.Len(t, out.Removals, 2, "dependants are listed, not only the names asked for")
+	assert.Equal(t, "openssh-server", out.Removals[1].Name)
+	assert.NotEmpty(t, out.Removals[1].KeptReason)
+	assert.Contains(t, out.Refused, "openssh-server")
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "a preview changes nothing, so it is not an audited action")
+
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/preview", "", `{"action":"remove","packages":["-y"]}`).Code)
+	assert.Equal(t, []string{"preview remove libfoo1"}, agent.calls, "a bad name never reaches the agent")
 }
