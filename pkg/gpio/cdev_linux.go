@@ -100,8 +100,26 @@ func (g *cdevGPIO) ConfigurePin(config PinConfig) error {
 	if config.PWMFrequency > 0 && !pwmCapable(config.Pin) {
 		return fmt.Errorf("pin %d does not support PWM", config.Pin)
 	}
+	old := g.lines[config.Pin]
+	if old != nil && old.config == config {
+		return nil // already like this: the line keeps its direction, pull and value
+	}
+	// An output that stays an output keeps the value it is driving while its
+	// pull or PWM setting changes; a new output starts low.
+	var extra []gpiocdev.LineReqOption
+	if old != nil && keepsValue(old.config, config) {
+		if v, err := old.line.Value(); err == nil {
+			extra = append(extra, gpiocdev.AsOutput(v))
+		}
+	}
 	g.release(config.Pin)
-	return g.request(config)
+	return g.request(config, extra...)
+}
+
+// keepsValue says whether reconfiguring a pin from old to next should carry the
+// value it is driving over: only an output that remains an output.
+func keepsValue(old, next PinConfig) bool {
+	return old.Direction == DirectionOutput && next.Direction == DirectionOutput
 }
 
 // request claims the line for config, with any extra options. g.mu must be held.

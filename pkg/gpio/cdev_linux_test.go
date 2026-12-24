@@ -24,3 +24,10 @@ func TestPinOperationsFailWithoutAHeaderChip(t *testing.T) {
 	assert.Error(t, err)
 	assert.NoError(t, g.Close())
 }
+
+func TestAnOutputKeepsItsValueWhenItsSettingsChange(t *testing.T) {
+	out := PinConfig{Pin: 17, Direction: DirectionOutput}
+	assert.True(t, keepsValue(out, PinConfig{Pin: 17, Direction: DirectionOutput, PullMode: PullUp}))
+	assert.False(t, keepsValue(PinConfig{Pin: 17, Direction: DirectionInput}, out), "a new output starts low")
+	assert.False(t, keepsValue(out, PinConfig{Pin: 17, Direction: DirectionInput}))
+}

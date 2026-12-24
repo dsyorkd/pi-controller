@@ -149,50 +149,29 @@ func (m *MetricsService) collectMetrics(ctx context.Context) (*pb.SystemMetrics,
 
 // collectCPUMetrics gathers CPU usage statistics
 func (m *MetricsService) collectCPUMetrics(ctx context.Context) (*pb.CPUMetrics, error) {
-	// Get overall CPU usage
-	cpuPercent, err := cpu.PercentWithContext(ctx, time.Second, false)
+	// One measuring interval gives every figure, so the call takes one second, and
+	// the breakdown covers that second rather than the time since boot.
+	before, err := cpu.TimesWithContext(ctx, false)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get CPU percent: %w", err)
+		return nil, fmt.Errorf("failed to get CPU times: %w", err)
 	}
-
-	// Get per-core CPU usage
 	perCorePercent, err := cpu.PercentWithContext(ctx, time.Second, true)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get per-core CPU percent: %w", err)
 	}
-
-	// Get CPU times for detailed breakdown
-	cpuTimes, err := cpu.TimesWithContext(ctx, false)
+	after, err := cpu.TimesWithContext(ctx, false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get CPU times: %w", err)
 	}
 
-	var usage float64
-	if len(cpuPercent) > 0 {
-		usage = cpuPercent[0]
-	}
-
-	cpuMetrics := &pb.CPUMetrics{
-		UsagePercent:  usage,
-		PerCoreUsage:  perCorePercent,
-		UserPercent:   0,
-		SystemPercent: 0,
-		IdlePercent:   0,
-		IowaitPercent: 0,
-	}
-
-	// Calculate detailed CPU stats if available
-	if len(cpuTimes) > 0 {
-		times := cpuTimes[0]
-		total := times.User + times.System + times.Idle + times.Iowait + times.Nice + times.Irq + times.Softirq + times.Steal
-		if total > 0 {
-			cpuMetrics.UserPercent = (times.User / total) * 100
-			cpuMetrics.SystemPercent = (times.System / total) * 100
-			cpuMetrics.IdlePercent = (times.Idle / total) * 100
-			cpuMetrics.IowaitPercent = (times.Iowait / total) * 100
+	cpuMetrics := &pb.CPUMetrics{PerCoreUsage: perCorePercent}
+	if len(before) > 0 && len(after) > 0 {
+		user, system, idle, iowait := cpuBreakdown(before[0], after[0])
+		cpuMetrics.UserPercent, cpuMetrics.SystemPercent, cpuMetrics.IdlePercent, cpuMetrics.IowaitPercent = user, system, idle, iowait
+		if user+system+idle+iowait > 0 {
+			cpuMetrics.UsagePercent = 100 - idle - iowait
 		}
 	}
-
 	return cpuMetrics, nil
 }
 
@@ -363,17 +342,57 @@ func (m *MetricsService) collectProcessMetrics() (*pb.ProcessMetrics, error) {
 			continue
 		}
 
-		switch status[0] {
-		case "R": // Running
+		switch processState(status[0]) {
+		case stateRunning:
 			metrics.Running++
-		case "S", "D", "I": // Sleeping (interruptible, uninterruptible, idle)
+		case stateSleeping:
 			metrics.Sleeping++
-		case "T": // Stopped
+		case stateStopped:
 			metrics.Stopped++
-		case "Z": // Zombie
+		case stateZombie:
 			metrics.Zombie++
 		}
 	}
 
 	return metrics, nil
+}
+
+type procState int
+
+const (
+	stateOther procState = iota
+	stateRunning
+	stateSleeping
+	stateStopped
+	stateZombie
+)
+
+// processState sorts a status that gopsutil reports into the four counted
+// states. v3 returns words ("running", "sleep", "disk-sleep", "stop", "zombie",
+// "idle"); the one-letter codes of ps are accepted too.
+func processState(status string) procState {
+	switch status {
+	case "running", "R":
+		return stateRunning
+	case "sleep", "disk-sleep", "idle", "wait", "S", "D", "I":
+		return stateSleeping
+	case "stop", "T":
+		return stateStopped
+	case "zombie", "Z":
+		return stateZombie
+	}
+	return stateOther
+}
+
+// cpuBreakdown turns two readings of the CPU's cumulative times into the share
+// of the interval between them spent in each state, as percentages.
+func cpuBreakdown(a, b cpu.TimesStat) (user, system, idle, iowait float64) {
+	total := func(t cpu.TimesStat) float64 {
+		return t.User + t.System + t.Idle + t.Iowait + t.Nice + t.Irq + t.Softirq + t.Steal
+	}
+	d := total(b) - total(a)
+	if d <= 0 {
+		return 0, 0, 0, 0
+	}
+	return (b.User - a.User) / d * 100, (b.System - a.System) / d * 100, (b.Idle - a.Idle) / d * 100, (b.Iowait - a.Iowait) / d * 100
 }
