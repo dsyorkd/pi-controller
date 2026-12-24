@@ -25,7 +25,13 @@ func (c *Client) SetDrainTimeout(d time.Duration) { c.drainTimeout = d }
 // come straight back and mirror (static) pods cannot be evicted; finished pods
 // need no eviction.
 func evictable(p *corev1.Pod) bool {
-	if p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+	return p.DeletionTimestamp == nil && occupies(p)
+}
+
+// occupies reports whether the pod still counts as running on the node for a
+// drain: evictable pods and those already terminating, which have not stopped.
+func occupies(p *corev1.Pod) bool {
+	if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 		return false
 	}
 	if _, mirror := p.Annotations[corev1.MirrorPodAnnotationKey]; mirror {
@@ -39,22 +45,28 @@ func evictable(p *corev1.Pod) bool {
 	return true
 }
 
-// evictPods evicts the node's pods and reports how many it asked to leave.
+// evictPods evicts the node's pods and reports how many are still there,
+// pods already terminating included (they are not evicted again). A count of -1
+// with an error means the pods could not be listed, which says nothing about
+// whether any remain.
 func (c *Client) evictPods(ctx context.Context, nodeName string) (int, error) {
 	pods, err := c.clientset.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
 		FieldSelector: "spec.nodeName=" + nodeName,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("list pods on %s: %w", nodeName, err)
+		return -1, fmt.Errorf("list pods on %s: %w", nodeName, err)
 	}
 	n := 0
 	var errs []error
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		if p.Spec.NodeName != nodeName || !evictable(p) {
+		if p.Spec.NodeName != nodeName || !occupies(p) {
 			continue
 		}
 		n++
+		if !evictable(p) {
+			continue // already terminating: wait for it
+		}
 		err := c.clientset.CoreV1().Pods(p.Namespace).EvictV1(ctx, &policyv1.Eviction{
 			ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace},
 		})
@@ -79,11 +91,14 @@ func (c *Client) DrainNode(ctx context.Context, nodeName string) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		n, err := c.evictPods(ctx, nodeName)
-		if n == 0 {
+		if n == 0 && err == nil {
 			c.logger.WithField("node_name", nodeName).Info("Node drained successfully")
 			return nil
 		}
 		if time.Now().After(deadline) {
+			if n < 0 {
+				return fmt.Errorf("could not tell whether %s is drained: %w", nodeName, err)
+			}
 			if err != nil {
 				return fmt.Errorf("%d pods still on %s: %w", n, nodeName, err)
 			}
