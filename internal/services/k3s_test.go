@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -495,4 +496,57 @@ func TestK3s_ServerCannotBeRemovedWhileClusterInstalls(t *testing.T) {
 	err := f.nodes.Deprovision(master.ID)
 	assert.True(t, IsConflict(err))
 	assert.Zero(t, f.agent.uninstalls)
+}
+
+// A controller restart in the middle of an install is not a failure: nothing
+// is recorded, and the next start collects the install's credentials.
+func TestK3s_RestartMidBootstrapIsNotAFailure(t *testing.T) {
+	f := newK3sFixture(t) // the agent reports "installing"
+	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+	_, err := f.k3s.Bootstrap(f.cluster.ID, master.ID, "", false)
+	require.NoError(t, err)
+
+	f.k3s.Close() // the controller stops while K3s is still installing
+	c, ns := f.reload(t)
+	assert.Equal(t, models.ClusterStatusProvisioning, c.Status)
+	assert.Equal(t, models.NodeStatusProvisioning, ns[0].Status)
+
+	restarted := NewK3sService(f.db, logger.Default(), f.agent)
+	restarted.pollInterval = time.Millisecond
+	t.Cleanup(restarted.Close)
+	f.installed(true)
+	restarted.Resume()
+	restarted.Wait()
+	c, ns = f.reload(t)
+	assert.Equal(t, models.ClusterStatusActive, c.Status)
+	assert.Equal(t, models.NodeStatusReady, ns[0].Status)
+}
+
+// A restart also resumes extra servers that were still joining, and the planned
+// nodes that had not been started yet.
+func TestK3s_ResumeCarriesOnWithServersAndPlannedNodes(t *testing.T) {
+	f := newK3sFixture(t)
+	first := f.addNode(t, "server1", "10.0.0.10", "02:00:00:00:00:10")
+	f.installed(true)
+	_, err := f.k3s.Bootstrap(f.cluster.ID, first.ID, "", true)
+	require.NoError(t, err)
+	f.k3s.Wait()
+
+	joining := f.addNode(t, "server2", "10.0.0.11", "02:00:00:00:00:11")
+	require.NoError(t, f.db.DB().Model(joining).Updates(map[string]interface{}{
+		"cluster_id": f.cluster.ID, "role": models.NodeRoleMaster, "status": models.NodeStatusProvisioning}).Error)
+	late := f.addNode(t, "worker1", "10.0.0.12", "02:00:00:00:00:12")
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).
+		Update("planned_nodes", `[{"node_id":`+fmt.Sprint(late.ID)+`,"role":"worker"}]`).Error)
+
+	f.installed(false)
+	f.k3s.Resume()
+	f.k3s.Wait()
+
+	c, ns := f.reload(t)
+	for _, n := range ns {
+		assert.Equal(t, models.NodeStatusReady, n.Status, n.Name)
+	}
+	assert.Empty(t, c.PlannedNodes, "each planned node leaves the plan once started")
+	assert.Equal(t, f.cluster.ID, *ns[2].ClusterID)
 }

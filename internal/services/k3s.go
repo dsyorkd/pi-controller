@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net"
 	"strings"
@@ -204,39 +205,87 @@ func applyNetwork(req *pb.InstallK3SRequest, n models.ClusterNetwork) {
 }
 
 // joinPlanned starts the nodes chosen when the cluster was defined, now that
-// its first server is running. The plan is cleared first so a restart does not
-// start the same nodes twice. Extra servers join one at a time, each only after
-// the previous one is up, as K3s recommends for etcd; workers follow together.
+// its first server is running. Each node leaves the plan once it has been
+// started (one at a time, not all up front), so a controller restart carries on
+// with the rest instead of dropping them or starting a node twice. Extra
+// servers join one at a time, each only after the previous one is up, as K3s
+// recommends for etcd; workers follow together.
 func (s *K3sService) joinPlanned(clusterID, bootstrapNodeID uint) {
 	cluster, err := s.cluster(clusterID)
 	if err != nil || len(cluster.PlannedNodes) == 0 {
 		return
 	}
 	plan := cluster.PlannedNodes
-	if err := s.updateCluster(clusterID, map[string]interface{}{"planned_nodes": "[]"}); err != nil {
-		s.logger.WithError(err).Error("Could not clear the planned nodes")
-		return
+	if bootstrapNodeID != 0 {
+		s.dropPlanned(clusterID, bootstrapNodeID)
 	}
 	s.watch(func(ctx context.Context) {
 		var workers []models.PlannedNode
 		for _, p := range plan {
+			if ctx.Err() != nil {
+				return
+			}
 			switch {
 			case p.NodeID == bootstrapNodeID:
 			case p.Role == models.NodeRoleMaster:
-				if s.joinOne(cluster, p) {
-					var node models.Node
+				var node models.Node
+				if s.db.DB().First(&node, p.NodeID).Error == nil && s.startedIn(&node, clusterID) {
+					s.await(ctx, &node, false) // started before a restart: wait for it, then go on
+					s.dropPlanned(clusterID, p.NodeID)
+				} else if s.joinOne(cluster, p) {
 					if s.db.DB().First(&node, p.NodeID).Error == nil {
 						s.await(ctx, &node, false)
 					}
+					s.dropPlanned(clusterID, p.NodeID)
+				} else {
+					s.dropPlanned(clusterID, p.NodeID)
 				}
 			default:
 				workers = append(workers, p)
 			}
 		}
 		for _, p := range workers {
-			s.joinOne(cluster, p)
+			if ctx.Err() != nil {
+				return
+			}
+			var node models.Node
+			if s.db.DB().First(&node, p.NodeID).Error != nil || !s.startedIn(&node, clusterID) {
+				s.joinOne(cluster, p)
+			}
+			s.dropPlanned(clusterID, p.NodeID)
 		}
 	})
+}
+
+// startedIn reports whether the node was already started in the cluster:
+// assigned to it and past "discovered" or "failed".
+func (s *K3sService) startedIn(n *models.Node, clusterID uint) bool {
+	return n.ClusterID != nil && *n.ClusterID == clusterID &&
+		n.Status != models.NodeStatusDiscovered && n.Status != models.NodeStatusFailed
+}
+
+// dropPlanned takes one node out of the cluster's plan.
+func (s *K3sService) dropPlanned(clusterID, nodeID uint) {
+	c, err := s.cluster(clusterID)
+	if err != nil {
+		return
+	}
+	kept := make([]models.PlannedNode, 0, len(c.PlannedNodes))
+	for _, p := range c.PlannedNodes {
+		if p.NodeID != nodeID {
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) == len(c.PlannedNodes) {
+		return
+	}
+	b, err := json.Marshal(kept)
+	if err != nil {
+		return
+	}
+	if err := s.updateCluster(clusterID, map[string]interface{}{"planned_nodes": string(b)}); err != nil {
+		s.logger.WithError(err).Error("Could not update the planned nodes")
+	}
 }
 
 // joinOne starts one planned node and reports whether its install was accepted.
@@ -452,15 +501,37 @@ func (s *K3sService) Resume() {
 		s.watch(func(ctx context.Context) { s.finishBootstrap(ctx, clusterID, nodeID) })
 	}
 
-	var workers []models.Node
-	if err := s.db.DB().Where("status = ? AND role = ? AND cluster_id IS NOT NULL",
-		models.NodeStatusProvisioning, models.NodeRoleWorker).Find(&workers).Error; err != nil {
-		s.logger.WithError(err).Warn("Could not look for interrupted worker joins")
+	// Every other node still installing, servers and workers alike, except the
+	// first server of a cluster being bootstrapped, which finishBootstrap owns.
+	firstServers := map[uint]bool{}
+	for _, c := range clusters {
+		var m models.Node
+		if s.db.DB().Where("cluster_id = ? AND role = ?", c.ID, models.NodeRoleMaster).First(&m).Error == nil {
+			firstServers[m.ID] = true
+		}
+	}
+	var joining []models.Node
+	if err := s.db.DB().Where("status = ? AND cluster_id IS NOT NULL", models.NodeStatusProvisioning).Find(&joining).Error; err != nil {
+		s.logger.WithError(err).Warn("Could not look for interrupted node joins")
 		return
 	}
-	for _, n := range workers {
+	for _, n := range joining {
+		if firstServers[n.ID] {
+			continue
+		}
 		nodeID := n.ID
 		s.watch(func(ctx context.Context) { s.finishWorker(ctx, nodeID) })
+	}
+
+	// Planned nodes a restart left unstarted.
+	var running []models.Cluster
+	if err := s.db.DB().Where("status IN ?", []models.ClusterStatus{models.ClusterStatusActive, models.ClusterStatusDegraded}).Find(&running).Error; err != nil {
+		return
+	}
+	for _, c := range running {
+		if len(c.PlannedNodes) > 0 {
+			s.joinPlanned(c.ID, 0)
+		}
 	}
 }
 
@@ -514,6 +585,9 @@ func (s *K3sService) finishBootstrap(ctx context.Context, clusterID, nodeID uint
 	}
 	st, msg := s.await(ctx, &node, true)
 	if st == nil {
+		if ctx.Err() != nil {
+			return // the controller is stopping; Resume picks the install up on the next start
+		}
 		s.failBootstrap(clusterID, nodeID, msg)
 		return
 	}
@@ -572,6 +646,9 @@ func (s *K3sService) finishWorker(ctx context.Context, nodeID uint) {
 	}
 	st, msg := s.await(ctx, &node, false)
 	if st == nil {
+		if ctx.Err() != nil {
+			return // the controller is stopping; Resume carries on next start
+		}
 		// A node removed in the meantime must not be marked failed.
 		if err := s.db.DB().Model(&models.Node{}).
 			Where("id = ? AND status = ?", nodeID, models.NodeStatusProvisioning).
