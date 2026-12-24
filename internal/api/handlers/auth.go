@@ -96,8 +96,23 @@ func callerID(c *gin.Context) (uint, bool) {
 	return uint(id), err == nil
 }
 
-// Logout ends every session of the signed-in user.
+// Logout ends the session the request was made from and no other. A token from before sessions existed names
+// none, so for it this still signs out everywhere.
 func (h *AuthHandler) Logout(c *gin.Context) {
+	id, ok := callerID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized", "message": "Invalid credentials"})
+		return
+	}
+	if err := h.service.EndSession(middleware.GetUsername(c), middleware.GetSessionID(c), id); err != nil {
+		respondServiceError(c, h.logger, err, "User", "Logout failed")
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// LogoutAll ends every session of the signed-in user, on every device.
+func (h *AuthHandler) LogoutAll(c *gin.Context) {
 	id, ok := callerID(c)
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized", "message": "Invalid credentials"})

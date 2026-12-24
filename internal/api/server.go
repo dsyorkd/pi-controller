@@ -459,6 +459,7 @@ func (s *Server) setupRoutes() {
 		// Sessions and accounts
 		if authHandler != nil && s.config.AuthEnabled {
 			v1.POST("/auth/logout", authHandler.Logout)
+			v1.POST("/auth/logout-all", authHandler.LogoutAll)
 			v1.POST("/auth/password", authHandler.ChangePassword)
 			v1.GET("/users", s.requireRole("admin"), authHandler.ListUsers)
 			v1.POST("/users", s.requireRole("admin"), authHandler.CreateUser)
