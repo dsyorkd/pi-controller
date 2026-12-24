@@ -150,3 +150,30 @@ func mustSPKI(t *testing.T, k *ecdsa.PrivateKey) []byte {
 	require.NoError(t, err)
 	return der
 }
+
+func TestARequestWarnsWhenTheConfiguredKeyCannotBeReused(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	dir := t.TempDir()
+	caSvc := NewCAService(db, dir)
+	ui := NewUICertService(caSvc, nil, dir)
+	_, err := caSvc.Init("")
+	require.NoError(t, err)
+
+	// Not a key we can reuse (a garbage file stands in for an RSA or encrypted key).
+	bad := filepath.Join(t.TempDir(), "tls.key")
+	require.NoError(t, os.WriteFile(bad, []byte("-----BEGIN RSA PRIVATE KEY-----\nnope\n-----END RSA PRIVATE KEY-----\n"), 0o600))
+	ui.SetServingKey(bad)
+	_, warning, err := ui.RequestWithNote()
+	require.NoError(t, err)
+	assert.Equal(t, UIKeyChangedWarning, warning)
+
+	// A reusable key, or no configured key at all, gives no warning.
+	keyPEM, err := ca.KeyPEM(mustKey(t))
+	require.NoError(t, err)
+	good := filepath.Join(t.TempDir(), "good.key")
+	require.NoError(t, os.WriteFile(good, keyPEM, 0o600))
+	ui.SetServingKey(good)
+	_, warning, err = ui.RequestWithNote()
+	require.NoError(t, err)
+	assert.Empty(t, warning)
+}

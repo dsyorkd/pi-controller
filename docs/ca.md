@@ -23,10 +23,16 @@ with no restart. Until then, and if the certificate expires, the configured
 `tls_cert_file` keeps being served. `GET /api/v1/ca/ui-cert` shows `none`, `pending`,
 `denied`, `installed` or `expired`.
 
-Because the key stays the same, the public-key pin that nodes and the desktop app hold does not
-change when the CA certificate takes over, or when you renew it. The install command shows
-the pin of whichever certificate is being served. If your key is not ECDSA, the key changes, and
-nodes installed earlier must be re-pinned (or trust the CA).
+Because the key stays the same, the public-key pin that nodes hold from their install command does
+not change when the CA certificate takes over, or when you renew it. The install command shows the pin of
+whichever certificate is being served.
+
+The desktop app is different: it pins the certificate's SHA-256 fingerprint, which changes with every
+new certificate. Pin the node again in the desktop app after the CA certificate takes over and after each renewal.
+(If the fleet CA is in your system's trust store, the desktop app accepts the certificate without a pin.)
+
+If the configured key is not an unencrypted ECDSA key (RSA, for example), a new key is made instead. The
+request response and the controller log then carry a `warning`, and nodes installed earlier must be pinned again.
 
 ## Trusting the CA on a node
 
