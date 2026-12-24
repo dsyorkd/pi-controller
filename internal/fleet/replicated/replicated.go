@@ -213,6 +213,10 @@ func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 	if n.r.State() != raft.Leader {
 		return 0, ErrNotLeader{Leader: string(n.r.Leader())}
 	}
+	if cmd.Now.IsZero() {
+		// Decided here, once, and carried in the log: every node applies the same time.
+		cmd.Now = time.Now().UTC()
+	}
 	data, err := json.Marshal(cmd)
 	if err != nil {
 		return 0, err
