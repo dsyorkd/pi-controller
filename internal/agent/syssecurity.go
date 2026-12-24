@@ -222,7 +222,7 @@ func securityMAC(e sysEnv) *pb.SecurityMAC {
 var (
 	reFailedPassword = regexp.MustCompile(`^(\S+) \S+ sshd(?:-session)?\[\d+\]: Failed (?:password|publickey|keyboard-interactive/pam) for (?:invalid user )?(\S+) from (\S+) port`)
 	reInvalidUser    = regexp.MustCompile(`^(\S+) \S+ sshd(?:-session)?\[\d+\]: Invalid user (\S*) from (\S+)`)
-	reLogFailed      = regexp.MustCompile(`sshd(?:-session)?\[\d+\]: Failed (?:password|publickey|keyboard-interactive/pam) for (?:invalid user )?(\S+) from (\S+) port`)
+	reLogFailed      = regexp.MustCompile(`(?:sshd(?:-session)?\[\d+\]: |^)(?:Failed (?:password|publickey|keyboard-interactive/pam) for (?:invalid user )?(\S+) from (\S+) port|Invalid user (\S*) from (\S+))`)
 )
 
 func cleanLogName(s string) string {
@@ -266,7 +266,8 @@ func securityLogins(ctx context.Context, e sysEnv) *pb.SecurityLogins {
 			}
 		}
 	}
-	if !l.Known {
+	if !l.Known || l.Total == 0 {
+		// A journal that holds nothing about sshd (a node that logs to files) does not mean nothing failed.
 		for _, p := range []string{"/var/log/auth.log", "/var/log/secure"} {
 			b, err := readTail(e.fs.path(p), maxSecurityLogBytes)
 			if err != nil {
@@ -276,7 +277,11 @@ func securityLogins(ctx context.Context, e sysEnv) *pb.SecurityLogins {
 			l.Window = "the log file as far back as it goes (last 2 MiB)"
 			for _, line := range lines(b) {
 				if m := reLogFailed.FindStringSubmatch(line); m != nil {
-					add(m[1], m[2], "")
+					if m[1] != "" {
+						add(m[1], m[2], "")
+					} else {
+						add(m[3], m[4], "")
+					}
 				}
 			}
 			break
@@ -415,7 +420,7 @@ func securityAccounts(e sysEnv, r *pb.GetSecurityResponse) {
 			break
 		}
 		a := &pb.SecurityAccount{Name: clip(u.name, 40), Uid: u.uid, Shell: clip(u.shell, 60), CanLogin: login, State: "unknown"}
-		a.Sudo = canSudo(e, u, groupsOf(e, u))
+		a.Sudo = fullSudo(r.SudoRules, u.name, groupsOf(e, u))
 		if found {
 			switch {
 			case s.empty:
@@ -480,4 +485,22 @@ func (s *AgentService) GetSecurity(ctx context.Context, _ *pb.GetSecurityRequest
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	return collectSecurity(ctx, realSysEnv()), nil
+}
+
+// fullSudo says whether an account can run anything as root: through a sudo-style group or a rule that grants ALL.
+// A rule that allows only a few commands does not make an account an administrator.
+func fullSudo(rules []*pb.SecuritySudoRule, name string, groups []string) bool {
+	in := map[string]bool{"ALL": true, name: true}
+	for _, g := range groups {
+		in["%"+g] = true
+		if g == "sudo" || g == "wheel" || g == "admin" {
+			return true
+		}
+	}
+	for _, r := range rules {
+		if r.AllCommands && in[r.Who] {
+			return true
+		}
+	}
+	return name == "root"
 }

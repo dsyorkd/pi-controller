@@ -149,3 +149,26 @@ func TestTheSecurityViewReadsFail2banAndMAC(t *testing.T) {
 	assert.Equal(t, int32(2), am.ProfilesEnforce)
 	assert.Equal(t, int32(1), am.ProfilesComplain)
 }
+
+func TestAFileLogInSshdsOwnFormatIsReadWhenTheJournalHasNothing(t *testing.T) {
+	e := fakeEnv(t, []string{"journalctl"}, map[string]string{"journalctl -t sshd --since -24hours --no-pager -o short-iso -n 5000": "-- No entries --\n"})
+	writeFile(t, e.fs.root, "var/log/auth.log", "Server listening on 0.0.0.0 port 22.\nInvalid user mallory from 127.0.0.1 port 40274\nInvalid user mallory from 127.0.0.1 port 40290\nFailed password for root from 203.0.113.7 port 22 ssh2\nMay  1 10:00:00 pi sshd[9]: Failed password for invalid user bob from 198.51.100.4 port 22 ssh2\n")
+	l := securityLogins(context.Background(), e)
+	require.True(t, l.Known)
+	assert.Equal(t, int32(4), l.Total)
+	assert.Equal(t, "mallory", l.Top[0].User)
+	assert.Equal(t, int32(2), l.Top[0].Count)
+}
+
+func TestAnAccountWithOnlyAFewAllowedCommandsIsNotCalledAnAdministrator(t *testing.T) {
+	e := secNode(t, nil, nil)
+	writeFile(t, e.fs.root, "etc/passwd", "root:x:0:0::/root:/bin/bash\npi:x:1000:1000::/home/pi:/bin/bash\nbackup:x:1001:1001::/home/backup:/bin/bash\n")
+	writeFile(t, e.fs.root, "etc/shadow", "root:*:1:0:99999:7:::\npi:$6$a$b:1:0:99999:7:::\nbackup:$6$a$b:1:0:99999:7:::\n")
+	r := collectSecurity(context.Background(), e)
+	sudo := map[string]bool{}
+	for _, a := range r.Accounts {
+		sudo[a.Name] = a.Sudo
+	}
+	assert.True(t, sudo["pi"])
+	assert.False(t, sudo["backup"], "a rsync-only rule is not full sudo")
+}
