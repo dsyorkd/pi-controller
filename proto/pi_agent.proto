@@ -30,6 +30,7 @@ service PiAgentService {
   rpc ServiceAction(ServiceActionRequest) returns (ServiceActionResponse);
   rpc GetServiceLogs(GetServiceLogsRequest) returns (GetServiceLogsResponse);
   rpc GetDiskHealth(GetDiskHealthRequest) returns (GetDiskHealthResponse);
+  rpc GetFirewall(GetFirewallRequest) returns (GetFirewallResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -293,6 +294,68 @@ message GetServiceLogsRequest {
 
 message GetServiceLogsResponse {
   repeated string lines = 1;
+}
+
+message GetFirewallRequest {}
+
+// FirewallRule is one rule a person wrote, in the plainest terms the node's firewall tool allows.
+message FirewallRule {
+  string text = 1;                 // the rule as the tool prints it
+  string action = 2;               // allow, deny, reject, limit or other
+  string port = 3;                 // 22, 8000:8100 or empty for any
+  string protocol = 4;             // tcp, udp or empty
+  string source = 5;               // an address, a network or empty for anywhere
+  string direction = 6;            // in, out or empty
+  string family = 7;               // ipv4, ipv6, both or empty when the tool does not say
+  string zone = 8;                 // firewalld: the zone the rule belongs to
+}
+
+// ListeningPort is something on the node that accepts connections.
+message ListeningPort {
+  string protocol = 1;             // tcp or udp
+  string address = 2;
+  int32 port = 3;
+  string process = 4;              // may be empty
+}
+
+message GetFirewallResponse {
+  string backend = 1;              // the tool that is in control: ufw, firewalld, nftables, iptables or none
+  bool active = 2;                 // it is filtering traffic
+  repeated string installed = 3;   // every firewall tool found on the node
+  string default_incoming = 4;     // allow, deny or empty when not known
+  string default_outgoing = 5;
+  repeated FirewallRule rules = 6;
+  repeated string raw = 7;         // the tool's own listing, capped
+  repeated ListeningPort listening = 8;
+  repeated string warnings = 9;
+  bool truncated = 10;
+  repeated FirewallFamily families = 11;  // IPv4 and IPv6, each judged on its own
+  string verdict = 12;             // protected, partly, open or unknown
+  repeated ExposedPort exposed = 13;      // ports Docker or Kubernetes publish past the firewall's rules
+  int32 hidden_rules = 14;         // rules in chains that are not listed above (a person's own chains, Docker, Kubernetes)
+}
+
+// FirewallFamily is what protects one address family. A family is protected
+// only when incoming traffic is denied unless a rule allows it.
+message FirewallFamily {
+  string family = 1;               // ipv4 or ipv6
+  string state = 2;                // protected, open, unknown or not_loaded (no firewall in the kernel, so nothing filters)
+  string default_incoming = 3;     // allow, deny or empty when not known
+  string detail = 4;               // why, in a sentence
+  repeated string layers = 5;      // one line for each table or tool that was read
+}
+
+// ExposedPort is a port that Docker or Kubernetes publish in the nat table,
+// so traffic to it reaches a container or a service without passing the
+// rules listed as the node's own.
+message ExposedPort {
+  string protocol = 1;
+  string port = 2;
+  string target = 3;               // where it goes: a container address or a Kubernetes service
+  string source = 4;               // who may use it; empty for anyone
+  string bind = 5;                 // the address it is published on; empty for all
+  string via = 6;                  // docker, kubernetes or cni
+  string family = 7;               // ipv4 or ipv6
 }
 
 message GetDiskHealthRequest {

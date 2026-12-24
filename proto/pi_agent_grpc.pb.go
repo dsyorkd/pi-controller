@@ -31,6 +31,7 @@ const (
 	PiAgentService_ServiceAction_FullMethodName             = "/pi_agent.PiAgentService/ServiceAction"
 	PiAgentService_GetServiceLogs_FullMethodName            = "/pi_agent.PiAgentService/GetServiceLogs"
 	PiAgentService_GetDiskHealth_FullMethodName             = "/pi_agent.PiAgentService/GetDiskHealth"
+	PiAgentService_GetFirewall_FullMethodName               = "/pi_agent.PiAgentService/GetFirewall"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
 	PiAgentService_GetPackageJob_FullMethodName             = "/pi_agent.PiAgentService/GetPackageJob"
 	PiAgentService_PreviewPackageJob_FullMethodName         = "/pi_agent.PiAgentService/PreviewPackageJob"
@@ -73,6 +74,7 @@ type PiAgentServiceClient interface {
 	ServiceAction(ctx context.Context, in *ServiceActionRequest, opts ...grpc.CallOption) (*ServiceActionResponse, error)
 	GetServiceLogs(ctx context.Context, in *GetServiceLogsRequest, opts ...grpc.CallOption) (*GetServiceLogsResponse, error)
 	GetDiskHealth(ctx context.Context, in *GetDiskHealthRequest, opts ...grpc.CallOption) (*GetDiskHealthResponse, error)
+	GetFirewall(ctx context.Context, in *GetFirewallRequest, opts ...grpc.CallOption) (*GetFirewallResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error)
@@ -220,6 +222,16 @@ func (c *piAgentServiceClient) GetDiskHealth(ctx context.Context, in *GetDiskHea
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetDiskHealthResponse)
 	err := c.cc.Invoke(ctx, PiAgentService_GetDiskHealth_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetFirewall(ctx context.Context, in *GetFirewallRequest, opts ...grpc.CallOption) (*GetFirewallResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetFirewallResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetFirewall_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -419,6 +431,7 @@ type PiAgentServiceServer interface {
 	ServiceAction(context.Context, *ServiceActionRequest) (*ServiceActionResponse, error)
 	GetServiceLogs(context.Context, *GetServiceLogsRequest) (*GetServiceLogsResponse, error)
 	GetDiskHealth(context.Context, *GetDiskHealthRequest) (*GetDiskHealthResponse, error)
+	GetFirewall(context.Context, *GetFirewallRequest) (*GetFirewallResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error)
@@ -487,6 +500,9 @@ func (UnimplementedPiAgentServiceServer) GetServiceLogs(context.Context, *GetSer
 }
 func (UnimplementedPiAgentServiceServer) GetDiskHealth(context.Context, *GetDiskHealthRequest) (*GetDiskHealthResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetDiskHealth not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetFirewall(context.Context, *GetFirewallRequest) (*GetFirewallResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetFirewall not implemented")
 }
 func (UnimplementedPiAgentServiceServer) StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartPackageJob not implemented")
@@ -769,6 +785,24 @@ func _PiAgentService_GetDiskHealth_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PiAgentServiceServer).GetDiskHealth(ctx, req.(*GetDiskHealthRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetFirewall_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetFirewallRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetFirewall(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetFirewall_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetFirewall(ctx, req.(*GetFirewallRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1108,6 +1142,10 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetDiskHealth",
 			Handler:    _PiAgentService_GetDiskHealth_Handler,
+		},
+		{
+			MethodName: "GetFirewall",
+			Handler:    _PiAgentService_GetFirewall_Handler,
 		},
 		{
 			MethodName: "StartPackageJob",

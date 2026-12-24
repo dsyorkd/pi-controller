@@ -27,6 +27,7 @@ type SystemAgent interface {
 	ServiceAction(ctx context.Context, node *models.Node, unit, action string) (*pb.ServiceInfo, error)
 	ServiceLogs(ctx context.Context, node *models.Node, unit string, lines int) ([]string, error)
 	DiskHealth(ctx context.Context, node *models.Node, refresh bool) (*pb.GetDiskHealthResponse, error)
+	Firewall(ctx context.Context, node *models.Node) (*pb.GetFirewallResponse, error)
 	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
 	PreviewPackageJob(ctx context.Context, node *models.Node, action string, packages []string) (*pb.PackagePreview, error)
@@ -182,6 +183,19 @@ func (s *NodeSystemService) DiskHealth(ctx context.Context, nodeID uint, refresh
 		return nil, err
 	}
 	out, err := s.agent.DiskHealth(ctx, node, refresh)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Firewall reads a node's firewall and what is listening on it. It only reads, so it is not recorded.
+func (s *NodeSystemService) Firewall(ctx context.Context, nodeID uint) (*pb.GetFirewallResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Firewall(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
