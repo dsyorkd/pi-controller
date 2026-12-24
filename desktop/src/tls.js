@@ -34,14 +34,16 @@ function probeCertificate(host, port, timeoutMs = 5000) {
  * the connection for that hostname pins exactly this fingerprint.
  */
 function pinnedDecision(connections, hostname, fingerprint256) {
-  const match = connections.find((c) => {
+  const seen = String(fingerprint256).toUpperCase();
+  // Several saved connections can share a host on different ports, each with its
+  // own certificate, so any entry for the host with this exact pin is enough.
+  return connections.some((c) => {
     try {
-      return new URL(c.url).hostname === hostname && c.pinnedFingerprint;
+      return new URL(c.url).hostname === hostname && Boolean(c.pinnedFingerprint) && c.pinnedFingerprint === seen;
     } catch {
       return false;
     }
   });
-  return Boolean(match) && match.pinnedFingerprint === String(fingerprint256).toUpperCase();
 }
 
 module.exports = { probeCertificate, pinnedDecision };
