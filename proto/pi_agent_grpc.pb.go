@@ -19,32 +19,33 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	PiAgentService_ConfigureGPIOPin_FullMethodName    = "/pi_agent.PiAgentService/ConfigureGPIOPin"
-	PiAgentService_ReadGPIOPin_FullMethodName         = "/pi_agent.PiAgentService/ReadGPIOPin"
-	PiAgentService_WriteGPIOPin_FullMethodName        = "/pi_agent.PiAgentService/WriteGPIOPin"
-	PiAgentService_SetGPIOPWM_FullMethodName          = "/pi_agent.PiAgentService/SetGPIOPWM"
-	PiAgentService_ListConfiguredPins_FullMethodName  = "/pi_agent.PiAgentService/ListConfiguredPins"
-	PiAgentService_AgentHealth_FullMethodName         = "/pi_agent.PiAgentService/AgentHealth"
-	PiAgentService_GetSystemInfo_FullMethodName       = "/pi_agent.PiAgentService/GetSystemInfo"
-	PiAgentService_GetNetworkInfo_FullMethodName      = "/pi_agent.PiAgentService/GetNetworkInfo"
-	PiAgentService_GetSystemInventory_FullMethodName  = "/pi_agent.PiAgentService/GetSystemInventory"
-	PiAgentService_ServiceAction_FullMethodName       = "/pi_agent.PiAgentService/ServiceAction"
-	PiAgentService_GetServiceLogs_FullMethodName      = "/pi_agent.PiAgentService/GetServiceLogs"
-	PiAgentService_StartPackageJob_FullMethodName     = "/pi_agent.PiAgentService/StartPackageJob"
-	PiAgentService_GetPackageJob_FullMethodName       = "/pi_agent.PiAgentService/GetPackageJob"
-	PiAgentService_PreviewPackageJob_FullMethodName   = "/pi_agent.PiAgentService/PreviewPackageJob"
-	PiAgentService_PlanSystemChange_FullMethodName    = "/pi_agent.PiAgentService/PlanSystemChange"
-	PiAgentService_ApplySystemChange_FullMethodName   = "/pi_agent.PiAgentService/ApplySystemChange"
-	PiAgentService_ConfirmSystemChange_FullMethodName = "/pi_agent.PiAgentService/ConfirmSystemChange"
-	PiAgentService_GetSystemChange_FullMethodName     = "/pi_agent.PiAgentService/GetSystemChange"
-	PiAgentService_GetSystemMetrics_FullMethodName    = "/pi_agent.PiAgentService/GetSystemMetrics"
-	PiAgentService_StreamSystemMetrics_FullMethodName = "/pi_agent.PiAgentService/StreamSystemMetrics"
-	PiAgentService_InstallK3S_FullMethodName          = "/pi_agent.PiAgentService/InstallK3s"
-	PiAgentService_UninstallK3S_FullMethodName        = "/pi_agent.PiAgentService/UninstallK3s"
-	PiAgentService_GetK3SStatus_FullMethodName        = "/pi_agent.PiAgentService/GetK3sStatus"
-	PiAgentService_DeployApp_FullMethodName           = "/pi_agent.PiAgentService/DeployApp"
-	PiAgentService_RemoveApp_FullMethodName           = "/pi_agent.PiAgentService/RemoveApp"
-	PiAgentService_GetAppStatus_FullMethodName        = "/pi_agent.PiAgentService/GetAppStatus"
+	PiAgentService_ConfigureGPIOPin_FullMethodName          = "/pi_agent.PiAgentService/ConfigureGPIOPin"
+	PiAgentService_ReadGPIOPin_FullMethodName               = "/pi_agent.PiAgentService/ReadGPIOPin"
+	PiAgentService_WriteGPIOPin_FullMethodName              = "/pi_agent.PiAgentService/WriteGPIOPin"
+	PiAgentService_SetGPIOPWM_FullMethodName                = "/pi_agent.PiAgentService/SetGPIOPWM"
+	PiAgentService_ListConfiguredPins_FullMethodName        = "/pi_agent.PiAgentService/ListConfiguredPins"
+	PiAgentService_AgentHealth_FullMethodName               = "/pi_agent.PiAgentService/AgentHealth"
+	PiAgentService_GetSystemInfo_FullMethodName             = "/pi_agent.PiAgentService/GetSystemInfo"
+	PiAgentService_GetNetworkInfo_FullMethodName            = "/pi_agent.PiAgentService/GetNetworkInfo"
+	PiAgentService_GetSystemInventory_FullMethodName        = "/pi_agent.PiAgentService/GetSystemInventory"
+	PiAgentService_ServiceAction_FullMethodName             = "/pi_agent.PiAgentService/ServiceAction"
+	PiAgentService_GetServiceLogs_FullMethodName            = "/pi_agent.PiAgentService/GetServiceLogs"
+	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
+	PiAgentService_GetPackageJob_FullMethodName             = "/pi_agent.PiAgentService/GetPackageJob"
+	PiAgentService_PreviewPackageJob_FullMethodName         = "/pi_agent.PiAgentService/PreviewPackageJob"
+	PiAgentService_PlanSystemChange_FullMethodName          = "/pi_agent.PiAgentService/PlanSystemChange"
+	PiAgentService_ApplySystemChange_FullMethodName         = "/pi_agent.PiAgentService/ApplySystemChange"
+	PiAgentService_ConfirmSystemChange_FullMethodName       = "/pi_agent.PiAgentService/ConfirmSystemChange"
+	PiAgentService_GetSystemChange_FullMethodName           = "/pi_agent.PiAgentService/GetSystemChange"
+	PiAgentService_RetrySystemChangeRollback_FullMethodName = "/pi_agent.PiAgentService/RetrySystemChangeRollback"
+	PiAgentService_GetSystemMetrics_FullMethodName          = "/pi_agent.PiAgentService/GetSystemMetrics"
+	PiAgentService_StreamSystemMetrics_FullMethodName       = "/pi_agent.PiAgentService/StreamSystemMetrics"
+	PiAgentService_InstallK3S_FullMethodName                = "/pi_agent.PiAgentService/InstallK3s"
+	PiAgentService_UninstallK3S_FullMethodName              = "/pi_agent.PiAgentService/UninstallK3s"
+	PiAgentService_GetK3SStatus_FullMethodName              = "/pi_agent.PiAgentService/GetK3sStatus"
+	PiAgentService_DeployApp_FullMethodName                 = "/pi_agent.PiAgentService/DeployApp"
+	PiAgentService_RemoveApp_FullMethodName                 = "/pi_agent.PiAgentService/RemoveApp"
+	PiAgentService_GetAppStatus_FullMethodName              = "/pi_agent.PiAgentService/GetAppStatus"
 )
 
 // PiAgentServiceClient is the client API for PiAgentService service.
@@ -79,6 +80,7 @@ type PiAgentServiceClient interface {
 	ApplySystemChange(ctx context.Context, in *ApplySystemChangeRequest, opts ...grpc.CallOption) (*SystemChangeStatus, error)
 	ConfirmSystemChange(ctx context.Context, in *ConfirmSystemChangeRequest, opts ...grpc.CallOption) (*SystemChangeStatus, error)
 	GetSystemChange(ctx context.Context, in *GetSystemChangeRequest, opts ...grpc.CallOption) (*SystemChangeStatus, error)
+	RetrySystemChangeRollback(ctx context.Context, in *ConfirmSystemChangeRequest, opts ...grpc.CallOption) (*SystemChangeStatus, error)
 	// System metrics
 	GetSystemMetrics(ctx context.Context, in *GetSystemMetricsRequest, opts ...grpc.CallOption) (*GetSystemMetricsResponse, error)
 	StreamSystemMetrics(ctx context.Context, in *StreamSystemMetricsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SystemMetricsResponse], error)
@@ -282,6 +284,16 @@ func (c *piAgentServiceClient) GetSystemChange(ctx context.Context, in *GetSyste
 	return out, nil
 }
 
+func (c *piAgentServiceClient) RetrySystemChangeRollback(ctx context.Context, in *ConfirmSystemChangeRequest, opts ...grpc.CallOption) (*SystemChangeStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SystemChangeStatus)
+	err := c.cc.Invoke(ctx, PiAgentService_RetrySystemChangeRollback_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) GetSystemMetrics(ctx context.Context, in *GetSystemMetricsRequest, opts ...grpc.CallOption) (*GetSystemMetricsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetSystemMetricsResponse)
@@ -403,6 +415,7 @@ type PiAgentServiceServer interface {
 	ApplySystemChange(context.Context, *ApplySystemChangeRequest) (*SystemChangeStatus, error)
 	ConfirmSystemChange(context.Context, *ConfirmSystemChangeRequest) (*SystemChangeStatus, error)
 	GetSystemChange(context.Context, *GetSystemChangeRequest) (*SystemChangeStatus, error)
+	RetrySystemChangeRollback(context.Context, *ConfirmSystemChangeRequest) (*SystemChangeStatus, error)
 	// System metrics
 	GetSystemMetrics(context.Context, *GetSystemMetricsRequest) (*GetSystemMetricsResponse, error)
 	StreamSystemMetrics(*StreamSystemMetricsRequest, grpc.ServerStreamingServer[SystemMetricsResponse]) error
@@ -479,6 +492,9 @@ func (UnimplementedPiAgentServiceServer) ConfirmSystemChange(context.Context, *C
 }
 func (UnimplementedPiAgentServiceServer) GetSystemChange(context.Context, *GetSystemChangeRequest) (*SystemChangeStatus, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSystemChange not implemented")
+}
+func (UnimplementedPiAgentServiceServer) RetrySystemChangeRollback(context.Context, *ConfirmSystemChangeRequest) (*SystemChangeStatus, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RetrySystemChangeRollback not implemented")
 }
 func (UnimplementedPiAgentServiceServer) GetSystemMetrics(context.Context, *GetSystemMetricsRequest) (*GetSystemMetricsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSystemMetrics not implemented")
@@ -849,6 +865,24 @@ func _PiAgentService_GetSystemChange_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_RetrySystemChangeRollback_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConfirmSystemChangeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).RetrySystemChangeRollback(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_RetrySystemChangeRollback_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).RetrySystemChangeRollback(ctx, req.(*ConfirmSystemChangeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_GetSystemMetrics_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetSystemMetricsRequest)
 	if err := dec(in); err != nil {
@@ -1064,6 +1098,10 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSystemChange",
 			Handler:    _PiAgentService_GetSystemChange_Handler,
+		},
+		{
+			MethodName: "RetrySystemChangeRollback",
+			Handler:    _PiAgentService_RetrySystemChangeRollback_Handler,
 		},
 		{
 			MethodName: "GetSystemMetrics",

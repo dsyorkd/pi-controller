@@ -89,6 +89,7 @@ type changeRecord struct {
 	Final    string     `json:"final,omitempty"` // the state it ends in once rolled back
 	Since    time.Time  `json:"since,omitempty"` // when the first roll back began
 	Tries    int        `json:"tries,omitempty"` // how many roll backs have failed
+	Stuck    bool       `json:"stuck,omitempty"` // the last roll back did not finish; it can be tried again
 	Kept     []string   `json:"kept,omitempty"`  // edited copies saved beside restored files, removed with the record
 }
 
@@ -276,6 +277,7 @@ func status2pb(r *changeRecord) *pb.SystemChangeStatus {
 	if !r.Deadline.IsZero() {
 		st.Deadline = timestamppb.New(r.Deadline)
 	}
+	st.CanRetryRollback = r.Stuck && (r.State == changeFailed || r.State == changeReverted)
 	if !r.Finished.IsZero() {
 		st.FinishedAt = timestamppb.New(r.Finished)
 	}
@@ -378,8 +380,9 @@ func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalSta
 	if err != nil {
 		rec.Tries++
 	}
+	rec.Stuck = false
 	if err != nil && retryRevert(rec.Kind) && time.Since(rec.Since) >= revertGiveUp {
-		rec.State, rec.Why, rec.Final, rec.Finished = changeFailed, "", "", time.Now()
+		rec.State, rec.Why, rec.Final, rec.Finished, rec.Stuck = changeFailed, "", "", time.Now(), true
 		rec.Detail = fmt.Sprintf("%s; rolling back could not be finished after %d tries over %s (%s). The node may still be on the new setting; check it and put the old one back by hand",
 			detail, rec.Tries, time.Since(rec.Since).Round(time.Second), err.Error())
 		c.save(rec)
@@ -402,6 +405,7 @@ func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalSta
 	rec.Detail = detail
 	if err != nil {
 		rec.Detail = detail + "; rolling back did not finish cleanly: " + err.Error()
+		rec.Stuck = true
 	}
 	c.save(rec)
 	delete(c.timers, rec.ID)
@@ -596,6 +600,35 @@ func (c *changes) confirm(e sysEnv, id string) (*pb.SystemChangeStatus, error) {
 	return status2pb(rec), nil
 }
 
+// retryRollback runs the saved undo steps again for a change whose roll back
+// ended without finishing, so a person can try once the cause (a service that
+// was down, a link that was cut) has been put right. Only one change at a time.
+func (c *changes) retryRollback(e sysEnv, id string) (*pb.SystemChangeStatus, error) {
+	c.recoverAll(e)
+	if busy := c.inFlight(); busy != "" {
+		return nil, status.Error(codes.FailedPrecondition, busy)
+	}
+	c.mu.Lock()
+	rec := c.find(id)
+	if rec == nil {
+		c.mu.Unlock()
+		return nil, status.Error(codes.NotFound, "no such change")
+	}
+	if !rec.Stuck || (rec.State != changeFailed && rec.State != changeReverted) {
+		c.mu.Unlock()
+		return nil, status.Errorf(codes.FailedPrecondition, "this change is %s and its roll back did not fail, so there is nothing to try again", rec.State)
+	}
+	why := "rolling back was tried again by request"
+	rec.State, rec.Why, rec.Final = changeReverting, why, changeReverted
+	rec.Since, rec.Tries, rec.Stuck, rec.Finished = time.Now(), 0, false, time.Time{}
+	rec.Detail = why
+	c.save(rec)
+	st := status2pb(rec)
+	c.mu.Unlock()
+	go c.settleRevert(e, rec, why, changeReverted)
+	return st, nil
+}
+
 // get reports one change, or the latest.
 func (c *changes) get(e sysEnv, id string) (*pb.SystemChangeStatus, error) {
 	c.recoverAll(e)
@@ -626,6 +659,11 @@ func (s *AgentService) ApplySystemChange(ctx context.Context, req *pb.ApplySyste
 // ConfirmSystemChange keeps an applied change.
 func (s *AgentService) ConfirmSystemChange(_ context.Context, req *pb.ConfirmSystemChangeRequest) (*pb.SystemChangeStatus, error) {
 	return agentChanges.confirm(realSysEnv(), req.GetChangeId())
+}
+
+// RetrySystemChangeRollback runs a stuck change's roll back again.
+func (s *AgentService) RetrySystemChangeRollback(_ context.Context, req *pb.ConfirmSystemChangeRequest) (*pb.SystemChangeStatus, error) {
+	return agentChanges.retryRollback(realSysEnv(), req.GetChangeId())
 }
 
 // GetSystemChange reports a change, or the latest.
