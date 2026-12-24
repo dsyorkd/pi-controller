@@ -53,8 +53,11 @@ node.`,
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "This node is now a fleet of one. The database was backed up to %s.\n"+
-				"Start the controller. Other nodes must be wiped and joined again (see `pi fleet recover --help`).\n", backup)
+			id, _, _, _ := replicationIdentity(cfg)
+			fmt.Fprintf(cmd.OutOrStdout(), "This node (id %q) is now a fleet of one. The database was backed up to %s.\n"+
+				"Start the controller as the same node: run it with this id (fleet.replication.node_id, or the same host name). "+
+				"A node that starts under another id is not part of the fleet and never elects itself.\n"+
+				"Other nodes must be wiped and joined again (see `pi fleet recover --help`).\n", id, backup)
 			if advice := holderAdvice(cfg, db); advice != "" {
 				fmt.Fprintln(cmd.OutOrStdout(), advice)
 			}

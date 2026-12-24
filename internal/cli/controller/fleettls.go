@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -188,6 +189,27 @@ func shareCA(cfg *config.Config, svc *services.CAService, repl services.Replicat
 		return err
 	}
 	return nil
+}
+
+// shareCAWait is how long a restarted node waits to hear who the leader is
+// before giving up on publishing its CA records.
+const shareCAWait = 30 * time.Second
+
+// shareCAWhenLeaderKnown runs shareCA, trying again while the node has no
+// leader. A node that has just restarted does not know the leader until its
+// first heartbeat, and a whole fleet starting together has none until two nodes
+// are up, so a write at start-up (publishing a holder record, say) would stop
+// the controller for no lasting reason.
+func shareCAWhenLeaderKnown(cfg *config.Config, svc *services.CAService, repl services.Replicator, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	for {
+		err := shareCA(cfg, svc, repl)
+		var nl replicated.ErrNotLeader
+		if err == nil || !errors.As(err, &nl) || nl.Leader != "" || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 const (

@@ -269,7 +269,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	})
 	caSvc.SetWarn(func(msg string, err error) { log.WithError(err).Warn(msg) })
 	if repl != nil {
-		if err := shareCA(cfg, caSvc, repl); err != nil {
+		if err := shareCAWhenLeaderKnown(cfg, caSvc, repl, shareCAWait); err != nil {
 			return errors.Wrapf(err, "failed to share the fleet CA")
 		}
 		raftNode.SetSigner(caSvc.SignRenewal)

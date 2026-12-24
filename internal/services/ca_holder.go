@@ -70,7 +70,43 @@ func (s *CAService) EnableHolderKeys(nodeID, keyDir string, candidate bool) erro
 	s.mu.Lock()
 	s.holder = &holderState{nodeID: nodeID, key: k, candidate: candidate}
 	s.mu.Unlock()
-	return putSetting(s.db.DB(), s.repl, caHolderPrefix+nodeID, base64.StdEncoding.EncodeToString(k.Public()))
+	return s.publishHolderKey(nodeID, base64.StdEncoding.EncodeToString(k.Public()))
+}
+
+// holderPublishRetry is how often an unpublished holder key is tried again, and
+// holderPublishFor how long to keep trying.
+var (
+	holderPublishRetry = 5 * time.Second
+	holderPublishFor   = time.Hour
+)
+
+// publishHolderKey records this node's public holder key in the fleet. A key
+// already recorded is left alone, so a restart does not need a leader. When
+// there is no leader (the whole fleet is starting together) the node must not
+// stop: it tries again in the background until the fleet answers.
+func (s *CAService) publishHolderKey(nodeID, pub string) error {
+	key := caHolderPrefix + nodeID
+	if v, ok := s.settingValue(key); ok && v == pub {
+		return nil
+	}
+	err := putSetting(s.db.DB(), s.repl, key, pub)
+	var nl replicated.ErrNotLeader
+	if !errors.As(err, &nl) || nl.Leader != "" {
+		return err
+	}
+	go func() {
+		deadline := time.Now().Add(holderPublishFor)
+		for time.Now().Before(deadline) {
+			time.Sleep(holderPublishRetry)
+			if v, ok := s.settingValue(key); ok && v == pub {
+				return
+			}
+			if putSetting(s.db.DB(), s.repl, key, pub) == nil {
+				return
+			}
+		}
+	}()
+	return nil
 }
 
 func (s *CAService) holderMode() *holderState {
