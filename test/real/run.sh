@@ -11,7 +11,13 @@ for s in "$@"; do
   echo "=== $s"
   docker run --rm --cap-add NET_ADMIN --cap-add NET_RAW \
     -v "$out/agent.test:/agent.test:ro" -v "$PWD/test/real/inside.sh:/inside.sh:ro" \
-    ubuntu:24.04 sh /inside.sh "$s" || status=1
+    ubuntu:24.04 sh /inside.sh "$s" >"$out/$s.log" 2>&1 || status=1
+  cat "$out/$s.log"
+  # A test that skipped, or a name that no longer matches anything, did not test the tool: that is a failure
+  if grep -E -- '^\s*--- SKIP|no tests to run' "$out/$s.log"; then
+    echo "FAIL: $s skipped a test or ran none" >&2
+    status=1
+  fi
 done
 rm -rf "$out"
 exit $status

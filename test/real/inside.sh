@@ -5,7 +5,6 @@ set -eu
 scenario=$1
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends "$@" >/dev/null 2>&1 || true
 
 # The agent port the firewall tests expect to find listening, and must never lock out.
 listen_agent() { (python3 -m http.server 9091 --bind 0.0.0.0 >/dev/null 2>&1 &); sleep 1; }
