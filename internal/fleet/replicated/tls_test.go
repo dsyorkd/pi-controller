@@ -40,7 +40,7 @@ func nodeTLS(t *testing.T, authority *ca.CA, trust []byte, id string) *TLS {
 	return &TLS{CAPEM: trust, JoinVia: "pi-03", Cert: func() (*tls.Certificate, error) { return &pair, nil }}
 }
 
-func newTLSMember(t *testing.T, id, addr string, bootstrap bool, tc *TLS) *member {
+func newTLSMember(t *testing.T, id, addr string, bootstrap bool, tc *TLS, opts ...func(*Config)) *member {
 	t.Helper()
 	cfg := storage.DefaultConfig()
 	dir := t.TempDir()
@@ -49,7 +49,11 @@ func newTLSMember(t *testing.T, id, addr string, bootstrap bool, tc *TLS) *membe
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 	store := NewMultiStore(db.DB())
-	n, err := Start(Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true, TLS: tc})
+	cfgNode := Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true, TLS: tc}
+	for _, o := range opts {
+		o(&cfgNode)
+	}
+	n, err := Start(cfgNode)
 	require.NoError(t, err)
 	m := &member{id: id, addr: addr, dir: dir, db: db, node: n, store: store}
 	t.Cleanup(func() { _ = m.node.Close() })

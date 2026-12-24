@@ -51,7 +51,7 @@ func (n *Node) handleRenewal(c net.Conn, csr string) {
 // the new certificate. The leader sees who is asking from the certificate this
 // node connects with, so a node can only renew itself.
 func (n *Node) RenewCertificate(csrPEM []byte, timeout time.Duration) ([]byte, error) {
-	if n.forward == nil {
+	if n.forward.Load() == nil {
 		return nil, errors.New("replicated: forwarding is not set up on this node")
 	}
 	leader := n.Leader()
