@@ -580,6 +580,21 @@ func (c *Client) ApplySystemChange(ctx context.Context, node *models.Node, ch *p
 	return resp, nil
 }
 
+// SSH reads how the node's sshd is set up and who can log in.
+func (c *Client) SSH(ctx context.Context, node *models.Node) (*pb.GetSSHResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 4*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetSSH(ctx, &pb.GetSSHRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s ssh: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ConfirmSystemChange keeps an applied change.
 func (c *Client) ConfirmSystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
