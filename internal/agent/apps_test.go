@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -472,4 +474,57 @@ func TestWordpressDefaultPortLeavesK3sIngressAlone(t *testing.T) {
 			assert.Equal(t, "8082", s.def)
 		}
 	}
+}
+
+func TestAppDeployDoesNotHoldTheLockOnAHungDocker(t *testing.T) {
+	release := make(chan struct{})
+	r := &fakeRunner{hook: func(c runCall) ([]byte, error) {
+		if c.name == "docker" && len(c.args) > 0 && c.args[0] == "inspect" {
+			<-release
+			return []byte("No such object"), errors.New("exit 1")
+		}
+		return nil, nil
+	}}
+	m := newTestApps(t, r)
+	done := make(chan error, 1)
+	go func() { done <- m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass"})) }()
+
+	// While docker inspect hangs, the manager still answers and shows the app as busy.
+	require.Eventually(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return len(r.calls) > 0 }, 2*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool {
+		st, err := m.Status(context.Background(), "pihole")
+		return err == nil && st.Phase == pb.AppPhase_APP_PHASE_DEPLOYING
+	}, 2*time.Second, 5*time.Millisecond)
+	assert.Error(t, m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass"})), "a second deploy is refused while one is checking")
+	close(release)
+	require.NoError(t, <-done)
+	m.Wait()
+}
+
+func TestEnsureDockerInstallsOnceWhenAppsDeployTogether(t *testing.T) {
+	var mu sync.Mutex
+	installed, installs := false, 0
+	r := &fakeRunner{hook: func(c runCall) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case c.name == "docker" && c.args[0] == "--version":
+			if installed {
+				return nil, nil
+			}
+			return nil, errors.New("not found")
+		case c.name == "sh":
+			installs++
+			installed = true
+		}
+		return nil, nil
+	}}
+	m := newTestApps(t, r)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = m.ensureDocker(context.Background()) }()
+	}
+	wg.Wait()
+	assert.Equal(t, 1, installs)
 }

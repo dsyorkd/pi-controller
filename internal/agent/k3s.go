@@ -42,6 +42,7 @@ type execRunner struct{}
 func (execRunner) Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), env...)
+	killProcessGroupOnCancel(cmd)
 	return cmd.CombinedOutput()
 }
 

@@ -32,6 +32,9 @@ type AppManager struct {
 	// k3sBinary is where K3s would be installed; its presence reserves K3s's ports.
 	k3sBinary string
 
+	// dockerMu lets only one deploy install Docker at a time.
+	dockerMu sync.Mutex
+
 	mu      sync.Mutex
 	busy    map[string]pb.AppPhase
 	failure map[string]string
@@ -78,26 +81,51 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 		return invalidAppError{err.Error()}
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.busy[spec.name] != pb.AppPhase_APP_PHASE_UNSPECIFIED {
-		return fmt.Errorf("an operation on %s is already in progress", spec.name)
+	// Reserve the app first, then check with the lock released: a hung Docker
+	// daemon must not block every other call on the manager.
+	if err := m.reserve(spec.name, pb.AppPhase_APP_PHASE_DEPLOYING); err != nil {
+		return err
 	}
-	if m.existsLocked(spec) {
+	if m.exists(spec) {
+		m.release(spec.name)
 		return fmt.Errorf("%s is already deployed; remove it first", spec.name)
 	}
 	if err := m.checkPort(spec, web); err != nil {
+		m.release(spec.name)
 		return invalidAppError{err.Error()}
 	}
-	m.busy[spec.name] = pb.AppPhase_APP_PHASE_DEPLOYING
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.failure, spec.name)
 	m.done = make(chan struct{})
 	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done)
 	return nil
 }
 
-func (m *AppManager) existsLocked(spec *appSpec) bool {
-	_, err := m.runner.Run(context.Background(), nil, "docker", "inspect", "-f", "{{.State.Status}}", spec.container)
+// reserve marks the app as busy, or says that an operation is already running.
+func (m *AppManager) reserve(name string, phase pb.AppPhase) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.busy[name] != pb.AppPhase_APP_PHASE_UNSPECIFIED {
+		return fmt.Errorf("an operation on %s is already in progress", name)
+	}
+	m.busy[name] = phase
+	return nil
+}
+
+func (m *AppManager) release(name string) {
+	m.mu.Lock()
+	delete(m.busy, name)
+	m.mu.Unlock()
+}
+
+// existsTimeout bounds the "is it deployed" check against a hung Docker daemon.
+var existsTimeout = 15 * time.Second
+
+func (m *AppManager) exists(spec *appSpec) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), existsTimeout)
+	defer cancel()
+	_, err := m.runner.Run(ctx, nil, "docker", "inspect", "-f", "{{.State.Status}}", spec.container)
 	return err == nil
 }
 
@@ -144,6 +172,8 @@ func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []strin
 // ensureDocker installs Docker with its official convenience script when the
 // node does not have it yet.
 func (m *AppManager) ensureDocker(ctx context.Context) error {
+	m.dockerMu.Lock() // two apps deploying at once must not both run the installer
+	defer m.dockerMu.Unlock()
 	if _, err := m.runner.Run(ctx, nil, "docker", "--version"); err == nil {
 		return nil
 	}
@@ -176,15 +206,15 @@ func (m *AppManager) Remove(req *pb.RemoveAppRequest) error {
 		return err
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.busy[spec.name] != pb.AppPhase_APP_PHASE_UNSPECIFIED {
-		return fmt.Errorf("an operation on %s is already in progress", spec.name)
+	if err := m.reserve(spec.name, pb.AppPhase_APP_PHASE_REMOVING); err != nil {
+		return err
 	}
-	if !m.existsLocked(spec) && !req.DeleteData {
+	if !req.DeleteData && !m.exists(spec) {
+		m.release(spec.name)
 		return fmt.Errorf("%s is not deployed", spec.name)
 	}
-	m.busy[spec.name] = pb.AppPhase_APP_PHASE_REMOVING
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.failure, spec.name)
 	m.done = make(chan struct{})
 	go func(done chan struct{}) {
