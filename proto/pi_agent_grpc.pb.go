@@ -52,6 +52,8 @@ const (
 	PiAgentService_DeployApp_FullMethodName                 = "/pi_agent.PiAgentService/DeployApp"
 	PiAgentService_RemoveApp_FullMethodName                 = "/pi_agent.PiAgentService/RemoveApp"
 	PiAgentService_GetAppStatus_FullMethodName              = "/pi_agent.PiAgentService/GetAppStatus"
+	PiAgentService_PlanFormat_FullMethodName                = "/pi_agent.PiAgentService/PlanFormat"
+	PiAgentService_ApplyFormat_FullMethodName               = "/pi_agent.PiAgentService/ApplyFormat"
 )
 
 // PiAgentServiceClient is the client API for PiAgentService service.
@@ -106,6 +108,10 @@ type PiAgentServiceClient interface {
 	DeployApp(ctx context.Context, in *DeployAppRequest, opts ...grpc.CallOption) (*DeployAppResponse, error)
 	RemoveApp(ctx context.Context, in *RemoveAppRequest, opts ...grpc.CallOption) (*RemoveAppResponse, error)
 	GetAppStatus(ctx context.Context, in *GetAppStatusRequest, opts ...grpc.CallOption) (*GetAppStatusResponse, error)
+	// Erase a whole disk and put a new filesystem on it. Irreversible, so it is not a rolled-back
+	// change: the plan names what is on the disk, and the request must repeat its name and serial.
+	PlanFormat(ctx context.Context, in *FormatRequest, opts ...grpc.CallOption) (*FormatPlan, error)
+	ApplyFormat(ctx context.Context, in *FormatRequest, opts ...grpc.CallOption) (*FormatResult, error)
 }
 
 type piAgentServiceClient struct {
@@ -455,6 +461,26 @@ func (c *piAgentServiceClient) GetAppStatus(ctx context.Context, in *GetAppStatu
 	return out, nil
 }
 
+func (c *piAgentServiceClient) PlanFormat(ctx context.Context, in *FormatRequest, opts ...grpc.CallOption) (*FormatPlan, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FormatPlan)
+	err := c.cc.Invoke(ctx, PiAgentService_PlanFormat_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) ApplyFormat(ctx context.Context, in *FormatRequest, opts ...grpc.CallOption) (*FormatResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FormatResult)
+	err := c.cc.Invoke(ctx, PiAgentService_ApplyFormat_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PiAgentServiceServer is the server API for PiAgentService service.
 // All implementations must embed UnimplementedPiAgentServiceServer
 // for forward compatibility.
@@ -507,6 +533,10 @@ type PiAgentServiceServer interface {
 	DeployApp(context.Context, *DeployAppRequest) (*DeployAppResponse, error)
 	RemoveApp(context.Context, *RemoveAppRequest) (*RemoveAppResponse, error)
 	GetAppStatus(context.Context, *GetAppStatusRequest) (*GetAppStatusResponse, error)
+	// Erase a whole disk and put a new filesystem on it. Irreversible, so it is not a rolled-back
+	// change: the plan names what is on the disk, and the request must repeat its name and serial.
+	PlanFormat(context.Context, *FormatRequest) (*FormatPlan, error)
+	ApplyFormat(context.Context, *FormatRequest) (*FormatResult, error)
 	mustEmbedUnimplementedPiAgentServiceServer()
 }
 
@@ -615,6 +645,12 @@ func (UnimplementedPiAgentServiceServer) RemoveApp(context.Context, *RemoveAppRe
 }
 func (UnimplementedPiAgentServiceServer) GetAppStatus(context.Context, *GetAppStatusRequest) (*GetAppStatusResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetAppStatus not implemented")
+}
+func (UnimplementedPiAgentServiceServer) PlanFormat(context.Context, *FormatRequest) (*FormatPlan, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PlanFormat not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ApplyFormat(context.Context, *FormatRequest) (*FormatResult, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApplyFormat not implemented")
 }
 func (UnimplementedPiAgentServiceServer) mustEmbedUnimplementedPiAgentServiceServer() {}
 func (UnimplementedPiAgentServiceServer) testEmbeddedByValue()                        {}
@@ -1224,6 +1260,42 @@ func _PiAgentService_GetAppStatus_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_PlanFormat_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FormatRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).PlanFormat(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_PlanFormat_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).PlanFormat(ctx, req.(*FormatRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_ApplyFormat_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FormatRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ApplyFormat(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ApplyFormat_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ApplyFormat(ctx, req.(*FormatRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PiAgentService_ServiceDesc is the grpc.ServiceDesc for PiAgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1358,6 +1430,14 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetAppStatus",
 			Handler:    _PiAgentService_GetAppStatus_Handler,
+		},
+		{
+			MethodName: "PlanFormat",
+			Handler:    _PiAgentService_PlanFormat_Handler,
+		},
+		{
+			MethodName: "ApplyFormat",
+			Handler:    _PiAgentService_ApplyFormat_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
