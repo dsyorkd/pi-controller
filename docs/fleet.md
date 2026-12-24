@@ -357,5 +357,25 @@ Things to know before turning this on:
 - A sealed copy is bound to the root certificate and to the node it is for. After
   the root is replaced, old copies no longer open.
 
-Signing requests from nodes that are not holders, and the commands to manage
-holders, follow in later changes.
+A node counts as a holder only if the root itself vouches for it: each holder
+has a record signed with the root key that names the node and the key the root
+was sealed to, and anyone with the root certificate can check it. A record a
+member wrote for itself does not count. While a fleet still uses the fleet-secret
+root, every member can open the root and so could sign such a record for itself,
+which is why a fleet should be moved to holder keys only while every member is
+trusted.
+
+Nodes that are not holders still work:
+
+- A node whose certificate is due asks the leader to renew it, and if the leader
+  is not a holder, asks the holders in turn. The holder takes the identity from
+  the certificate the request came in on, so a node can only renew itself.
+- A new node can redeem an enrolment token at any serving node. That node
+  forwards the redemption to a holder; the token's own secret is what authorises
+  it, and the forwarding node never sees the root key. Making a token is done on
+  a holder, because a holder cannot tell from a forwarded request whether an admin
+  asked for it.
+- The UI certificate and a cluster's intermediate CA still need the root key and
+  say which node to use when the node is not a holder.
+
+The commands to manage holders follow in a later change.

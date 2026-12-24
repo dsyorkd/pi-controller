@@ -121,3 +121,16 @@ func TestASealedCopyOpensOnlyForItsRootAndItsNode(t *testing.T) {
 	_, err = k.ImportFrom(blob, "pi-a", oldRoot.cert.Raw)
 	assert.NoError(t, err)
 }
+
+func TestOnlyTheRootCanVouchForAStatement(t *testing.T) {
+	root, err := New(t.TempDir(), "test fleet")
+	require.NoError(t, err)
+	other, err := New(t.TempDir(), "another fleet")
+	require.NoError(t, err)
+	sig, err := root.Attest([]byte("holder pi-a"))
+	require.NoError(t, err)
+	assert.NoError(t, VerifyAttestation(root.cert.Raw, []byte("holder pi-a"), sig))
+	assert.Error(t, VerifyAttestation(root.cert.Raw, []byte("holder pi-b"), sig))
+	assert.Error(t, VerifyAttestation(other.cert.Raw, []byte("holder pi-a"), sig))
+	assert.Error(t, VerifyAttestation(root.cert.Raw, []byte("holder pi-a"), []byte("junk")))
+}

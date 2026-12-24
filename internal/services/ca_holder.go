@@ -1,6 +1,7 @@
 package services
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
@@ -22,6 +23,7 @@ const (
 	caCertSetting    = "ca.cert"       // the root certificate (public): every node's trust anchor
 	caHolderPrefix   = "ca.holder."    // + node id: a node's public key for receiving the root
 	caRootNodePrefix = "ca.root.node." // + node id: the root, sealed to that node
+	caAttestPrefix   = "ca.attest."    // + node id: the root's signature that this node holds it
 )
 
 // ErrNotHolder means this node does not hold the fleet's root key.
@@ -172,10 +174,57 @@ func (s *CAService) sealTo(id string, pub []byte, c *ca.CA) error {
 	if err != nil {
 		return err
 	}
+	sig, err := c.Attest(attestMessage(id, pub))
+	if err != nil {
+		return err
+	}
 	if err := putSetting(s.db.DB(), s.repl, caHolderPrefix+id, base64.StdEncoding.EncodeToString(pub)); err != nil {
 		return err
 	}
-	return putSetting(s.db.DB(), s.repl, caRootNodePrefix+id, base64.StdEncoding.EncodeToString(blob))
+	if err := putSetting(s.db.DB(), s.repl, caRootNodePrefix+id, base64.StdEncoding.EncodeToString(blob)); err != nil {
+		return err
+	}
+	return putSetting(s.db.DB(), s.repl, caAttestPrefix+id, base64.StdEncoding.EncodeToString(sig))
+}
+
+// attestMessage is what the root signs to say a node holds it: the node and the
+// key the root was sealed to.
+func attestMessage(id string, pub []byte) []byte {
+	sum := sha256.Sum256(pub)
+	return append([]byte("holder\x00"+id+"\x00"), sum[:]...)
+}
+
+// attested says whether the root itself vouches that node id holds it: a sealed
+// copy exists, and the root's signature over that node and its published key
+// verifies. A record any member could have written for itself does not count.
+func (s *CAService) attested(id string) bool {
+	if id == "" {
+		return false
+	}
+	der, ok := s.sharedRootDER()
+	if !ok {
+		return false
+	}
+	if _, ok := s.settingValue(caRootNodePrefix + id); !ok {
+		return false
+	}
+	pubV, ok := s.settingValue(caHolderPrefix + id)
+	if !ok {
+		return false
+	}
+	pub, err := base64.StdEncoding.DecodeString(pubV)
+	if err != nil {
+		return false
+	}
+	sigV, ok := s.settingValue(caAttestPrefix + id)
+	if !ok {
+		return false
+	}
+	sig, err := base64.StdEncoding.DecodeString(sigV)
+	if err != nil {
+		return false
+	}
+	return ca.VerifyAttestation(der, attestMessage(id, pub), sig) == nil
 }
 
 // checkSharedCert fails when the root a node holds is not the fleet's.
@@ -259,7 +308,7 @@ func (s *CAService) RemoveHolder(id string) error {
 	if len(hs) == 1 && hs[0] == id {
 		return fmt.Errorf("%w: %q is the only holder; the fleet could then never sign again", ErrConflict, id)
 	}
-	return deleteSettings(s.db.DB(), s.repl, caRootNodePrefix+id)
+	return deleteSettings(s.db.DB(), s.repl, caAttestPrefix+id, caRootNodePrefix+id)
 }
 
 // Holders lists the nodes the root is sealed to.
@@ -270,7 +319,10 @@ func (s *CAService) Holders() []string {
 	}
 	out := make([]string, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, strings.TrimPrefix(r.Key, caRootNodePrefix))
+		id := strings.TrimPrefix(r.Key, caRootNodePrefix)
+		if s.attested(id) {
+			out = append(out, id)
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -285,8 +337,7 @@ func (s *CAService) IsHolder() bool {
 	if ca.Exists(s.dir) {
 		return true
 	}
-	_, ok := s.settingValue(caRootNodePrefix + h.nodeID)
-	return ok
+	return s.attested(h.nodeID)
 }
 
 // ensureHolderRecords gives a node that holds the root from before holder keys
@@ -296,7 +347,7 @@ func (s *CAService) ensureHolderRecords(h *holderState, c *ca.CA) error {
 	if s.joiner || !h.candidate {
 		return nil
 	}
-	if _, ok := s.settingValue(caRootNodePrefix + h.nodeID); !ok {
+	if !s.attested(h.nodeID) {
 		if err := s.publishAsHolder(h, c); err != nil {
 			return err
 		}
@@ -332,7 +383,7 @@ func (s *CAService) GuardWrite(peerID string, cmd replicated.Command) error {
 	}
 	key := cmd.Key
 	guarded := key == caCertSetting || key == caRootSetting ||
-		strings.HasPrefix(key, caHolderPrefix) || strings.HasPrefix(key, caRootNodePrefix)
+		strings.HasPrefix(key, caHolderPrefix) || strings.HasPrefix(key, caRootNodePrefix) || strings.HasPrefix(key, caAttestPrefix)
 	if !guarded {
 		return nil
 	}
@@ -347,7 +398,7 @@ func (s *CAService) GuardWrite(peerID string, cmd replicated.Command) error {
 	// its own sealed copy: that is how it moves to holder keys.
 	if _, legacy := s.settingValue(caRootSetting); legacy {
 		_, haveCert := s.settingValue(caCertSetting)
-		if (key == caCertSetting && !haveCert) || key == caRootNodePrefix+peerID {
+		if (key == caCertSetting && !haveCert) || key == caRootNodePrefix+peerID || key == caAttestPrefix+peerID {
 			return nil
 		}
 	}
@@ -355,11 +406,7 @@ func (s *CAService) GuardWrite(peerID string, cmd replicated.Command) error {
 }
 
 func (s *CAService) peerIsHolder(id string) bool {
-	if id == "" {
-		return false
-	}
-	_, ok := s.settingValue(caRootNodePrefix + id)
-	return ok
+	return s.attested(id)
 }
 
 // holderFleet says whether this fleet keeps its root on holders: this node has

@@ -274,6 +274,10 @@ func runServer(cmd *cobra.Command, args []string) error {
 			return errors.Wrapf(eerr, "failed to set up node enrolment")
 		}
 		enrolSvc.SetReplicator(repl)
+		raftNode.SetOpHandler(enrolSvc.Handle)
+		caSvc.SetRemote(func(id, op string, payload []byte) ([]byte, error) {
+			return raftNode.CallNode(id, op, payload, 60*time.Second)
+		})
 		apiOpts = append(apiOpts, api.WithFleetEnrol(enrolSvc))
 		renewCtx, stopRenew := context.WithCancel(context.Background())
 		defer stopRenew()

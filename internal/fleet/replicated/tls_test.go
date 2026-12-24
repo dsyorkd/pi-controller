@@ -478,7 +478,7 @@ func TestARevokedCertificateIsRefusedNewAndOpenConnections(t *testing.T) {
 
 // A node must not talk to a server whose certificate has been revoked either.
 func TestANodeDoesNotDialAPeerWithARevokedCertificate(t *testing.T) {
-	leader, follower, _ := pair(t, 18850)
+	leader, follower, _ := pair(t, 19150)
 	_, err := follower.node.exchange(leader.addr, forwardRequest{Status: true}, 5*time.Second)
 	require.NoError(t, err, "it works before the revocation")
 
@@ -597,4 +597,73 @@ func TestTheLeaderCanRefuseAForwardedWrite(t *testing.T) {
 	}
 	_, ok := leader.setting("guarded")
 	assert.False(t, ok)
+}
+
+func TestAMemberCanAskAnotherMemberToDoSomethingOnlyItCan(t *testing.T) {
+	fleetCA, err := ca.New(t.TempDir(), "test fleet")
+	require.NoError(t, err)
+	root := fleetCA.CACertPEM()
+	var members []*member
+	for i, boot := range []bool{true, false} {
+		tc := nodeTLS(t, fleetCA, root, "pi-0"+strconv.Itoa(i+3))
+		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(18790+i*10), boot, tc)
+		fwd, ferr := ForwardAddr(m.addr)
+		require.NoError(t, ferr)
+		stop, ferr := m.node.ServeForward(fwd, tc)
+		require.NoError(t, ferr)
+		t.Cleanup(stop)
+		if boot {
+			waitLeader(t, m)
+		} else {
+			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
+		}
+		members = append(members, m)
+	}
+	a, b := members[0], members[1]
+	require.Eventually(t, func() bool { return b.node.Leader() == a.addr }, 5*time.Second, 20*time.Millisecond)
+
+	_, err = b.node.CallNode("pi-03", "echo", []byte("hi"), 5*time.Second)
+	assert.Error(t, err, "a node with no handler answers nothing")
+
+	var asker string
+	a.node.SetOpHandler(func(op string, peer *x509.Certificate, payload []byte) ([]byte, error) {
+		asker, _ = ca.NodeID(peer)
+		if op == "refuse" {
+			return nil, &OpError{Kind: "unauthorized", Message: "no"}
+		}
+		return append([]byte(op+":"), payload...), nil
+	})
+	out, err := b.node.CallNode("pi-03", "echo", []byte("hi"), 5*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "echo:hi", string(out))
+	assert.Equal(t, "pi-04", asker, "the handler is told who asked, from the certificate")
+
+	_, err = b.node.CallNode("pi-03", "refuse", nil, 5*time.Second)
+	var oe *OpError
+	require.ErrorAs(t, err, &oe)
+	assert.Equal(t, "unauthorized", oe.Kind, "the kind of the refusal survives the trip")
+
+	_, err = b.node.CallNode("pi-99", "echo", nil, time.Second)
+	assert.Error(t, err, "a node that is not a member is not asked")
+}
+
+// When the leader holds no root key it cannot renew; the node asks a holder.
+func TestRenewalFallsBackToAHolderWhenTheLeaderIsNotOne(t *testing.T) {
+	leader, follower, _ := pair(t, 18820)
+	leader.node.SetSigner(func(*x509.Certificate, []byte) ([]byte, error) {
+		return nil, errors.New("this node does not hold the fleet's root key")
+	})
+	key, err := ca.NewKey()
+	require.NoError(t, err)
+	csr, err := ca.NewCSR(key, "node")
+	require.NoError(t, err)
+
+	_, err = follower.node.RenewCertificate(csr, 5*time.Second)
+	require.Error(t, err)
+	// The follower's own signer works, and it is the holder: ask it (itself).
+	cert, err := follower.node.RenewCertificateFrom([]string{follower.id}, csr, 5*time.Second)
+	require.NoError(t, err)
+	assert.NotEmpty(t, cert)
+	_, err = follower.node.RenewCertificateFrom([]string{"pi-99"}, csr, 2*time.Second)
+	assert.Error(t, err, "a holder that is not a member is skipped, and the errors are reported")
 }

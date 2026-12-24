@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 )
 
 // A node that does not hold the fleet's root key cannot sign. What needs the
@@ -13,9 +12,11 @@ import (
 // over the fleet's own mutually authenticated channel. The holder applies the
 // same checks it would for a request of its own.
 
-// Operations a holder answers.
+// Operations a holder answers. Making an enrolment token is not one of them: it
+// is an admin's decision, and a holder cannot tell from a forwarded request
+// whether an admin made it. A token is made on a holder; redeeming one, which the
+// token's own secret authorises, works on any serving node.
 const (
-	opEnrolToken  = "enrol.token"
 	opEnrolRedeem = "enrol.redeem"
 )
 
@@ -120,13 +121,6 @@ func withKind(err error) error {
 	return &kindedError{kind: k, err: err}
 }
 
-type remoteTokenReq struct {
-	ID, Address string
-	TTLNanos    int64
-	By          string
-	Replace     bool
-}
-
 type remoteRedeemReq struct {
 	TokenID string
 	CSR     []byte
@@ -142,16 +136,6 @@ func (s *FleetEnrolService) Handle(op string, peer *x509.Certificate, payload []
 		return nil, withKind(ErrNotHolder)
 	}
 	switch op {
-	case opEnrolToken:
-		var r remoteTokenReq
-		if err := json.Unmarshal(payload, &r); err != nil {
-			return nil, withKind(fmt.Errorf("%w: bad request", ErrInvalidInput))
-		}
-		t, err := s.CreateToken(r.ID, r.Address, time.Duration(r.TTLNanos), r.By, r.Replace)
-		if err != nil {
-			return nil, withKind(err)
-		}
-		return json.Marshal(t)
 	case opEnrolRedeem:
 		var r remoteRedeemReq
 		if err := json.Unmarshal(payload, &r); err != nil {
@@ -164,22 +148,6 @@ func (s *FleetEnrolService) Handle(op string, peer *x509.Certificate, payload []
 		return json.Marshal(remoteRedeemReply{CA: caPEM, Cert: certPEM})
 	}
 	return nil, withKind(fmt.Errorf("%w: unknown request", ErrInvalidInput))
-}
-
-func (s *FleetEnrolService) tokenRemote(id, address string, ttl time.Duration, by string, replace bool) (*EnrolToken, error) {
-	raw, err := json.Marshal(remoteTokenReq{ID: id, Address: address, TTLNanos: int64(ttl), By: by, Replace: replace})
-	if err != nil {
-		return nil, err
-	}
-	out, err := s.ca.callHolder(opEnrolToken, raw)
-	if err != nil {
-		return nil, err
-	}
-	var t EnrolToken
-	if err := json.Unmarshal(out, &t); err != nil {
-		return nil, err
-	}
-	return &t, nil
 }
 
 func (s *FleetEnrolService) redeemRemote(tokenID string, csr []byte, mac string) ([]byte, []byte, error) {

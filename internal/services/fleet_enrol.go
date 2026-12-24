@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -105,7 +106,7 @@ func (s *FleetEnrolService) CreateToken(id, address string, ttl time.Duration, b
 		return nil, fmt.Errorf("%w: a token can last at most %s", ErrInvalidInput, enrolMaxTTL)
 	}
 	if !s.ca.IsHolder() {
-		return s.tokenRemote(id, address, ttl, by, replace)
+		return nil, fmt.Errorf("%w: make enrolment tokens on a node that holds the fleet's root key (%s)", ErrNotHolder, strings.Join(s.ca.Holders(), ", "))
 	}
 	root, err := s.ca.Get()
 	if err != nil {
