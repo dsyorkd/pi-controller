@@ -73,3 +73,25 @@ func TestHolderEndpointsWarnAboutAOneHolderFleetAndNeedTheFingerprint(t *testing
 	assert.Equal(t, http.StatusOK, call(r, "DELETE", "/h/pi-b", "").Code)
 	assert.Equal(t, http.StatusConflict, call(r, "DELETE", "/h/pi-a", "").Code, "the last holder stays")
 }
+
+func TestHolderEndpointsWithTheSettingOffAnswer409AndChangeNothing(t *testing.T) {
+	cfg := storage.DefaultConfig()
+	cfg.Path = filepath.Join(t.TempDir(), "t.db")
+	db, err := storage.New(cfg, logger.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	off := services.NewCAService(db, t.TempDir())
+
+	h := NewCAHolderHandler(off, logger.Default())
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/h", h.Add)
+	r.DELETE("/h/:id", h.Remove)
+
+	w := call(r, "POST", "/h", `{"id":"pi-b","fingerprint":"AA:BB"}`)
+	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "holder keys are off")
+	w = call(r, "DELETE", "/h/pi-b", "")
+	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "holder keys are off")
+}

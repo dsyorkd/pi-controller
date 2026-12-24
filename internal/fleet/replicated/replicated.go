@@ -408,6 +408,9 @@ func (n *Node) RemoveServer(id string) error {
 }
 
 // isMember reports whether id is in the group's current membership.
+// IsMember says whether the node called id is in the fleet's Raft group now.
+func (n *Node) IsMember(id string) bool { return n.isMember(id) }
+
 func (n *Node) isMember(id string) bool {
 	f := n.r.GetConfiguration()
 	if f.Error() != nil {

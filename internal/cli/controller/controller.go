@@ -21,6 +21,8 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/errors"
+	"github.com/dsyorkd/pi-controller/internal/fleet"
+	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	grpcserver "github.com/dsyorkd/pi-controller/internal/grpc/server"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/migrations"
@@ -291,6 +293,9 @@ func runServer(cmd *cobra.Command, args []string) error {
 	} else if fl != nil {
 		defer func() { _ = fl.Leave() }()
 		apiOpts = append(apiOpts, api.WithFleet(fl))
+	}
+	if raftNode != nil {
+		caSvc.SetHolderHealth(holderHealth(raftNode, fl))
 	}
 
 	apiServer := api.New(&cfg.API, log, db, apiOpts...)
@@ -603,4 +608,21 @@ func newUICert(caSvc *services.CAService, dns *services.DNSSDService, cfg *confi
 	u := services.NewUICertService(caSvc, dns, cfg.App.DataDir)
 	u.SetServingKey(cfg.API.TLSKeyFile)
 	return u
+}
+
+// holderHealth tells the CA whether a holder is in the Raft group and, when
+// gossip is running, whether it has been heard from lately.
+func holderHealth(node *replicated.Node, fl *fleet.Fleet) func(string) services.HolderHealth {
+	return func(id string) services.HolderHealth {
+		h := services.HolderHealth{Member: node.IsMember(id)}
+		if fl != nil {
+			h.SeenKnown = true
+			for _, m := range fl.Members() {
+				if m.Name == id && m.Online {
+					h.Seen = true
+				}
+			}
+		}
+		return h
+	}
 }

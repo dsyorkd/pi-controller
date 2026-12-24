@@ -401,14 +401,25 @@ as an admin on a node that holds the root:
 The fingerprint must match the key the fleet has for that node. On a node that is
 not a holder the call fails and names the holders. `GET /api/v1/fleet/ca/holders`
 gives the same report as the command, and `DELETE /api/v1/fleet/ca/holders/<node>`
-takes a node's copy away (the last holder cannot be removed, and a node that
-already opened the root keeps what it opened: see above).
+takes a node's copy away. Removing a holder deletes only its sealed copy of the
+root and the vouch for it. The node keeps the key it already opened, so if a
+holder was stolen or can no longer be trusted, removing it is not enough: make a
+new root. A removal is refused if it would leave no holder with an intact sealed
+copy, and only one holder change runs at a time across the fleet. Every add and
+remove is recorded (who asked, which node, the key's fingerprint, and how it
+ended) and shown in the report. The report also warns about a holder that is not
+a current member of the fleet or has not been seen recently, and does not count
+it as working. If holder keys are off on the node, the call answers 409 and
+changes nothing; a node that is not a holder answers 404.
 
 ### If the only holder is lost
 
 Keep a second holder. With one, back up that node's CA directory (`<data>/ca`,
 which holds the root key) and its holder key (`<data>/ca-holder`) somewhere
-offline. Either one restores a holder: copy both to a node, set
+offline. The CA directory gives a node the root key itself, so it can sign and
+add holders. The holder key opens that same node's own sealed copy from the
+fleet's records, which still exist for that node ID. A restored holder must keep
+the same node ID. Copy what you have to a node, set
 `fleet.replication.ca_holder_keys` and start it.
 
 If the only holder is gone and there is no backup, the fleet can no longer sign:

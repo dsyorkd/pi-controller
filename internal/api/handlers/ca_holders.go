@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
@@ -40,7 +41,7 @@ func (h *CAHolderHandler) Add(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "id and fingerprint are required"})
 		return
 	}
-	if err := h.svc.AddHolder(req.ID, req.Fingerprint); err != nil {
+	if err := h.svc.AddHolder(middleware.GetUsername(c), req.ID, req.Fingerprint); err != nil {
 		respondServiceError(c, h.log, err, "holder", "Could not add the holder")
 		return
 	}
@@ -49,7 +50,7 @@ func (h *CAHolderHandler) Add(c *gin.Context) {
 
 // Remove takes a node's sealed copy away. The last holder cannot be removed.
 func (h *CAHolderHandler) Remove(c *gin.Context) {
-	if err := h.svc.RemoveHolder(c.Param("id")); err != nil {
+	if err := h.svc.RemoveHolder(middleware.GetUsername(c), c.Param("id")); err != nil {
 		respondServiceError(c, h.log, err, "holder", "Could not remove the holder")
 		return
 	}
