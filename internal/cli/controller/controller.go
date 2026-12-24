@@ -254,13 +254,8 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 
 	if cfg.LocalNodeEnabled() {
-		stop, lerr := startLocalNode(context.Background(), cfg, db, log, repl)
-		if lerr != nil {
-			// Not fatal: the API still works, this machine just is not a node.
-			log.WithError(lerr).Warn("Could not run this machine as a node")
-		} else {
-			defer stop()
-		}
+		stop := startLocalNodeWhenReady(context.Background(), cfg, db, log, repl)
+		defer stop()
 	}
 
 	dnssdSvc := services.NewDNSSDService(db)

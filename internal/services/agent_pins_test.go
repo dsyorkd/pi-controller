@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"github.com/dsyorkd/pi-controller/internal/models"
 )
 
@@ -53,6 +54,22 @@ func TestLegacyCutoff(t *testing.T) {
 		require.NoError(t, pins.MarkLegacyCutoff())
 		assert.False(t, pins.IsLegacy(&models.Node{CreatedAt: time.Now().Add(time.Hour)}))
 	})
+}
+
+type refusingReplicator struct{ err error }
+
+func (r refusingReplicator) Replicate(replicated.Command) error { return r.err }
+
+// A node that has joined the fleet's log but is not admitted yet has no leader.
+// Start-up must not stop on that: the cutoff arrives with the replicated state.
+func TestLegacyCutoffWaitsForAnUnadmittedNode(t *testing.T) {
+	f := newK3sFixture(t)
+	pins := NewAgentPins(f.db)
+	pins.SetReplicator(refusingReplicator{err: replicated.ErrNotLeader{}})
+	require.NoError(t, pins.MarkLegacyCutoff())
+
+	pins.SetReplicator(refusingReplicator{err: replicated.ErrNotLeader{Leader: "10.0.0.1:7947"}})
+	assert.Error(t, pins.MarkLegacyCutoff(), "a follower with a known leader is a real failure")
 }
 
 func addPinNode(t *testing.T, f *k3sFixture, id uint, mac string) {

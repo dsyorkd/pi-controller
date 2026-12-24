@@ -2,6 +2,7 @@ package services
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 )
@@ -166,7 +168,16 @@ func (p *AgentPins) MarkLegacyCutoff() error {
 	if nodes > 0 {
 		value = time.Now().UTC().Format(time.RFC3339Nano)
 	}
-	return putSetting(p.db.DB(), p.repl, legacyCutoffKey, value)
+	err := putSetting(p.db.DB(), p.repl, legacyCutoffKey, value)
+	var nl replicated.ErrNotLeader
+	if errors.As(err, &nl) && nl.Leader == "" {
+		// A node that has joined the fleet's log but is not yet admitted has no
+		// leader to write through. The fleet already holds the cutoff and it
+		// arrives with the replicated state, so there is nothing to record here
+		// (and failing would stop the node before it could be admitted).
+		return nil
+	}
+	return err
 }
 
 // IsLegacy reports whether a node was registered before agents served TLS.
