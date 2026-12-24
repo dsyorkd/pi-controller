@@ -215,3 +215,25 @@ func TestARefusalNeverNamesANodeToSomeoneWithoutAValidToken(t *testing.T) {
 	assert.NotContains(t, err.Error(), "secret-name")
 	assert.ErrorIs(t, err, ErrUnauthorized)
 }
+
+func TestARefusedReplacementLeavesTheNodeReachableInPlaintext(t *testing.T) {
+	s := newJoinFixture(t)
+	pins := NewAgentPins(s.db)
+	s.SetAgentPins(pins)
+	first := joinOnce(t, s, "server", "aa:bb:cc:00:00:a0")
+	require.NoError(t, pins.MarkLegacyCutoff())
+	cluster := models.Cluster{Name: "lab"}
+	require.NoError(t, s.db.DB().Create(&cluster).Error)
+	require.NoError(t, s.db.DB().Model(&models.Node{}).Where("id = ?", first.Node.ID).
+		Updates(map[string]interface{}{"cluster_id": cluster.ID, "role": models.NodeRoleMaster}).Error)
+
+	_, jr, err := s.CreateRequest(askToJoin("server", "aa:bb:cc:00:00:a0"), "203.0.113.2")
+	require.NoError(t, err)
+	_, err = s.ApproveRequest(jr.ID, true)
+	require.ErrorIs(t, err, ErrConflict)
+
+	var n models.Node
+	require.NoError(t, s.db.DB().First(&n, first.Node.ID).Error)
+	assert.False(t, n.TLSOnly, "a refused replacement does not mark the node")
+	assert.True(t, pins.IsLegacy(&n), "an older node stays reachable")
+}

@@ -39,6 +39,11 @@ type Node struct {
 	// node's agent. It is issued when the node joins and never serialised.
 	AgentToken string `json:"-" gorm:"column:agent_token"`
 
+	// TLSOnly is set when a node's record was replaced by a confirmed re-join.
+	// Such a node is never reached in plaintext, whatever its age. It is written
+	// in the same transaction (or replicated command) as the replacement.
+	TLSOnly bool `json:"-" gorm:"column:tls_only;not null;default:false"`
+
 	// Agent lifecycle. AgentSeenAt is when the control plane last got an answer
 	// from the node's agent (LastSeen also moves when Kubernetes sees the node
 	// Ready, so it cannot tell a dead agent from a live one). MaintenanceUntil

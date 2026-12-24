@@ -199,6 +199,14 @@ func getAllMigrations() []MigrationDefinition {
 			Up:          canonicalizeNodeMACs,
 			Down:        func(db *gorm.DB) error { return nil },
 		},
+		{
+			ID:          "20261224000004",
+			Description: "Nodes can be marked TLS-only when replaced",
+			Up: func(db *gorm.DB) error {
+				return db.Exec("ALTER TABLE nodes ADD COLUMN tls_only BOOLEAN NOT NULL DEFAULT 0").Error
+			},
+			Down: func(db *gorm.DB) error { return db.Exec("ALTER TABLE nodes DROP COLUMN tls_only").Error },
+		},
 	}
 }
 

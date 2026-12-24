@@ -117,5 +117,5 @@ func (p *AgentPins) IsLegacy(n *models.Node) bool {
 	if err != nil {
 		return false
 	}
-	return !n.CreatedAt.IsZero() && n.CreatedAt.Before(cutoff) && !p.hasHadPin(n.ID)
+	return !n.TLSOnly && !n.CreatedAt.IsZero() && n.CreatedAt.Before(cutoff) && !p.hasHadPin(n.ID)
 }

@@ -122,13 +122,7 @@ func (s *JoinService) recordPin(nodeID uint, fingerprint string, replaced bool) 
 	if !replaced {
 		return false, nil
 	}
-	// A replaced node is TLS-only from now on, pinned or not.
-	// If this cannot be stored the replacement is reported as failed: the node
-	// would otherwise stay eligible for the plaintext fallback.
-	if err := s.pins.MarkTLSOnly(nodeID); err != nil {
-		s.log.WithError(err).WithField("node_id", nodeID).Error("Could not mark a replaced node as TLS-only")
-		return false, fmt.Errorf("the node was replaced but could not be marked TLS-only; approve or join again: %w", err)
-	}
+	// The node itself was marked TLS-only in the replacement write.
 	if _, had := s.pins.Pin(nodeID); !had {
 		return false, nil
 	}
@@ -150,22 +144,4 @@ func liveToken(db *gorm.DB, plain string) (allowReplace, ok bool) {
 		return false, false
 	}
 	return t.AllowReplace, true
-}
-
-// markBeforeReplace makes a registered node TLS-only before its record is
-// replaced, so a failure to store the marker stops the replacement instead of
-// leaving a replaced node eligible for the plaintext fallback. It does nothing
-// unless a confirmed replacement of an existing node is about to happen.
-func (s *JoinService) markBeforeReplace(db *gorm.DB, mac string, replace, self bool) error {
-	if !replace || self || s.pins == nil {
-		return nil
-	}
-	existing, err := registeredNode(db, mac)
-	if err != nil || existing == nil {
-		return err
-	}
-	if err := s.pins.MarkTLSOnly(existing.ID); err != nil {
-		return fmt.Errorf("could not mark the node being replaced as TLS-only: %w", err)
-	}
-	return nil
 }

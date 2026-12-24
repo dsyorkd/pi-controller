@@ -69,9 +69,6 @@ func (s *JoinService) replicateIdentity(req JoinRequest, agentToken string) (*mo
 	if err := checkReplace(existing, req.Replace, req.self); err != nil {
 		return nil, false, err
 	}
-	if err := s.markBeforeReplace(s.db.DB(), req.MACAddress, req.Replace, req.self); err != nil {
-		return nil, false, err
-	}
 	before := int64(0)
 	if existing != nil {
 		before = 1
@@ -79,7 +76,7 @@ func (s *JoinService) replicateIdentity(req JoinRequest, agentToken string) (*mo
 	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: &replicated.NodeIdentity{
 		Name: req.Name, IPAddress: req.IPAddress, MACAddress: req.MACAddress, Architecture: req.Architecture,
 		Model: req.Model, SerialNumber: req.SerialNumber, CPUCores: req.CPUCores, Memory: req.Memory,
-		AgentToken: agentToken, Guard: !req.self, Replace: req.Replace,
+		AgentToken: agentToken, Guard: !req.self, Replace: req.Replace, TLSOnly: existing != nil && req.Replace && !req.self,
 	}})
 	if err != nil && strings.Contains(err.Error(), replicated.ErrKnownNode.Error()) {
 		return nil, false, fmt.Errorf("%w: this machine is already registered. Ask an admin to confirm the replacement", ErrConflict)

@@ -148,11 +148,6 @@ func (s *JoinService) ApproveRequest(id uint, replace bool) (*Approval, error) {
 	if err != nil {
 		return nil, err
 	}
-	if jr0, err := s.pendingRequest(s.db.DB(), id); err == nil {
-		if err := s.markBeforeReplace(s.db.DB(), jr0.MACAddress, replace, false); err != nil {
-			return nil, err
-		}
-	}
 	var node *models.Node
 	var fingerprint string
 	isNew := false

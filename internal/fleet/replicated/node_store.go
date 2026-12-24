@@ -33,6 +33,9 @@ type NodeIdentity struct {
 	// only before sending, closes the gap between the check and the log.
 	Guard   bool `json:"guard,omitempty"`
 	Replace bool `json:"replace,omitempty"`
+	// TLSOnly is set on a confirmed replacement, in the same write, so the node
+	// is never reached in plaintext. It is sticky and part of snapshots.
+	TLSOnly bool `json:"tls_only,omitempty"`
 }
 
 // ErrKnownNode is the answer when a guarded upsert meets a registered node.
@@ -91,6 +94,9 @@ func upsertIdentity(tx *gorm.DB, id NodeIdentity) error {
 	n.CPUCores = id.CPUCores
 	n.Memory = id.Memory
 	n.AgentToken = id.AgentToken
+	if id.TLSOnly {
+		n.TLSOnly = true
+	}
 	return tx.Save(&n).Error
 }
 
@@ -108,7 +114,7 @@ func (s NodeStore) Snapshot() ([]byte, error) {
 		out = append(out, NodeIdentity{
 			Name: n.Name, IPAddress: n.IPAddress, MACAddress: n.MACAddress,
 			Architecture: n.Architecture, Model: n.Model, SerialNumber: n.SerialNumber,
-			CPUCores: n.CPUCores, Memory: n.Memory, AgentToken: n.AgentToken,
+			CPUCores: n.CPUCores, Memory: n.Memory, AgentToken: n.AgentToken, TLSOnly: n.TLSOnly,
 		})
 	}
 	return json.Marshal(out)
