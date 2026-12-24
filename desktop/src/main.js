@@ -211,6 +211,13 @@ app.whenReady().then(() => {
   registerIpc();
   buildMenu();
   createWindow();
+  if (store.recoveredTo) {
+    dialog.showMessageBox(win, {
+      type: 'warning',
+      message: 'Your saved connections could not be read.',
+      detail: `The file was kept as ${store.recoveredTo} and the list starts empty. Certificate pins in it were not loaded.`,
+    });
+  }
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 

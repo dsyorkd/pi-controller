@@ -38,16 +38,39 @@ function normalizeFingerprint(fp) {
 class ConnectionStore {
   constructor(file) {
     this.file = file;
+    /** Path the unreadable file was moved to, or null when it loaded fine. */
+    this.recoveredTo = null;
     this.items = this.#load();
   }
 
   #load() {
+    let text;
     try {
-      const data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      return Array.isArray(data.connections) ? data.connections : [];
-    } catch {
-      return [];
+      text = fs.readFileSync(this.file, 'utf8');
+    } catch (err) {
+      if (err.code === 'ENOENT') return [];
+      return this.#setAside();
     }
+    try {
+      const data = JSON.parse(text);
+      if (Array.isArray(data?.connections)) return data.connections;
+    } catch {
+      // fall through to set the file aside
+    }
+    return this.#setAside();
+  }
+
+  // Keeps an unreadable file (renamed, never overwritten) so saved pins are not
+  // lost silently at the next save, and starts with an empty list.
+  #setAside() {
+    const bad = `${this.file}.bad-${Date.now()}`;
+    try {
+      fs.renameSync(this.file, bad);
+      this.recoveredTo = bad;
+    } catch {
+      this.recoveredTo = this.file;
+    }
+    return [];
   }
 
   #save() {

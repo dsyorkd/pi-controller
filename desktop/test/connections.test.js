@@ -178,3 +178,19 @@ test('mergeKubeconfig copies only known data fields', () => {
   assert.deepEqual(Object.keys(doc.clusters[0].cluster).sort(), ['certificate-authority-data', 'server']);
   assert.deepEqual(Object.keys(doc.users[0].user).sort(), ['client-certificate-data', 'client-key-data']);
 });
+
+test('a missing file is an empty list and an unreadable one is set aside, not overwritten', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-desktop-'));
+  const file = path.join(dir, 'c.json');
+  const fresh = new ConnectionStore(file);
+  assert.equal(fresh.recoveredTo, null);
+  assert.deepEqual(fresh.list(), []);
+
+  fs.writeFileSync(file, '{ not json');
+  const broken = new ConnectionStore(file);
+  assert.deepEqual(broken.list(), []);
+  assert.ok(broken.recoveredTo && broken.recoveredTo !== file);
+  assert.equal(fs.readFileSync(broken.recoveredTo, 'utf8'), '{ not json');
+  broken.add('a', 'https://a.lab:8080');
+  assert.equal(fs.readFileSync(broken.recoveredTo, 'utf8'), '{ not json');
+});
