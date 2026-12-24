@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -13,8 +12,6 @@ import (
 	"github.com/hashicorp/raft"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/dsyorkd/pi-controller/internal/ca"
 )
 
 // reported is what members told the leader they understand, as gossip would.
@@ -165,34 +162,13 @@ func snapshotFormat(t *testing.T, s raft.FSMSnapshot) int {
 // A write that starts on a follower is checked by the leader too: the format it
 // needs travels with it, and the refusal comes back as the same typed error.
 func TestAWriteFromAFollowerNeedingANewerFormatIsRefused(t *testing.T) {
-	fleetCA, err := ca.New(t.TempDir(), "test fleet")
-	require.NoError(t, err)
-	root := fleetCA.CACertPEM()
-	var members []*member
-	for i, boot := range []bool{true, false} {
-		id := "pi-0" + strconv.Itoa(i+3)
-		tc := nodeTLS(t, fleetCA, root, id)
-		m := newTLSMember(t, id, addr(19070+i*10), boot, tc)
-		fwd, ferr := ForwardAddr(m.addr)
-		require.NoError(t, ferr)
-		stop, ferr := m.node.ServeForward(fwd, tc)
-		require.NoError(t, ferr)
-		t.Cleanup(stop)
-		if boot {
-			waitLeader(t, m)
-		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
-		}
-		members = append(members, m)
-	}
-	leader, follower := members[0], members[1]
-	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	leader, follower := leaderAndFollower(t, 19070)
 	allBuildsKnowFormat2(leader, follower)
 	rep := &reported{}
 	rep.set(leader.id, 2)
 	leader.node.SetVersionSource(rep.source())
 
-	err = follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "needs2", Value: "v", Need: 2}, 5*time.Second)
+	err := follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "needs2", Value: "v", Need: 2}, 5*time.Second)
 	var notReady ErrVersionNotReady
 	require.True(t, errors.As(err, &notReady), "got %v", err)
 	assert.Equal(t, 2, notReady.Need)
