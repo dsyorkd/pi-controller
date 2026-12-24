@@ -23,8 +23,11 @@ published to DNS-SD as controllers (only this node is).
 `GET /api/v1/fleet/members` (viewer role) returns
 `{"enabled": true, "members": [{"name", "address", "port", "online", "self", "serves", "api_port", "version"}]}`.
 
-Only nodes that serve the UI gossip for now; agent-only nodes join in a later
-step.
+A node that only runs the agent joins the list too, when `fleet.enabled` is set in
+its `/etc/pi/pi.yaml` with the same `secret_file`. It shows up with `serves: false`,
+so the nodes that serve the UI see it is online; it is never published as a
+controller. It finds the fleet through `fleet.seeds` and the control plane address
+its agent reports to, and leaves the list when the agent stops.
 
 ## Shared state (replication)
 
