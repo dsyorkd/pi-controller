@@ -1,11 +1,14 @@
 package replicated
 
 import (
+	"errors"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/raft"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -44,6 +47,36 @@ func TestARestartedFollowerIsNotCaughtUpUntilItHasWhatItMissed(t *testing.T) {
 	t.Run("catching up from a snapshot", func(t *testing.T) { restartedFollower(t, 20, 18960) })
 }
 
+// onLeader runs do on whichever of the members is the leader, again on the next
+// leader if leadership moves meanwhile. The test's Raft timeouts are a few tens
+// of milliseconds (Fast), so on a busy machine a leader can lose its lease and
+// the group elects another; that is Raft working, and what these tests check
+// does not depend on which node leads. Only idempotent commands go through it,
+// since a retry after "outcome unknown" may run the command twice.
+func onLeader(t *testing.T, members []*member, do func(*Node) error) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	var err error
+	for time.Now().Before(deadline) {
+		for _, m := range members {
+			if !m.node.IsLeader() {
+				continue
+			}
+			if err = do(m.node); err == nil {
+				return
+			}
+			var nl ErrNotLeader
+			if !(errors.As(err, &nl) || errors.Is(err, ErrOutcomeUnknown) || errors.Is(err, raft.ErrNotLeader) ||
+				errors.Is(err, raft.ErrLeadershipLost) || strings.Contains(err.Error(), "not the leader")) {
+				require.NoError(t, err) // a real failure, not a leader change
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.NoError(t, err, "no leader accepted the change in 30s")
+	t.Fatal("no leader was elected in 30s")
+}
+
 func restartedFollower(t *testing.T, compactEvery, base int) {
 	t.Helper()
 	old := readyEvery
@@ -65,8 +98,8 @@ func restartedFollower(t *testing.T, compactEvery, base int) {
 	tcC := nodeTLS(t, fleetCA, root, "pi-05")
 	c := newTLSMember(t, "pi-05", addr(base+30), false, tcC, compact)
 	serveForward(t, c, tcC)
-	require.NoError(t, a.node.AddVoter(b.id, b.addr))
-	require.NoError(t, a.node.AddVoter(c.id, c.addr))
+	onLeader(t, []*member{a, b, c}, func(n *Node) error { return n.AddVoter(b.id, b.addr) })
+	onLeader(t, []*member{a, b, c}, func(n *Node) error { return n.AddVoter(c.id, c.addr) })
 	require.Eventually(t, func() bool { return a.node.CaughtUp() && b.node.CaughtUp() && c.node.CaughtUp() }, 10*time.Second, 20*time.Millisecond)
 
 	// one follower goes down (the other two still have a majority); the leader
@@ -74,10 +107,15 @@ func restartedFollower(t *testing.T, compactEvery, base int) {
 	require.NoError(t, b.node.Close())
 	// Many entries, so the follower has to catch up in several steps, and for a
 	// while it has applied everything it has been sent yet is far behind.
+	live := []*member{a, c} // b is down
 	for i := 0; i < 120; i++ {
-		require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "filler-" + strconv.Itoa(i), Value: "x"}, 10*time.Second))
+		onLeader(t, live, func(n *Node) error {
+			return n.Apply(Command{Type: CmdSetSetting, Key: "filler-" + strconv.Itoa(i), Value: "x"}, 10*time.Second)
+		})
 	}
-	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "session-ended", Value: "yes"}, 10*time.Second))
+	onLeader(t, live, func(n *Node) error {
+		return n.Apply(Command{Type: CmdSetSetting, Key: "session-ended", Value: "yes"}, 10*time.Second)
+	})
 
 	n, err := Start(Config{ID: b.id, Addr: b.addr, DataDir: filepath.Join(b.dir, "raft"), Store: b.store, Fast: true, CompactEvery: compactEvery, TLS: tcB})
 	require.NoError(t, err)
