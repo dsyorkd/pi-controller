@@ -1,0 +1,46 @@
+#!/bin/sh
+# Runs inside a throw-away ubuntu:24.04 container (see run.sh): installs the tool a scenario needs, makes the
+# fixture the real-tool tests expect, and runs those tests. Nothing here touches the machine that started it.
+set -eu
+scenario=$1
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends "$@" >/dev/null 2>&1 || true
+
+# The agent port the firewall tests expect to find listening, and must never lock out.
+listen_agent() { (python3 -m http.server 9091 --bind 0.0.0.0 >/dev/null 2>&1 &); sleep 1; }
+
+ssh_fixture() {
+  mkdir -p /run/sshd /etc/ssh/sshd_config.d
+  useradd -m -s /bin/bash -G sudo alice
+  useradd -m -s /bin/bash bob
+  mkdir -p /home/alice/.ssh
+  ssh-keygen -q -t ed25519 -N '' -C alice@test -f /tmp/alice_key
+  cp /tmp/alice_key.pub /home/alice/.ssh/authorized_keys
+  chown -R alice:alice /home/alice/.ssh; chmod 700 /home/alice/.ssh; chmod 600 /home/alice/.ssh/authorized_keys
+  echo 'alice ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/alice; chmod 440 /etc/sudoers.d/alice
+  printf 'PasswordAuthentication no\nAllowUsers alice root\n' > /etc/ssh/sshd_config.d/10-pi.conf
+  ssh-keygen -A >/dev/null
+  /usr/sbin/sshd
+  sleep 1
+}
+
+case "$scenario" in
+  ufw)
+    apt-get install -y -qq --no-install-recommends ufw iptables iproute2 openssh-server procps python3-minimal >/dev/null
+    mkdir -p /run/sshd; ssh-keygen -A >/dev/null; /usr/sbin/sshd; listen_agent
+    PI_FW_REAL=1 PI_FW_TOOL=ufw /agent.test -test.run 'TestRealFirewallChangeUFW' -test.v
+    ;;
+  nftables)
+    apt-get install -y -qq --no-install-recommends nftables iproute2 openssh-server procps python3-minimal >/dev/null
+    mkdir -p /run/sshd; ssh-keygen -A >/dev/null; /usr/sbin/sshd; listen_agent
+    PI_FW_REAL=1 PI_FW_TOOL=nftables /agent.test -test.run 'TestRealFirewallChangeNftables' -test.v
+    ;;
+  ssh)
+    apt-get install -y -qq --no-install-recommends openssh-server sudo ufw iptables iproute2 procps python3-minimal >/dev/null
+    ssh_fixture
+    PI_SSH_REAL=1 /agent.test -test.run 'TestRealSSHView|TestRealSSHChangeAndRollBack|TestRealSSHKeys' -test.v
+    PI_SSH_REAL=1 PI_SSH_UFW=1 /agent.test -test.run 'TestRealSSHPortAndFirewall' -test.v
+    ;;
+  *) echo "unknown scenario $scenario" >&2; exit 2 ;;
+esac
