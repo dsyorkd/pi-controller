@@ -2,7 +2,7 @@
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
-const { ConnectionStore } = require('./connections');
+const { ConnectionStore, needsHttpWarning } = require('./connections');
 const { describeInstall, installKubeconfig } = require('./kubeconfig');
 const { discoverNodes } = require('./discovery');
 const { discoverViaDns, systemSearchDomain } = require('./dnssd');
@@ -84,6 +84,7 @@ async function connect(id) {
   if (!conn) throw new Error('Unknown connection.');
   const url = new URL(conn.url);
   if (url.protocol === 'https:') await ensureTrusted(conn, url);
+  else await confirmPlainHttp(conn);
   active = conn;
   store.touch(id);
   // The remote UI gets only the narrow bridge in preload-remote.js.
@@ -141,6 +142,22 @@ async function ensureTrusted(conn, url) {
   });
   if (response !== 1) throw new Error('Certificate not trusted.');
   store.pin(conn.id, fingerprint256);
+}
+
+// A plain http:// node that is not on this computer is asked about once: anyone
+// on the network can read the password, and a spoofed announcement looks alike.
+async function confirmPlainHttp(conn) {
+  if (!needsHttpWarning(conn)) return;
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning',
+    message: 'This connection is not encrypted',
+    detail: `${conn.url} uses plain http. Anyone on this network can read your password and what you do, and anyone could be pretending to be this node. Only continue if you trust this network and expect this address.`,
+    buttons: ['Cancel', 'Connect anyway'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (response !== 1) throw new Error('Connection not encrypted; cancelled.');
+  store.acceptHttp(conn.id);
 }
 
 function backToConnections() {
