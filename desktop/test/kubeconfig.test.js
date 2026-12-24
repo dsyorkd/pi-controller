@@ -58,3 +58,35 @@ test('installing through a symlinked kubeconfig keeps the symlink', () => {
   assert.ok(fs.lstatSync(file).isSymbolicLink());
   assert.match(fs.readFileSync(real, 'utf8'), /pi-lab/);
 });
+
+test('a dangling link is refused and left alone', () => {
+  const { dir, file } = tmp();
+  fs.symlinkSync(path.join(dir, 'missing'), file);
+  assert.throws(() => installKubeconfig(kc('https://good:6443'), 'lab', file), /does not exist/);
+  assert.ok(fs.lstatSync(file).isSymbolicLink());
+});
+
+test('a target that is not a regular file is refused', () => {
+  const { dir, file } = tmp();
+  const sub = path.join(dir, 'a-directory');
+  fs.mkdirSync(sub);
+  fs.symlinkSync(sub, file);
+  assert.throws(() => installKubeconfig(kc('https://good:6443'), 'lab', file), /not a regular file/);
+  const plain = tmp();
+  fs.mkdirSync(plain.file);
+  assert.throws(() => installKubeconfig(kc('https://good:6443'), 'lab', plain.file), /not a regular file/);
+});
+
+test('a file owned by another user is refused', () => {
+  if (typeof process.getuid !== 'function') return;
+  const { file } = tmp();
+  fs.writeFileSync(file, '');
+  const realGetuid = process.getuid;
+  process.getuid = () => realGetuid.call(process) + 1;
+  try {
+    assert.throws(() => installKubeconfig(kc('https://good:6443'), 'lab', file), /another user/);
+  } finally {
+    process.getuid = realGetuid;
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), '');
+});

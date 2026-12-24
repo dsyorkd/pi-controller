@@ -107,6 +107,7 @@ function mergeKubeconfig(existingText, incomingText, clusterName) {
  * the server it points at now (so a replacement is never silent).
  */
 function describeInstall(incomingText, clusterName, file = defaultKubeconfigPath()) {
+  file = resolveTarget(file);
   const merged = mergeKubeconfig('', incomingText, clusterName);
   const server = parse(merged.text, 'kubeconfig').clusters[0].cluster.server;
   let existing = '';
@@ -129,14 +130,38 @@ function defaultKubeconfigPath() {
   return path.join(os.homedir(), '.kube', 'config');
 }
 
+/**
+ * Resolves a symlinked kubeconfig so it is written through, not replaced, and
+ * refuses targets that are not safe to overwrite: a dangling link, something
+ * that is not a regular file, or a file owned by another user.
+ */
+function resolveTarget(file) {
+  let link = null;
+  try {
+    link = fs.lstatSync(file);
+  } catch (err) {
+    if (err.code === 'ENOENT') return file;
+    throw err;
+  }
+  let target = file;
+  if (link.isSymbolicLink()) {
+    try {
+      target = fs.realpathSync(file);
+    } catch {
+      throw new Error(`${file} is a link to a file that does not exist, so it was not changed.`);
+    }
+  }
+  const st = fs.statSync(target);
+  if (!st.isFile()) throw new Error(`${target} is not a regular file, so it was not changed.`);
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`${target} belongs to another user, so it was not changed.`);
+  }
+  return target;
+}
+
 /** Merges into the file, keeping a one-time backup of the original. */
 function installKubeconfig(incomingText, clusterName, file = defaultKubeconfigPath()) {
-  // Write through a symlink instead of replacing it with a plain file.
-  try {
-    file = fs.realpathSync(file);
-  } catch {
-    // does not exist yet
-  }
+  file = resolveTarget(file);
   let existing = '';
   try {
     existing = fs.readFileSync(file, 'utf8');
