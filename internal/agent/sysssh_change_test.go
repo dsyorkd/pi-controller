@@ -35,7 +35,7 @@ func TestSSHRequestsAreCheckedBeforeAnything(t *testing.T) {
 	}
 	w, err := cleanSSH(sshSet("no", "prohibit-password", "2222"))
 	require.NoError(t, err)
-	assert.Equal(t, sshMark+"\nPasswordAuthentication no\nPermitRootLogin prohibit-password\nPort 2222\n", sshManaged{pwLogin: w.pwLogin, root: w.rootLogin, ports: []int{w.port}}.content())
+	assert.Equal(t, sshMark+"\nPasswordAuthentication no\nPermitRootLogin prohibit-password\nPort 2222\n", sshManaged{password: w.password, root: w.rootLogin, ports: []int{w.port}}.content())
 }
 
 func TestPasswordsStayOnWhenNobodyCouldLogInByKey(t *testing.T) {
@@ -284,7 +284,7 @@ func TestClosingTheOldPortKeepsOnlyTheOneChosenAndNeedsItToBeListening(t *testin
 	cmds["ss -H -tulnp"] += "tcp LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:((\"sshd\",pid=812,fd=4))\n"
 	cmds["ss -H -tnp"] = "ESTAB 0 0 192.168.4.20:2222 192.168.4.5:50122 users:((\"sshd\",pid=1200,fd=4))\n"
 	// A drop-in this page made earlier holds both ports and a password setting that must survive.
-	writeFile(t, e.fs.root, "etc/ssh/sshd_config.d/00-pi-controller.conf", sshManaged{pwLogin: "no", ports: []int{22, 2222}}.content())
+	writeFile(t, e.fs.root, "etc/ssh/sshd_config.d/00-pi-controller.conf", sshManaged{password: "no", ports: []int{22, 2222}}.content())
 	// The main file's own Port 22 would stay in force and cannot be closed from here.
 	assert.Contains(t, planOf(t, e, &pb.SystemChange{Kind: "ssh", SshAction: sshCloseOld, SshPort: "2222"}).Refused, "does not edit your own configuration")
 	writeFile(t, e.fs.root, "etc/ssh/sshd_config", strings.Replace(sshMain, "Port 22\n", "", 1))
@@ -298,7 +298,7 @@ func TestClosingTheOldPortKeepsOnlyTheOneChosenAndNeedsItToBeListening(t *testin
 }
 
 func TestAPortChangeKeepsWhatAnEarlierChangeSetInTheSameFile(t *testing.T) {
-	m := sshManaged{pwLogin: "no", ports: []int{22}}
+	m := sshManaged{password: "no", ports: []int{22}}
 	assert.Equal(t, sshMark+"\nPasswordAuthentication no\nPort 22\n", m.content())
 	e, _, _, _ := sshNode(t)
 	writeFile(t, e.fs.root, "etc/ssh/sshd_config.d/00-pi-controller.conf", m.content())

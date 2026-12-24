@@ -31,9 +31,9 @@ const (
 )
 
 type sshWanted struct {
-	pwLogin, rootLogin string
-	port               int
-	closeOld           bool // keep only port, and stop listening on the others this page left open
+	password, rootLogin string
+	port                int
+	closeOld            bool // keep only port, and stop listening on the others this page left open
 }
 
 func cleanSSH(c *pb.SystemChange) (sshWanted, error) {
@@ -48,9 +48,9 @@ func cleanSSH(c *pb.SystemChange) (sshWanted, error) {
 	switch v := strings.TrimSpace(c.GetSshPasswordAuth()); v {
 	case "":
 	case "yes":
-		w.pwLogin = "yes" // a constant, so nothing taken from the request reaches the file as it came
+		w.password = "yes" // a constant, so nothing taken from the request reaches the file as it came
 	case "no":
-		w.pwLogin = "no"
+		w.password = "no"
 	default:
 		return w, status.Errorf(codes.InvalidArgument, "password login must be yes or no")
 	}
@@ -67,10 +67,10 @@ func cleanSSH(c *pb.SystemChange) (sshWanted, error) {
 		}
 		w.port = int(n)
 	}
-	if w.closeOld && (w.port == 0 || w.pwLogin != "" || w.rootLogin != "") {
+	if w.closeOld && (w.port == 0 || w.password != "" || w.rootLogin != "") {
 		return w, status.Errorf(codes.InvalidArgument, "closing the old port needs the port to keep, and nothing else")
 	}
-	if w.pwLogin == "" && w.rootLogin == "" && w.port == 0 {
+	if w.password == "" && w.rootLogin == "" && w.port == 0 {
 		return w, status.Errorf(codes.InvalidArgument, "nothing to change")
 	}
 	return w, nil
@@ -92,8 +92,8 @@ type sshPlanned struct {
 
 // sshManaged is what this page's drop-in holds.
 type sshManaged struct {
-	pwLogin, root string
-	ports         []int
+	password, root string
+	ports          []int
 }
 
 // readManaged reads the drop-in this page made earlier, so a later change keeps what an earlier one set.
@@ -112,9 +112,9 @@ func readManaged(e sysEnv) sshManaged {
 		case "passwordauthentication":
 			switch f[1] {
 			case "yes":
-				m.pwLogin = "yes"
+				m.password = "yes"
 			case "no":
-				m.pwLogin = "no"
+				m.password = "no"
 			}
 		case "permitrootlogin":
 			m.root = f[1]
@@ -130,8 +130,8 @@ func readManaged(e sysEnv) sshManaged {
 func (m sshManaged) content() string {
 	var b strings.Builder
 	b.WriteString(sshMark + "\n")
-	if m.pwLogin != "" {
-		b.WriteString("PasswordAuthentication " + m.pwLogin + "\n")
+	if m.password != "" {
+		b.WriteString("PasswordAuthentication " + m.password + "\n")
 	}
 	if m.root != "" {
 		b.WriteString("PermitRootLogin " + m.root + "\n")
@@ -144,8 +144,8 @@ func (m sshManaged) content() string {
 
 func sshSummary(w sshWanted) string {
 	var parts []string
-	if w.pwLogin != "" {
-		parts = append(parts, map[string]string{"yes": "allow", "no": "turn off"}[w.pwLogin]+" password login")
+	if w.password != "" {
+		parts = append(parts, map[string]string{"yes": "allow", "no": "turn off"}[w.password]+" password login")
 	}
 	if w.rootLogin != "" {
 		parts = append(parts, "root login "+w.rootLogin)
@@ -281,7 +281,7 @@ func planSSH(ctx context.Context, e sysEnv, w sshWanted) *sshPlanned {
 			insertAt = i + 1
 		}
 	}
-	for _, k := range []struct{ key, val string }{{"passwordauthentication", w.pwLogin}, {"permitrootlogin", w.rootLogin}} {
+	for _, k := range []struct{ key, val string }{{"passwordauthentication", w.password}, {"permitrootlogin", w.rootLogin}} {
 		if k.val == "" {
 			continue
 		}
@@ -292,12 +292,12 @@ func planSSH(ctx context.Context, e sysEnv, w sshWanted) *sshPlanned {
 		}
 	}
 	for _, l := range cfg.lines {
-		if l.inMatch && (l.key == "passwordauthentication" && w.pwLogin != "" || l.key == "permitrootlogin" && w.rootLogin != "") {
+		if l.inMatch && (l.key == "passwordauthentication" && w.password != "" || l.key == "permitrootlogin" && w.rootLogin != "") {
 			p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d sets %s inside a Match block, which can still override this for some users", l.file, l.line, l.key))
 		}
 	}
 	am := sshSettingOf(r, "authenticationmethods")
-	if w.pwLogin == "no" || w.rootLogin == "no" {
+	if w.password == "no" || w.rootLogin == "no" {
 		if am == "" {
 			return refuse("sshd did not say which AuthenticationMethods it requires, so whether a key is enough to log in cannot be checked")
 		}
@@ -309,12 +309,12 @@ func planSSH(ctx context.Context, e sysEnv, w sshWanted) *sshPlanned {
 		}
 		ways, why := sshWayInWhy(r, w.rootLogin, w.rootLogin != "no")
 		if len(ways) == 0 {
-			return refuse("no account can be counted on to log in by key and use sudo, so %s could leave nobody able to log in. Add a key for such an account first. Not counted: %s", map[bool]string{true: "turning passwords off", false: "closing root login"}[w.pwLogin == "no"], strings.Join(why, "; "))
+			return refuse("no account can be counted on to log in by key and use sudo, so %s could leave nobody able to log in. Add a key for such an account first. Not counted: %s", map[bool]string{true: "turning passwords off", false: "closing root login"}[w.password == "no"], strings.Join(why, "; "))
 		}
 		p.KeptOpen = []string{"a way in by key: " + strings.Join(ways, ", ")}
 		p.Warnings = append(p.Warnings, "make sure you hold the private key for one of these: "+strings.Join(ways, ", "))
 	}
-	if w.pwLogin == "no" {
+	if w.password == "no" {
 		for _, s := range r.Settings {
 			if s.Name == "kbdinteractiveauthentication" && s.Value == "yes" {
 				p.Warnings = append(p.Warnings, "keyboard-interactive login is on, so with PAM a password can still be typed")
@@ -322,8 +322,8 @@ func planSSH(ctx context.Context, e sysEnv, w sshWanted) *sshPlanned {
 		}
 	}
 	m := readManaged(e)
-	if w.pwLogin != "" {
-		m.pwLogin = w.pwLogin
+	if w.password != "" {
+		m.password = w.password
 	}
 	if w.rootLogin != "" {
 		m.root = w.rootLogin
@@ -655,7 +655,7 @@ func (sshChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error
 	if !r.SettingsKnown {
 		return fmt.Errorf("sshd would not say what it does afterwards")
 	}
-	for _, k := range []struct{ name, want string }{{"passwordauthentication", w.pwLogin}, {"permitrootlogin", w.rootLogin}} {
+	for _, k := range []struct{ name, want string }{{"passwordauthentication", w.password}, {"permitrootlogin", w.rootLogin}} {
 		if k.want == "" {
 			continue
 		}
@@ -691,7 +691,7 @@ func (sshChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error
 			}
 		}
 	}
-	if w.pwLogin == "no" || w.rootLogin == "no" {
+	if w.password == "no" || w.rootLogin == "no" {
 		if len(sshWayIn(r, "", w.rootLogin != "no")) == 0 {
 			return fmt.Errorf("nobody who can use sudo would be able to log in by key afterwards")
 		}

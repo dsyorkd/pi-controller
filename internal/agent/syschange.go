@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -64,14 +65,15 @@ const (
 
 // undoStep is one thing that puts a step of a change back.
 type undoStep struct {
-	Op      string   `json:"op"`                // file, link or cmd
-	Path    string   `json:"path,omitempty"`    // file and link
-	Content []byte   `json:"content,omitempty"` // file: what it held
-	Absent  bool     `json:"absent,omitempty"`  // file or link: it did not exist
-	Mode    uint32   `json:"mode,omitempty"`    // file
-	Target  string   `json:"target,omitempty"`  // link: where it pointed
-	Argv    []string `json:"argv,omitempty"`    // cmd
-	Wrote   string   `json:"wrote,omitempty"`   // file: SHA-256 of what this change wrote, so a later edit is not undone over
+	Op        string   `json:"op"`                   // file, link or cmd
+	Path      string   `json:"path,omitempty"`       // file and link
+	Content   []byte   `json:"content,omitempty"`    // file: what it held
+	Absent    bool     `json:"absent,omitempty"`     // file or link: it did not exist
+	Mode      uint32   `json:"mode,omitempty"`       // file
+	Target    string   `json:"target,omitempty"`     // link: where it pointed
+	Argv      []string `json:"argv,omitempty"`       // cmd
+	Wrote     string   `json:"wrote,omitempty"`      // file: SHA-256 of what this change wrote (journals from older versions, and files a tool wrote), so a later edit is not undone over
+	WroteData []byte   `json:"wrote_data,omitempty"` // file: what this change wrote, compared byte for byte
 }
 
 // changeRecord is the journal of one change.
@@ -116,8 +118,8 @@ func (s *stepper) writeFile(p string, data []byte, mode os.FileMode) error {
 	} else {
 		step.Absent = true
 	}
-	sum := sha256.Sum256(data)
-	step.Wrote = hex.EncodeToString(sum[:])
+	// What this change wrote is kept as it is and compared byte for byte, so a later hand edit is noticed exactly.
+	step.WroteData = append([]byte{}, data...)
 	s.rec.Undo = append(s.rec.Undo, step)
 	s.save()
 	return atomicWrite(full, data, mode)
@@ -184,7 +186,7 @@ func (s *stepper) snapshot(p string) {
 func (s *stepper) markWritten(paths ...string) {
 	for i := range s.rec.Undo {
 		u := &s.rec.Undo[i]
-		if u.Op != "file" || u.Wrote != "" || !containsStr(paths, u.Path) {
+		if u.Op != "file" || u.Wrote != "" || u.WroteData != nil || !containsStr(paths, u.Path) {
 			continue
 		}
 		if now, err := os.ReadFile(s.e.fs.path(u.Path)); err == nil {
@@ -435,14 +437,18 @@ func alreadyUndone(argv []string, out string) bool {
 // change wrote it, before the old one is put back. A file that already holds
 // what is about to be restored (an earlier pass) needs no copy.
 func keepEditedCopy(full string, u undoStep, id string) (note, kept string) {
-	if u.Wrote == "" {
+	if u.Wrote == "" && u.WroteData == nil {
 		return "", ""
 	}
 	cur, err := os.ReadFile(full)
 	if err != nil {
 		return "", ""
 	}
-	if sum := sha256.Sum256(cur); hex.EncodeToString(sum[:]) == u.Wrote {
+	if u.WroteData != nil {
+		if bytes.Equal(cur, u.WroteData) {
+			return "", ""
+		}
+	} else if sum := sha256.Sum256(cur); hex.EncodeToString(sum[:]) == u.Wrote {
 		return "", ""
 	}
 	if !u.Absent && string(cur) == string(u.Content) {

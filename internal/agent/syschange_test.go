@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -504,4 +506,25 @@ func TestSettingsAndPackageWorkDoNotRunAtTheSameTime(t *testing.T) {
 	_, err = (&packageJobs{dir: t.TempDir()}).start(context.Background(), withApt, "install", []string{"htop"}, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "settings change")
+}
+
+func TestAHandEditIsNoticedByTheNewAndTheOldJournalFormat(t *testing.T) {
+	dir := t.TempDir()
+	full := filepath.Join(dir, "f.conf")
+	require.NoError(t, os.WriteFile(full, []byte("written by the change\n"), 0o644))
+	sum := sha256.Sum256([]byte("written by the change\n"))
+	for name, u := range map[string]undoStep{
+		"new journal": {Op: "file", Path: "f.conf", Content: []byte("before\n"), WroteData: []byte("written by the change\n")},
+		"old journal": {Op: "file", Path: "f.conf", Content: []byte("before\n"), Wrote: hex.EncodeToString(sum[:])},
+	} {
+		require.NoError(t, os.WriteFile(full, []byte("written by the change\n"), 0o644))
+		note, kept := keepEditedCopy(full, u, "id1")
+		assert.Empty(t, note, name+": untouched since the change, nothing to keep")
+		assert.Empty(t, kept, name)
+		require.NoError(t, os.WriteFile(full, []byte("written by the change\n# my edit\n"), 0o644))
+		note, kept = keepEditedCopy(full, u, "id1")
+		assert.Contains(t, note, "was edited after this change", name)
+		assert.NotEmpty(t, kept, name)
+		_ = os.Remove(kept)
+	}
 }
