@@ -28,7 +28,8 @@ type CAService struct {
 	db  *storage.Database
 	dir string
 
-	mu       sync.Mutex // guards ca, and serialises Init
+	mu       sync.Mutex // guards ca, remote, and serialises Init
+	remote   RemoteCaller
 	ca       *ca.CA
 	secretMu sync.RWMutex
 	secret   []byte

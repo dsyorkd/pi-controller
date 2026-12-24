@@ -39,6 +39,10 @@ func (n *Node) handleRenewal(c net.Conn, csr string) {
 	if len(peers) == 0 {
 		return
 	}
+	if !n.allowRequest(peers[0]) {
+		reply = forwardReply{Code: codeRateLimited, Message: ErrTooManyRequests.Error()}
+		return
+	}
 	cert, err := n.certSigner()(peers[0], []byte(csr))
 	if err != nil {
 		reply = forwardReply{Code: codeOther, Message: err.Error()}
@@ -51,6 +55,10 @@ func (n *Node) handleRenewal(c net.Conn, csr string) {
 // the new certificate. The leader sees who is asking from the certificate this
 // node connects with, so a node can only renew itself.
 func (n *Node) RenewCertificate(csrPEM []byte, timeout time.Duration) ([]byte, error) {
+	return n.renewBy(csrPEM, time.Now().Add(timeout))
+}
+
+func (n *Node) renewBy(csrPEM []byte, deadline time.Time) ([]byte, error) {
 	if n.forward.Load() == nil {
 		return nil, errors.New("replicated: forwarding is not set up on this node")
 	}
@@ -58,7 +66,7 @@ func (n *Node) RenewCertificate(csrPEM []byte, timeout time.Duration) ([]byte, e
 	if leader == "" {
 		return nil, errors.New("replicated: there is no leader to sign a certificate yet")
 	}
-	reply, err := n.exchange(leader, forwardRequest{CSR: string(csrPEM)}, timeout)
+	reply, err := n.exchangeBy(leader, forwardRequest{CSR: string(csrPEM)}, deadline)
 	if err != nil {
 		return nil, err
 	}
@@ -66,4 +74,34 @@ func (n *Node) RenewCertificate(csrPEM []byte, timeout time.Duration) ([]byte, e
 		return nil, err
 	}
 	return []byte(reply.Cert), nil
+}
+
+// RenewCertificateFrom asks the leader to sign csrPEM, and when the leader
+// cannot (it does not hold the fleet root key) or does not answer, asks each of
+// the members named in holders in turn. A renewal can safely be asked of the next
+// one even when an answer was lost: a second certificate for the same node does no
+// harm. The first certificate wins; otherwise the errors are joined. timeout is
+// the whole budget, not each try's.
+func (n *Node) RenewCertificateFrom(holders []string, csrPEM []byte, timeout time.Duration) ([]byte, error) {
+	deadline := time.Now().Add(timeout)
+	cert, err := n.renewBy(csrPEM, deadline)
+	if err == nil {
+		return cert, nil
+	}
+	errs := []error{err}
+	for _, id := range holders {
+		addr, ok := n.addrOf(id)
+		if !ok {
+			continue
+		}
+		reply, xerr := n.exchangeBy(addr, forwardRequest{CSR: string(csrPEM)}, deadline)
+		if xerr == nil {
+			xerr = reply.err()
+		}
+		if xerr == nil {
+			return []byte(reply.Cert), nil
+		}
+		errs = append(errs, xerr)
+	}
+	return nil, errors.Join(errs...)
 }
