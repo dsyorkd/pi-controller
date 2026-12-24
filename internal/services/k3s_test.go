@@ -550,3 +550,40 @@ func TestK3s_ResumeCarriesOnWithServersAndPlannedNodes(t *testing.T) {
 	assert.Empty(t, c.PlannedNodes, "each planned node leaves the plan once started")
 	assert.Equal(t, f.cluster.ID, *ns[2].ClusterID)
 }
+
+// A plan copied before the cluster was deleted is not carried out afterwards.
+func TestK3s_PlannedNodeNotStartedAfterClusterDeleted(t *testing.T) {
+	f := newK3sFixture(t)
+	first := f.addNode(t, "server1", "10.0.0.10", "02:00:00:00:00:10")
+	f.installed(true)
+	_, err := f.k3s.Bootstrap(f.cluster.ID, first.ID, "", true)
+	require.NoError(t, err)
+	f.k3s.Wait()
+
+	s2 := f.addNode(t, "server2", "10.0.0.11", "02:00:00:00:00:11")
+	s3 := f.addNode(t, "server3", "10.0.0.12", "02:00:00:00:00:12")
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Update("planned_nodes",
+		fmt.Sprintf(`[{"node_id":%d,"role":"master"},{"node_id":%d,"role":"master"}]`, s2.ID, s3.ID)).Error)
+	f.agent.mu.Lock()
+	f.agent.status = &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLING}
+	f.agent.mu.Unlock()
+	before := len(f.agent.installs)
+
+	f.k3s.Resume() // starts server2 and waits for it
+	require.Eventually(t, func() bool {
+		f.agent.mu.Lock()
+		defer f.agent.mu.Unlock()
+		return len(f.agent.installs) == before+1
+	}, 2*time.Second, time.Millisecond)
+
+	// The cluster is deleted while the plan is half done; its nodes are released.
+	require.NoError(t, f.db.DB().Model(&models.Node{}).Where("1 = 1").Update("cluster_id", nil).Error)
+	require.NoError(t, f.db.DB().Delete(&models.Cluster{}, f.cluster.ID).Error)
+	f.installed(false)
+	f.k3s.Wait()
+
+	assert.Len(t, f.agent.installs, before+1, "the second planned server is not started")
+	var got models.Node
+	require.NoError(t, f.db.DB().First(&got, s3.ID).Error)
+	assert.Nil(t, got.ClusterID)
+}

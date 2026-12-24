@@ -222,7 +222,7 @@ func (s *K3sService) joinPlanned(clusterID, bootstrapNodeID uint) {
 	s.watch(func(ctx context.Context) {
 		var workers []models.PlannedNode
 		for _, p := range plan {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || !s.clusterRunning(clusterID) {
 				return
 			}
 			switch {
@@ -245,7 +245,7 @@ func (s *K3sService) joinPlanned(clusterID, bootstrapNodeID uint) {
 			}
 		}
 		for _, p := range workers {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || !s.clusterRunning(clusterID) {
 				return
 			}
 			var node models.Node
@@ -255,6 +255,13 @@ func (s *K3sService) joinPlanned(clusterID, bootstrapNodeID uint) {
 			s.dropPlanned(clusterID, p.NodeID)
 		}
 	})
+}
+
+// clusterRunning reports whether the cluster still exists and is running, so a
+// plan copied earlier is not carried out for a cluster that was deleted since.
+func (s *K3sService) clusterRunning(clusterID uint) bool {
+	c, err := s.cluster(clusterID)
+	return err == nil && (c.Status == models.ClusterStatusActive || c.Status == models.ClusterStatusDegraded)
 }
 
 // startedIn reports whether the node was already started in the cluster:
@@ -291,6 +298,10 @@ func (s *K3sService) dropPlanned(clusterID, nodeID uint) {
 // joinOne starts one planned node and reports whether its install was accepted.
 func (s *K3sService) joinOne(cluster *models.Cluster, p models.PlannedNode) bool {
 	fields := map[string]interface{}{"cluster_id": cluster.ID, "node_id": p.NodeID}
+	if !s.clusterRunning(cluster.ID) {
+		s.logger.WithFields(fields).Warn("Cluster is gone or not running; planned node not started")
+		return false
+	}
 	var node models.Node
 	if err := s.db.DB().First(&node, p.NodeID).Error; err != nil {
 		s.logger.WithFields(fields).Warn("Planned node no longer exists")
@@ -484,6 +495,10 @@ func k3sGone(st *pb.GetK3SStatusResponse) bool {
 
 // Resume restarts watchers for installs that were in flight when the
 // controller last stopped.
+//
+// Before replication is enabled this must run only on the Raft leader, or take
+// a per-cluster lease: otherwise two serving nodes would each resume the same
+// cluster and could start the same planned node twice (plan item F-028).
 func (s *K3sService) Resume() {
 	var clusters []models.Cluster
 	if err := s.db.DB().Where("status = ?", models.ClusterStatusProvisioning).Find(&clusters).Error; err != nil {
