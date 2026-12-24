@@ -5,7 +5,7 @@
 1. An agent opens the pull request and says so.
 2. A **reviewer agent** (a different session from the author) reads it against sections A and B below. It comments on every problem. When it passes the pull request it posts a comment containing `<!-- reviewer-verdict: approved sha=<full head commit sha> -->`.
 3. The author agent (or a new one) answers each comment with a commit or a justification. The reviewer decides whether a justification settles it. A new commit makes the old verdict void, so the reviewer looks again.
-4. The **PR gate** workflow (`.github/workflows/pr-gate.yml`) registers GitHub's formal approval only when the verdict matches the head commit (R9) and R1-R8 hold. It requests changes, listing what is missing, when a mechanical requirement fails.
+4. The **PR gate** workflow (`.github/workflows/pr-gate.yml`) registers GitHub's formal approval only when the verdict matches the head commit (R9) and R1-R8 hold. It requests changes, listing what is missing, when a mechanical requirement fails. If a commit was left with a request for changes and everything now passes (the description was fixed, or a flaky check was re-run), the gate reviews that same commit again, but only with the reviewer's verdict for that exact commit; an approval never carries over to a newer commit.
 5. Once the gate has approved, the agent that owns the pull request merges it. A pull request the gate holds for a person (see below) waits for the owner.
 
 GitHub Copilot code review also applies section B through `.github/copilot-instructions.md`.

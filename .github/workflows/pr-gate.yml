@@ -193,9 +193,23 @@ jobs:
             event=APPROVE
           fi
 
-          # Do not repeat the same verdict on the same commit.
-          if gh api "repos/$REPO/pulls/$PR/reviews?per_page=100" --jq '.[].body' | grep -qF "$marker"; then
-            echo "Already reported on $HEAD_SHA."; exit 0
+          # Do not repeat the same verdict on the same commit. One exception: when
+          # the gate's last review of this exact commit asked for changes and the
+          # requirements now pass (for example the description was fixed, or a
+          # flaky check was re-run), it reviews the commit again. Approving still
+          # needs the reviewer's verdict for this exact commit (R9 above), and a
+          # review is always attached to HEAD_SHA, so an approval of one commit
+          # never carries over to a newer one.
+          reviews=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100") \
+            || { echo "::error::Could not read the existing reviews."; exit 1; }
+          last=$(jq -rs --arg m "$marker" '[.[][]|select(.user.login=="github-actions[bot]" and (.body|contains($m)))]|last|.state // empty' <<<"$reviews") \
+            || { echo "::error::Could not parse the existing reviews."; exit 1; }
+          if [ -n "$last" ]; then
+            if [ "$last" = "CHANGES_REQUESTED" ] && [ "$event" != "REQUEST_CHANGES" ]; then
+              echo "The last review of $HEAD_SHA asked for changes and the requirements now pass; reviewing again."
+            else
+              echo "Already reported on $HEAD_SHA."; exit 0
+            fi
           fi
           printf '%s' "$msg" | gh api -X POST "repos/$REPO/pulls/$PR/reviews" \
             -f commit_id="$HEAD_SHA" -f event="$event" -F body=@- >/dev/null \
