@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,8 +28,10 @@ import (
 )
 
 type fakeSystemAgent struct {
-	err   error
-	calls []string
+	err      error
+	calls    []string
+	jobState string
+	jobErr   string
 }
 
 func (f *fakeSystemAgent) ServiceAction(_ context.Context, _ *models.Node, unit, action string) (*pb.ServiceInfo, error) {
@@ -36,6 +40,21 @@ func (f *fakeSystemAgent) ServiceAction(_ context.Context, _ *models.Node, unit,
 		return nil, f.err
 	}
 	return &pb.ServiceInfo{Name: unit, ActiveState: "active", SubState: "running"}, nil
+}
+
+func (f *fakeSystemAgent) StartPackageJob(_ context.Context, _ *models.Node, action string, pkgs []string, _ bool) (string, error) {
+	f.calls = append(f.calls, "pkg "+action+" "+strings.Join(pkgs, ","))
+	if f.err != nil {
+		return "", f.err
+	}
+	return "7-1", nil
+}
+
+func (f *fakeSystemAgent) PackageJob(_ context.Context, _ *models.Node, id string, from int) (*pb.PackageJobStatus, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.PackageJobStatus{JobId: "7-1", Action: "install", State: f.jobState, Error: f.jobErr, Lines: []string{"Setting up htop"}, NextLine: int32(from + 1), StartedAt: timestamppb.Now()}, nil
 }
 
 func (f *fakeSystemAgent) ServiceLogs(context.Context, *models.Node, string, int) ([]string, error) {
@@ -180,6 +199,11 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "viewer", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "admin", http.StatusOK},
+		{"POST", "/api/v1/nodes/1/system/packages/jobs", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/jobs", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "admin", http.StatusOK},
 		{"GET", "/api/v1/nodes/1/system/actions", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/actions", "admin", http.StatusOK},
 	} {
@@ -212,6 +236,17 @@ func TestTimeoutIsRecordedAsUnknownNotFailed(t *testing.T) {
 	assert.Contains(t, act.Detail, "may have run")
 }
 
+func TestPackageStartTimeoutIsRecordedAsUnknown(t *testing.T) {
+	agent := &fakeSystemAgent{err: status.Error(codes.DeadlineExceeded, "context deadline exceeded")}
+	srv, db := systemServer(t, agent)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+	rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/jobs", "", `{"action":"install","packages":["htop"]}`)
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, models.NodeActionUnknown, act.Result)
+	assert.Contains(t, act.Detail, "may have started")
+}
+
 func TestStartUpSettlesRecordsLeftStarted(t *testing.T) {
 	_, db := systemServer(t, &fakeSystemAgent{})
 	old := time.Now().Add(-3 * time.Hour)
@@ -232,4 +267,65 @@ func TestStartUpSettlesRecordsLeftStarted(t *testing.T) {
 	assert.Equal(t, models.NodeActionUnknown, got[1].Result)
 	assert.Equal(t, models.NodeActionStarted, got[2].Result, "a recent package job may still be running and is settled when polled")
 	assert.Equal(t, models.NodeActionOK, got[3].Result)
+}
+
+// rawCall sends a raw body from a fresh client address, so many calls in one
+// test do not trip the per-address rate limit.
+func rawCall(srv *Server, method, path, token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.RemoteAddr = fmt.Sprintf("10.8.%d.%d:40000", (callSeq.Add(1)>>8)&255, callSeq.Load()&255)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestPackageJobsAreAuditedAndSettled(t *testing.T) {
+	agent := &fakeSystemAgent{jobState: "running"}
+	srv, db := systemServer(t, agent)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/jobs", "", `{"action":"install","packages":["htop","curl"]}`)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "7-1")
+	assert.Equal(t, []string{"pkg install htop,curl"}, agent.calls)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/jobs", "", `not json`).Code)
+	for _, bad := range []string{`{"action":"purge","packages":["x"]}`, `{"action":"install","packages":["-y"]}`, `{"action":"install","packages":[]}`,
+		`{"action":"install","packages":["a;b"]}`, `{"action":"refresh","packages":["x"]}`} {
+		assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/jobs", "", bad).Code, bad)
+	}
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/jobs/latest?from=-1", "", "").Code)
+	assert.Equal(t, []string{"pkg install htop,curl"}, agent.calls, "a bad request never reaches the agent")
+
+	var rows int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&rows).Error)
+	assert.Equal(t, int64(1), rows, "bad requests are not recorded")
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "packages", act.Area)
+	assert.Equal(t, "htop curl", act.Target)
+	assert.Equal(t, models.NodeActionStarted, act.Result)
+	assert.Equal(t, "job 7-1", act.Detail)
+
+	// Polling a running job leaves the record open; a finished one settles it.
+	rec = rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/jobs/latest?from=3", "", "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"next_line":4`)
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, models.NodeActionStarted, act.Result)
+	agent.jobState, agent.jobErr = "failed", "exited with code 100"
+	rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/jobs/7-1", "", "")
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, models.NodeActionFailed, act.Result)
+	assert.Contains(t, act.Detail, "code 100")
+
+	// A refusal by the agent is recorded as failed and reaches the caller as a conflict.
+	agent.err = status.Error(codes.FailedPrecondition, "sudo is kept installed")
+	assert.Equal(t, http.StatusConflict, rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/jobs", "", `{"action":"remove","packages":["sudo"]}`).Code)
+	var last models.NodeAction
+	require.NoError(t, db.DB().Order("id DESC").First(&last).Error)
+	assert.Equal(t, models.NodeActionFailed, last.Result)
 }
