@@ -70,7 +70,7 @@ const (
 // Never raise CommandVersion until the leader waits for every member to report
 // that it supports the new version before it proposes a command stamped with it.
 // Otherwise the first upgraded leader stops every older node at once. That check
-// is audit item B-027 and must land before the version is ever raised.
+// is audit item F-027 and must land before the version is ever raised.
 const CommandVersion = 1
 
 // snapshotVersionKey holds CommandVersion in a snapshot. A snapshot without it
@@ -107,6 +107,13 @@ type Store interface {
 	Snapshot() ([]byte, error)
 	Restore(data []byte) error
 }
+
+// ErrOutcomeUnknown is returned when leadership was lost while a command was
+// being committed: it may or may not have been applied. It is never retried or
+// forwarded to the new leader, because the first copy may have committed and
+// applying it again (a token used twice, a record changed twice) would be wrong.
+// The caller reads the records back before trying again.
+var ErrOutcomeUnknown = errors.New("the fleet could not confirm whether the change was made because the leader changed; check the current state before trying again")
 
 // ErrNotLeader is returned by Apply on a node that is not the leader. Leader is
 // the leader's Raft address, empty when there is none (no majority).
@@ -267,7 +274,10 @@ func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 	}
 	f := n.r.Apply(data, timeout)
 	if err := f.Error(); err != nil {
-		if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
+		if errors.Is(err, raft.ErrLeadershipLost) {
+			return 0, ErrOutcomeUnknown
+		}
+		if errors.Is(err, raft.ErrNotLeader) {
 			return 0, ErrNotLeader{Leader: string(n.r.Leader())}
 		}
 		return 0, err
