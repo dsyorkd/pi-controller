@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,13 +30,14 @@ import (
 )
 
 type fakeSystemAgent struct {
-	inv      *pb.GetSystemInventoryResponse // when set, what the node reports
-	err      error
-	calls    []string
-	jobState string
-	jobErr   string
-	power    *fakePower
-	format   *fakeFormat // when set, the node's one data disk
+	inv        *pb.GetSystemInventoryResponse // when set, what the node reports
+	err        error
+	calls      []string
+	jobState   string
+	jobErr     string
+	lastChange *pb.SystemChange // the change the node was last asked to plan or apply
+	power      *fakePower       // when set, what the node says about a restart
+	format     *fakeFormat      // when set, the node's one data disk
 }
 
 // fakePower is a node that restarts: its boot id changes once a reboot was asked for.
@@ -148,6 +150,22 @@ func (f *fakeSystemAgent) BootLineAction(_ context.Context, _ *models.Node, req 
 	return &pb.BootLineView{Loader: "raspberrypi", State: "staged", Before: "quiet", After: "quiet loglevel=3"}, nil
 }
 
+func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlResponse, error) {
+	f.calls = append(f.calls, "sysctl")
+	if f.err != nil {
+		return nil, f.err
+	}
+	keys := []*pb.SysctlKey{{Key: "vm.swappiness", Live: "60", Present: true, Range: "0 to 100"}}
+	if c := f.lastChange; c != nil && c.Kind == "sysctl" && c.SysctlAction == "set" {
+		v := strings.TrimSpace(c.SysctlValue)
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			v = strconv.FormatInt(n, 10) // a real node reads "08" and "+5" as numbers and reports 8 and 5
+		}
+		keys = append(keys, &pb.SysctlKey{Key: c.SysctlKey, Live: v, Saved: v, Present: true}) // the node did what it was asked
+	}
+	return &pb.GetSysctlResponse{CanChange: true, Keys: keys}, nil
+}
+
 func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecurityResponse, error) {
 	f.calls = append(f.calls, "security")
 	if f.err != nil {
@@ -170,6 +188,7 @@ func (f *fakeSystemAgent) SSH(context.Context, *models.Node) (*pb.GetSSHResponse
 
 func (f *fakeSystemAgent) PlanSystemChange(_ context.Context, _ *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error) {
 	f.calls = append(f.calls, "plan "+ch.Kind)
+	f.lastChange = ch
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -181,6 +200,7 @@ func (f *fakeSystemAgent) PlanSystemChange(_ context.Context, _ *models.Node, ch
 
 func (f *fakeSystemAgent) ApplySystemChange(_ context.Context, _ *models.Node, ch *pb.SystemChange, secs int) (*pb.SystemChangeStatus, error) {
 	f.calls = append(f.calls, fmt.Sprintf("apply %s %d", ch.Kind, secs))
+	f.lastChange = ch
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -354,6 +374,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/ssh", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/sysctl", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/sysctl", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system", "operator", http.StatusOK},
@@ -885,4 +907,47 @@ func TestATrialBootIsARebootAndTheRequestSaysSo(t *testing.T) {
 	addNode(t, db)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/power/plan", "", `{"action":"shutdown","trial":true}`).Code)
 	assert.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/power/plan", "", `{"action":"reboot","trial":true}`).Code)
+}
+
+func TestTheKernelSettingsViewIsAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/sysctl", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "vm.swappiness")
+	assert.Equal(t, []string{"sysctl"}, agent.calls)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "reading is not an action")
+}
+
+func TestAKernelSettingChangeCarriesTheKeyTheValueAndTheConfirmedWarning(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"sysctl","sysctl_action":"set","sysctl_key":"net.ipv6.conf.all.disable_ipv6","sysctl_value":"1","ack_risk":true}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	require.NotNil(t, agent.lastChange)
+	assert.Equal(t, "net.ipv6.conf.all.disable_ipv6", agent.lastChange.SysctlKey)
+	assert.Equal(t, "1", agent.lastChange.SysctlValue)
+	assert.True(t, agent.lastChange.AckRisk)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "set net.ipv6.conf.all.disable_ipv6 to 1", act.Target)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"sysctl","sysctl_action":"set","sysctl_key":"vm.swappiness","sysctl_value":"1\n2"}`).Code)
+}
+
+func TestAKernelSettingTypedWithALeadingZeroOrSignIsStillSeenAsDone(t *testing.T) {
+	for _, typed := range []string{"08", "+5", " 5"} {
+		agent := &fakeSystemAgent{}
+		srv, db := systemServer(t, agent)
+		addNode(t, db)
+		body := `{"kind":"sysctl","sysctl_action":"set","sysctl_key":"net.core.somaxconn","sysctl_value":"` + typed + `"}`
+		rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+		require.Less(t, rec.Code, 300, typed+": "+rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "not ", typed)
+	}
 }

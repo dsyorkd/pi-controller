@@ -33,6 +33,7 @@ service PiAgentService {
   rpc GetFirewall(GetFirewallRequest) returns (GetFirewallResponse);
   rpc GetSSH(GetSSHRequest) returns (GetSSHResponse);
   rpc GetSecurity(GetSecurityRequest) returns (GetSecurityResponse);
+  rpc GetSysctl(GetSysctlRequest) returns (GetSysctlResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -474,6 +475,10 @@ message SystemChange {
   string ssh_fingerprint = 30;   // remove_key: SHA256:... of the key to take away
   string security_action = 31;  // kind "security": auto_updates
   string security_enabled = 32;  // yes or no
+  string sysctl_action = 33;     // kind "sysctl": set or remove
+  string sysctl_key = 34;        // kind "sysctl": one of the keys the page offers
+  string sysctl_value = 35;      // kind "sysctl", set: a whole number
+  bool ack_risk = 36;            // the person read the warning that came with the plan
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -973,6 +978,36 @@ message BootLineView {
   string after = 14;        // and after
   bool netboot = 15;
   repeated string files = 16;
+}
+
+message GetSysctlRequest {}
+
+// SysctlKey is one kernel setting the page offers, with its running value and where it comes from.
+message SysctlKey {
+  string key = 1;
+  string description = 2;
+  string range = 3;             // for example "0 to 100"
+  string live = 4;              // what the kernel has now; empty if the setting does not exist on this kernel
+  string saved = 5;             // what Pi Controller's own file sets; empty if it does not
+  string risk = 6;              // what can go wrong, empty if nothing notable
+  string overridden_by = 7;     // a later file that sets it again, so the saved value would not hold after a restart
+  string overridden_value = 8;
+  bool present = 9;             // the kernel has this setting
+}
+
+// SysctlFile is a file the system reads its settings from, in the order they apply.
+message SysctlFile {
+  string path = 1;
+  bool ours = 2;
+  repeated string settings = 3; // key = value lines, comments left out
+}
+
+message GetSysctlResponse {
+  repeated SysctlKey keys = 1;
+  repeated SysctlFile files = 2;
+  bool can_change = 3;
+  string problem = 4;           // why changes are not offered (for example a file of the same name that is not ours)
+  bool netboot = 5;
 }
 
 // FormatRequest asks to erase one whole disk. The device, the filesystem and the label make the plan;
