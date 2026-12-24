@@ -115,6 +115,7 @@ func (s *JoinService) recordPin(nodeID uint, fingerprint string, replaced bool) 
 	if fingerprint != "" {
 		if err := s.pins.SetPin(nodeID, fingerprint); err != nil {
 			s.log.WithError(err).WithField("node_id", nodeID).Error("Could not record the agent certificate of a node that joined")
+			return false, fmt.Errorf("the node joined but its agent certificate could not be recorded; join again: %w", err)
 		}
 		return false, nil
 	}
@@ -149,4 +150,22 @@ func liveToken(db *gorm.DB, plain string) (allowReplace, ok bool) {
 		return false, false
 	}
 	return t.AllowReplace, true
+}
+
+// markBeforeReplace makes a registered node TLS-only before its record is
+// replaced, so a failure to store the marker stops the replacement instead of
+// leaving a replaced node eligible for the plaintext fallback. It does nothing
+// unless a confirmed replacement of an existing node is about to happen.
+func (s *JoinService) markBeforeReplace(db *gorm.DB, mac string, replace, self bool) error {
+	if !replace || self || s.pins == nil {
+		return nil
+	}
+	existing, err := registeredNode(db, mac)
+	if err != nil || existing == nil {
+		return err
+	}
+	if err := s.pins.MarkTLSOnly(existing.ID); err != nil {
+		return fmt.Errorf("could not mark the node being replaced as TLS-only: %w", err)
+	}
+	return nil
 }

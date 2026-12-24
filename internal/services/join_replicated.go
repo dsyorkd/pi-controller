@@ -69,6 +69,9 @@ func (s *JoinService) replicateIdentity(req JoinRequest, agentToken string) (*mo
 	if err := checkReplace(existing, req.Replace, req.self); err != nil {
 		return nil, false, err
 	}
+	if err := s.markBeforeReplace(s.db.DB(), req.MACAddress, req.Replace, req.self); err != nil {
+		return nil, false, err
+	}
 	before := int64(0)
 	if existing != nil {
 		before = 1

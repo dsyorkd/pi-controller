@@ -152,6 +152,9 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 			return ErrUnauthorized
 		}
 		req.Replace = allow
+		if err := s.markBeforeReplace(tx, req.MACAddress, req.Replace, req.self); err != nil {
+			return err
+		}
 		// Atomically consume the token: only one concurrent caller can win.
 		res := tx.Model(&models.JoinToken{}).
 			Where("token_hash = ? AND used_at IS NULL AND expires_at > ?", hashToken(req.Token), now).
