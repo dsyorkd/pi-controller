@@ -31,9 +31,10 @@ func collectSecurity(ctx context.Context, e sysEnv) *pb.GetSecurityResponse {
 	r.Fail2Ban = securityFail2ban(ctx, e)
 	r.Mac = securityMAC(e)
 	r.Logins = securityLogins(ctx, e)
-	securitySudo(e, r)
-	securityAccounts(e, r)
-	securityWarnings(r)
+	sd := readSudoers(e)
+	securitySudo(sd, r)
+	securityAccounts(e, sd, r)
+	securityWarnings(e, sd, r)
 	return r
 }
 
@@ -334,107 +335,22 @@ func readTail(path string, n int64) ([]byte, error) {
 	return buf, nil
 }
 
-var reSudoRule = regexp.MustCompile(`^(\S+)\s+(\S+)\s*=\s*(?:\(([^)]*)\)\s*)?(.*)$`)
-
-// runsAsRoot says whether a rule's "(user:group)" part lets the person become root. An empty part means root; a rule
-// limited to another user, such as (postgres), does not give root.
-func runsAsRoot(runAs string) bool {
-	runAs = strings.TrimSpace(runAs)
-	if runAs == "" {
-		return true
-	}
-	user := strings.TrimSpace(strings.SplitN(runAs, ":", 2)[0])
-	if user == "" { // "(:group)": the user stays the same
-		return false
-	}
-	for _, u := range strings.Split(user, ",") {
-		if u = strings.TrimSpace(u); u == "ALL" || u == "root" {
-			return true
+// securitySudo lists the rules read from sudoers. A partial reading is never presented as the whole answer: with
+// aliases, includes that are not followed or unreadable files, sudo_known is false and sudo_detail says why.
+func securitySudo(sd sudoersRead, r *pb.GetSecurityResponse) {
+	r.SudoKnown = sd.complete()
+	r.SudoDetail = sd.detail()
+	for _, x := range sd.rules {
+		if len(r.SudoRules) >= maxSecuritySudoRules {
+			r.Truncated = true
+			break
 		}
-	}
-	return false
-}
-
-func securitySudo(e sysEnv, r *pb.GetSecurityResponse) {
-	files := []string{"/etc/sudoers"}
-	if ents, err := os.ReadDir(e.fs.path("/etc/sudoers.d")); err == nil {
-		for _, ent := range ents {
-			if !ent.IsDir() && !strings.ContainsAny(ent.Name(), ".~") {
-				files = append(files, "/etc/sudoers.d/"+ent.Name())
-			}
-		}
-	}
-	r.SudoKnown = true
-	var gaps []string
-	gap := func(why string) {
-		for _, g := range gaps {
-			if g == why {
-				return
-			}
-		}
-		gaps = append(gaps, why)
-	}
-	read := 0
-	defer func() {
-		if read == 0 {
-			r.SudoKnown = false
-			gap("sudoers could not be read (it needs root)")
-		}
-		if len(gaps) > 0 {
-			r.SudoKnown = false // a partial list must not read as the whole answer
-			r.SudoDetail = strings.Join(gaps, "; ")
-		}
-	}()
-	for _, f := range files {
-		b, err := os.ReadFile(e.fs.path(f))
-		if err != nil {
-			if !os.IsNotExist(err) {
-				gap(f + " could not be read")
-			}
-			continue
-		}
-		read++
-		text := strings.ReplaceAll(string(b), "\\\n", " ")
-		for i, line := range strings.Split(text, "\n") {
-			line = strings.TrimSpace(line)
-			low := strings.ToLower(line)
-			switch {
-			case line == "":
-				continue
-			case strings.HasPrefix(low, "@includedir") || strings.HasPrefix(low, "#includedir"):
-				if strings.TrimSpace(line[len("@includedir"):]) != "/etc/sudoers.d" {
-					gap(f + " includes another folder (" + clip(strings.TrimSpace(line[len("@includedir"):]), 60) + "), which is not read here")
-				}
-				continue
-			case strings.HasPrefix(low, "@include") || strings.HasPrefix(low, "#include"):
-				gap(f + " includes another file, which is not read here")
-				continue
-			case strings.HasPrefix(line, "#") || strings.HasPrefix(line, "Defaults"):
-				continue
-			case strings.Contains(line, "_Alias ") || strings.Contains(line, "_Alias\t"):
-				gap(f + " defines aliases, so rules that use them may be missed or misread")
-				continue
-			}
-			m := reSudoRule.FindStringSubmatch(line)
-			if m == nil {
-				continue
-			}
-			if len(r.SudoRules) >= maxSecuritySudoRules {
-				r.Truncated = true
-				return
-			}
-			cmds := strings.TrimSpace(m[4])
-			rule := &pb.SecuritySudoRule{Who: clip(m[1], 60), RunAs: clip(m[3], 60), File: f, Line: toInt32(i + 1)}
-			rule.Nopasswd = strings.Contains(cmds, "NOPASSWD:")
-			cmds = strings.TrimSpace(strings.NewReplacer("NOPASSWD:", "", "PASSWD:", "", "SETENV:", "", "NOSETENV:", "").Replace(cmds))
-			rule.AllCommands = cmds == "ALL"
-			rule.Commands = clip(cmds, 160)
-			r.SudoRules = append(r.SudoRules, rule)
-		}
+		r.SudoRules = append(r.SudoRules, &pb.SecuritySudoRule{Who: clip(x.who, 60), RunAs: clip(x.runAs, 60), Commands: clip(x.commands, 160),
+			Nopasswd: x.nopasswd, AllCommands: x.all && x.commands == "ALL", File: x.file, Line: toInt32(x.line)})
 	}
 }
 
-func securityAccounts(e sysEnv, r *pb.GetSecurityResponse) {
+func securityAccounts(e sysEnv, sd sudoersRead, r *pb.GetSecurityResponse) {
 	b, err := os.ReadFile(e.fs.path("/etc/shadow"))
 	if err != nil {
 		return // accounts_known stays false: the passwords' state cannot be told
@@ -477,8 +393,11 @@ func securityAccounts(e sysEnv, r *pb.GetSecurityResponse) {
 		}
 		a := &pb.SecurityAccount{Name: clip(u.name, 40), Uid: u.uid, Shell: clip(u.shell, 60), CanLogin: login, State: "unknown"}
 		groups := groupsOf(e, u)
-		a.Sudo = fullSudo(r.SudoRules, u.name, groups)
-		if !a.Sudo && hasSudoRules(r.SudoRules, u.name, groups) {
+		a.Sudo = sudoGroup(groups)
+		if !a.Sudo && sd.complete() {
+			a.Sudo, _ = sudoFullFor(e, sd.rules, u.name, groups)
+		}
+		if !a.Sudo && sudoLimitedFor(e, sd.rules, u.name, groups) {
 			a.LimitedSudo = true
 			a.Note = strings.TrimSpace(a.Note + " limited sudo, which may still allow full root access (rsync, editors, find, less and similar tools can start a root shell)")
 		}
@@ -515,7 +434,7 @@ func securityRank(a *pb.SecurityAccount) int {
 	return 3
 }
 
-func securityWarnings(r *pb.GetSecurityResponse) {
+func securityWarnings(e sysEnv, sd sudoersRead, r *pb.GetSecurityResponse) {
 	w := func(s string) { r.Warnings = append(r.Warnings, s) }
 	if a := r.AutoUpdates; a != nil && a.Known && !a.Enabled {
 		w("security updates are not installed automatically on this node")
@@ -531,9 +450,9 @@ func securityWarnings(r *pb.GetSecurityResponse) {
 			w("the account " + a.Name + " has user id 0, the same as root")
 		}
 	}
-	for _, s := range r.SudoRules {
-		if s.Nopasswd && s.AllCommands && runsAsRoot(s.RunAs) && s.Who != "root" && s.Who != "%root" {
-			w(s.Who + " can run anything as root without a password (" + filepath.Base(s.File) + ":" + strconv.Itoa(int(s.Line)) + ")")
+	for _, x := range sd.rules {
+		if x.allNoPasswd && x.fullRoot() && !x.negated && sudoHostApplies(e, x.host) && x.who != "root" && x.who != "%root" {
+			w(x.who + " can run anything as root without a password (" + filepath.Base(x.file) + ":" + strconv.Itoa(x.line) + ")")
 		}
 	}
 	if l := r.Logins; l != nil && l.Known && l.Total >= 50 {
@@ -548,40 +467,12 @@ func (s *AgentService) GetSecurity(ctx context.Context, _ *pb.GetSecurityRequest
 	return collectSecurity(ctx, realSysEnv()), nil
 }
 
-// ruleApplies says whether a sudoers rule's subject is this account, its groups, or everyone.
-func ruleApplies(who, name string, groups []string) bool {
-	if who == "ALL" || who == name {
-		return true
-	}
-	for _, g := range groups {
-		if who == "%"+g {
-			return true
-		}
-	}
-	return false
-}
-
-func hasSudoRules(rules []*pb.SecuritySudoRule, name string, groups []string) bool {
-	for _, r := range rules {
-		if ruleApplies(r.Who, name, groups) {
-			return true
-		}
-	}
-	return false
-}
-
-// fullSudo says whether an account can run anything as root: through a sudo-style group or a rule that grants ALL
-// as root. A rule that allows only a few commands, or only another user (postgres), does not make an administrator.
-func fullSudo(rules []*pb.SecuritySudoRule, name string, groups []string) bool {
+// sudoGroup says whether a group list holds one of the groups that grant sudo on the common distributions.
+func sudoGroup(groups []string) bool {
 	for _, g := range groups {
 		if g == "sudo" || g == "wheel" || g == "admin" {
 			return true
 		}
 	}
-	for _, r := range rules {
-		if r.AllCommands && runsAsRoot(r.RunAs) && ruleApplies(r.Who, name, groups) {
-			return true
-		}
-	}
-	return name == "root"
+	return false
 }
