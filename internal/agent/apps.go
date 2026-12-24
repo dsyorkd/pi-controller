@@ -210,7 +210,8 @@ func (m *AppManager) ensureDocker(ctx context.Context) error {
 	if werr != nil {
 		return fmt.Errorf("write Docker install script: %w", werr)
 	}
-	if out, err := m.runner.Run(ctx, nil, "sh", f.Name()); err != nil {
+	// The Docker installer runs package managers: see withStopGrace.
+	if out, err := m.runner.Run(withStopGrace(ctx, killGraceDefault), nil, "sh", f.Name()); err != nil {
 		return fmt.Errorf("Docker install failed: %w: %s", err, tail(string(out)))
 	}
 	return nil
