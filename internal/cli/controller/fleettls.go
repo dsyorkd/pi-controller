@@ -14,6 +14,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
+	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
@@ -158,13 +159,17 @@ func (l *identityLoader) get() (*tls.Certificate, error) {
 // root, sealed with the fleet secret, so any serving node can sign
 // certificates and approve requests.
 func shareCA(cfg *config.Config, svc *services.CAService, repl services.Replicator) error {
-	secret, err := os.ReadFile(cfg.Fleet.SecretFile)
-	if err != nil || len(secret) == 0 {
-		return fmt.Errorf("fleet.secret_file %q could not be read", cfg.Fleet.SecretFile)
+	secret, err := fleetsecret.LoadStrict(cfg.Fleet.SecretFile)
+	if err != nil {
+		return fmt.Errorf("fleet.secret_file: %w", err)
 	}
 	svc.SetReplicator(repl)
 	svc.SetJoiner(!cfg.Fleet.Replication.Bootstrap)
-	svc.SetSealingSecret(secret)
+	var legacy [][]byte
+	if old, lerr := fleetsecret.Legacy(cfg.Fleet.SecretFile); lerr == nil {
+		legacy = append(legacy, old)
+	}
+	svc.SetSealingSecret(fleetsecret.Derive(secret, "pi-fleet/ca-seal/v2"), legacy...)
 	if cfg.Fleet.Replication.Bootstrap {
 		_, err = svc.Init("")
 		return err

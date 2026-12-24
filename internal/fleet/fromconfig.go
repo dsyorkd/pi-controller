@@ -1,12 +1,10 @@
 package fleet
 
 import (
-	"crypto/sha256"
 	"fmt"
-	"os"
-	"strings"
 
 	"github.com/dsyorkd/pi-controller/internal/config"
+	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 )
 
@@ -23,16 +21,14 @@ func StartFromConfig(cfg *config.Config, name string, meta Meta, extraSeeds []st
 	}
 	var key []byte
 	if cfg.Fleet.SecretFile != "" {
-		raw, err := os.ReadFile(cfg.Fleet.SecretFile)
+		secret, warnings, err := fleetsecret.Load(cfg.Fleet.SecretFile)
 		if err != nil {
-			return nil, fmt.Errorf("fleet: read secret_file: %w", err)
+			return nil, fmt.Errorf("fleet: %w", err)
 		}
-		secret := strings.TrimSpace(string(raw))
-		if secret == "" {
-			return nil, fmt.Errorf("fleet: secret_file %s is empty", cfg.Fleet.SecretFile)
+		for _, w := range warnings {
+			log.Warn(w)
 		}
-		sum := sha256.Sum256([]byte(secret))
-		key = sum[:]
+		key = fleetsecret.GossipKey(secret)
 	} else {
 		log.Warn("Fleet gossip has no secret_file: anyone on the network can join the fleet's membership list")
 	}

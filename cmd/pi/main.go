@@ -107,6 +107,7 @@ or "role:" in the config file).
 func fleetCommand() *cobra.Command {
 	fleet := agentcmd.NewFleetCommand()
 	fleet.AddCommand(controller.NewRecoverCommand())
+	fleet.AddCommand(controller.NewSecretCommand())
 	return fleet
 }
 

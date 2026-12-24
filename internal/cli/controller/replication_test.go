@@ -112,6 +112,19 @@ func TestReplicationNeedsTheFleetSecret(t *testing.T) {
 	assert.ErrorContains(t, err, "secret_file")
 }
 
+func TestReplicationRefusesAWeakFleetSecret(t *testing.T) {
+	cfg := replConfig(t, "a", 18506, true)
+	require.NoError(t, os.WriteFile(cfg.Fleet.SecretFile, []byte("short"), 0o600))
+	_, err := startReplication(cfg, testDB(t), logger.Default())
+	assert.ErrorContains(t, err, "not good enough")
+	assert.ErrorContains(t, err, "pi fleet secret")
+
+	require.NoError(t, os.WriteFile(cfg.Fleet.SecretFile, []byte("0123456789abcdef0123"), 0o644))
+	require.NoError(t, os.Chmod(cfg.Fleet.SecretFile, 0o644))
+	_, err = startReplication(cfg, testDB(t), logger.Default())
+	assert.ErrorContains(t, err, "other users")
+}
+
 func TestLoginKeyAndStoredSecretsKeyAreSharedWithAJoiner(t *testing.T) {
 	log := logger.Default()
 	type side struct {

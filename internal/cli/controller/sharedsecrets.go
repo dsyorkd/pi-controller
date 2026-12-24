@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
+	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/services"
@@ -38,6 +38,7 @@ type sharedSecrets struct {
 	node    *replicated.Node
 	auth    *middleware.AuthManager
 	box     *services.SecretBox
+	legacy  *services.SecretBox
 	seed    bool
 	jwtPath string
 	keyPath string
@@ -47,12 +48,20 @@ type sharedSecrets struct {
 // fleetSecretBox seals shared secrets under a key derived from the fleet
 // secret file.
 func fleetSecretBox(secretFile string) (*services.SecretBox, error) {
-	raw, err := os.ReadFile(secretFile)
-	if err != nil || len(raw) == 0 {
-		return nil, fmt.Errorf("fleet.secret_file %q is needed to share secrets and could not be read", secretFile)
+	secret, err := fleetsecret.LoadStrict(secretFile)
+	if err != nil {
+		return nil, fmt.Errorf("fleet.secret_file is needed to share secrets: %w", err)
 	}
-	sum := sha256.Sum256(append([]byte("pi-fleet/shared-secrets/v1\n"), raw...))
-	return services.NewSecretBoxFromKey(sum[:])
+	return services.NewSecretBoxFromKey(fleetsecret.Derive(secret, "pi-fleet/shared-secrets/v2"))
+}
+
+// legacySecretBox opens what was sealed before keys were derived per purpose.
+func legacySecretBox(secretFile string) (*services.SecretBox, error) {
+	raw, err := fleetsecret.Legacy(secretFile)
+	if err != nil {
+		return nil, err
+	}
+	return services.NewSecretBoxFromKey(fleetsecret.LegacySharedKey(raw))
 }
 
 // startSecretSync shares the signing and stored-secrets keys until ctx ends.
@@ -63,7 +72,8 @@ func startSecretSync(ctx context.Context, cfg *config.Config, db *storage.Databa
 	if err != nil {
 		return err
 	}
-	s := &sharedSecrets{
+	old, _ := legacySecretBox(cfg.Fleet.SecretFile)
+	s := &sharedSecrets{legacy: old,
 		db: db, repl: repl, node: node, auth: auth, box: box, seed: cfg.Fleet.Replication.Bootstrap, log: log,
 		jwtPath: filepath.Join(cfg.App.DataDir, "jwt.secret"),
 	}
@@ -134,6 +144,12 @@ func (s *sharedSecrets) publish(setting, path string) error {
 
 func (s *sharedSecrets) adopt(setting, path, sealed string) error {
 	enc, err := s.box.Open(sealed)
+	if err != nil && s.legacy != nil {
+		if old, oerr := s.legacy.Open(sealed); oerr == nil {
+			enc, err = old, nil
+			s.reseal(setting, enc)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("open the fleet's shared secret: %w", err)
 	}
@@ -153,6 +169,21 @@ func (s *sharedSecrets) adopt(setting, path, sealed string) error {
 	}
 	s.log.WithField("setting", setting).Info("Now using the fleet's shared secret")
 	return nil
+}
+
+// reseal replaces a value sealed under the old key with one under the current
+// key. Only the leader does it, so two nodes do not race.
+func (s *sharedSecrets) reseal(setting, enc string) {
+	if s.node == nil || !s.node.IsLeader() {
+		return
+	}
+	sealed, err := s.box.Seal(enc)
+	if err == nil {
+		err = s.repl.Replicate(replicated.Command{Type: replicated.CmdSetSetting, Key: setting, Value: sealed})
+	}
+	if err != nil {
+		s.log.WithError(err).WithField("setting", setting).Warn("Could not seal a shared secret again under the new key")
+	}
 }
 
 // writeFileAtomic replaces path with data, readable by the owner only.
