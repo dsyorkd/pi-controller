@@ -139,8 +139,13 @@ func (dnsChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.Sy
 			return p, nil
 		}
 		p.Steps = []string{"rewrite the nameserver and search lines of " + resolvConf}
+	case "networkmanager":
+		nmDNSPlan(ctx, e, c, p, servers, search)
+		if p.Refused != "" {
+			return p, nil
+		}
 	default:
-		p.Refused = "DNS on this node is managed by " + cur.Resolver + "; change it on the network connection instead (network settings)"
+		p.Refused = "DNS on this node is managed by " + cur.Resolver + " and is not changed from here"
 		return p, nil
 	}
 	p.Steps = append(p.Steps, "ask each new server a question to check it answers")
@@ -161,6 +166,8 @@ func searchSuffix(search []string) string {
 func (dnsChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *stepper) error {
 	servers, search, _ := cleanDNS(c)
 	switch collectDNS(e).Resolver {
+	case "networkmanager":
+		return nmDNSApply(ctx, e, c, s, servers, search)
 	case "systemd-resolved":
 		var b strings.Builder
 		b.WriteString("[Resolve]\nDNS=" + strings.Join(servers, " ") + "\n")
@@ -196,6 +203,11 @@ func (dnsChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *ste
 // node would be left without working names.
 func (dnsChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error {
 	servers, _, _ := cleanDNS(c)
+	if collectDNS(e).Resolver == "networkmanager" {
+		if err := nmDNSVerify(ctx, e, c, servers); err != nil {
+			return err
+		}
+	}
 	var last error
 	for _, sv := range servers {
 		if err := dnsProbe(ctx, sv); err == nil {

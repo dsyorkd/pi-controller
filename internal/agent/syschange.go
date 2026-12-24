@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,7 @@ type undoStep struct {
 	Mode    uint32   `json:"mode,omitempty"`    // file
 	Target  string   `json:"target,omitempty"`  // link: where it pointed
 	Argv    []string `json:"argv,omitempty"`    // cmd
+	Wrote   string   `json:"wrote,omitempty"`   // file: SHA-256 of what this change wrote, so a later edit is not undone over
 }
 
 // changeRecord is the journal of one change.
@@ -83,6 +85,8 @@ type changeRecord struct {
 	Deadline time.Time  `json:"deadline,omitempty"`
 	Finished time.Time  `json:"finished,omitempty"`
 	Undo     []undoStep `json:"undo"`
+	Why      string     `json:"why,omitempty"`   // what a roll back is for, kept while it is retried
+	Final    string     `json:"final,omitempty"` // the state it ends in once rolled back
 }
 
 // stepper is how a change records an undo and then does its step.
@@ -106,6 +110,8 @@ func (s *stepper) writeFile(p string, data []byte, mode os.FileMode) error {
 	} else {
 		step.Absent = true
 	}
+	sum := sha256.Sum256(data)
+	step.Wrote = hex.EncodeToString(sum[:])
 	s.rec.Undo = append(s.rec.Undo, step)
 	s.save()
 	return atomicWrite(full, data, mode)
@@ -141,6 +147,13 @@ func (s *stepper) run(ctx context.Context, undo []string, argv ...string) error 
 		return fmt.Errorf("%s: %w %s", strings.Join(argv, " "), err, firstLine(string(out), nil))
 	}
 	return nil
+}
+
+// record saves an undo command in the journal without running anything, so a
+// change that takes several steps has all its undos on disk before the first.
+func (s *stepper) record(undo []string) {
+	s.rec.Undo = append(s.rec.Undo, undoStep{Op: "cmd", Argv: undo})
+	s.save()
 }
 
 // atomicWrite writes a file by writing a new one beside it and renaming.
@@ -201,6 +214,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return ntpChange{}, nil
 	case changeKindDNS:
 		return dnsChange{}, nil
+	case changeKindNetwork:
+		return networkChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -263,8 +278,11 @@ func status2pb(r *changeRecord) *pb.SystemChangeStatus {
 
 // revert puts back what a change did, last step first. It keeps going past a
 // step that fails, because putting back as much as possible is better than
-// stopping, and reports what failed.
-func revert(ctx context.Context, e sysEnv, rec *changeRecord) error {
+// stopping, and reports what failed. It can be run again: every step sets
+// something to a known value. A file that was edited after the change is still
+// put back, because the node needs the old one; the edited copy is kept beside
+// it and named in the notes.
+func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, err error) {
 	var errs []error
 	for i := len(rec.Undo) - 1; i >= 0; i-- {
 		u := rec.Undo[i]
@@ -272,6 +290,9 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) error {
 		switch u.Op {
 		case "file":
 			full := e.fs.path(u.Path)
+			if note := keepEditedCopy(full, u, rec.ID); note != "" {
+				notes = append(notes, note)
+			}
 			if u.Absent {
 				if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
 					errs = append(errs, err)
@@ -294,21 +315,69 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) error {
 		}
 		cancel()
 	}
-	return errors.Join(errs...)
+	return notes, errors.Join(errs...)
 }
+
+// keepEditedCopy saves a file that someone or something changed after this
+// change wrote it, before the old one is put back. A file that already holds
+// what is about to be restored (an earlier pass) needs no copy.
+func keepEditedCopy(full string, u undoStep, id string) string {
+	if u.Wrote == "" {
+		return ""
+	}
+	cur, err := os.ReadFile(full)
+	if err != nil {
+		return ""
+	}
+	if sum := sha256.Sum256(cur); hex.EncodeToString(sum[:]) == u.Wrote {
+		return ""
+	}
+	if !u.Absent && string(cur) == string(u.Content) {
+		return ""
+	}
+	keep := full + ".pi-edited-" + id
+	if err := atomicWrite(keep, cur, 0o600); err != nil {
+		return u.Path + " was edited after this change and could not be saved before it was put back: " + err.Error()
+	}
+	return u.Path + " was edited after this change; the old one was put back and your version is kept at " + u.Path + ".pi-edited-" + id
+}
+
+// revertRetry is how long to wait before trying a roll back again; a variable for tests.
+var revertRetry = 15 * time.Second
+
+// retryRevert says whether a roll back that failed is tried again. For network
+// and DNS changes the usual cause is NetworkManager not being up yet (at boot),
+// and giving up would leave the node on a setting that was never confirmed.
+func retryRevert(kind string) bool { return kind == changeKindNetwork || kind == changeKindDNS }
 
 // settleRevert rolls a change back and records how that went. c.mu must not be held.
 func (c *changes) settleRevert(e sysEnv, rec *changeRecord, why string, finalState string) {
-	err := revert(context.Background(), e, rec)
+	notes, err := revert(context.Background(), e, rec)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	detail := why
+	for _, n := range notes {
+		detail += "; " + n
+	}
+	if err != nil && retryRevert(rec.Kind) {
+		rec.State, rec.Why, rec.Final = changeReverting, why, finalState
+		rec.Detail = detail + "; rolling back is not finished (" + err.Error() + "), trying again in " + revertRetry.String()
+		c.save(rec)
+		t := time.AfterFunc(revertRetry, func() { c.settleRevert(e, rec, why, finalState) })
+		if old := c.timers[rec.ID]; old != nil {
+			old.Stop()
+		}
+		c.timers[rec.ID] = t
+		return
+	}
 	rec.Finished = time.Now()
-	rec.State = finalState
-	rec.Detail = why
+	rec.State, rec.Why, rec.Final = finalState, "", ""
+	rec.Detail = detail
 	if err != nil {
-		rec.Detail = why + "; rolling back did not finish cleanly: " + err.Error()
+		rec.Detail = detail + "; rolling back did not finish cleanly: " + err.Error()
 	}
 	c.save(rec)
+	delete(c.timers, rec.ID)
 }
 
 // watch rolls the change back at its deadline unless it was confirmed.
@@ -364,7 +433,14 @@ func (c *changes) recoverAll(e sysEnv) {
 			case r.State == changeApplying:
 				c.settleRevert(e, r, "the agent stopped while this was being applied, so it was rolled back", changeFailed)
 			case r.State == changeReverting:
-				c.settleRevert(e, r, "the agent stopped while this was being rolled back, so it was rolled back again", changeReverted)
+				why, final := r.Why, r.Final
+				if why == "" {
+					why = "the agent stopped while this was being rolled back, so it was rolled back again"
+				}
+				if final == "" {
+					final = changeReverted
+				}
+				c.settleRevert(e, r, why, final)
 			case r.State == changePending && time.Now().After(r.Deadline):
 				c.settleRevert(e, r, "it was not confirmed before the agent restarted, so it was rolled back", changeReverted)
 			case r.State == changePending:
@@ -406,6 +482,9 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	if err := ensureJobDir(c.dir); err != nil {
 		return nil, status.Errorf(codes.Internal, "cannot keep a record to roll back from: %v", err)
 	}
+	if msg := packageWorkBusy(e); msg != "" {
+		return nil, status.Errorf(codes.FailedPrecondition, "%s; wait for it to finish before changing settings", msg)
+	}
 	c.mu.Lock()
 	for _, r := range c.load() {
 		if r.State == changeApplying || r.State == changePending || r.State == changeReverting {
@@ -436,6 +515,34 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	c.mu.Unlock()
 	c.watch(e, rec)
 	return status2pb(rec), nil
+}
+
+// packageWorkBusy says why a settings change must wait: package work changes
+// files, services and the network at the same time.
+func packageWorkBusy(e sysEnv) string {
+	agentJobs.recoverLatest(e)
+	agentJobs.mu.Lock()
+	msg := agentJobs.runningMessage()
+	agentJobs.mu.Unlock()
+	if msg != "" {
+		return msg
+	}
+	if mgr := detectPackageManager(e.has); mgr != "" && packageManagerBusy(e, mgr) {
+		return busyMessage
+	}
+	return ""
+}
+
+// inFlight says whether a change is being applied, waited on or rolled back.
+func (c *changes) inFlight() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, r := range c.load() {
+		if r.State == changeApplying || r.State == changePending || r.State == changeReverting {
+			return "a settings change (" + r.Summary + ") is still waiting to be confirmed or rolled back"
+		}
+	}
+	return ""
 }
 
 // confirm keeps a change: the node was reached after it, so it is safe.
