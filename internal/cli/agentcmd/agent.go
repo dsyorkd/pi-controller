@@ -222,9 +222,20 @@ func runAgent(cmd *cobra.Command, args []string) error {
 
 	structuredLogger.Info("Pi Agent started successfully")
 
+	var serveErrors <-chan error // nil (blocks forever) when no server runs
+	if agentServer != nil {
+		serveErrors = agentServer.Errors()
+	}
+
 	// Main agent loop
 	for {
 		select {
+		case err := <-serveErrors:
+			// Nothing is listening any more; exit non-zero so systemd restarts us.
+			structuredLogger.WithError(err).Error("Agent server stopped")
+			cancel()
+			return fmt.Errorf("agent server stopped: %w", err)
+
 		case sig := <-sigChan:
 			structuredLogger.WithField("signal", sig).Info("Received shutdown signal")
 

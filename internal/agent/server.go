@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -19,7 +20,11 @@ type Server struct {
 	logger       logger.Interface
 	server       *grpc.Server
 	agentService *AgentService
+	serveErr     chan error // receives the error if Serve stops on its own
 }
+
+// stopGrace is how long Stop waits for in-flight calls before cutting them off.
+const stopGrace = 15 * time.Second
 
 // Config contains server configuration
 type Config struct {
@@ -100,6 +105,7 @@ func NewServer(config *Config, logger logger.Interface) (*Server, error) {
 		address:      config.GetAddress(),
 		logger:       logger.WithField("component", "agent-server"),
 		server:       grpcServer,
+		serveErr:     make(chan error, 1),
 		agentService: agentService,
 	}
 
@@ -135,18 +141,35 @@ func (s *Server) Start(ctx context.Context) error {
 	go func() {
 		if err := s.server.Serve(listener); err != nil {
 			s.logger.WithError(err).Error("gRPC server error")
+			s.serveErr <- err // buffered; read by whoever runs the agent
 		}
 	}()
 
 	return nil
 }
 
+// Errors delivers the error if the server stops serving by itself, so the agent
+// can exit and be restarted instead of running on with nothing listening.
+func (s *Server) Errors() <-chan error { return s.serveErr }
+
 // Stop gracefully stops the server
 func (s *Server) Stop() error {
 	s.logger.Info("Shutting down Pi Agent server")
 
 	// Stop gRPC server
-	s.server.GracefulStop()
+	// A client that never finishes a call must not stop the agent from exiting.
+	done := make(chan struct{})
+	go func() {
+		s.server.GracefulStop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(stopGrace):
+		s.logger.Warn("Calls still running after the grace period; closing them")
+		s.server.Stop()
+		<-done
+	}
 
 	// Close agent service
 	if err := s.agentService.Close(); err != nil {
