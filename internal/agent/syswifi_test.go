@@ -290,6 +290,15 @@ func TestJoiningANetworkWritesOneRootOnlyFileAndKeepsThePassphraseOutOfEverythin
 	assert.Contains(t, string(b), "key-mgmt=wpa-psk")
 	assert.Contains(t, string(b), "interface-name=wlan0")
 	assert.Equal(t, "aaaaaaa1-0000-4000-8000-000000000000", f.active["wlan0"])
+	var rmStep []string
+	for _, r := range c.load() {
+		for _, u := range r.Undo {
+			if u.Op == "cmd" && len(u.Argv) > 0 && u.Argv[0] == "rm" {
+				rmStep = u.Argv
+			}
+		}
+	}
+	assert.Contains(t, rmStep, wifiKeyfilePath("aaaaaaa1-0000-4000-8000-000000000000")+".pi-new", "the undo also removes a half-written copy, which would hold the passphrase")
 
 	_, err = c.confirm(e, st.ChangeId)
 	require.NoError(t, err)

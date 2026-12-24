@@ -521,7 +521,7 @@ func (a wifiChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *
 	// Every undo is saved before the first step: put the old connection back, then take the new profile away
 	// (and its file, in case NetworkManager never loaded it). No undo carries the passphrase.
 	s.record(back)
-	s.record([]string{"rm", "-f", path})
+	s.record([]string{"rm", "-f", path, path + ".pi-new"}) // the half-written copy holds the passphrase too
 	s.record([]string{nmcli, "connection", "delete", "uuid", uuid})
 	if err := atomicWrite(s.e.fs.path(path), wifiKeyfile(w, uuid), 0o600); err != nil {
 		return fmt.Errorf("could not write the network profile: %w", err)
