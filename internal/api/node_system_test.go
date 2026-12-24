@@ -202,7 +202,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"POST", "/api/v1/nodes/1/system/packages/jobs", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/packages/jobs", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "viewer", http.StatusForbidden},
-		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "operator", http.StatusOK},
+		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "admin", http.StatusOK},
 		{"GET", "/api/v1/nodes/1/system/actions", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/actions", "admin", http.StatusOK},
 	} {
@@ -233,6 +234,17 @@ func TestTimeoutIsRecordedAsUnknownNotFailed(t *testing.T) {
 	require.NoError(t, db.DB().First(&act).Error)
 	assert.Equal(t, models.NodeActionUnknown, act.Result)
 	assert.Contains(t, act.Detail, "may have run")
+}
+
+func TestPackageStartTimeoutIsRecordedAsUnknown(t *testing.T) {
+	agent := &fakeSystemAgent{err: status.Error(codes.DeadlineExceeded, "context deadline exceeded")}
+	srv, db := systemServer(t, agent)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+	rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/jobs", "", `{"action":"install","packages":["htop"]}`)
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, models.NodeActionUnknown, act.Result)
+	assert.Contains(t, act.Detail, "may have started")
 }
 
 func TestStartUpSettlesRecordsLeftStarted(t *testing.T) {

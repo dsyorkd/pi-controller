@@ -254,8 +254,15 @@ func (s *NodeSystemService) StartPackageJob(ctx context.Context, nodeID uint, ac
 	}
 	id, err := s.agent.StartPackageJob(ctx, node, action, pkgs, allowNetboot)
 	if err != nil {
+		result, detail := models.NodeActionFailed, ""
+		if timedOut(err) {
+			result, detail = models.NodeActionUnknown, "no answer in time; the job may have started"
+		}
 		err = systemAgentError(err)
-		_ = s.db.DB().Model(rec).Updates(map[string]any{"result": models.NodeActionFailed, "detail": err.Error()}).Error
+		if detail == "" {
+			detail = err.Error()
+		}
+		_ = s.db.DB().Model(rec).Updates(map[string]any{"result": result, "detail": detail}).Error
 		return "", err
 	}
 	_ = s.db.DB().Model(rec).Update("detail", "job "+id).Error

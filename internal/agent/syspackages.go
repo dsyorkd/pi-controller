@@ -2,90 +2,163 @@ package agent
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"io"
-	"math"
 	"os"
-	"os/exec"
+	"path"
 	"regexp"
 	"strings"
-	"sync"
-	"syscall"
-	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/timestamppb"
-
-	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
 const (
 	maxJobPackages = 20
-	maxJobLines    = 5000
-	maxLineLength  = 2000
-	jobTimeout     = 30 * time.Minute
+
+	aptGet         = "apt-get"
+	nonInteractive = "--non-interactive"
+	noConfirm      = "--noconfirm"
+	dpkgLock       = "DPkg::Lock::Timeout=60"
 )
 
 // packageName is what every package manager accepts in a name, and it cannot
 // start with a dash, so a name is never read as an option.
 var packageName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._:@-]{0,100}$`)
 
-// protectedPackages are never removed from the UI: losing them cuts the node
-// off or breaks the package manager itself.
-var protectedPackages = map[string]bool{
-	"openssh-server": true, "openssh-client": true, "openssh": true, "openssh-server-pam": true,
-	"network-manager": true, "NetworkManager": true, "networkmanager": true, "systemd": true, "systemd-sysv": true,
-	"dhcpcd": true, "dhcpcd5": true, "dhcpcd-base": true, "ifupdown": true, "netplan.io": true, "netplan": true,
-	"sudo": true, "sudo-rs": true, "apt": true, "dpkg": true, "dnf": true, "rpm": true, "apk-tools": true,
-	"pacman": true, "zypper": true, "libc6": true, "glibc": true, "musl": true, "busybox": true, "bash": true,
-	"coreutils": true, "base-files": true, "raspberrypi-sys-mods": true, "raspi-firmware": true, "pi-agent": true,
+// protectedPatterns are never removed from the UI, whether asked for by name
+// or dragged along by another change: losing them cuts the node off, stops it
+// booting or breaks the package manager. Matched against lower-case names.
+var protectedPatterns = []string{
+	"openssh*", "network-manager*", "networkmanager*", "netplan*", "ifupdown*", "dhcpcd*", "connman*", "wpa-supplicant", "wpasupplicant", "wpa_supplicant*",
+	"systemd*", "libsystemd*", "dbus*", "udev", "libpam*", "pam", "sudo*", "login", "passwd", "shadow",
+	"apt", "apt-*", "dpkg", "dnf*", "rpm", "rpm-*", "apk-tools", "pacman*", "zypper*", "libc6*", "glibc*", "musl*", "busybox*", "bash", "coreutils", "base-files",
+	"initramfs-tools*", "dracut*", "grub*", "u-boot*", "raspberrypi-bootloader*", "raspberrypi-sys-mods", "raspi-firmware", "raspi-config", "linux-firmware*", "firmware-*",
+	"k3s*", "pi-agent*",
+	// Kernel meta packages follow the kernel; the running kernel itself is checked separately.
+	"linux-image", "linux-image-amd64", "linux-image-arm64", "linux-image-armmp*", "linux-image-rpi*", "linux-image-raspi*", "linux-image-generic*", "linux-image-cloud*",
+	"raspberrypi-kernel*", "linux", "linux-lts", "linux-rpi*",
 }
 
-const (
-	aptGet         = "apt-get"
-	nonInteractive = "--non-interactive"
-	noConfirm      = "--noconfirm"
-)
+// netbootProtectedPatterns carry a network-booted node's root filesystem.
+var netbootProtectedPatterns = []string{
+	"open-iscsi*", "iscsi-initiator-utils*", "nfs-common", "nfs-utils*", "multipath-tools*", "rpcbind*", "libnfs*", "autofs*", "cifs-utils",
+}
 
-// pkgCommand builds the command for an action on a package manager. Nothing
-// goes through a shell; names are validated before this is called.
-func pkgCommand(mgr, action string, pkgs []string) ([]string, error) {
-	type verbs struct{ refresh, install, remove, upgrade []string }
-	table := map[string]verbs{
-		"apt":    {[]string{aptGet, "update"}, []string{aptGet, "install", "-y", "-o", "Dpkg::Options::=--force-confold"}, []string{aptGet, "remove", "-y"}, []string{aptGet, "upgrade", "-y", "-o", "Dpkg::Options::=--force-confold"}},
-		"dnf":    {[]string{"dnf", "-y", "makecache"}, []string{"dnf", "-y", "install"}, []string{"dnf", "-y", "remove"}, []string{"dnf", "-y", "upgrade"}},
-		"apk":    {[]string{"apk", "update"}, []string{"apk", "add"}, []string{"apk", "del"}, []string{"apk", "upgrade"}},
-		"pacman": {nil, []string{"pacman", "-S", noConfirm, "--needed"}, []string{"pacman", "-R", noConfirm}, []string{"pacman", "-Syu", noConfirm}},
-		"zypper": {[]string{"zypper", nonInteractive, "refresh"}, []string{"zypper", nonInteractive, "install"}, []string{"zypper", nonInteractive, "remove"}, []string{"zypper", nonInteractive, "update"}},
-	}
-	v, ok := table[mgr]
-	if !ok {
-		return nil, status.Errorf(codes.FailedPrecondition, "package management is not supported for %q", mgr)
-	}
-	var base []string
-	switch action {
-	case "refresh":
-		base = v.refresh
-		if base == nil {
-			return nil, status.Error(codes.FailedPrecondition, mgr+" refreshes its lists while upgrading; use upgrade all")
+// protectCtx is what a node's state adds to the protected list.
+type protectCtx struct {
+	kernelRelease string // /proc/sys/kernel/osrelease, for example 6.1.0-18-arm64
+	netboot       bool
+}
+
+func newProtectCtx(e sysEnv) protectCtx {
+	netboot, _ := detectNetboot(e.fs)
+	b, _ := os.ReadFile(e.fs.path("/proc/sys/kernel/osrelease"))
+	return protectCtx{kernelRelease: strings.TrimSpace(string(b)), netboot: netboot}
+}
+
+var kernelFamily = regexp.MustCompile(`^(linux-(image|modules|modules-extra|headers|kbuild)|kernel(-core|-modules(-core|-extra)?)?|linux-(rpi|lts|zen|hardened)[a-z0-9-]*)-?`)
+
+// protectedReason says why a package must stay, or "" when it may go. version
+// is empty where the package manager does not report it.
+func (c protectCtx) protectedReason(name, version string) string {
+	n := strings.ToLower(name)
+	for _, p := range protectedPatterns {
+		if ok, _ := path.Match(p, n); ok {
+			return "it is needed to keep the node reachable, bootable or manageable"
 		}
-	case "install":
-		base = v.install
-	case "remove":
-		base = v.remove
-	case "upgrade_all":
-		base = v.upgrade
 	}
+	if c.netboot {
+		for _, p := range netbootProtectedPatterns {
+			if ok, _ := path.Match(p, n); ok {
+				return "this node boots from the network and needs it"
+			}
+		}
+	}
+	// The kernel that is running, by release in the name (Debian) or in the version (Fedora, Arch).
+	if rel := strings.ToLower(c.kernelRelease); rel != "" && kernelFamily.MatchString(n) {
+		if strings.Contains(n, rel) || (version != "" && strings.Contains(rel, strings.ToLower(version))) {
+			return "it is the running kernel"
+		}
+	}
+	return ""
+}
+
+// removal is something a simulated change would take off the node.
+type removal struct{ name, version string }
+
+// pkgCommand builds the real command and the simulation for an action. Nothing
+// goes through a shell; names are validated before this is called. The
+// simulation is nil where the manager cannot remove anything unasked.
+func pkgCommand(mgr, action string, pkgs []string) (argv, sim []string, err error) {
+	var base, simBase []string
+	switch mgr {
+	case "apt":
+		conf := []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", dpkgLock}
+		switch action {
+		case "refresh":
+			base = []string{aptGet, "update", "-o", dpkgLock}
+		case "install":
+			base = append([]string{aptGet, "install", "-y"}, conf...)
+		case "remove":
+			base = append([]string{aptGet, "remove", "-y"}, conf...)
+		case "upgrade_all":
+			base = append([]string{aptGet, "upgrade", "-y"}, conf...)
+		}
+		if action != "refresh" {
+			simBase = append([]string{aptGet, "-s", base[1]}, base[3:]...)
+		}
+	case "dnf":
+		verb := map[string]string{"install": "install", "remove": "remove", "upgrade_all": "upgrade"}[action]
+		if action == "refresh" {
+			base = []string{"dnf", "-y", "makecache"}
+		} else {
+			base = []string{"dnf", "-y", verb}
+			simBase = []string{"dnf", "--assumeno", verb}
+		}
+	case "apk":
+		verb := map[string]string{"install": "add", "remove": "del", "upgrade_all": "upgrade"}[action]
+		if action == "refresh" {
+			base = []string{"apk", "update"}
+		} else {
+			base = []string{"apk", verb}
+			simBase = []string{"apk", verb, "--simulate"}
+		}
+	case "pacman":
+		switch action {
+		case "refresh":
+			return nil, nil, status.Error(codes.FailedPrecondition, "pacman refreshes its lists while upgrading; use upgrade all")
+		case "install":
+			base = []string{"pacman", "-S", noConfirm, "--needed"}
+		case "remove":
+			base = []string{"pacman", "-R", noConfirm}
+			simBase = []string{"pacman", "-Rp", "--print-format", "%n %v"}
+		case "upgrade_all":
+			base = []string{"pacman", "-Syu", noConfirm}
+		}
+		// With --noconfirm, pacman answers "no" to removing a conflicting package, so only -R needs simulating.
+	case "zypper":
+		verb := map[string]string{"install": "install", "remove": "remove", "upgrade_all": "update"}[action]
+		if action == "refresh" {
+			base = []string{"zypper", nonInteractive, "refresh"}
+		} else {
+			base = []string{"zypper", nonInteractive, verb}
+			simBase = []string{"zypper", nonInteractive, verb, "--dry-run"}
+		}
+	default:
+		return nil, nil, status.Errorf(codes.FailedPrecondition, "package management is not supported for %q", mgr)
+	}
+	names := []string(nil)
 	if action == "install" || action == "remove" {
-		return append(append([]string{}, base...), pkgs...), nil
+		names = pkgs
 	}
-	return base, nil
+	argv = append(append([]string{}, base...), names...)
+	if simBase != nil {
+		sim = append(append([]string{}, simBase...), names...)
+	}
+	return argv, sim, nil
 }
 
 // checkPackageJob validates a request before anything runs.
-func checkPackageJob(action string, pkgs []string) error {
+func checkPackageJob(action string, pkgs []string, c protectCtx) error {
 	switch action {
 	case "refresh", "upgrade_all":
 		if len(pkgs) > 0 {
@@ -103,185 +176,135 @@ func checkPackageJob(action string, pkgs []string) error {
 		if !packageName.MatchString(p) {
 			return status.Errorf(codes.InvalidArgument, "%q is not a valid package name", p)
 		}
-		if action == "remove" && protectedPackages[p] {
-			return status.Errorf(codes.FailedPrecondition, "%s is kept installed: removing it could cut the node off or break its package manager", p)
+		if action == "remove" {
+			if why := c.protectedReason(p, ""); why != "" {
+				return status.Errorf(codes.FailedPrecondition, "%s is kept installed: %s", p, why)
+			}
 		}
 	}
 	return nil
 }
 
-// jobExec runs a command, writes its output to out and returns its exit code.
-type jobExec func(ctx context.Context, argv []string, out io.Writer) (int, error)
+// simulate runs the package manager's own dry run and refuses the job if it
+// would remove anything protected. If the dry run cannot be run or read, the
+// job does not run: an unknown effect is not a safe one.
+func simulate(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx) error {
+	if sim == nil {
+		return nil
+	}
+	out, err := e.run(ctx, sim[0], sim[1:]...)
+	rems, ok := parseRemovals(mgr, out, err)
+	if !ok {
+		return status.Errorf(codes.FailedPrecondition, "could not work out what this change would do (%s), so it was not run", firstLine(string(out), err))
+	}
+	for _, r := range rems {
+		if why := c.protectedReason(r.name, r.version); why != "" {
+			return status.Errorf(codes.FailedPrecondition, "this change would also remove %s, which is kept installed: %s", r.name, why)
+		}
+	}
+	return nil
+}
 
-func realJobExec(ctx context.Context, argv []string, out io.Writer) (int, error) {
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "NEEDRESTART_MODE=a")
-	cmd.Stdout, cmd.Stderr = out, out
-	// Own process group, so a timeout stops the package manager and everything it started.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 5 * time.Second
-	err := cmd.Run()
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		return ee.ExitCode(), nil
+func firstLine(out string, err error) string {
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			return l
+		}
 	}
 	if err != nil {
-		return -1, err
+		return err.Error()
 	}
-	return 0, nil
+	return "no output"
 }
 
-type pkgJob struct {
-	id, action string
-	pkgs       []string
-	state      string
-	exit       int
-	errText    string
-	base       int // absolute number of the first kept line
-	lines      []string
-	started    time.Time
-	finished   time.Time
-}
+var (
+	aptRemv    = regexp.MustCompile(`^Remv (\S+)(?: \[([^\]]+)\])?`)
+	apkPurge   = regexp.MustCompile(`Purging (\S+?)-(\d[^\s]*)`)
+	zyppHeader = regexp.MustCompile(`(?i)^The following (\d+ )?(packages?|patterns?)[^:]* (is|are) going to be REMOVED`)
+)
 
-// packageJobs runs one package job at a time and keeps the latest for polling.
-type packageJobs struct {
-	mu   sync.Mutex
-	cur  *pkgJob
-	seq  int
-	exec jobExec
-}
-
-var agentJobs = &packageJobs{exec: realJobExec}
-
-// lineWriter turns a byte stream into capped, numbered lines on a job.
-type lineWriter struct {
-	jobs *packageJobs
-	job  *pkgJob
-	pend string
-}
-
-func (w *lineWriter) Write(p []byte) (int, error) {
-	w.pend += string(p)
-	for {
-		i := strings.IndexByte(w.pend, '\n')
-		if i < 0 {
-			if len(w.pend) > maxLineLength*4 { // a runaway line with no newline
-				w.flush(w.pend[:maxLineLength])
-				w.pend = ""
+// parseRemovals reads a dry run's output. ok is false when the output is not
+// something it recognises as a completed dry run.
+func parseRemovals(mgr string, out []byte, runErr error) ([]removal, bool) {
+	text := string(out)
+	var rems []removal
+	switch mgr {
+	case "apt":
+		if runErr != nil {
+			return nil, false
+		}
+		for _, l := range strings.Split(text, "\n") {
+			if m := aptRemv.FindStringSubmatch(l); m != nil {
+				rems = append(rems, removal{m[1], m[2]})
 			}
-			return len(p), nil
 		}
-		w.flush(strings.TrimRight(w.pend[:i], "\r"))
-		w.pend = w.pend[i+1:]
-	}
-}
-
-func (w *lineWriter) flush(line string) {
-	if len(line) > maxLineLength {
-		line = line[:maxLineLength] + "…"
-	}
-	w.jobs.mu.Lock()
-	defer w.jobs.mu.Unlock()
-	w.job.lines = append(w.job.lines, line)
-	if over := len(w.job.lines) - maxJobLines; over > 0 {
-		w.job.lines = w.job.lines[over:]
-		w.job.base += over
-	}
-}
-
-func (j *packageJobs) start(e sysEnv, action string, pkgs []string, allowNetboot bool) (string, error) {
-	if err := checkPackageJob(action, pkgs); err != nil {
-		return "", err
-	}
-	mgr := detectPackageManager(e.has)
-	argv, err := pkgCommand(mgr, action, pkgs)
-	if err != nil {
-		return "", err
-	}
-	if netboot, why := detectNetboot(e.fs); netboot && action == "upgrade_all" && !allowNetboot {
-		return "", status.Errorf(codes.FailedPrecondition, "this node boots from the network (%s); upgrading everything can replace a kernel the boot server does not know about. Confirm to continue", why)
-	}
-	j.mu.Lock()
-	if j.cur != nil && j.cur.state == "running" {
-		j.mu.Unlock()
-		return "", status.Error(codes.FailedPrecondition, "a package job is already running on this node")
-	}
-	j.seq++
-	job := &pkgJob{id: fmt.Sprintf("%d-%d", time.Now().Unix(), j.seq), action: action, pkgs: pkgs, state: "running", started: time.Now()}
-	j.cur = job
-	j.mu.Unlock()
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), jobTimeout)
-		defer cancel()
-		w := &lineWriter{jobs: j, job: job}
-		w.flush("$ " + strings.Join(argv, " "))
-		code, err := j.exec(ctx, argv, w)
-		if w.pend != "" {
-			w.flush(w.pend)
+		return rems, true
+	case "dnf":
+		// --assumeno ends with "Operation aborted." and exit 1; "Nothing to do." exits 0.
+		if !strings.Contains(text, "Transaction Summary") && !strings.Contains(text, "Nothing to do") {
+			return nil, false
 		}
-		j.mu.Lock()
-		defer j.mu.Unlock()
-		job.exit, job.finished = code, time.Now()
-		switch {
-		case err != nil:
-			job.state, job.errText = "failed", err.Error()
-		case ctx.Err() != nil:
-			job.state, job.errText = "failed", "stopped after "+jobTimeout.String()
-		case code != 0:
-			job.state, job.errText = "failed", fmt.Sprintf("exited with code %d", code)
-		default:
-			job.state = "succeeded"
+		section := false
+		for _, l := range strings.Split(text, "\n") {
+			t := strings.TrimSpace(l)
+			switch {
+			case strings.HasPrefix(t, "Removing"), strings.HasPrefix(t, "Removing dependent"), strings.HasPrefix(t, "Removing unused"):
+				section = strings.HasSuffix(t, ":")
+				continue
+			case t == "" || strings.HasPrefix(t, "Transaction Summary") || strings.HasPrefix(t, "Installing") || strings.HasPrefix(t, "Upgrading") || strings.HasPrefix(t, "Downgrading") || strings.HasPrefix(t, "Replacing"):
+				section = false
+			}
+			if !section || strings.HasPrefix(t, "=") || strings.HasPrefix(t, "Package ") || strings.HasPrefix(t, "Arch") {
+				continue
+			}
+			f := strings.Fields(t)
+			if len(f) >= 3 {
+				rems = append(rems, removal{f[0], f[2]})
+			} else if len(f) == 1 { // a long name sits alone on its line
+				rems = append(rems, removal{f[0], ""})
+			}
 		}
-	}()
-	return job.id, nil
-}
-
-// clampInt32 converts without wrapping around.
-func clampInt32(n int) int32 {
-	if n > math.MaxInt32 {
-		return math.MaxInt32
+		return rems, true
+	case "apk":
+		if runErr != nil {
+			return nil, false
+		}
+		for _, l := range strings.Split(text, "\n") {
+			if m := apkPurge.FindStringSubmatch(l); m != nil {
+				rems = append(rems, removal{m[1], m[2]})
+			}
+		}
+		return rems, true
+	case "pacman":
+		if runErr != nil {
+			return nil, false
+		}
+		for _, l := range strings.Split(text, "\n") {
+			if f := strings.Fields(l); len(f) >= 1 && !strings.HasPrefix(l, "error") && !strings.HasPrefix(l, "warning") {
+				v := ""
+				if len(f) > 1 {
+					v = f[1]
+				}
+				rems = append(rems, removal{f[0], v})
+			}
+		}
+		return rems, true
+	case "zypper":
+		if runErr != nil {
+			return nil, false
+		}
+		lines := strings.Split(text, "\n")
+		for i := 0; i < len(lines); i++ {
+			if !zyppHeader.MatchString(strings.TrimSpace(lines[i])) {
+				continue
+			}
+			for i++; i < len(lines) && strings.TrimSpace(lines[i]) != ""; i++ {
+				for _, n := range strings.Fields(lines[i]) {
+					rems = append(rems, removal{n, ""})
+				}
+			}
+		}
+		return rems, true
 	}
-	if n < math.MinInt32 {
-		return math.MinInt32
-	}
-	return int32(n)
-}
-
-func (j *packageJobs) get(id string, from int) (*pb.PackageJobStatus, error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	job := j.cur
-	if job == nil || (id != "" && job.id != id) {
-		return nil, status.Error(codes.NotFound, "no such package job")
-	}
-	res := &pb.PackageJobStatus{
-		JobId: job.id, Action: job.action, Packages: job.pkgs, State: job.state, ExitCode: clampInt32(job.exit), Error: job.errText,
-		StartedAt: timestamppb.New(job.started), NextLine: clampInt32(job.base + len(job.lines)),
-	}
-	if !job.finished.IsZero() {
-		res.FinishedAt = timestamppb.New(job.finished)
-	}
-	if from < job.base {
-		from = job.base
-	}
-	if from-job.base < len(job.lines) {
-		res.Lines = append(res.Lines, job.lines[from-job.base:]...)
-	}
-	return res, nil
-}
-
-// StartPackageJob starts one package action in the background.
-func (s *AgentService) StartPackageJob(_ context.Context, req *pb.StartPackageJobRequest) (*pb.StartPackageJobResponse, error) {
-	id, err := agentJobs.start(realSysEnv(), req.GetAction(), req.GetPackages(), req.GetAllowNetboot())
-	if err != nil {
-		return nil, err
-	}
-	return &pb.StartPackageJobResponse{JobId: id}, nil
-}
-
-// GetPackageJob reports a job's state and its output from a given line.
-func (s *AgentService) GetPackageJob(_ context.Context, req *pb.GetPackageJobRequest) (*pb.PackageJobStatus, error) {
-	return agentJobs.get(req.GetJobId(), int(req.GetFromLine()))
+	return nil, false
 }
