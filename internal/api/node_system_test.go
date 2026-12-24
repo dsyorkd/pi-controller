@@ -30,15 +30,16 @@ import (
 )
 
 type fakeSystemAgent struct {
-	inv        *pb.GetSystemInventoryResponse // when set, what the node reports
-	err        error
-	calls      []string
-	jobState   string
-	jobErr     string
-	lastChange *pb.SystemChange // the change the node was last asked to plan or apply
-	power      *fakePower       // when set, what the node says about a restart
-	format     *fakeFormat      // when set, the node's one data disk
-	manyBans   bool             // the fail2ban jail has more bans than the view lists
+	inv         *pb.GetSystemInventoryResponse // when set, what the node reports
+	err         error
+	calls       []string
+	jobState    string
+	jobErr      string
+	lastChange  *pb.SystemChange // the change the node was last asked to plan or apply
+	power       *fakePower       // when set, what the node says about a restart
+	format      *fakeFormat      // when set, the node's one data disk
+	manyBans    bool             // the fail2ban jail has more bans than the view lists
+	zeroSensors bool             // the sensors have readings of exactly zero
 }
 
 // fakePower is a node that restarts: its boot id changes once a reboot was asked for.
@@ -219,6 +220,10 @@ func (f *fakeSystemAgent) Sensors(context.Context, *models.Node) (*pb.GetSensors
 	f.calls = append(f.calls, "sensors")
 	if f.err != nil {
 		return nil, f.err
+	}
+	if f.zeroSensors {
+		return &pb.GetSensorsResponse{Readings: []*pb.SensorReading{{Source: "hwmon2", Name: "fan1", Kind: "fan", Value: 0}, {Source: "hwmon3", Name: "in0", Kind: "voltage", Value: 0}},
+			Cpu: &pb.CpuFreq{Known: true, CurrentKhz: 600000, MinKhz: 0, MaxKhz: 1800000}, Supplies: []*pb.PowerSupplyInfo{{Name: "BAT0", Type: "Battery", CapacityPercent: 0, OnlineKnown: true}}}, nil
 	}
 	return &pb.GetSensorsResponse{Pi: true, Readings: []*pb.SensorReading{{Source: "thermal_zone0", Name: "cpu-thermal", Kind: "temperature", Value: 52.5, Unit: "°C"}},
 		Throttle: &pb.ThrottleState{Known: true, Raw: "0x50005", Now: []string{"under-voltage"}}, Warnings: []string{"Right now: under-voltage."}}, nil
@@ -1048,6 +1053,28 @@ func TestAKernelSettingTypedWithALeadingZeroOrSignIsStillSeenAsDone(t *testing.T
 		require.Less(t, rec.Code, 300, typed+": "+rec.Body.String())
 		assert.NotContains(t, rec.Body.String(), "not ", typed)
 	}
+}
+
+func TestAReadingOfExactlyZeroIsSentNotLeftOut(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{zeroSensors: true})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/sensors", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var got struct {
+		Readings []map[string]any `json:"readings"`
+		Supplies []map[string]any `json:"supplies"`
+		CPU      map[string]any   `json:"cpu"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Len(t, got.Readings, 2)
+	for _, r := range got.Readings {
+		v, present := r["value"]
+		assert.True(t, present, "a stopped fan or a 0 V rail has a value: %v", r)
+		assert.Equal(t, float64(0), v)
+	}
+	assert.Equal(t, float64(0), got.Supplies[0]["capacity_percent"], "a battery at 0% is not unknown")
+	assert.Contains(t, got.Supplies[0], "online_known")
+	assert.Equal(t, float64(0), got.CPU["min_khz"])
 }
 
 func TestTheSensorsViewNeedsAnOperatorIsReadOnlyAndNotRecorded(t *testing.T) {
