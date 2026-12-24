@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,7 @@ type undoStep struct {
 	Mode    uint32   `json:"mode,omitempty"`    // file
 	Target  string   `json:"target,omitempty"`  // link: where it pointed
 	Argv    []string `json:"argv,omitempty"`    // cmd
+	Wrote   string   `json:"wrote,omitempty"`   // file: SHA-256 of what this change wrote, so a later edit is not undone over
 }
 
 // changeRecord is the journal of one change.
@@ -106,6 +108,8 @@ func (s *stepper) writeFile(p string, data []byte, mode os.FileMode) error {
 	} else {
 		step.Absent = true
 	}
+	sum := sha256.Sum256(data)
+	step.Wrote = hex.EncodeToString(sum[:])
 	s.rec.Undo = append(s.rec.Undo, step)
 	s.save()
 	return atomicWrite(full, data, mode)
@@ -201,6 +205,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return ntpChange{}, nil
 	case changeKindDNS:
 		return dnsChange{}, nil
+	case changeKindNetwork:
+		return networkChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -272,6 +278,15 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) error {
 		switch u.Op {
 		case "file":
 			full := e.fs.path(u.Path)
+			if u.Wrote != "" {
+				if cur, err := os.ReadFile(full); err == nil {
+					if sum := sha256.Sum256(cur); hex.EncodeToString(sum[:]) != u.Wrote {
+						errs = append(errs, fmt.Errorf("%s was edited after this change, so it was left as it is", u.Path))
+						cancel()
+						continue
+					}
+				}
+			}
 			if u.Absent {
 				if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
 					errs = append(errs, err)
@@ -406,6 +421,9 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	if err := ensureJobDir(c.dir); err != nil {
 		return nil, status.Errorf(codes.Internal, "cannot keep a record to roll back from: %v", err)
 	}
+	if msg := packageWorkBusy(e); msg != "" {
+		return nil, status.Errorf(codes.FailedPrecondition, "%s; wait for it to finish before changing settings", msg)
+	}
 	c.mu.Lock()
 	for _, r := range c.load() {
 		if r.State == changeApplying || r.State == changePending || r.State == changeReverting {
@@ -436,6 +454,34 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	c.mu.Unlock()
 	c.watch(e, rec)
 	return status2pb(rec), nil
+}
+
+// packageWorkBusy says why a settings change must wait: package work changes
+// files, services and the network at the same time.
+func packageWorkBusy(e sysEnv) string {
+	agentJobs.recoverLatest(e)
+	agentJobs.mu.Lock()
+	msg := agentJobs.runningMessage()
+	agentJobs.mu.Unlock()
+	if msg != "" {
+		return msg
+	}
+	if mgr := detectPackageManager(e.has); mgr != "" && packageManagerBusy(e, mgr) {
+		return busyMessage
+	}
+	return ""
+}
+
+// inFlight says whether a change is being applied, waited on or rolled back.
+func (c *changes) inFlight() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, r := range c.load() {
+		if r.State == changeApplying || r.State == changePending || r.State == changeReverting {
+			return "a settings change (" + r.Summary + ") is still waiting to be confirmed or rolled back"
+		}
+	}
+	return ""
 }
 
 // confirm keeps a change: the node was reached after it, so it is safe.

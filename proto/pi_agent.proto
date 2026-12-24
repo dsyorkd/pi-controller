@@ -338,13 +338,18 @@ message PackageRemoval {
 
 // SystemChange is one typed change to a node's time, name or DNS settings.
 message SystemChange {
-  string kind = 1;                 // hostname, timezone, ntp or dns
+  string kind = 1;                 // hostname, timezone, ntp, dns or network
   string hostname = 2;
   string timezone = 3;
   repeated string ntp_servers = 4;
   repeated string dns_servers = 5;
   repeated string dns_search = 6;
   bool allow_netboot = 7;          // acknowledge a change on a node that boots from the network
+  string interface = 8;            // kind "network": the interface to change (dns: optional, picks the connection)
+  string ipv4_method = 9;          // kind "network": "dhcp" or "static"
+  string ipv4_address = 10;        // kind "network", static: address in CIDR notation
+  string ipv4_gateway = 11;        // kind "network", static: default gateway, may be empty
+  bool allow_path = 12;            // acknowledge a change on the interface the controller or the cluster uses
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
