@@ -31,28 +31,48 @@ type Server struct {
 
 	// Per-source limit on UDP queries, whose source address is easy to forge,
 	// so the server cannot be used to flood a victim or to burn the node's CPU.
-	limitMu sync.Mutex
-	sources map[string]*sourceLimit
-	now     func() time.Time // time.Now unless a test sets it
+	limitMu    sync.Mutex
+	sources    map[string]*sourceLimit
+	shared     *rate.Limiter // for sources that do not fit in the table
+	sharedOver uint32
+	pruned     time.Time
+	now        func() time.Time // time.Now unless a test sets it
 }
 
 type sourceLimit struct {
 	lim  *rate.Limiter
 	seen time.Time
+	over uint32 // queries refused so far, to pick the ones that get a slip
 }
 
 const (
 	udpQueriesPerSecond = 20
 	udpQueryBurst       = 40
 	maxTrackedSources   = 4096
+	// Sources beyond the table share one limiter, so a flood from many forged
+	// addresses cannot lift the limit and costs no more than a map lookup.
+	sharedQueriesPerSecond = 200
+	sharedQueryBurst       = 400
+	// One refused query in slipEvery gets a tiny truncated reply (a "slip"), so
+	// a real client whose address is being forged by a flooder retries over TCP,
+	// which is not limited. The reply is small, so it adds no amplification.
+	slipEvery = 5
 	// maxUDPAnswer caps the answer size whatever a query's EDNS option asks for
 	// (the size commonly used to avoid fragmentation); larger answers are
 	// truncated and the client retries over TCP.
 	maxUDPAnswer = 1232
 )
 
-// allow reports whether a UDP query from this address is within its rate.
-func (s *Server) allow(addr net.Addr) bool {
+type verdict int
+
+const (
+	answer verdict = iota // within the rate
+	slip                  // over it: a tiny truncated reply
+	drop                  // over it: no reply
+)
+
+// check says what to do with a UDP query from this address.
+func (s *Server) check(addr net.Addr) verdict {
 	ip := addr.String()
 	if h, _, err := net.SplitHostPort(ip); err == nil {
 		ip = h
@@ -65,24 +85,44 @@ func (s *Server) allow(addr net.Addr) bool {
 	defer s.limitMu.Unlock()
 	if s.sources == nil {
 		s.sources = map[string]*sourceLimit{}
+		s.shared = rate.NewLimiter(sharedQueriesPerSecond, sharedQueryBurst)
+	}
+	// Idle entries are dropped at most once a minute, in one pass, never per query.
+	if now.Sub(s.pruned) >= time.Minute {
+		s.pruned = now
+		for k, v := range s.sources {
+			if now.Sub(v.seen) > time.Minute {
+				delete(s.sources, k)
+			}
+		}
 	}
 	e := s.sources[ip]
 	if e == nil {
 		if len(s.sources) >= maxTrackedSources {
-			for k, v := range s.sources { // drop the idle ones; all of them if need be
-				if now.Sub(v.seen) > time.Minute {
-					delete(s.sources, k)
-				}
+			// Table full: this source shares one limiter with the others that did
+			// not fit. Nothing is reset, and nobody already tracked is affected.
+			if s.shared.AllowN(now, 1) {
+				return answer
 			}
-			if len(s.sources) >= maxTrackedSources {
-				s.sources = map[string]*sourceLimit{}
-			}
+			s.sharedOver++
+			return slipOrDrop(s.sharedOver)
 		}
 		e = &sourceLimit{lim: rate.NewLimiter(udpQueriesPerSecond, udpQueryBurst)}
 		s.sources[ip] = e
 	}
 	e.seen = now
-	return e.lim.AllowN(now, 1)
+	if e.lim.AllowN(now, 1) {
+		return answer
+	}
+	e.over++
+	return slipOrDrop(e.over)
+}
+
+func slipOrDrop(over uint32) verdict {
+	if over%slipEvery == 0 {
+		return slip
+	}
+	return drop
 }
 
 // NewServer answers for domain with the instances list returns at query time.
@@ -176,8 +216,19 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) handle(w dns.ResponseWriter, r *dns.Msg) {
-	if _, tcp := w.RemoteAddr().(*net.TCPAddr); !tcp && !s.allow(w.RemoteAddr()) {
-		return // over its rate: no answer at all, so nothing to amplify
+	if _, tcp := w.RemoteAddr().(*net.TCPAddr); !tcp {
+		switch s.check(w.RemoteAddr()) {
+		case drop:
+			return // over its rate: no answer, so nothing to amplify
+		case slip:
+			// Empty and truncated: the real owner of a forged address learns
+			// to ask again over TCP, and the reply is no bigger than the query.
+			m := new(dns.Msg)
+			m.SetReply(r)
+			m.Truncated = true
+			_ = w.WriteMsg(m)
+			return
+		}
 	}
 	m := new(dns.Msg)
 	m.SetReply(r)
