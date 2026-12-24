@@ -272,3 +272,19 @@ func (h *NodeSystemHandler) PackageJob(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, out)
 }
+
+// RetryRollback runs the roll back of a stuck change again. Admin only; audited.
+func (h *NodeSystemHandler) RetryRollback(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.RetryRollback(c.Request.Context(), id, c.Param("change_id"), middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to try the roll back again") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}

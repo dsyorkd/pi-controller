@@ -97,6 +97,14 @@ func (f *fakeSystemAgent) ConfirmSystemChange(_ context.Context, _ *models.Node,
 	return &pb.SystemChangeStatus{ChangeId: id, Kind: "hostname", State: "confirmed", StartedAt: timestamppb.Now()}, nil
 }
 
+func (f *fakeSystemAgent) RetrySystemChangeRollback(_ context.Context, _ *models.Node, id string) (*pb.SystemChangeStatus, error) {
+	f.calls = append(f.calls, "retry "+id)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.SystemChangeStatus{ChangeId: id, Kind: "network", State: "reverting", StartedAt: timestamppb.Now()}, nil
+}
+
 func (f *fakeSystemAgent) SystemChange(context.Context, *models.Node, string) (*pb.SystemChangeStatus, error) {
 	if f.err != nil {
 		return nil, f.err
@@ -253,6 +261,7 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "admin", http.StatusOK},
 		{"POST", "/api/v1/nodes/1/system/changes/plan", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/changes/1-aabbccddeeff/retry-rollback", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/changes", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/changes/latest", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/changes/latest", "viewer", http.StatusForbidden},
@@ -503,4 +512,33 @@ func TestANetworkChangeIsAppliedAndAuditedWithItsInterface(t *testing.T) {
 	assert.Equal(t, "network", act.Action)
 	assert.Equal(t, "eth1 static 10.1.0.50/24", act.Target)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", `{"kind":"network","interface":"`+strings.Repeat("e", 300)+`"}`).Code)
+}
+
+func TestARollBackCanBeTriedAgainByAnAdminAndIsAudited(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/1700000000-aabbccddeeff/retry-rollback", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"state":"reverting"`)
+	assert.Equal(t, []string{"retry 1700000000-aabbccddeeff"}, agent.calls)
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "retry_rollback", act.Action)
+	assert.Equal(t, "1700000000-aabbccddeeff", act.Target)
+	assert.Equal(t, models.NodeActionOK, act.Result)
+	for _, bad := range []string{"x", "..%2Fetc", "1-a", "1700000000-aabbccddeeffgg"} {
+		assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/"+bad+"/retry-rollback", "", "").Code, bad)
+	}
+}
+
+func TestATriedAgainRollBackThatTheNodeRefusesIsRecordedAsFailed(t *testing.T) {
+	agent := &fakeSystemAgent{err: status.Error(codes.FailedPrecondition, "this change is confirmed, so there is nothing to try again")}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/1700000000-aabbccddeeff/retry-rollback", "", "")
+	assert.GreaterOrEqual(t, rec.Code, 400)
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, models.NodeActionFailed, act.Result)
 }

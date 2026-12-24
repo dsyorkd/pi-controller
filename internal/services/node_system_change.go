@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -39,14 +40,15 @@ type SystemChangePlanView struct {
 
 // SystemChangeView is a change's state on the node.
 type SystemChangeView struct {
-	ChangeID   string     `json:"change_id"`
-	Kind       string     `json:"kind"`
-	Summary    string     `json:"summary"`
-	State      string     `json:"state"` // applying, pending_confirm, reverting, confirmed, reverted or failed
-	Detail     string     `json:"detail,omitempty"`
-	StartedAt  time.Time  `json:"started_at"`
-	Deadline   *time.Time `json:"deadline,omitempty"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	ChangeID         string     `json:"change_id"`
+	Kind             string     `json:"kind"`
+	Summary          string     `json:"summary"`
+	State            string     `json:"state"` // applying, pending_confirm, reverting, confirmed, reverted or failed
+	Detail           string     `json:"detail,omitempty"`
+	StartedAt        time.Time  `json:"started_at"`
+	Deadline         *time.Time `json:"deadline,omitempty"`
+	FinishedAt       *time.Time `json:"finished_at,omitempty"`
+	CanRetryRollback bool       `json:"can_retry_rollback,omitempty"` // the roll back did not finish and can be tried again
 }
 
 const (
@@ -98,7 +100,7 @@ func (r SystemChangeRequest) target() string {
 }
 
 func changeView(st *pb.SystemChangeStatus) *SystemChangeView {
-	v := &SystemChangeView{ChangeID: st.ChangeId, Kind: st.Kind, Summary: st.Summary, State: st.State, Detail: st.Detail, StartedAt: st.StartedAt.AsTime()}
+	v := &SystemChangeView{ChangeID: st.ChangeId, Kind: st.Kind, Summary: st.Summary, State: st.State, Detail: st.Detail, StartedAt: st.StartedAt.AsTime(), CanRetryRollback: st.CanRetryRollback}
 	if st.Deadline != nil {
 		t := st.Deadline.AsTime()
 		v.Deadline = &t
@@ -234,5 +236,38 @@ func (s *NodeSystemService) LatestSystemChange(ctx context.Context, nodeID uint)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
+	return changeView(st), nil
+}
+
+var changeIDPattern = regexp.MustCompile(`^[0-9]{1,12}-[0-9a-f]{12}$`)
+
+// RetryRollback asks the node to run the roll back of a change again, after the
+// cause of the first failure (a service that was down, a link that was cut) has
+// been put right. The attempt is audited.
+func (s *NodeSystemService) RetryRollback(ctx context.Context, nodeID uint, changeID, actor string) (*SystemChangeView, error) {
+	if !changeIDPattern.MatchString(changeID) {
+		return nil, fmt.Errorf("%w: that is not a change id", ErrInvalidInput)
+	}
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	rec := &models.NodeAction{Actor: actor, NodeID: node.ID, NodeName: node.Name, Area: "system", Action: "retry_rollback", Target: changeID, Result: models.NodeActionStarted}
+	if err := s.db.DB().Create(rec).Error; err != nil {
+		return nil, fmt.Errorf("record the action: %w", err)
+	}
+	settle := func(result, detail string) {
+		_ = s.db.DB().Model(rec).Updates(map[string]any{"result": result, "detail": detail}).Error
+	}
+	st, err := s.agent.RetrySystemChangeRollback(ctx, node, changeID)
+	if err != nil {
+		if timedOut(err) {
+			settle(models.NodeActionUnknown, "no answer in time; the roll back may be running")
+		} else {
+			settle(models.NodeActionFailed, systemAgentError(err).Error())
+		}
+		return nil, systemAgentError(err)
+	}
+	settle(models.NodeActionOK, "rolling back again")
 	return changeView(st), nil
 }
