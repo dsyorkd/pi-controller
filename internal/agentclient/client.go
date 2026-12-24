@@ -4,6 +4,7 @@ package agentclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -26,9 +27,12 @@ type Client struct {
 	timeout time.Duration
 	token   string
 	creds   credentials.TransportCredentials
+	pins    PinStore
+	legacy  func(*models.Node) bool
+	warn    func(format string, args ...interface{})
 
 	mu         sync.Mutex
-	conns      map[string]*grpc.ClientConn
+	conns      map[string]*agentConn
 	configured map[string]pinSetup
 	pinLocks   sync.Map // pin key to *sync.Mutex
 }
@@ -41,7 +45,9 @@ func New(port int, timeout time.Duration, opts ...Option) *Client {
 	c := &Client{
 		port:       port,
 		timeout:    timeout,
-		conns:      make(map[string]*grpc.ClientConn),
+		conns:      make(map[string]*agentConn),
+		pins:       &MemPins{},
+		warn:       func(string, ...interface{}) { /* warnings are dropped unless WithWarn is given */ },
 		configured: make(map[string]pinSetup),
 	}
 	for _, o := range opts {
@@ -86,7 +92,7 @@ func (c *Client) Close() error {
 	defer c.mu.Unlock()
 	var firstErr error
 	for addr, conn := range c.conns {
-		if err := conn.Close(); err != nil && firstErr == nil {
+		if err := conn.conn.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 		delete(c.conns, addr)
@@ -99,7 +105,7 @@ func (c *Client) ReadGPIO(ctx context.Context, nodeAddr string, dev *models.GPIO
 	ctx, cancel := context.WithTimeout(c.authCtx(ctx, dev), c.timeout)
 	defer cancel()
 
-	addr, agent, err := c.agent(nodeAddr)
+	addr, agent, err := c.agent(deviceNode(dev), nodeAddr)
 	if err != nil {
 		return 0, err
 	}
@@ -120,7 +126,7 @@ func (c *Client) WriteGPIO(ctx context.Context, nodeAddr string, dev *models.GPI
 	ctx, cancel := context.WithTimeout(c.authCtx(ctx, dev), c.timeout)
 	defer cancel()
 
-	addr, agent, err := c.agent(nodeAddr)
+	addr, agent, err := c.agent(deviceNode(dev), nodeAddr)
 	if err != nil {
 		return err
 	}
@@ -135,30 +141,87 @@ func (c *Client) WriteGPIO(ctx context.Context, nodeAddr string, dev *models.GPI
 	return nil
 }
 
-// agent returns the agent's address and a stub, dialing lazily.
-func (c *Client) agent(nodeAddr string) (string, pb.PiAgentServiceClient, error) {
+// agentConn is one cached connection to an agent.
+type agentConn struct {
+	conn *grpc.ClientConn
+	// legacy marks a plaintext connection to an agent that has no pin yet.
+	legacy bool
+	at     time.Time
+}
+
+// agent returns the agent's address and a stub, dialing lazily. Agents are
+// reached over TLS with a pinned certificate. The one exception is an agent
+// that has no pin and does not speak TLS, which is an agent from before this
+// change: it is reached in plaintext, with a warning, until it is upgraded.
+func (c *Client) agent(node *models.Node, nodeAddr string) (string, pb.PiAgentServiceClient, error) {
 	if nodeAddr == "" {
 		return "", nil, fmt.Errorf("node has no IP address")
 	}
 	addr := net.JoinHostPort(nodeAddr, strconv.Itoa(c.port))
+	nodeID := node.ID
+	key := fmt.Sprintf("%d@%s", nodeID, addr)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	conn, ok := c.conns[addr]
-	if !ok {
-		dialOpts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
-		if c.creds != nil {
-			dialOpts = []grpc.DialOption{grpc.WithTransportCredentials(c.creds)}
-		}
-		var err error
-		conn, err = grpc.NewClient(addr, dialOpts...)
-		if err != nil {
-			return "", nil, fmt.Errorf("dial agent %s: %w", addr, err)
-		}
-		c.conns[addr] = conn
+	ac, ok := c.conns[key]
+	if ok && ac.legacy && time.Since(ac.at) > legacyRecheck {
+		_ = ac.conn.Close()
+		delete(c.conns, key)
+		ok = false
 	}
-	return addr, pb.NewPiAgentServiceClient(conn), nil
+	if !ok {
+		var err error
+		ac, err = c.dial(node, addr)
+		if err != nil {
+			return "", nil, err
+		}
+		c.conns[key] = ac
+	}
+	return addr, pb.NewPiAgentServiceClient(ac.conn), nil
+}
+
+func (c *Client) dial(node *models.Node, addr string) (*agentConn, error) {
+	nodeID := node.ID
+	var creds credentials.TransportCredentials
+	legacy := false
+	switch {
+	case c.creds != nil:
+		creds = c.creds
+	default:
+		fp, pinned := c.pins.Pin(nodeID)
+		if !pinned {
+			got, err := probe(context.Background(), addr)
+			switch {
+			case errors.Is(err, errNotTLS) && c.legacy != nil && c.legacy(node):
+				// Only a node that was already registered before agents served TLS
+				// may be reached in plaintext. Any other node answering without TLS
+				// is an error, however the probe failed.
+				legacy = true
+				c.warn("node %d at %s still serves its agent in plaintext: upgrade it (pi upgrade) so its token and K3s credentials are encrypted", nodeID, addr)
+			case err != nil:
+				return nil, fmt.Errorf("dial agent %s: %w", addr, err)
+			default:
+				if err := c.pins.SetPin(nodeID, got); err != nil {
+					return nil, fmt.Errorf("record the agent certificate pin: %w", err)
+				}
+				c.warn("node %d: pinned the agent certificate %s on first connection; a node that reports it when it joins is pinned before it is ever contacted", nodeID, got)
+				fp = got
+			}
+		}
+		if !legacy {
+			creds = pinnedCreds(nodeID, fp)
+		}
+	}
+	opt := grpc.WithTransportCredentials(insecure.NewCredentials())
+	if creds != nil {
+		opt = grpc.WithTransportCredentials(creds)
+	}
+	conn, err := grpc.NewClient(addr, opt)
+	if err != nil {
+		return nil, fmt.Errorf("dial agent %s: %w", addr, err)
+	}
+	return &agentConn{conn: conn, legacy: legacy, at: time.Now()}, nil
 }
 
 // ensureConfigured configures the pin on the agent before it is used.
@@ -238,7 +301,7 @@ func pullMode(p models.GPIOPullMode) pb.AgentGPIOPullMode {
 func (c *Client) InstallK3s(ctx context.Context, node *models.Node, req *pb.InstallK3SRequest) error {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return err
 	}
@@ -252,7 +315,7 @@ func (c *Client) InstallK3s(ctx context.Context, node *models.Node, req *pb.Inst
 func (c *Client) UninstallK3s(ctx context.Context, node *models.Node) error {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return err
 	}
@@ -267,7 +330,7 @@ func (c *Client) UninstallK3s(ctx context.Context, node *models.Node) error {
 func (c *Client) K3sStatus(ctx context.Context, node *models.Node, includeCredentials bool) (*pb.GetK3SStatusResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +346,7 @@ func (c *Client) K3sStatus(ctx context.Context, node *models.Node, includeCreden
 func (c *Client) DeployApp(ctx context.Context, node *models.Node, req *pb.DeployAppRequest) error {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return err
 	}
@@ -297,7 +360,7 @@ func (c *Client) DeployApp(ctx context.Context, node *models.Node, req *pb.Deplo
 func (c *Client) RemoveApp(ctx context.Context, node *models.Node, req *pb.RemoveAppRequest) error {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return err
 	}
@@ -311,7 +374,7 @@ func (c *Client) RemoveApp(ctx context.Context, node *models.Node, req *pb.Remov
 func (c *Client) AppStatus(ctx context.Context, node *models.Node, app string) (*pb.GetAppStatusResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +389,7 @@ func (c *Client) AppStatus(ctx context.Context, node *models.Node, app string) (
 func (c *Client) NetworkInfo(ctx context.Context, node *models.Node) (*pb.GetNetworkInfoResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
 	defer cancel()
-	_, stub, err := c.agent(node.IPAddress)
+	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -335,4 +398,14 @@ func (c *Client) NetworkInfo(ctx context.Context, node *models.Node) (*pb.GetNet
 		return nil, fmt.Errorf("agent %s network info: %w", node.IPAddress, err)
 	}
 	return resp, nil
+}
+
+// deviceNode is the device's node, with its ID filled in even when the node was
+// not preloaded.
+func deviceNode(dev *models.GPIODevice) *models.Node {
+	n := dev.Node
+	if n.ID == 0 {
+		n.ID = dev.NodeID
+	}
+	return &n
 }

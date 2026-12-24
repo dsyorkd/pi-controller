@@ -217,14 +217,26 @@ Endpoints for interacting with GPIO resources. These are abstractions over the `
 | `DELETE`| `/api/v1/gpio/{id}`              | Delete a GPIO resource.      |
 ## Controller-to-agent security
 
-The node agent controls hardware, so its gRPC port requires a shared bearer
-token and refuses to start without one.
+The node agent controls hardware, so its gRPC port requires a bearer token and
+refuses to start without one. It also always serves TLS.
 
-- Agent: set `PI_AGENT_TOKEN` or `agent_server.auth_token_file`. Optional TLS via
-  `agent_server.tls_cert_file` and `agent_server.tls_key_file`.
+- Agent: set `PI_AGENT_TOKEN` or `agent_server.auth_token_file`. The agent makes
+  its own certificate the first time it runs (`agent-tls.crt` and `agent-tls.key`
+  beside the token file). To use your own, set `agent_server.tls_cert_file` and
+  `agent_server.tls_key_file`.
 - Control plane: set the same token with `PI_AGENT_TOKEN` or
-  `agent_client.token_file`. To verify agents over TLS, set `agent_client.ca_file`.
-  Without it, agents are dialed in plaintext (the token is then sent unencrypted).
+  `agent_client.token_file`. Each node's certificate fingerprint is **pinned**:
+  `pi join` reports it, so the control plane knows it before it ever connects.
+  A pinned node is reached only over TLS and only with that certificate. If you
+  reinstall a node or replace its certificate, join it again to pin the new one.
+  To verify agents against a CA instead, set `agent_client.ca_file`.
+- Upgrading: agents installed before this change served plaintext. Upgrade the
+  control plane first. The nodes it already had are remembered, and it keeps
+  reaching those agents in plaintext, with a warning in its log, until they are
+  upgraded. A node registered after the upgrade is never reached in plaintext. The first connection to an
+  upgraded agent pins its certificate, and from then on that node can never be
+  reached in plaintext again. Until a node is upgraded, its token and any K3s
+  credentials cross the network unencrypted.
 
 ## Joining nodes
 

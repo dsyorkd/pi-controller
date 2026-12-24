@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,10 +72,12 @@ func TestAgentOverTLS(t *testing.T) {
 	svc.SetAgent(client)
 	require.NoError(t, svc.Write(out.ID, 1))
 
-	// A client that does not speak TLS cannot reach it
-	plain := agentclient.New(port, time.Second, agentclient.WithToken(testAgentToken))
-	t.Cleanup(func() { _ = plain.Close() })
-	svc.SetAgent(plain)
+	// A client that has a different certificate pinned for the node cannot reach it
+	pins := &agentclient.MemPins{}
+	require.NoError(t, pins.SetPin(out.NodeID, strings.Repeat("0", 64)))
+	wrong := agentclient.New(port, time.Second, agentclient.WithToken(testAgentToken), agentclient.WithPins(pins))
+	t.Cleanup(func() { _ = wrong.Close() })
+	svc.SetAgent(wrong)
 	require.Error(t, svc.Write(out.ID, 0))
 }
 
