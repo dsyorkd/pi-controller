@@ -11,7 +11,7 @@ RUN npm ci --ignore-scripts && npm run build
 FROM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS builder
 
 # Install build dependencies
-RUN apk add --no-cache git make build-base
+RUN apk add --no-cache git make
 
 # Set working directory
 WORKDIR /app
@@ -32,7 +32,7 @@ ARG COMMIT=unknown
 ARG DATE=unknown
 
 # Build the binary
-RUN CGO_ENABLED=1 GOOS=linux CGO_CFLAGS="-DSQLITE_MAX_MMAP_SIZE=0" CGO_LDFLAGS="-lsqlite3" go build \
+RUN CGO_ENABLED=0 GOOS=linux go build \
     -ldflags "-X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
     -o pi-controller ./cmd/pi-controller
 
