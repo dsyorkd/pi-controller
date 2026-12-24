@@ -22,15 +22,17 @@ var serviceActions = map[string]bool{"start": true, "stop": true, "restart": tru
 // lockoutUnits keep the node reachable and managed. They can be restarted but
 // not stopped or disabled from the UI, because that would cut the node off
 // from everything that could undo it.
+const whyNetwork = "the network"
+
 var lockoutUnits = map[string]string{
 	"pi-agent.service":         "the agent that this very action runs through",
 	"pi-controller.service":    "the service that runs the UI and API",
 	"ssh.service":              "remote login",
 	"sshd.service":             "remote login",
-	"networking.service":       "the network",
-	"NetworkManager.service":   "the network",
-	"systemd-networkd.service": "the network",
-	"dhcpcd.service":           "the network",
+	"networking.service":       whyNetwork,
+	"NetworkManager.service":   whyNetwork,
+	"systemd-networkd.service": whyNetwork,
+	"dhcpcd.service":           whyNetwork,
 	"wpa_supplicant.service":   "the Wi-Fi connection",
 	"systemd-resolved.service": "name lookups",
 	"systemd-journald.service": "system logging",

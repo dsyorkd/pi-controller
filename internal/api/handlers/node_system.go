@@ -12,6 +12,18 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
 
+const notImplemented = "Not Implemented"
+
+// unavailable answers 501 and reports true when the controller has no agent
+// client, which the system routes need.
+func (h *NodeSystemHandler) unavailable(c *gin.Context) bool {
+	if h.service != nil {
+		return false
+	}
+	c.JSON(http.StatusNotImplemented, gin.H{"error": notImplemented, "message": "Node system view needs node agents"})
+	return true
+}
+
 // NodeSystemHandler serves a node's operating system inventory.
 type NodeSystemHandler struct {
 	service *services.NodeSystemService
@@ -26,8 +38,7 @@ func NewNodeSystemHandler(service *services.NodeSystemService, log logger.Interf
 // Get returns the node's disks, mounts, services, pending updates, time sync
 // and DNS, read live from its agent.
 func (h *NodeSystemHandler) Get(c *gin.Context) {
-	if h.service == nil {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "Node system view needs node agents"})
+	if h.unavailable(c) {
 		return
 	}
 	id, ok := parseID(c, "node")
@@ -47,7 +58,7 @@ func (h *NodeSystemHandler) fail(c *gin.Context, err error, message string) bool
 		return false
 	}
 	if errors.Is(err, services.ErrAgentTooOld) {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "This node's agent is too old for this view. Update the agent on the node."})
+		c.JSON(http.StatusNotImplemented, gin.H{"error": notImplemented, "message": "This node's agent is too old for this view. Update the agent on the node."})
 		return true
 	}
 	respondServiceError(c, h.logger, err, "Node or service", message)
@@ -57,8 +68,7 @@ func (h *NodeSystemHandler) fail(c *gin.Context, err error, message string) bool
 // ServiceAction starts, stops, restarts, enables or disables a service. Admin
 // only; every attempt is audited.
 func (h *NodeSystemHandler) ServiceAction(c *gin.Context) {
-	if h.service == nil {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "Node system view needs node agents"})
+	if h.unavailable(c) {
 		return
 	}
 	id, ok := parseID(c, "node")
@@ -74,8 +84,7 @@ func (h *NodeSystemHandler) ServiceAction(c *gin.Context) {
 
 // ServiceLogs returns the newest journal lines of a service.
 func (h *NodeSystemHandler) ServiceLogs(c *gin.Context) {
-	if h.service == nil {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "Node system view needs node agents"})
+	if h.unavailable(c) {
 		return
 	}
 	id, ok := parseID(c, "node")
@@ -92,8 +101,7 @@ func (h *NodeSystemHandler) ServiceLogs(c *gin.Context) {
 
 // Actions lists what has been changed on the node, newest first.
 func (h *NodeSystemHandler) Actions(c *gin.Context) {
-	if h.service == nil {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "Node system view needs node agents"})
+	if h.unavailable(c) {
 		return
 	}
 	id, ok := parseID(c, "node")
