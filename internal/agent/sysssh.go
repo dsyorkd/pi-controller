@@ -243,12 +243,8 @@ func canSudo(e sysEnv, u passwdEntry, groups []string) bool {
 	if !complete {
 		return false // a rule may have been missed or misread, so nobody is counted on it
 	}
-	for _, r := range rules {
-		if r.fullRoot() && sudoRuleApplies(r.who, u.name, groups) {
-			return true
-		}
-	}
-	return false
+	full, _ := sudoFullFor(e, rules, u.name, groups)
+	return full
 }
 
 // sshMatchName is how sshd matches a user or group against a pattern list: * and ? only.

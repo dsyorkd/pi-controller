@@ -376,3 +376,31 @@ func TestSudoersThatCannotBeFullyReadCountForNothing(t *testing.T) {
 		assert.False(t, readable, name)
 	}
 }
+
+func TestTheLastApplicableSudoRuleDecidesAndNegationsAndOtherHostsDoNotCount(t *testing.T) {
+	const nopw = "pi ALL=(ALL) NOPASSWD: ALL\n"
+	cases := []struct {
+		name, first, second string
+		sudo, nopw          bool
+	}{
+		{"later PASSWD in a later file", nopw, "pi ALL=(ALL) PASSWD: ALL\n", true, false},
+		{"later tag on the same line", "pi ALL=(ALL) NOPASSWD: /bin/ls, PASSWD: ALL\n", "", true, false},
+		{"negation", nopw, "pi ALL=(ALL) ALL, !/bin/su\n", false, false},
+		{"negation in the same rule", "pi ALL=(ALL) NOPASSWD: ALL, !/bin/su\n", "", false, false},
+		{"another host", "pi web01=(ALL) NOPASSWD: ALL\n", "", false, false},
+		{"this host", "pi pi-04=(ALL) NOPASSWD: ALL\n", "", true, true},
+		{"this host in a list", "pi web01,pi-04=(ALL) NOPASSWD: ALL\n", "", true, true},
+		{"a host that is negated", "pi !pi-04=(ALL) NOPASSWD: ALL\n", "", false, false},
+		{"later NOPASSWD wins over an earlier PASSWD", "pi ALL=(ALL) PASSWD: ALL\n", nopw, true, true},
+	}
+	for _, c := range cases {
+		e, _, _, _ := sshNode(t) // the node is called pi-04
+		writeFile(t, e.fs.root, "etc/group", "root:x:0:\npi:x:1000:\n")
+		writeFile(t, e.fs.root, "etc/sudoers.d/91-first", c.first)
+		writeFile(t, e.fs.root, "etc/sudoers.d/92-second", c.second)
+		assert.Equal(t, c.sudo, canSudo(e, passwdEntry{name: "pi"}, nil), c.name)
+		yes, readable := sudoNoPasswd(e, "pi", nil)
+		assert.True(t, readable, c.name)
+		assert.Equal(t, c.nopw, yes, c.name)
+	}
+}

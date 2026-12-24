@@ -79,9 +79,10 @@ func accountState(s shadowEntry, found, usePAM bool, now time.Time) string {
 
 // sudoRule is one line of sudoers that names who may run what as whom.
 type sudoRule struct {
-	who, runAs string
-	nopasswd   bool
-	all        bool // the commands are exactly ALL
+	who, host, runAs string
+	nopasswd         bool // the tag in force for the last command is NOPASSWD
+	all              bool // the commands are exactly ALL (tags aside)
+	negated          bool // the commands or hosts hold a "!", so what the rule allows is not simply what it lists
 }
 
 // fullRoot says whether the rule lets its subject run anything as root: the "(user:group)" part is empty, root
@@ -152,9 +153,29 @@ func readSudoRules(e sysEnv) (rules []sudoRule, complete bool) {
 				continue
 			}
 			cmds := strings.TrimSpace(m[4])
-			r := sudoRule{who: m[1], runAs: m[3], nopasswd: strings.Contains(cmds, "NOPASSWD:")}
-			cmds = strings.TrimSpace(strings.NewReplacer("NOPASSWD:", "", "PASSWD:", "", "SETENV:", "", "NOSETENV:", "").Replace(cmds))
-			r.all = cmds == "ALL"
+			r := sudoRule{who: m[1], host: m[2], runAs: m[3], negated: strings.Contains(cmds, "!") || strings.Contains(m[2], "!")}
+			// Each command carries the tag written last before it ("NOPASSWD: /bin/ls, PASSWD: ALL" asks a password for ALL).
+			tag := false
+			for _, item := range strings.Split(cmds, ",") {
+				item = strings.TrimSpace(item)
+				for {
+					switch {
+					case strings.HasPrefix(item, "NOPASSWD:"):
+						tag, item = true, strings.TrimSpace(item[len("NOPASSWD:"):])
+						continue
+					case strings.HasPrefix(item, "PASSWD:"):
+						tag, item = false, strings.TrimSpace(item[len("PASSWD:"):])
+						continue
+					case strings.HasPrefix(item, "SETENV:"), strings.HasPrefix(item, "NOSETENV:"):
+						item = strings.TrimSpace(item[strings.Index(item, ":")+1:])
+						continue
+					}
+					break
+				}
+				if item == "ALL" {
+					r.all, r.nopasswd = true, tag
+				}
+			}
 			rules = append(rules, r)
 		}
 	}
@@ -162,6 +183,42 @@ func readSudoRules(e sysEnv) (rules []sudoRule, complete bool) {
 		complete = false
 	}
 	return rules, complete
+}
+
+// sudoHostApplies says whether a rule's host part covers this node: ALL, or a name list that holds the node's own
+// (short or full) name.
+func sudoHostApplies(e sysEnv, host string) bool {
+	me, _ := e.hostname()
+	short := strings.SplitN(me, ".", 2)[0]
+	for _, h := range strings.Split(host, ",") {
+		h = strings.TrimSpace(h)
+		if h == "ALL" || (me != "" && (h == me || h == short)) {
+			return true
+		}
+	}
+	return false
+}
+
+// sudoFullFor says what sudo would do for an account asking to run anything as root: it decides from the last
+// rule that applies to the account on this node and covers ALL as root, which is how sudo reads rules (later
+// ones win, files in the order sudo reads them). A rule with a "!" anywhere that applies to the account
+// makes the answer "do not count it", since what it allows is no longer simply everything.
+func sudoFullFor(e sysEnv, rules []sudoRule, name string, groups []string) (full, noPasswd bool) {
+	for _, r := range rules {
+		if !sudoRuleApplies(r.who, name, groups) {
+			continue
+		}
+		if r.negated {
+			return false, false
+		}
+		if !sudoHostApplies(e, r.host) {
+			continue
+		}
+		if r.fullRoot() {
+			full, noPasswd = true, r.nopasswd
+		}
+	}
+	return full, noPasswd
 }
 
 func sudoRuleApplies(who, name string, groups []string) bool {
@@ -183,12 +240,8 @@ func sudoNoPasswd(e sysEnv, name string, groups []string) (yes, readable bool) {
 	if !complete {
 		return false, false
 	}
-	for _, r := range rules {
-		if r.nopasswd && r.fullRoot() && sudoRuleApplies(r.who, name, groups) {
-			return true, true
-		}
-	}
-	return false, true
+	full, nopw := sudoFullFor(e, rules, name, groups)
+	return full && nopw, true
 }
 
 // sudoBasis says how an account could use sudo with no password typed ("" when it could not).
