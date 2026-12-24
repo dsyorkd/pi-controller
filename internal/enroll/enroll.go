@@ -16,6 +16,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/dsyorkd/pi-controller/internal/catrust"
 )
 
 // Script is the POSIX shell installer served at /install.sh.
@@ -69,18 +71,16 @@ func PinnedTLSConfig(pin string) (*tls.Config, error) {
 	if !ok || err != nil || len(sum) != sha256.Size {
 		return nil, fmt.Errorf("pin must look like %s<base64 sha256>", pinPrefix)
 	}
-	return &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		// Chain and host name checks are replaced by the key comparison below,
-		// which crypto/tls runs on every handshake, resumed ones included.
-		InsecureSkipVerify: true, // #nosec G402 -- verified by VerifyConnection
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 || Pin(state.PeerCertificates[0]) != pin {
-				return errors.New("the server's key does not match the pin")
-			}
-			return nil
-		},
-	}, nil
+	// Chain and host name checks are replaced by the key comparison, which
+	// crypto/tls runs on every handshake, resumed ones included. The one place
+	// that switches verification off is catrust.UnverifiedTLS.
+	return catrust.UnverifiedTLS(func(leaf []byte) error {
+		cert, err := x509.ParseCertificate(leaf)
+		if err != nil || Pin(cert) != pin {
+			return errors.New("the server's key does not match the pin")
+		}
+		return nil
+	}), nil
 }
 
 // ServerURL validates a control plane base URL and normalizes it to

@@ -105,7 +105,7 @@ func TestAnExtraCertificateInTheCADownloadStopsEnrolment(t *testing.T) {
 	dir := t.TempDir()
 
 	err = enrolNode(srv.URL, root.Fingerprint(), tok.Token, "pi-04", dir)
-	assert.ErrorContains(t, err, "exactly one certificate")
+	assert.ErrorContains(t, err, "more than one certificate")
 	_, serr := os.Stat(filepath.Join(dir, "ca.pem"))
 	assert.True(t, os.IsNotExist(serr), "nothing is saved")
 }

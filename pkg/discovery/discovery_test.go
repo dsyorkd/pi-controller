@@ -129,3 +129,17 @@ func TestContainerInterface(t *testing.T) {
 		}
 	}
 }
+
+// A browse whose context has a deadline ends with it, and never sends on a
+// closed channel (it used to close the channel under the running query).
+func TestAFindWithADeadlineEndsWithItAndDoesNotRace(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		start := time.Now()
+		_, _ = Find(ctx, 10*time.Second)
+		cancel()
+		if took := time.Since(start); took > 3*time.Second {
+			t.Fatalf("Find took %v after its context ended", took)
+		}
+	}
+}

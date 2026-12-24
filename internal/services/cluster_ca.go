@@ -45,6 +45,9 @@ type ClusterCAService struct {
 	// FleetDomain gives the fleet's DNS-SD domain, used to pick a default
 	// domain for a cluster's certificates. It may be nil.
 	FleetDomain func() string
+	// NodeNames lists the fleet's node names. A cluster's certificates may never
+	// be for a node's own name. It may be nil.
+	NodeNames func() []string
 }
 
 // NewClusterCAService creates the service.
@@ -98,15 +101,49 @@ func (s *ClusterCAService) permittedDomains(clusterName string, given []string) 
 		if !usableDomain(d) {
 			return nil, fmt.Errorf("%w: %q is not a usable domain (use something like apps.lab.home.arpa)", ErrInvalidInput, d)
 		}
+		if why := s.reservedDomain(d); why != "" {
+			return nil, fmt.Errorf("%w: %q %s", ErrInvalidInput, d, why)
+		}
 		out = append(out, d)
 	}
 	if len(out) > 0 {
 		return out, nil
 	}
 	if d := s.defaultDomain(clusterName); d != "" {
+		if why := s.reservedDomain(d); why != "" {
+			return nil, fmt.Errorf("%w: the default domain %q %s; name the cluster differently or choose a domain", ErrInvalidInput, d, why)
+		}
 		return []string{d}, nil
 	}
 	return nil, fmt.Errorf("%w: choose the domain this cluster's certificates are for, for example apps.lab.home.arpa", ErrInvalidInput)
+}
+
+// reservedDomain says why a cluster may not be given d, or "" when it may. A
+// cluster's certificates must never cover the fleet's own names: the fleet
+// domain, a parent of it (which would include it), or a node's name.
+func (s *ClusterCAService) reservedDomain(d string) string {
+	if s.FleetDomain == nil {
+		return ""
+	}
+	fd := strings.ToLower(strings.Trim(s.FleetDomain(), "."))
+	if fd == "" {
+		return ""
+	}
+	switch {
+	case d == fd:
+		return "is the fleet's own domain; give the cluster a subdomain of its own"
+	case strings.HasSuffix(fd, "."+d):
+		return "contains the fleet's domain, so it would cover the nodes' names"
+	}
+	if s.NodeNames != nil {
+		for _, n := range s.NodeNames() {
+			label, _, _ := strings.Cut(strings.ToLower(n), ".")
+			if label != "" && (d == label || d == label+"."+fd || strings.HasSuffix(d, "."+label+"."+fd)) {
+				return "is a node's own name"
+			}
+		}
+	}
+	return ""
 }
 
 func usableDomain(d string) bool {

@@ -114,3 +114,26 @@ func TestClusterCADomains(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"lab-ha.fleet.home.arpa"}, d, "default is a subdomain of the fleet domain, never the domain itself")
 }
+
+func TestAClusterCannotGetTheFleetsOrANodesNames(t *testing.T) {
+	svc := NewClusterCAService(nil, &fakeWorker{})
+	svc.FleetDomain = func() string { return "fleet.home.arpa" }
+	svc.NodeNames = func() []string { return []string{"pi-03", "k3s-01.local"} }
+
+	for _, d := range []string{"fleet.home.arpa", "home.arpa", "pi-03.fleet.home.arpa", "k3s-01.fleet.home.arpa", "a.pi-03.fleet.home.arpa"} {
+		_, err := svc.permittedDomains("lab", []string{d})
+		assert.True(t, IsInvalidInput(err), "%s must be refused", d)
+	}
+	for _, d := range []string{"apps.fleet.home.arpa", "lab.fleet.home.arpa", "apps.other.lan"} {
+		got, err := svc.permittedDomains("lab", []string{d})
+		require.NoError(t, err, d)
+		assert.Equal(t, []string{d}, got)
+	}
+
+	// the default domain is checked too: a cluster called like a node is refused
+	_, err := svc.permittedDomains("pi-03", nil)
+	assert.True(t, IsInvalidInput(err))
+	got, err := svc.permittedDomains("Lab HA", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lab-ha.fleet.home.arpa"}, got)
+}
