@@ -27,6 +27,7 @@ type fakeK3sAgent struct {
 	// versions says which K3s a server node runs; those nodes answer as installed
 	// servers whatever the shared status is.
 	versions map[uint]string
+	errs     map[uint]error // nodes whose agent errors instead of answering
 }
 
 func (f *fakeK3sAgent) InstallK3s(_ context.Context, _ *models.Node, req *pb.InstallK3SRequest) error {
@@ -46,6 +47,9 @@ func (f *fakeK3sAgent) UninstallK3s(context.Context, *models.Node) error {
 func (f *fakeK3sAgent) K3sStatus(_ context.Context, node *models.Node, _ bool) (*pb.GetK3SStatusResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err, ok := f.errs[node.ID]; ok {
+		return nil, err
+	}
 	if v, ok := f.versions[node.ID]; ok {
 		return &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLED, Version: v}, nil
 	}
@@ -696,4 +700,77 @@ func TestCompareK3sVersions(t *testing.T) {
 	assert.Equal(t, -1, compareK3sVersions("v1.34.13+k3s1", "v1.34.13+k3s2"))
 	assert.Equal(t, 0, compareK3sVersions("v1.34.13+k3s1", "v1.34.13+k3s1"))
 	assert.Equal(t, -1, compareK3sVersions("garbage", "v1.34.13+k3s1"), "an unreadable version counts as the oldest")
+}
+
+// addServer adds a second server to the cluster, running the given version.
+func (f *k3sFixture) addServer(t *testing.T, name, ip, mac, version string) *models.Node {
+	t.Helper()
+	n := f.addNode(t, name, ip, mac)
+	require.NoError(t, f.db.DB().Model(n).Updates(map[string]interface{}{"cluster_id": f.cluster.ID, "role": models.NodeRoleMaster, "status": models.NodeStatusReady}).Error)
+	f.runs(n, version)
+	return n
+}
+
+func (f *k3sFixture) joinWorker(t *testing.T, name, ip, mac string) error {
+	t.Helper()
+	w := f.addNode(t, name, ip, mac)
+	f.agent.mu.Lock()
+	f.agent.status = &pb.GetK3SStatusResponse{Phase: pb.K3SPhase_K3S_PHASE_INSTALLING}
+	f.agent.mu.Unlock()
+	return f.nodes.Provision(w.ID, f.cluster.ID)
+}
+
+// A server that reports something that is not a K3s release is treated as having
+// given no answer. It is never picked as the version, never saved, and so cannot
+// break every later join.
+func TestK3s_AJunkVersionFromOneServerIsIgnored(t *testing.T) {
+	f := newK3sFixture(t)
+	master := bootstrapped(t, f)
+	f.runs(master, "v1.34.13+k3s1")
+	f.addServer(t, "server2", "10.0.0.11", "02:00:00:00:00:11", "not-a-version; rm -rf /")
+	before := len(f.agent.installs)
+
+	// The junk server counts as silent, and the saved version (set at bootstrap)
+	// bounds it, so the join goes ahead at a real version.
+	require.NoError(t, f.joinWorker(t, "worker", "10.0.0.20", "02:00:00:00:00:20"))
+	f.installed(false)
+	f.k3s.Wait()
+	req := f.agent.installs[before]
+	assert.Regexp(t, k3sVersionPattern, req.Version)
+	c, _ := f.reload(t)
+	assert.Regexp(t, k3sVersionPattern, c.Version, "junk is never saved on the cluster")
+
+	// With nothing saved to bound it, it is refused instead.
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Update("version", "").Error)
+	err := f.joinWorker(t, "worker2", "10.0.0.21", "02:00:00:00:00:21")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "server2")
+}
+
+// An installed server that errors might be the oldest. The cluster's saved
+// version bounds it, so replacing a dead server still works; with nothing saved
+// the join is refused and names it.
+func TestK3s_ASilentServerIsBoundedBySavedVersionOrRefused(t *testing.T) {
+	f := newK3sFixture(t)
+	master := bootstrapped(t, f)
+	f.runs(master, "v1.34.13+k3s1")
+	old := f.addServer(t, "old-server", "10.0.0.11", "02:00:00:00:00:11", "v1.34.9+k3s1")
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Update("version", "v1.34.9+k3s1").Error)
+	f.agent.mu.Lock()
+	f.agent.errs = map[uint]error{old.ID: errors.New("connection refused")}
+	f.agent.mu.Unlock()
+	before := len(f.agent.installs)
+
+	require.NoError(t, f.joinWorker(t, "worker", "10.0.0.20", "02:00:00:00:00:20"))
+	f.installed(false)
+	f.k3s.Wait()
+	assert.Equal(t, "v1.34.9+k3s1", f.agent.installs[before].Version, "the saved version bounds the server that did not answer")
+
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Update("version", "").Error)
+	before = len(f.agent.installs)
+	err := f.joinWorker(t, "worker2", "10.0.0.21", "02:00:00:00:00:21")
+	require.Error(t, err)
+	assert.True(t, IsConflict(err))
+	assert.Contains(t, err.Error(), "old-server")
+	assert.Len(t, f.agent.installs, before, "nothing is installed on a guess")
 }

@@ -221,7 +221,17 @@ func (s *K3sService) Join(node *models.Node, cluster *models.Cluster, role model
 // later is never newer than its servers (Kubernetes does not support that), and
 // not whatever the stable channel is that day. It is saved on the cluster, so a
 // cluster from before versions were recorded gets one the first time a node
-// joins. If no server answers, the join stops rather than guess.
+// joins (and a record that is higher than what a server runs is lowered to it).
+//
+// A version a server reports is used only if it is a K3s release, the same
+// pattern the installing agent checks; anything else counts as no answer.
+//
+// A server that is installed but does not answer might be older than every
+// server that did, so it cannot just be skipped. The cluster's saved version
+// bounds it (it is the lowest version recorded at an earlier join), so the join
+// goes ahead at the lower of that and what the others report: adding a node to
+// replace a dead server stays possible. With nothing saved to bound it, the join
+// is refused and names the server to bring back or remove.
 func (s *K3sService) versionToJoin(cluster *models.Cluster) (string, error) {
 	var servers []models.Node
 	if err := s.db.DB().Where("cluster_id = ? AND role = ?", cluster.ID, models.NodeRoleMaster).Find(&servers).Error; err != nil {
@@ -230,13 +240,28 @@ func (s *K3sService) versionToJoin(cluster *models.Cluster) (string, error) {
 	ctx, cancel := context.WithTimeout(s.ctx, versionProbeTimeout)
 	defer cancel()
 	lowest := ""
+	var silent []string // servers that are there but gave no usable version
 	for i := range servers {
 		st, err := s.agent.K3sStatus(ctx, &servers[i], false)
-		if err != nil || st.GetPhase() != pb.K3SPhase_K3S_PHASE_INSTALLED {
-			continue
+		switch {
+		case err != nil:
+			silent = append(silent, servers[i].Name)
+		case st.GetPhase() != pb.K3SPhase_K3S_PHASE_INSTALLED:
+			// no K3s running on it (yet): it constrains nothing
+		case !k3sVersionPattern.MatchString(st.GetVersion()):
+			s.logger.WithFields(map[string]interface{}{"node": servers[i].Name, "reported": st.GetVersion()}).Warn("A server reported a K3s version that is not a K3s release; ignoring it")
+			silent = append(silent, servers[i].Name)
+		case lowest == "" || compareK3sVersions(st.GetVersion(), lowest) < 0:
+			lowest = st.GetVersion()
 		}
-		if v := st.GetVersion(); v != "" && (lowest == "" || compareK3sVersions(v, lowest) < 0) {
-			lowest = v
+	}
+	if len(silent) > 0 {
+		saved := cluster.Version
+		if !k3sVersionPattern.MatchString(saved) {
+			return "", fmt.Errorf("%w: could not ask %s which K3s it runs, and nothing is saved to bound it, so the node was not started on a guess (it could end up newer than that server); bring the server back and try again, or remove it from the cluster", ErrConflict, strings.Join(silent, ", "))
+		}
+		if lowest == "" || compareK3sVersions(saved, lowest) < 0 {
+			lowest = saved
 		}
 	}
 	if lowest == "" {
@@ -254,6 +279,10 @@ func (s *K3sService) versionToJoin(cluster *models.Cluster) (string, error) {
 
 // versionProbeTimeout bounds asking the servers which K3s they run.
 var versionProbeTimeout = 20 * time.Second
+
+// k3sVersionPattern is the release tag shape the installing agent accepts
+// (internal/agent), checked here too so a bad report is never saved or sent on.
+var k3sVersionPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?\+k3s\d+$`)
 
 var k3sVersionParts = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:\+k3s(\d+))?`)
 
