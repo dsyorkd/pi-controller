@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -22,7 +23,7 @@ func autoUpdates(on string) *pb.SystemChange {
 // timerEnv is a node whose systemctl remembers which timers are enabled.
 func timerEnv(t *testing.T, units ...string) (sysEnv, map[string]string, *[]string) {
 	t.Helper()
-	e := fakeEnv(t, []string{"systemctl"}, nil)
+	e := fakeEnv(t, []string{"systemctl", "apt-config"}, nil)
 	var mu sync.Mutex
 	state := map[string]string{}
 	for _, u := range units {
@@ -33,6 +34,9 @@ func timerEnv(t *testing.T, units ...string) (sysEnv, map[string]string, *[]stri
 		mu.Lock()
 		defer mu.Unlock()
 		log = append(log, name+" "+strings.Join(args, " "))
+		if name == "apt-config" {
+			return aptConfigDouble(e.fs.root), nil
+		}
 		if name != "systemctl" {
 			return nil, os.ErrNotExist
 		}
@@ -50,6 +54,25 @@ func timerEnv(t *testing.T, units ...string) (sysEnv, map[string]string, *[]stri
 		return nil, nil
 	}
 	return e, state, &log
+}
+
+// aptConfigDouble stands in for apt-config dump: the files in name order, the last setting wins. The real tool
+// is exercised in TestRealAutomaticUpdates.
+func aptConfigDouble(root string) []byte {
+	ents, _ := os.ReadDir(filepath.Join(root, "etc/apt/apt.conf.d"))
+	vals := map[string]string{}
+	re := regexp.MustCompile(`(?m)^\s*(APT::Periodic::(?:Unattended-Upgrade|Update-Package-Lists))\s+"(\d+)"`)
+	for _, ent := range ents {
+		b, _ := os.ReadFile(filepath.Join(root, "etc/apt/apt.conf.d", ent.Name()))
+		for _, m := range re.FindAllStringSubmatch(string(b), -1) {
+			vals[m[1]] = m[2]
+		}
+	}
+	out := "APT::Architecture \"amd64\";\n"
+	for k, v := range vals {
+		out += k + " \"" + v + "\";\n"
+	}
+	return []byte(out)
 }
 
 func aptNode(t *testing.T, distroValue string) (sysEnv, map[string]string) {
@@ -127,13 +150,122 @@ func TestDnfAutomaticOnlyCountsATimerThatInstalls(t *testing.T) {
 	_, err = newChanges(t).apply(context.Background(), e, autoUpdates("no"), 60)
 	require.NoError(t, err)
 	assert.Equal(t, "disabled", state["dnf-automatic-install.timer"])
-	assert.Equal(t, "disabled", state["dnf-automatic-notifyonly.timer"])
+	assert.Equal(t, "enabled", state["dnf-automatic-notifyonly.timer"], "off never switches off a notify-only timer")
+	state["dnf-automatic-download.timer"] = "enabled"
+	state["dnf-automatic-install.timer"] = "enabled"
+	_, err = newChanges(t).apply(context.Background(), e, autoUpdates("no"), 60)
+	require.NoError(t, err)
+	assert.Equal(t, "enabled", state["dnf-automatic-download.timer"])
 }
 
-func TestALaterAptFileWinsOverTheEarlierOne(t *testing.T) {
-	e, _ := aptNode(t, "1")
+func TestDnfOffAlsoSwitchesOffThePlainTimerWhenItInstalls(t *testing.T) {
+	e, state, _ := timerEnv(t, dnfTimers...)
+	writeFile(t, e.fs.root, "etc/dnf/automatic.conf", "[commands]\nupgrade_type = security\napply_updates = yes\n")
+	state["dnf-automatic.timer"], state["dnf-automatic-notifyonly.timer"] = "enabled", "enabled"
+	a := securityAutoUpdates(context.Background(), e)
+	assert.True(t, a.Enabled)
+	assert.Equal(t, "security", a.Installs)
+	_, err := newChanges(t).apply(context.Background(), e, autoUpdates("no"), 60)
+	require.NoError(t, err)
+	assert.Equal(t, "disabled", state["dnf-automatic.timer"])
+	assert.Equal(t, "enabled", state["dnf-automatic-notifyonly.timer"])
+}
+
+func TestTheNodeSaysWhatDnfAutomaticWillInstall(t *testing.T) {
+	e, _, _ := timerEnv(t, dnfTimers...)
+	writeFile(t, e.fs.root, "etc/dnf/automatic.conf", "[commands]\nupgrade_type = default\n")
+	a := securityAutoUpdates(context.Background(), e)
+	assert.Equal(t, "all", a.Installs)
+	assert.Contains(t, a.Detail, "upgrade_type = default")
+	writeFile(t, e.fs.root, "etc/dnf/automatic.conf", "[commands]\nupgrade_type = weird\n")
+	assert.Equal(t, "unknown", securityAutoUpdates(context.Background(), e).Installs)
+}
+
+func TestTheAptReadingComesFromAptConfigAndSaysCouldNotTellWhenItFails(t *testing.T) {
+	e, state := aptNode(t, "1")
+	state["apt-daily-upgrade.timer"] = "enabled"
 	writeFile(t, e.fs.root, "etc/apt/apt.conf.d/99zz-mine", "APT::Periodic::Unattended-Upgrade \"0\";\n")
-	on, ok := aptUnattendedOn(e)
-	assert.True(t, ok)
-	assert.False(t, on)
+	a := securityAutoUpdates(context.Background(), e)
+	assert.True(t, a.Known)
+	assert.False(t, a.Enabled, "a later file wins")
+
+	// apt-config fails or is missing: no guess.
+	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "apt-config" {
+			return nil, os.ErrPermission
+		}
+		return []byte("enabled\n"), nil
+	}
+	a = securityAutoUpdates(context.Background(), e)
+	assert.False(t, a.Known)
+	assert.Contains(t, a.Detail, "apt-config dump failed")
+	p, err := securityChange{}.plan(context.Background(), e, autoUpdates("no"))
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "could not say")
+	e.has = func(b string) bool { return b == "systemctl" }
+	assert.False(t, securityAutoUpdates(context.Background(), e).Known)
+}
+
+func TestTheNodeSaysWhichOriginsAptWillInstallFrom(t *testing.T) {
+	e, state := aptNode(t, "1")
+	state["apt-daily-upgrade.timer"] = "enabled"
+	dump := "APT::Periodic::Unattended-Upgrade \"1\";\nUnattended-Upgrade::Allowed-Origins:: \"${distro_id}:${distro_codename}-security\";\nUnattended-Upgrade::Allowed-Origins:: \"${distro_id}ESM:${distro_codename}\";\n"
+	base := e.run
+	e.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "apt-config" {
+			return []byte(dump), nil
+		}
+		return base(ctx, name, args...)
+	}
+	a := securityAutoUpdates(context.Background(), e)
+	assert.Equal(t, "listed", a.Installs, "an ESM origin is not named security")
+	assert.Len(t, a.Origins, 2)
+	dump = "APT::Periodic::Unattended-Upgrade \"1\";\nUnattended-Upgrade::Allowed-Origins:: \"${distro_id}:${distro_codename}-security\";\n"
+	assert.Equal(t, "security", securityAutoUpdates(context.Background(), e).Installs)
+	dump = "APT::Periodic::Unattended-Upgrade \"1\";\n"
+	assert.Equal(t, "unknown", securityAutoUpdates(context.Background(), e).Installs)
+}
+
+func TestTurningUpdatesOffDoesNotTouchPackageListRefreshingAndTurningOnSetsBoth(t *testing.T) {
+	e, state := aptNode(t, "1")
+	state["apt-daily-upgrade.timer"] = "enabled"
+	writeFile(t, e.fs.root, "etc/apt/apt.conf.d/20auto-upgrades", "APT::Periodic::Update-Package-Lists \"0\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n")
+	c := newChanges(t)
+	st, err := c.apply(context.Background(), e, autoUpdates("no"), 60)
+	require.NoError(t, err)
+	b, _ := os.ReadFile(filepath.Join(e.fs.root, strings.TrimPrefix(aptAutoFile, "/")))
+	assert.NotContains(t, string(b), "Update-Package-Lists")
+	assert.Contains(t, string(aptConfigDouble(e.fs.root)), `Update-Package-Lists "0"`, "the person's refreshing setting is unchanged")
+	_, err = c.confirm(e, st.ChangeId)
+	require.NoError(t, err)
+	_, err = c.apply(context.Background(), e, autoUpdates("yes"), 60)
+	require.NoError(t, err)
+	b, _ = os.ReadFile(filepath.Join(e.fs.root, strings.TrimPrefix(aptAutoFile, "/")))
+	assert.Contains(t, string(b), `Update-Package-Lists "1"`)
+}
+
+func TestAFileOfTheSameNameThePersonWroteIsNeverOverwritten(t *testing.T) {
+	e, state := aptNode(t, "1")
+	state["apt-daily-upgrade.timer"] = "enabled"
+	mine := "// my own settings\nAPT::Periodic::Unattended-Upgrade \"1\";\n"
+	writeFile(t, e.fs.root, strings.TrimPrefix(aptAutoFile, "/"), mine)
+	p, err := securityChange{}.plan(context.Background(), e, autoUpdates("no"))
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "was not written by Pi Controller")
+	// Even when a plan was skipped, the change itself refuses and leaves the file as it was.
+	_, err = newChanges(t).apply(context.Background(), e, autoUpdates("no"), 60)
+	require.Error(t, err)
+	b, _ := os.ReadFile(filepath.Join(e.fs.root, strings.TrimPrefix(aptAutoFile, "/")))
+	assert.Equal(t, mine, string(b))
+}
+
+func TestOurOwnFileIsReplacedWhenTurningUpdatesBackOn(t *testing.T) {
+	e, state := aptNode(t, "1")
+	state["apt-daily-upgrade.timer"] = "enabled"
+	c := newChanges(t)
+	_, err := c.apply(context.Background(), e, autoUpdates("no"), 60)
+	require.NoError(t, err)
+	p, err := securityChange{}.plan(context.Background(), e, autoUpdates("yes"))
+	require.NoError(t, err)
+	assert.Empty(t, p.Refused)
 }

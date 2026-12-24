@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -15,12 +16,34 @@ const (
 	changeKindSecurity = "security"
 	secAutoUpdates     = "auto_updates"
 	aptAutoFile        = "/etc/apt/apt.conf.d/99pi-controller-auto-upgrades"
+	aptAutoMarker      = "// Written by Pi Controller."
 )
 
 var (
 	aptTimers = []string{"apt-daily.timer", "apt-daily-upgrade.timer"}
 	dnfTimers = []string{"dnf-automatic-install.timer", "dnf-automatic-notifyonly.timer", "dnf-automatic-download.timer", "dnf-automatic.timer"}
 )
+
+// dnfOffTimers are the timers "off" switches off: only the ones that install updates, the same ones the reading
+// counts. notify-only and download never install, so a person who relies on them keeps them.
+func dnfOffTimers(e sysEnv) []string {
+	if dnfApplies(e) {
+		return []string{dnfTimers[0], dnfTimers[3]}
+	}
+	return []string{dnfTimers[0]}
+}
+
+// aptOurFileProblem says why the file this page writes cannot be used: a file of that name that the person wrote.
+func aptOurFileProblem(e sysEnv) string {
+	b, err := os.ReadFile(e.fs.path(aptAutoFile))
+	switch {
+	case err == nil && !strings.HasPrefix(string(b), aptAutoMarker):
+		return aptAutoFile + " exists and was not written by Pi Controller, so it is not replaced. Move it away or change it by hand"
+	case err != nil && !os.IsNotExist(err):
+		return aptAutoFile + " could not be read: " + err.Error()
+	}
+	return ""
+}
 
 // securityChange turns automatic security updates on or off. It writes one file of its own (apt) or switches a
 // timer (dnf-automatic), and never edits the person's own configuration.
@@ -61,6 +84,8 @@ func (securityChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*
 		p.Refused = "automatic security updates are already " + state(w.on)
 	case !e.has(systemctl):
 		p.Refused = "systemctl is not available, so the update timers cannot be switched"
+	case au.Tool == "unattended-upgrades":
+		p.Refused = aptOurFileProblem(e)
 	}
 	if p.Refused != "" {
 		return p, nil
@@ -79,7 +104,7 @@ func (securityChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*
 			p.Steps = []string{"enable dnf-automatic-install.timer"}
 			p.Warnings = append(p.Warnings, "dnf-automatic installs every update unless upgrade_type = security is set in /etc/dnf/automatic.conf, which this page does not edit")
 		} else {
-			p.Steps = []string{"disable the dnf-automatic timers that are enabled"}
+			p.Steps = []string{"disable the dnf-automatic timers that install updates (" + strings.Join(dnfOffTimers(e), " and ") + ") if they are enabled; the notify-only and download timers stay as they are"}
 		}
 	}
 	return p, nil
@@ -93,8 +118,16 @@ func (securityChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s
 	au := securityAutoUpdates(ctx, e)
 	switch au.Tool {
 	case "unattended-upgrades":
-		v := map[bool]string{true: "1", false: "0"}[w.on]
-		body := "// Written by Pi Controller. Delete this file to go back to the distribution's setting.\nAPT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"" + v + "\";\n"
+		if msg := aptOurFileProblem(e); msg != "" {
+			return fmt.Errorf("%s", msg)
+		}
+		// Off writes only the one setting, so it never changes how the person has package-list refreshing.
+		body := aptAutoMarker + " Delete this file to go back to the distribution's setting.\n"
+		if w.on {
+			body += "APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n"
+		} else {
+			body += "APT::Periodic::Unattended-Upgrade \"0\";\n"
+		}
 		if err := s.writeFile(aptAutoFile, []byte(body), 0o644); err != nil {
 			return err
 		}
@@ -106,7 +139,7 @@ func (securityChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s
 		if w.on {
 			return setTimers(ctx, e, s, dnfTimers[:1], true)
 		}
-		return setTimers(ctx, e, s, dnfTimers, false)
+		return setTimers(ctx, e, s, dnfOffTimers(e), false)
 	}
 	return fmt.Errorf("no automatic update tool to change")
 }

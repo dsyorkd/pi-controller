@@ -812,6 +812,8 @@ message SecurityAutoUpdates {
   bool enabled = 3;       // it runs by itself (timer or service on)
   bool known = 4;         // false: could not tell
   string detail = 5;
+  string installs = 6;    // what a run installs: security, all, listed (apt origins) or unknown
+  repeated string origins = 7; // apt: the allowed origins and patterns apt reports
 }
 
 message SecurityJail {
