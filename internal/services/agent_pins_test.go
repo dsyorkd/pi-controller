@@ -54,3 +54,95 @@ func TestLegacyCutoff(t *testing.T) {
 		assert.False(t, pins.IsLegacy(&models.Node{CreatedAt: time.Now().Add(time.Hour)}))
 	})
 }
+
+func addPinNode(t *testing.T, f *k3sFixture, id uint, mac string) {
+	t.Helper()
+	require.NoError(t, f.db.DB().Create(&models.Node{
+		ID: id, Name: mac, IPAddress: "10.0.0." + string(rune('0'+id)), MACAddress: mac,
+	}).Error)
+}
+
+func pinSetting(t *testing.T, f *k3sFixture, key string) (string, bool) {
+	t.Helper()
+	var s models.Setting
+	require.NoError(t, f.db.DB().Where("key = ?", key).Limit(1).Find(&s).Error)
+	return s.Value, s.Key != ""
+}
+
+func TestAPinIsNamedByTheNodesMACAddress(t *testing.T) {
+	f := newK3sFixture(t)
+	pins := NewAgentPins(f.db)
+	addPinNode(t, f, 7, "02:00:00:00:00:07")
+	fp := strings.Repeat("cd", 32)
+
+	require.NoError(t, pins.SetPin(7, fp))
+
+	v, ok := pinSetting(t, f, "agent.pin.02:00:00:00:00:07")
+	require.True(t, ok, "the pin is stored under the MAC address, not the local ID")
+	assert.Equal(t, fp, v)
+	_, ok = pinSetting(t, f, "agent.pin.7")
+	assert.False(t, ok)
+	_, ok = pinSetting(t, f, "agent.hadpin.02:00:00:00:00:07")
+	assert.True(t, ok)
+}
+
+// Fleet members number the same node differently; the pin must follow the node.
+func TestTwoFleetMembersAgreeOnAPinWhateverTheLocalIDs(t *testing.T) {
+	a, b := newK3sFixture(t), newK3sFixture(t)
+	addPinNode(t, a, 2, "02:00:00:00:00:09")
+	addPinNode(t, b, 5, "02:00:00:00:00:09")
+	fp := strings.Repeat("12", 32)
+
+	require.NoError(t, NewAgentPins(a.db).SetPin(2, fp))
+	key := "agent.pin.02:00:00:00:00:09"
+	va, _ := pinSetting(t, a, key)
+	require.NoError(t, b.db.DB().Create(&models.Setting{Key: key, Value: va}).Error) // as replication would
+
+	got, ok := NewAgentPins(b.db).Pin(5)
+	require.True(t, ok)
+	assert.Equal(t, fp, got)
+}
+
+func TestPinsKeyedByLocalIDMoveToTheMACAddressWithoutLoss(t *testing.T) {
+	f := newK3sFixture(t)
+	addPinNode(t, f, 3, "02:00:00:00:00:03")
+	addPinNode(t, f, 4, "02:00:00:00:00:04")
+	fp3, fp4 := strings.Repeat("33", 32), strings.Repeat("44", 32)
+	for _, s := range []models.Setting{
+		{Key: "agent.pin.3", Value: fp3}, {Key: "agent.hadpin.3", Value: "1"},
+		{Key: "agent.pin.4", Value: fp4},
+		{Key: "agent.pin.99", Value: strings.Repeat("99", 32)}, // its node is gone
+	} {
+		require.NoError(t, f.db.DB().Create(&s).Error)
+	}
+	pins := NewAgentPins(f.db)
+	require.NoError(t, pins.MigrateKeys())
+
+	got, ok := pins.Pin(3)
+	require.True(t, ok)
+	assert.Equal(t, fp3, got)
+	got, ok = pins.Pin(4)
+	require.True(t, ok)
+	assert.Equal(t, fp4, got)
+	assert.True(t, pins.hasHadPin(3), "the had-pin marker moved too")
+	_, ok = pinSetting(t, f, "agent.pin.3")
+	assert.False(t, ok, "the old key is gone")
+	_, ok = pinSetting(t, f, "agent.pin.99")
+	assert.True(t, ok, "a key whose node is unknown is left alone")
+
+	require.NoError(t, pins.MigrateKeys(), "running it again changes nothing")
+	got, _ = pins.Pin(3)
+	assert.Equal(t, fp3, got)
+}
+
+func TestMigrationKeepsAPinAlreadyUnderTheMACKey(t *testing.T) {
+	f := newK3sFixture(t)
+	addPinNode(t, f, 3, "02:00:00:00:00:03")
+	newer, older := strings.Repeat("aa", 32), strings.Repeat("bb", 32)
+	require.NoError(t, f.db.DB().Create(&models.Setting{Key: "agent.pin.02:00:00:00:00:03", Value: newer}).Error)
+	require.NoError(t, f.db.DB().Create(&models.Setting{Key: "agent.pin.3", Value: older}).Error)
+	pins := NewAgentPins(f.db)
+	require.NoError(t, pins.MigrateKeys())
+	got, _ := pins.Pin(3)
+	assert.Equal(t, newer, got)
+}

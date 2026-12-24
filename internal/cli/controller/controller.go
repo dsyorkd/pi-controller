@@ -204,6 +204,9 @@ func runServer(cmd *cobra.Command, args []string) error {
 			log.Warn("No agent token configured: agents will reject GPIO calls")
 		}
 		pins := services.NewAgentPins(db)
+		if merr := pins.MigrateKeys(); merr != nil {
+			return errors.Wrap(merr, "re-key agent pins by MAC address")
+		}
 		if repl != nil {
 			pins.SetReplicator(repl)
 		}

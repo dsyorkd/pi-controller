@@ -3,8 +3,12 @@ package services
 import (
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/storage"
@@ -24,16 +28,33 @@ func NewAgentPins(db *storage.Database) *AgentPins { return &AgentPins{db: db} }
 // settingKeyIs selects one setting by its key.
 const settingKeyIs = "key = ?"
 
-func pinKey(nodeID uint) string { return fmt.Sprintf("agent.pin.%d", nodeID) }
+const (
+	pinPrefix    = "agent.pin."
+	hadPinPrefix = "agent.hadpin."
+)
+
+// subject names a node in the shared settings. Node IDs differ from one fleet
+// member to the next, so a node is named by its MAC address, which every member
+// agrees on. A node with no MAC address (which only a record made by hand can
+// be) falls back to its local ID.
+func (p *AgentPins) subject(nodeID uint) string {
+	var n models.Node
+	if err := p.db.DB().Select("mac_address").Where("id = ?", nodeID).Limit(1).Find(&n).Error; err == nil && n.MACAddress != "" {
+		return models.CanonicalMAC(n.MACAddress)
+	}
+	return fmt.Sprintf("%d", nodeID)
+}
+
+func (p *AgentPins) pinKey(nodeID uint) string { return pinPrefix + p.subject(nodeID) }
 
 // hadPinKey marks a node that has had a pin at any time. Such a node is never
 // reached in plaintext again, even if its pin is later cleared.
-func hadPinKey(nodeID uint) string { return fmt.Sprintf("agent.hadpin.%d", nodeID) }
+func (p *AgentPins) hadPinKey(nodeID uint) string { return hadPinPrefix + p.subject(nodeID) }
 
 // Pin returns the fingerprint pinned for a node.
 func (p *AgentPins) Pin(nodeID uint) (string, bool) {
 	var s models.Setting
-	if err := p.db.DB().Where(settingKeyIs, pinKey(nodeID)).Limit(1).Find(&s).Error; err != nil || s.Key == "" {
+	if err := p.db.DB().Where(settingKeyIs, p.pinKey(nodeID)).Limit(1).Find(&s).Error; err != nil || s.Key == "" {
 		return "", false
 	}
 	return s.Value, true
@@ -45,10 +66,10 @@ func (p *AgentPins) SetPin(nodeID uint, fingerprint string) error {
 	if _, err := hex.DecodeString(fp); err != nil || len(fp) != 64 {
 		return fmt.Errorf("%w: an agent certificate fingerprint is 64 hex digits", ErrInvalidInput)
 	}
-	if err := putSetting(p.db.DB(), p.repl, hadPinKey(nodeID), "1"); err != nil {
+	if err := putSetting(p.db.DB(), p.repl, p.hadPinKey(nodeID), "1"); err != nil {
 		return err
 	}
-	return putSetting(p.db.DB(), p.repl, pinKey(nodeID), fp)
+	return putSetting(p.db.DB(), p.repl, p.pinKey(nodeID), fp)
 }
 
 // ClearPin drops a node's pin, for example when an admin confirms replacing the
@@ -56,28 +77,69 @@ func (p *AgentPins) SetPin(nodeID uint, fingerprint string) error {
 // record that the node once had a pin, so it does not become eligible for the
 // plaintext fallback that only older nodes get.
 func (p *AgentPins) ClearPin(nodeID uint) error {
-	return deleteSettings(p.db.DB(), p.repl, pinKey(nodeID))
+	return deleteSettings(p.db.DB(), p.repl, p.pinKey(nodeID))
 }
 
 // MarkTLSOnly records that a node must never be reached in plaintext, without
 // giving it a pin.
 func (p *AgentPins) MarkTLSOnly(nodeID uint) error {
-	return putSetting(p.db.DB(), p.repl, hadPinKey(nodeID), "1")
+	return putSetting(p.db.DB(), p.repl, p.hadPinKey(nodeID), "1")
 }
 
 // hasHadPin reports whether the node has ever been pinned.
 func (p *AgentPins) hasHadPin(nodeID uint) bool {
 	var s models.Setting
-	err := p.db.DB().Where(settingKeyIs, hadPinKey(nodeID)).Limit(1).Find(&s).Error
+	err := p.db.DB().Where(settingKeyIs, p.hadPinKey(nodeID)).Limit(1).Find(&s).Error
 	return err == nil && s.Key != ""
 }
 
 // Forget drops a node's pin, for example when the node is deleted.
 func (p *AgentPins) Forget(nodeID uint) error {
-	if err := deleteSettings(p.db.DB(), p.repl, hadPinKey(nodeID)); err != nil {
+	if err := deleteSettings(p.db.DB(), p.repl, p.hadPinKey(nodeID)); err != nil {
 		return err
 	}
-	return deleteSettings(p.db.DB(), p.repl, pinKey(nodeID))
+	return deleteSettings(p.db.DB(), p.repl, p.pinKey(nodeID))
+}
+
+// MigrateKeys renames pins and had-pin markers that are keyed by a node's local
+// ID to the MAC address of that node, keeping every one. It is meant for the
+// local database alone: those old keys are only meaningful on the node that
+// wrote them, so run it before the fleet's state is shared (with replication on
+// it does nothing). A key whose node no longer exists is left as it is.
+func (p *AgentPins) MigrateKeys() error {
+	if p.repl != nil {
+		return nil
+	}
+	return p.db.DB().Transaction(func(tx *gorm.DB) error {
+		for _, prefix := range []string{pinPrefix, hadPinPrefix} {
+			var old []models.Setting
+			if err := tx.Where("key LIKE ?", prefix+"%").Find(&old).Error; err != nil {
+				return err
+			}
+			for _, s := range old {
+				id, err := strconv.ParseUint(strings.TrimPrefix(s.Key, prefix), 10, 64)
+				if err != nil {
+					continue // already keyed by MAC
+				}
+				var n models.Node
+				if err := tx.Select("mac_address").Where("id = ?", id).Limit(1).Find(&n).Error; err != nil {
+					return err
+				}
+				if n.MACAddress == "" {
+					continue
+				}
+				// An entry already under the MAC key wins: it was written later.
+				if err := tx.Clauses(clause.OnConflict{DoNothing: true}).
+					Create(&models.Setting{Key: prefix + models.CanonicalMAC(n.MACAddress), Value: s.Value}).Error; err != nil {
+					return err
+				}
+				if err := tx.Where(settingKeyIs, s.Key).Delete(&models.Setting{}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // legacyCutoffKey holds the moment agents started serving TLS, as RFC 3339, or
