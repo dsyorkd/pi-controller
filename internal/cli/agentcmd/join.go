@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dsyorkd/pi-controller/internal/agent"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/enroll"
 	"github.com/dsyorkd/pi-controller/internal/grpc/client"
@@ -118,6 +119,11 @@ func runJoin(cmd *cobra.Command, args []string) error {
 		"os_version":     info.OSVersion,
 		"kernel_version": info.KernelVersion,
 	}
+	// The agent's own certificate is pinned from the start: the controller learns
+	// its fingerprint here, over the same channel as the join itself.
+	if err := addAgentFingerprint(fields, tokenFile); err != nil {
+		return err
+	}
 	httpClient, err := joinHTTPClient(joinCAFile, joinPin)
 	if err != nil {
 		return err
@@ -136,6 +142,18 @@ func runJoin(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("control plane refused the join (HTTP %d): %s", status, strings.TrimSpace(string(respBody)))
 	}
 	return finishJoin(respBody, tokenFile)
+}
+
+// addAgentFingerprint puts the fingerprint of the agent's own TLS certificate
+// (made here if it does not exist yet, beside the token file) into a join body.
+// An older control plane ignores the field.
+func addAgentFingerprint(fields map[string]interface{}, tokenFile string) error {
+	_, _, fp, err := agent.EnsureSelfSigned(filepath.Dir(tokenFile))
+	if err != nil {
+		return fmt.Errorf("make the agent certificate: %w", err)
+	}
+	fields["agent_cert_fingerprint"] = fp
+	return nil
 }
 
 // postJSON sends a JSON body and returns the status and (size-limited) reply.

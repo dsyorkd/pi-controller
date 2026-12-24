@@ -52,7 +52,7 @@ graph TD
 *   **Hardware Control**: Provides direct, secure access to GPIO pins and other hardware interfaces (I2C, SPI) as instructed by the control plane. This is the component that executes the actions defined by the GPIO CRDs.
 *   **Hardware Monitoring**: Monitors hardware health, such as CPU temperature and voltage, to ensure the Pi is operating within safe limits.
 *   **Health Checks**: Reports the health of the node and the agent itself back to the control plane.
-*   **Secure Communication**: Establishes a secure mTLS-encrypted gRPC connection to the control plane for all communication.
+*   **Secure Communication**: The agent serves gRPC over TLS with its own certificate, which the control plane pins when the node joins, plus a per-node bearer token. See [Controller-to-agent security](rest.md#controller-to-agent-security).
 *   **Log & Metrics Collection**: Gathers logs and metrics from the node and forwards them to a central location as configured by the control plane.
 ## K3s lifecycle
 

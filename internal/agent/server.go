@@ -33,6 +33,9 @@ type Config struct {
 	// TLSCertFile and TLSKeyFile enable TLS when both are set.
 	TLSCertFile string `yaml:"tls_cert_file" mapstructure:"tls_cert_file"`
 	TLSKeyFile  string `yaml:"tls_key_file" mapstructure:"tls_key_file"`
+	// TLSDir is where the agent keeps its own certificate when no certificate
+	// files are given. TLS is always on: the agent never serves in plaintext.
+	TLSDir string `yaml:"-" mapstructure:"-"`
 }
 
 // DefaultConfig returns default server configuration
@@ -72,15 +75,19 @@ func NewServer(config *Config, logger logger.Interface) (*Server, error) {
 		grpc.ChainUnaryInterceptor(authUnaryInterceptor(config.Token), loggingInterceptor(logger)),
 		grpc.ChainStreamInterceptor(authStreamInterceptor(config.Token), streamLoggingInterceptor(logger)),
 	}
-	if config.TLSCertFile != "" {
-		creds, err := credentials.NewServerTLSFromFile(config.TLSCertFile, config.TLSKeyFile)
+	certFile, keyFile := config.TLSCertFile, config.TLSKeyFile
+	if certFile == "" {
+		var err error
+		certFile, keyFile, _, err = EnsureSelfSigned(config.TLSDir)
 		if err != nil {
-			return nil, fmt.Errorf("load agent TLS credentials: %w", err)
+			return nil, fmt.Errorf("agent TLS certificate: %w", err)
 		}
-		serverOpts = append(serverOpts, grpc.Creds(creds))
-	} else {
-		logger.Warn("Agent TLS is not configured: traffic and the auth token are sent in plaintext")
 	}
+	creds, err := credentials.NewServerTLSFromFile(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load agent TLS credentials: %w", err)
+	}
+	serverOpts = append(serverOpts, grpc.Creds(creds))
 	grpcServer := grpc.NewServer(serverOpts...)
 
 	// Register the agent service

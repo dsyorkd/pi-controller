@@ -94,8 +94,26 @@ func parseOne(certPEM []byte) (*x509.Certificate, error) {
 func UnverifiedClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}}, //nolint:gosec // the single documented exception; see above
+		Transport: &http.Transport{TLSClientConfig: UnverifiedTLS(nil)},
 	}
+}
+
+// UnverifiedTLS is the TLS client configuration behind UnverifiedClient, and
+// the only place that turns certificate verification off. Go has no other way
+// to pin a self-signed certificate by its fingerprint. When check is set it is
+// called with the server's leaf certificate (DER) and a non-nil error ends the
+// handshake, so a pin is enforced; with nil the caller takes the risk.
+func UnverifiedTLS(check func(leafDER []byte) error) *tls.Config {
+	cfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} //nolint:gosec // the single documented exception; see above
+	if check != nil {
+		cfg.VerifyPeerCertificate = func(raw [][]byte, _ [][]*x509.Certificate) error {
+			if len(raw) == 0 {
+				return errors.New("the server sent no certificate")
+			}
+			return check(raw[0])
+		}
+	}
+	return cfg
 }
 
 // Fetch downloads the CA certificate from a controller and checks it against

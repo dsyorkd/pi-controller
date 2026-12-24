@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -189,6 +190,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			Token:       token,
 			TLSCertFile: cfg.AgentServer.TLSCertFile,
 			TLSKeyFile:  cfg.AgentServer.TLSKeyFile,
+			TLSDir:      filepath.Dir(cfg.AgentServer.AuthTokenFile),
 		}
 
 		agentServer, err = agent.NewServer(agentConfig, structuredLogger)
