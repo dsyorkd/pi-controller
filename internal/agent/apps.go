@@ -43,6 +43,7 @@ type AppManager struct {
 	mu      sync.Mutex
 	busy    map[string]pb.AppPhase
 	failure map[string]string
+	keptAt  map[string]string // where the last deploy moved an app's earlier data, so a status can say where it is
 	done    chan struct{}
 }
 
@@ -57,6 +58,7 @@ func NewAppManager(log logger.Interface) *AppManager {
 		k3sBinary: DefaultK3sPaths().Binary,
 		busy:      map[string]pb.AppPhase{},
 		failure:   map[string]string{},
+		keptAt:    map[string]string{},
 	}
 }
 
@@ -132,6 +134,9 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 				return err
 			}
 			m.logger.WithFields(map[string]interface{}{"app": spec.name, "kept_at": moved}).Info("Earlier app data moved aside, not deleted")
+			m.mu.Lock()
+			m.keptAt[spec.name] = moved
+			m.mu.Unlock()
 		default:
 			m.release(spec.name)
 			return existingDataError{app: spec.name, dir: appDir}
@@ -328,8 +333,15 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 	}
 
 	m.mu.Lock()
-	busy, failure := m.busy[spec.name], m.failure[spec.name]
+	busy, failure, kept := m.busy[spec.name], m.failure[spec.name], m.keptAt[spec.name]
 	m.mu.Unlock()
+	if kept != "" {
+		// After a move aside the old data is only findable by its new name, so a status says where it went.
+		if failure != "" {
+			failure += ". "
+		}
+		failure += "Earlier data was kept at " + kept
+	}
 
 	resp := &pb.GetAppStatusResponse{Message: failure, Image: spec.image}
 	if busy != pb.AppPhase_APP_PHASE_UNSPECIFIED {

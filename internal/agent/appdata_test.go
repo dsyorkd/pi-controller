@@ -89,6 +89,9 @@ func TestDeployMovesOldDataAsideAndNeverDeletesIt(t *testing.T) {
 	require.Len(t, kept, 1)
 	assert.FileExists(t, filepath.Join(kept[0], "data", "ibdata1"), "the old data is kept, with its content")
 	assert.NoFileExists(t, filepath.Join(dir, "data", "ibdata1"), "the new deploy starts without the old data")
+	st, err := m.Status(t.Context(), "mariadb")
+	require.NoError(t, err)
+	assert.Contains(t, st.Message, kept[0], "the status says where the old data went")
 }
 
 func TestMovingAsideNeverOverwritesAnEarlierMove(t *testing.T) {
