@@ -170,6 +170,11 @@ func foreignKeyViolations(db *gorm.DB) (int, error) {
 
 // backupBeforeWAL copies a database that is still in rollback-journal mode, and
 // holds data, to <path>.before-wal once, before it is switched to WAL.
+//
+// The copy is written to <path>.before-wal.tmp, checked with SQLite's integrity
+// check, and only then renamed, so a copy that was cut short can never pass for
+// the backup. Any failure removes the temporary file and stops the start: the
+// database is not switched without a good copy.
 func backupBeforeWAL(path string, logger applogger.Interface) error {
 	st, err := os.Stat(path)
 	if err != nil || st.Size() == 0 {
@@ -191,12 +196,46 @@ func backupBeforeWAL(path string, logger applogger.Interface) error {
 	if strings.EqualFold(mode, "wal") {
 		return nil
 	}
-	if _, err := raw.Exec("VACUUM INTO ?", backup); err != nil {
-		return errors.Wrapf(err, "failed to back up %s before switching it to WAL", path)
+
+	tmp := backup + ".tmp"
+	_ = os.Remove(tmp) // a leftover from an interrupted start
+	fail := func(err error) error {
+		_ = os.Remove(tmp)
+		return err
 	}
-	if err := os.Chmod(backup, 0o600); err != nil {
-		return errors.Wrapf(err, "failed to protect the backup %s", backup)
+	if _, err := raw.Exec("VACUUM INTO ?", tmp); err != nil {
+		return fail(errors.Wrapf(err, "failed to back up %s before switching it to WAL", path))
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return fail(errors.Wrapf(err, "failed to protect the backup %s", tmp))
+	}
+	afterCopy(tmp)
+	if err := checkCopy(tmp); err != nil {
+		return fail(errors.Wrapf(err, "the copy of %s did not pass SQLite's integrity check", path))
+	}
+	if err := os.Rename(tmp, backup); err != nil {
+		return fail(errors.Wrapf(err, "failed to put the backup %s in place", backup))
 	}
 	logger.Info(fmt.Sprintf("Copied the database to %s before switching it to WAL mode", backup))
+	return nil
+}
+
+// afterCopy is a seam for tests, which damage the copy here.
+var afterCopy = func(string) {}
+
+// checkCopy opens the copy on its own and runs SQLite's integrity check.
+func checkCopy(path string) error {
+	db, err := sql.Open(sqliteDriverName, "file:"+path+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var result string
+	if err := db.QueryRow("PRAGMA integrity_check").Scan(&result); err != nil {
+		return err
+	}
+	if result != "ok" {
+		return fmt.Errorf("integrity_check: %s", result)
+	}
 	return nil
 }

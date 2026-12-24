@@ -15,7 +15,7 @@ If you copy the database somewhere (to move or inspect it), keep that mode.
 ## Journal mode and foreign keys
 
 - The database runs in WAL mode with `synchronous=NORMAL`. Readers and writers no longer block each other, and a commit costs fewer SD-card syncs. A crash can lose the last few commits but cannot corrupt the file. WAL adds `pi-controller.db-wal` and `pi-controller.db-shm` beside the database: copy all three (or stop the controller first) if you copy files by hand, or use `VACUUM INTO` for a consistent copy.
-- The first time a database that was still in the old journal mode is opened, it is copied once to `pi-controller.db.before-wal` (mode `0600`) before it is switched. That copy is never overwritten and can be deleted once you are happy with the new mode.
+- The first time a database that was still in the old journal mode is opened, it is copied once to `pi-controller.db.before-wal` (mode `0600`) before it is switched. The copy is written to `pi-controller.db.before-wal.tmp`, checked with SQLite's integrity check, and renamed only if it passes; if the copy or the check fails, the temporary file is removed and the controller does not start (the database is left as it was), so a half-written copy is never mistaken for the backup. That copy is never overwritten and can be deleted once you are happy with the new mode.
 - Foreign keys are enforced, so a cluster or node cannot be left pointing at rows that were deleted. If an older database already contains rows that point at nothing, the controller logs how many and leaves enforcement off until they are cleaned up, rather than failing every write on those tables.
 
 ## Logging

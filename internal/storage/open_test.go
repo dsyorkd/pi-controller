@@ -1,15 +1,20 @@
 package storage
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	glebarez "github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/migrations"
+	"github.com/dsyorkd/pi-controller/internal/models"
 )
 
 func openAt(t *testing.T, path string) *Database {
@@ -65,32 +70,115 @@ func TestTheDatabaseUsesWALAndEnforcesForeignKeys(t *testing.T) {
 	assert.Equal(t, "1", pragma(t, db, "foreign_keys"))
 }
 
-func TestAnOldJournalModeDatabaseIsCopiedOnceBeforeItMovesToWAL(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "pi.db")
-	// A database as older versions left it: rollback journal, with data.
-	old, err := gorm.Open(sqliteDialectForTest(path), &gorm.Config{})
+// oldDatabase builds a database the way an older version left it: the real
+// schema, in the rollback-journal mode, with data in every table that matters.
+func oldDatabase(t *testing.T, path string) {
+	t.Helper()
+	old, err := gorm.Open(glebarez.Open(path+"?_pragma=busy_timeout(5000)&_time_format=sqlite"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, old.Exec("PRAGMA journal_mode=DELETE").Error)
-	require.NoError(t, old.Exec("CREATE TABLE keep (x int)").Error)
-	require.NoError(t, old.Exec("INSERT INTO keep VALUES (42)").Error)
+	require.NoError(t, migrations.NewMigrator(old, logger.Default()).Up())
+	var mode string
+	require.NoError(t, old.Raw("PRAGMA journal_mode").Scan(&mode).Error)
+	require.Equal(t, "delete", mode)
+
+	cluster := models.Cluster{Name: "lab"}
+	require.NoError(t, old.Create(&cluster).Error)
+	for i, mac := range []string{"02:00:00:00:00:01", "02:00:00:00:00:02"} {
+		node := models.Node{Name: fmt.Sprintf("pi-%d", i), IPAddress: fmt.Sprintf("192.0.2.%d", i+1), MACAddress: mac, ClusterID: &cluster.ID, AgentToken: "secret-agent-token"}
+		require.NoError(t, old.Create(&node).Error)
+		dev := models.GPIODevice{Name: "led", PinNumber: 17 + i, NodeID: node.ID}
+		require.NoError(t, old.Create(&dev).Error)
+		require.NoError(t, old.Create(&models.GPIOReading{DeviceID: dev.ID, Value: 1, Timestamp: time.Now()}).Error)
+	}
+	require.NoError(t, old.Create(&models.User{Username: "admin", PasswordHash: "hash", Role: "admin"}).Error)
 	sqlDB, _ := old.DB()
 	require.NoError(t, sqlDB.Close())
+}
+
+func count(t *testing.T, db *Database, table string) int64 {
+	t.Helper()
+	var n int64
+	require.NoError(t, db.DB().Table(table).Count(&n).Error)
+	return n
+}
+
+func TestARealOldDatabaseSurvivesTheMoveToWALAndForeignKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pi.db")
+	oldDatabase(t, path)
 
 	db := openAt(t, path)
 	assert.Equal(t, "wal", pragma(t, db, "journal_mode"))
+	assert.Equal(t, "1", pragma(t, db, "foreign_keys"))
+	assert.EqualValues(t, 1, count(t, db, "clusters"))
+	assert.EqualValues(t, 2, count(t, db, "nodes"))
+	assert.EqualValues(t, 2, count(t, db, "gpio_devices"))
+	assert.EqualValues(t, 2, count(t, db, "gpio_readings"))
+	assert.EqualValues(t, 1, count(t, db, "users"))
+	var node models.Node
+	require.NoError(t, db.DB().Order("id").First(&node).Error)
+	assert.Equal(t, "secret-agent-token", node.AgentToken)
 
+	// The one-time copy holds the same rows and is private.
 	backup := path + ".before-wal"
 	st, err := os.Stat(backup)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), st.Mode().Perm())
+	_, err = os.Stat(backup + ".tmp")
+	assert.True(t, os.IsNotExist(err))
+	copyDB := openAt(t, backup)
+	assert.EqualValues(t, 2, count(t, copyDB, "nodes"))
 
-	// A later start does not copy again over the first backup.
-	require.NoError(t, os.WriteFile(backup, []byte("marker"), 0o600))
-	require.NoError(t, db.Close())
-	openAt(t, path)
-	got, err := os.ReadFile(backup)
-	require.NoError(t, err)
-	assert.Equal(t, "marker", string(got))
+	// Removing the cluster for good leaves its nodes (cluster_id set to null).
+	require.NoError(t, db.DB().Unscoped().Delete(&models.Cluster{}, 1).Error)
+	assert.EqualValues(t, 2, count(t, db, "nodes"))
+	var withCluster int64
+	require.NoError(t, db.DB().Model(&models.Node{}).Where("cluster_id IS NOT NULL").Count(&withCluster).Error)
+	assert.Zero(t, withCluster)
+
+	// Removing a node removes its devices and their readings.
+	require.NoError(t, db.DB().Unscoped().Delete(&models.Node{}, node.ID).Error)
+	assert.EqualValues(t, 1, count(t, db, "gpio_devices"))
+	assert.EqualValues(t, 1, count(t, db, "gpio_readings"))
+}
+
+func TestALeftoverTempCopyIsReplacedAndTheBackupIsNotAcceptedOnItsOwn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pi.db")
+	oldDatabase(t, path)
+	require.NoError(t, os.WriteFile(path+".before-wal.tmp", []byte("half a copy"), 0o600))
+
+	db := openAt(t, path)
+	assert.Equal(t, "wal", pragma(t, db, "journal_mode"))
+	_, err := os.Stat(path + ".before-wal.tmp")
+	assert.True(t, os.IsNotExist(err), "the leftover is removed")
+	copyDB := openAt(t, path+".before-wal")
+	assert.EqualValues(t, 2, count(t, copyDB, "nodes"), "the backup is a whole copy, not the leftover")
+}
+
+func TestACorruptCopyStopsTheStartAndLeavesNoBackupBehind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pi.db")
+	oldDatabase(t, path)
+	afterCopy = func(tmp string) {
+		st, err := os.Stat(tmp)
+		require.NoError(t, err)
+		require.NoError(t, os.Truncate(tmp, st.Size()/2))
+	}
+	t.Cleanup(func() { afterCopy = func(string) {} })
+
+	cfg := DefaultConfig()
+	cfg.Path = path
+	_, err := New(cfg, logger.Default())
+	require.Error(t, err)
+	for _, f := range []string{path + ".before-wal", path + ".before-wal.tmp"} {
+		_, serr := os.Stat(f)
+		assert.True(t, os.IsNotExist(serr), f)
+	}
+
+	// The database was not switched, so the next start (with a good copy) still takes the backup first.
+	afterCopy = func(string) {}
+	db := openAt(t, path)
+	assert.Equal(t, "wal", pragma(t, db, "journal_mode"))
+	_, serr := os.Stat(path + ".before-wal")
+	assert.NoError(t, serr)
 }
 
 func TestForeignKeysStayOffWhileTheDataHasOrphans(t *testing.T) {
