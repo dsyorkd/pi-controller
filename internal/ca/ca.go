@@ -62,6 +62,10 @@ type CA struct {
 	cert *x509.Certificate
 	pem  []byte
 	key  *ecdsa.PrivateKey
+
+	// noCheck lets tests sign names outside the constraints, to show that a
+	// verifier refuses them without relying on Sign having refused first.
+	noCheck bool
 }
 
 // New creates a fresh root CA in dir (key written 0600) and returns it.
@@ -70,7 +74,20 @@ func New(dir, commonName string) (*CA, error) {
 	if _, err := os.Stat(filepath.Join(dir, keyFile)); err == nil {
 		return nil, errors.New("ca: a CA already exists in " + dir)
 	}
-	c, err := generate(commonName)
+	return create(dir, commonName, Constraints{})
+}
+
+// NewConstrained is New for a root that may only vouch for the names in k.
+// Production roots are made this way: see DefaultConstraints.
+func NewConstrained(dir, commonName string, k Constraints) (*CA, error) {
+	if _, err := os.Stat(filepath.Join(dir, keyFile)); err == nil {
+		return nil, errors.New("ca: a CA already exists in " + dir)
+	}
+	return create(dir, commonName, k)
+}
+
+func create(dir, commonName string, k Constraints) (*CA, error) {
+	c, err := generate(commonName, k)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +97,7 @@ func New(dir, commonName string) (*CA, error) {
 	return c, nil
 }
 
-func generate(commonName string) (*CA, error) {
+func generate(commonName string, k Constraints) (*CA, error) {
 	if commonName == "" {
 		commonName = "Pi Controller Fleet CA"
 	}
@@ -103,6 +120,7 @@ func generate(commonName string) (*CA, error) {
 		MaxPathLen:            1, // room for one level of intermediates, one per cluster
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 	}
+	k.apply(tmpl)
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
 		return nil, fmt.Errorf("ca: create root: %w", err)
@@ -248,6 +266,11 @@ func (c *CA) Sign(csrPEM []byte, opts SignOptions) ([]byte, error) {
 	}
 	if ttl < 0 || ttl > MaxLeafTTL {
 		return nil, fmt.Errorf("ca: ttl must be between 0 and %s", MaxLeafTTL)
+	}
+	if !c.noCheck {
+		if err := c.Constraints().Check(opts.Names, opts.IPs); err != nil {
+			return nil, err
+		}
 	}
 	usages, err := extUsages(opts.Usage)
 	if err != nil {
@@ -395,6 +418,9 @@ func (c *CA) IssueIntermediate(commonName string, opts IntermediateOptions) (cer
 		if strings.TrimSpace(d) == "" || strings.ContainsAny(d, " /*") || d == "." {
 			return nil, nil, fmt.Errorf("ca: %q is not a usable domain", d)
 		}
+	}
+	if err := c.Constraints().checkIntermediate(opts); err != nil {
+		return nil, nil, err
 	}
 	key, err := NewKey()
 	if err != nil {

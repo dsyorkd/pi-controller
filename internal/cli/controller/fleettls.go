@@ -87,7 +87,7 @@ func makeFirstIdentity(cfg *config.Config, dir, id, advertise string) error {
 	if ca.Exists(caDir) {
 		root, err = ca.Load(caDir)
 	} else {
-		root, err = ca.New(caDir, "Pi Controller fleet CA")
+		root, err = ca.NewConstrained(caDir, "Pi Controller fleet CA", ca.DefaultConstraints())
 	}
 	if err != nil {
 		return fmt.Errorf("set up the fleet CA: %w", err)

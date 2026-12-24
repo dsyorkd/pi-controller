@@ -427,3 +427,16 @@ nothing can renew or enrol. The nodes keep working until their certificates run
 out. The way out is a new root: make a new fleet CA on one node, and enrol every
 node again under it. Making that automatic is planned, not built. `pi fleet
 recover` prints this advice when the node it recovered is not a holder.
+
+### What the fleet's root may sign
+
+A root made from now on carries critical name constraints. It may only vouch for
+addresses in private, loopback, link-local and Tailscale ranges, and for names
+under `local`, `lan`, `home.arpa`, `internal`, `localdomain`, `localhost` and
+`ts.net`. Node identities (`pi-controller://node/<id>`) are not limited. A client
+that checks the chain refuses anything else even if the root key is stolen, and
+signing refuses first with an error that says what is allowed. A bare host name
+such as `pi-03` is outside the constraints, so a node's web certificate asks for
+`pi-03.local` instead, and a bare name in a node's address is left out of its
+certificate (its identity does not depend on it). A cluster's intermediate must
+stay inside the same limits. Roots made earlier are not changed.

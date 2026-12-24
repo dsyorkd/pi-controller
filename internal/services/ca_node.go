@@ -69,6 +69,10 @@ func IssueNodeBundle(root *ca.CA, id, address string, ttl time.Duration) (*NodeB
 	opts.URIs = append(opts.URIs, ca.NodeURI(id))
 	if ip := net.ParseIP(host); ip != nil {
 		opts.IPs = []net.IP{ip}
+	} else if root.Constraints().Limited() {
+		// The node is known by its URI identity; a bare host name is only a hint,
+		// and a constrained root cannot sign one. Keep it only if it can.
+		opts.Names, _ = root.Constraints().Permitted([]string{host}, nil)
 	} else {
 		opts.Names = []string{host}
 	}

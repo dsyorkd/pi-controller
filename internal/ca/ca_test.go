@@ -205,6 +205,7 @@ func chainErr(t *testing.T, root *CA, inter *x509.Certificate, leafPEM []byte, h
 func TestIntermediateIsConfined(t *testing.T) {
 	root, _ := New(t.TempDir(), "")
 	sub, inter := intermediate(t, root, IntermediateOptions{Domains: []string{"lab.fleet.home.arpa"}})
+	sub.noCheck = true
 	if !inter.IsCA || inter.MaxPathLen != 0 || !inter.PermittedDNSDomainsCritical {
 		t.Fatalf("intermediate not confined: %+v", inter)
 	}
@@ -253,6 +254,7 @@ func TestIntermediateMayBeGivenIPRanges(t *testing.T) {
 	root, _ := New(t.TempDir(), "")
 	_, nw, _ := net.ParseCIDR("10.1.0.0/16")
 	sub, inter := intermediate(t, root, IntermediateOptions{Domains: []string{"lab.lan"}, IPRanges: []*net.IPNet{nw}})
+	sub.noCheck = true
 	in := issue(t, sub, SignOptions{Names: []string{"a.lab.lan"}, IPs: []net.IP{net.ParseIP("10.1.2.3")}, Usage: UsageServer})
 	if err := chainErr(t, root, inter, in, "a.lab.lan", x509.ExtKeyUsageServerAuth); err != nil {
 		t.Fatal(err)
@@ -362,5 +364,76 @@ func TestOnlyOneDecisionOnARequestStands(t *testing.T) {
 		if (got.State == StateApproved) != (got.Cert != "") {
 			t.Fatalf("state %s with cert %q", got.State, got.Cert)
 		}
+	}
+}
+
+func TestNewConstrainedRootRefusesNamesOutsideItsConstraints(t *testing.T) {
+	root, err := NewConstrained(t.TempDir(), "", DefaultConstraints())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := root.Constraints()
+	if !root.cert.PermittedDNSDomainsCritical || len(k.DNS) == 0 || len(k.IPs) == 0 {
+		t.Fatalf("constraints not in the certificate: %+v", root.cert)
+	}
+	key, _ := NewKey()
+	csr, _ := NewCSR(key, "x")
+
+	ok, err := root.Sign(csr, SignOptions{Names: []string{"pi-03.local"}, IPs: []net.IP{net.ParseIP("192.168.4.12"), net.ParseIP("fd7a:115c:a1e0::1")}, URIs: []*url.URL{NodeURI("pi-03")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(root.cert)
+	blk, _ := pem.Decode(ok)
+	leaf, _ := x509.ParseCertificate(blk.Bytes)
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, DNSName: "pi-03.local", KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
+		t.Fatalf("a name inside the constraints must verify: %v", err)
+	}
+
+	for _, o := range []SignOptions{
+		{Names: []string{"example.com"}},
+		{Names: []string{"local.evil.com"}},
+		{Names: []string{"pi-03"}},
+		{IPs: []net.IP{net.ParseIP("8.8.8.8")}},
+		{IPs: []net.IP{net.ParseIP("2606:4700::1111")}},
+	} {
+		if _, err := root.Sign(csr, o); err == nil || !strings.Contains(err.Error(), "outside what this fleet's root may sign") {
+			t.Fatalf("%+v must be refused with a clear error, got %v", o, err)
+		}
+	}
+	// A node identity is a URI and is not limited by the name constraints.
+	if _, err := root.Sign(csr, SignOptions{URIs: []*url.URL{NodeURI("pi-04")}}); err != nil {
+		t.Fatal(err)
+	}
+	// An intermediate cannot be wider than the root.
+	if _, _, err := root.IssueIntermediate("c", IntermediateOptions{Domains: []string{"example.com"}}); err == nil {
+		t.Fatal("an intermediate outside the root's domains must be refused")
+	}
+	if _, _, err := root.IssueIntermediate("c", IntermediateOptions{Domains: []string{"lab.lan"}}); err != nil {
+		t.Fatal(err)
+	}
+	// The verifier refuses too, even if a stolen key signs without Sign's check.
+	root.noCheck = true
+	bad, err := root.Sign(csr, SignOptions{Names: []string{"example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blk, _ = pem.Decode(bad)
+	leaf, _ = x509.ParseCertificate(blk.Bytes)
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, DNSName: "example.com", KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err == nil {
+		t.Fatal("a certificate outside the root's constraints must not verify")
+	}
+}
+
+func TestUnconstrainedRootsAreLeftAlone(t *testing.T) {
+	root, _ := New(t.TempDir(), "")
+	if !root.Constraints().empty() {
+		t.Fatal("ca.New stays unconstrained")
+	}
+	key, _ := NewKey()
+	csr, _ := NewCSR(key, "x")
+	if _, err := root.Sign(csr, SignOptions{Names: []string{"example.com"}}); err != nil {
+		t.Fatal(err)
 	}
 }

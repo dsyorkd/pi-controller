@@ -231,7 +231,7 @@ func (s *CAService) loadOrCreate(commonName string) (*ca.CA, error) {
 	if s.joiner {
 		return nil, ErrNotFound // the fleet's root has not reached this node yet
 	}
-	c, err := ca.New(s.dir, commonName)
+	c, err := ca.NewConstrained(s.dir, commonName, ca.DefaultConstraints())
 	if err != nil {
 		return nil, err
 	}

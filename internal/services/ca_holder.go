@@ -144,7 +144,7 @@ func (s *CAService) loadOrCreateHolder(h *holderState, commonName string) (*ca.C
 	if _, shared := s.SharedRootCertPEM(); shared || s.joiner || !h.candidate {
 		return nil, ErrNotHolder
 	}
-	c, err := ca.New(s.dir, commonName)
+	c, err := ca.NewConstrained(s.dir, commonName, ca.DefaultConstraints())
 	if err != nil {
 		return nil, err
 	}
