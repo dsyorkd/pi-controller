@@ -34,7 +34,8 @@ type fakeSystemAgent struct {
 	calls    []string
 	jobState string
 	jobErr   string
-	power    *fakePower // when set, what the node says about a restart
+	power    *fakePower
+	format   *fakeFormat // when set, the node's one data disk
 }
 
 // fakePower is a node that restarts: its boot id changes once a reboot was asked for.

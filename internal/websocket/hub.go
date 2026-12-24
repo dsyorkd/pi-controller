@@ -41,6 +41,7 @@ const (
 	maxMessageBytes  = 4096
 	sendBufferSize   = 64
 	maxClients       = 256
+	maxPerUser       = 16
 	pongWait         = 60 * time.Second
 	pingPeriod       = 30 * time.Second
 	writeWait        = 10 * time.Second
@@ -92,14 +93,35 @@ func NewHub(log logger.Interface) *Hub {
 	}
 }
 
+// full reports whether a new connection for this account would be refused.
+func (h *Hub) full(username string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.fullLocked(username)
+}
+
+// fullLocked is full for a caller that holds h.mu. It also refuses once the
+// hub is closed. One account may hold at most maxPerUser connections, so a
+// single viewer cannot use up every slot.
+func (h *Hub) fullLocked(username string) bool {
+	if h.closed || len(h.clients) >= maxClients {
+		return true
+	}
+	n := 0
+	for cl := range h.clients {
+		if cl.username == username {
+			n++
+		}
+	}
+	return n >= maxPerUser
+}
+
 // Handler upgrades the request to a WebSocket. Mount it behind the API's
 // authentication middleware.
 func (h *Hub) Handler() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		h.mu.RLock()
-		full := h.closed || len(h.clients) >= maxClients
-		h.mu.RUnlock()
-		if full {
+		username := c.GetString("username")
+		if h.full(username) {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Service Unavailable", "message": "too many connections"})
 			return
 		}
@@ -110,10 +132,13 @@ func (h *Hub) Handler() gin.HandlerFunc {
 			return
 		}
 
-		cl := &client{username: c.GetString("username"), hub: h, conn: conn, send: make(chan []byte, sendBufferSize), done: make(chan struct{}), topics: map[string]bool{}}
+		cl := &client{username: username, hub: h, conn: conn, send: make(chan []byte, sendBufferSize), done: make(chan struct{}), topics: map[string]bool{}}
+		// The check above only saves an upgrade; this one, under the same lock
+		// as the insert, is what enforces the limits.
 		h.mu.Lock()
-		if h.closed {
+		if h.fullLocked(username) {
 			h.mu.Unlock()
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "too many connections"), time.Now().Add(writeWait))
 			_ = conn.Close()
 			return
 		}

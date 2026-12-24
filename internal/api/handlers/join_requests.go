@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -90,19 +89,10 @@ func (h *JoinHandler) ListRequests(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"requests": reqs, "total": len(reqs)})
 }
 
-func requestID(c *gin.Context) (uint, bool) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "Invalid join request ID"})
-		return 0, false
-	}
-	return uint(id), true
-}
-
 // ApproveRequest enrolls the node behind a request (admin). The agent token
 // goes to the node, not to the admin.
 func (h *JoinHandler) ApproveRequest(c *gin.Context) {
-	id, ok := requestID(c)
+	id, ok := parseID(c, "join request")
 	if !ok {
 		return
 	}
@@ -132,7 +122,7 @@ func (h *JoinHandler) ApproveRequest(c *gin.Context) {
 
 // DenyRequest rejects a request (admin).
 func (h *JoinHandler) DenyRequest(c *gin.Context) {
-	id, ok := requestID(c)
+	id, ok := parseID(c, "join request")
 	if !ok {
 		return
 	}

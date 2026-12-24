@@ -513,6 +513,39 @@ func (c *Client) ApplyPower(ctx context.Context, node *models.Node, req *pb.Powe
 	return resp, nil
 }
 
+// PlanFormat reads a disk and says what formatting it would destroy; nothing is written.
+func (c *Client) PlanFormat(ctx context.Context, node *models.Node, req *pb.FormatRequest) (*pb.FormatPlan, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PlanFormat(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s plan format: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// formatTimeout is how long a format may take: a filesystem on a big disk can need minutes.
+const formatTimeout = 12 * time.Minute
+
+// ApplyFormat erases a disk and makes a new filesystem on it.
+func (c *Client) ApplyFormat(ctx context.Context, node *models.Node, req *pb.FormatRequest) (*pb.FormatResult, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), formatTimeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ApplyFormat(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s format: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ServiceAction runs one validated systemd action on the node.
 func (c *Client) ServiceAction(ctx context.Context, node *models.Node, unit, action string) (*pb.ServiceInfo, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)

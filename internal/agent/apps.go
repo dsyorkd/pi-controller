@@ -81,7 +81,11 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 		return err
 	}
 	appDir := filepath.Join(m.dataDir, spec.name)
-	args, env, cmd, web, err := spec.prepare(req.Settings, appDir)
+	dataMode, settings, err := splitExistingData(req.Settings)
+	if err != nil {
+		return err
+	}
+	args, env, cmd, web, err := spec.prepare(settings, appDir)
 	if err != nil {
 		return invalidAppError{err.Error()}
 	}
@@ -112,6 +116,26 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	if err := m.checkPort(spec, web); err != nil {
 		m.release(spec.name)
 		return invalidAppError{err.Error()}
+	}
+	// Data from an earlier deploy keeps the password it was made with, so a new password would not open it: the
+	// caller must say whether to reuse it or start fresh. Nothing is moved before every other check has passed.
+	if has, err := hasContent(appDir); err != nil {
+		m.release(spec.name)
+		return err
+	} else if has {
+		switch dataMode {
+		case dataReuse:
+		case dataMoveAside:
+			moved, err := moveAside(appDir, time.Now())
+			if err != nil {
+				m.release(spec.name)
+				return err
+			}
+			m.logger.WithFields(map[string]interface{}{"app": spec.name, "kept_at": moved}).Info("Earlier app data moved aside, not deleted")
+		default:
+			m.release(spec.name)
+			return existingDataError{app: spec.name, dir: appDir}
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

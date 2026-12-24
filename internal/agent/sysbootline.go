@@ -446,7 +446,26 @@ func (grubBoot) readLine(e sysEnv) (string, error) {
 	return strings.TrimSpace(v), err
 }
 
+// grubReadsDropins says whether grub-mkconfig reads /etc/default/grub.d/*.cfg. Debian and Ubuntu patch it to; GRUB
+// as the other distributions ship it does not, and a drop-in there would be silently ignored.
+func grubReadsDropins(e sysEnv) (bool, string) {
+	for _, p := range []string{"/usr/sbin/grub-mkconfig", "/usr/bin/grub-mkconfig", "/sbin/grub-mkconfig", "/usr/sbin/grub2-mkconfig"} {
+		b, err := os.ReadFile(e.fs.path(p))
+		if err != nil {
+			continue
+		}
+		if strings.Contains(string(b), "/etc/default/grub.d") {
+			return true, ""
+		}
+		return false, "this GRUB's grub-mkconfig does not read /etc/default/grub.d (that is a Debian and Ubuntu feature), so a setting put there would be ignored"
+	}
+	return false, "grub-mkconfig could not be read, so it is not known whether it reads /etc/default/grub.d"
+}
+
 func (g grubBoot) oneTime(ctx context.Context, e sysEnv) (bool, string) {
+	if ok, why := grubReadsDropins(e); !ok {
+		return false, why
+	}
 	for _, t := range []string{"grub-reboot", "grub-editenv", "grub-script-check", "grub-mkconfig", "grub-set-default"} {
 		if !e.has(t) {
 			return false, t + " is not installed, so GRUB cannot be told to boot an entry once"
@@ -655,6 +674,9 @@ func (g grubBoot) clear(ctx context.Context, e sysEnv, st *bootState) error {
 }
 
 func (g grubBoot) writePermanent(ctx context.Context, e sysEnv, line string, _ *bootState) error {
+	if ok, why := grubReadsDropins(e); !ok {
+		return errors.New(why)
+	}
 	if strings.ContainsAny(line, "\"\\$`\n\r") {
 		return errors.New("the line has a quote, backslash or $ in it, which cannot be saved safely in GRUB's settings")
 	}
@@ -922,6 +944,13 @@ func bootAction(ctx context.Context, e sysEnv, req *pb.BootLineRequest) (*pb.Boo
 		next.Loader, next.Staged, next.StagedLine, next.Tried, next.BootIDBefore = ld.name(), true, after, false, ""
 		next.WantPresent, next.WantAbsent = diffTokens(next.BaseLine, after)
 		if err := ld.stage(ctx, e, &next); err != nil {
+			if st.Staged {
+				// The first stage's files were taken away by the failed second one, so what is remembered must go too.
+				_ = ld.clear(ctx, e, &next)
+				next.Staged, next.StagedLine, next.BaseLine, next.Tried, next.BootIDBefore, next.WantPresent, next.WantAbsent = false, "", "", false, "", nil, nil
+				_ = saveBootState(e, next)
+				return nil, bootRefuse("%v. The change that was staged before is dropped as well; stage it again", err)
+			}
 			return nil, bootRefuse("%v", err)
 		}
 		if err := saveBootState(e, next); err != nil {
@@ -934,8 +963,11 @@ func bootAction(ctx context.Context, e sysEnv, req *pb.BootLineRequest) (*pb.Boo
 		if state != "worked" {
 			return nil, bootRefuse("the new line is kept only after a trial boot that has run with it and the node shows it in /proc/cmdline; the state now is %q", state)
 		}
+		if line != st.BaseLine {
+			return nil, bootRefuse("the line changed after it was staged (it was %q and now is %q), so the staged line is not kept over it. Discard the staged change and stage it again", st.BaseLine, line)
+		}
 		next := st
-		next.Backup = st.BaseLine
+		next.Backup = line
 		if err := ld.writePermanent(ctx, e, st.StagedLine, &next); err != nil {
 			return nil, bootRefuse("%v", err)
 		}

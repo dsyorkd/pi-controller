@@ -31,6 +31,8 @@ const (
 	TokenExpiryKey = "token_expires_at"
 	// UsernameKey is the context key for the signed-in account name
 	UsernameKey = "username"
+	// SessionIDKey holds the sign-in the request's token belongs to, empty for tokens that name none.
+	SessionIDKey = "session_id"
 	// SessionAliveKey is the context key for a func() bool reporting whether the session still stands
 	SessionAliveKey = "session_alive"
 )
@@ -59,6 +61,8 @@ type JWTClaims struct {
 	// Username names the account. User IDs are local to a node, so anything
 	// that must hold across a fleet looks the account up by name.
 	Username string `json:"usr,omitempty"`
+	// SessionID names the sign-in the token belongs to. Tokens from before sessions existed carry none.
+	SessionID string `json:"sid,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -262,6 +266,11 @@ func (am *AuthManager) AccessTokenTTL() time.Duration {
 	return am.config.AccessTokenExpiry
 }
 
+// RefreshTokenTTL is how long a refresh token, and so a session, lasts.
+func (am *AuthManager) RefreshTokenTTL() time.Duration {
+	return am.config.RefreshTokenExpiry
+}
+
 // GenerateToken generates a JWT token for the given user
 func (am *AuthManager) GenerateToken(userID, role, tokenType string) (string, error) {
 	return am.GenerateSessionToken(userID, "", role, tokenType, 0)
@@ -270,6 +279,12 @@ func (am *AuthManager) GenerateToken(userID, role, tokenType string) (string, er
 // GenerateSessionToken is GenerateToken for a user session: the token carries
 // the user's current token version so it can be revoked.
 func (am *AuthManager) GenerateSessionToken(userID, username, role, tokenType string, version int) (string, error) {
+	return am.GenerateSessionTokenFor(userID, username, role, tokenType, version, "", "")
+}
+
+// GenerateSessionTokenFor is GenerateSessionToken for a token that belongs to a session: it carries the session's
+// ID and, for a refresh token, the identifier that rotation checks.
+func (am *AuthManager) GenerateSessionTokenFor(userID, username, role, tokenType string, version int, sessionID, jti string) (string, error) {
 	now := time.Now().UTC()
 	var expiry time.Duration
 
@@ -290,7 +305,9 @@ func (am *AuthManager) GenerateSessionToken(userID, username, role, tokenType st
 		TokenType: tokenType,
 		Version:   version,
 		Username:  username,
+		SessionID: sessionID,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        jti,
 			Issuer:    "pi-controller",
 			Subject:   userID,
 			ExpiresAt: jwt.NewNumericDate(now.Add(expiry)),
@@ -446,6 +463,7 @@ func (am *AuthManager) Auth() gin.HandlerFunc {
 		c.Set(UserIDKey, claims.UserID)
 		c.Set(UserRoleKey, role)
 		c.Set(UsernameKey, claims.Username)
+		c.Set(SessionIDKey, claims.SessionID)
 		// Long-lived connections (WebSockets) ask again from time to time whether the session still stands.
 		c.Set(SessionAliveKey, func() bool { _, ok := am.CheckSession(claims); return ok })
 		c.Set(TokenTypeKey, claims.TokenType)
@@ -624,7 +642,7 @@ func (am *AuthManager) auditLog(c *gin.Context, eventType, message, userID strin
 		return
 	}
 
-	am.logger.WithFields(map[string]interface{}{
+	entry := am.logger.WithFields(map[string]interface{}{
 		"event_type": eventType,
 		"message":    message,
 		"user_id":    userID,
@@ -633,7 +651,14 @@ func (am *AuthManager) auditLog(c *gin.Context, eventType, message, userID strin
 		"method":     c.Request.Method,
 		"path":       c.Request.URL.Path,
 		"request_id": requestIDOf(c),
-	}).Info("Auth event")
+	})
+	// Every authenticated request succeeds this way; keep it out of the way of
+	// the events worth reading.
+	if eventType == "auth_success" {
+		entry.Debug("Auth event")
+		return
+	}
+	entry.Info("Auth event")
 }
 
 // isValidRole validates user role
@@ -743,6 +768,16 @@ func requestIDOf(c *gin.Context) string {
 		}
 	}
 	return c.GetHeader("X-Request-ID")
+}
+
+// GetSessionID returns the sign-in the request's token belongs to, empty for tokens that name none.
+func GetSessionID(c *gin.Context) string {
+	if v, ok := c.Get(SessionIDKey); ok {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
 }
 
 // GetUsername returns the signed-in account name, empty for tokens without one.

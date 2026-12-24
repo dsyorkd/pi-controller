@@ -459,6 +459,7 @@ func (s *Server) setupRoutes() {
 		// Sessions and accounts
 		if authHandler != nil && s.config.AuthEnabled {
 			v1.POST("/auth/logout", authHandler.Logout)
+			v1.POST("/auth/logout-all", authHandler.LogoutAll)
 			v1.POST("/auth/password", authHandler.ChangePassword)
 			v1.GET("/users", s.requireRole("admin"), authHandler.ListUsers)
 			v1.POST("/users", s.requireRole("admin"), authHandler.CreateUser)
@@ -567,6 +568,8 @@ func (s *Server) setupRoutes() {
 			nodes.GET("/:id/system/power", s.requireRole("admin"), sysHandler.PowerState)
 			nodes.POST("/:id/system/changes/plan", s.requireRole("admin"), sysHandler.PlanSystemChange)
 			nodes.POST("/:id/system/changes", s.requireRole("admin"), sysHandler.ApplySystemChange)
+			nodes.POST("/:id/system/disks/format/plan", s.requireRole("admin"), sysHandler.PlanFormat)
+			nodes.POST("/:id/system/disks/format", s.requireRole("admin"), sysHandler.ApplyFormat)
 			nodes.GET("/:id/system/changes/latest", s.requireRole("admin"), sysHandler.LatestSystemChange)
 			nodes.POST("/:id/system/changes/:change_id/retry-rollback", s.requireRole("admin"), sysHandler.RetryRollback)
 			nodes.GET("/:id/system/packages/jobs/:job", s.requireRole("admin"), sysHandler.PackageJob)

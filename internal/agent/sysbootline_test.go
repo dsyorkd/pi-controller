@@ -380,6 +380,7 @@ func newGrubLab(t *testing.T, grubDefault string) *bootLab {
 	}
 	writeFile(t, l.fs.root, "etc/default/grub", defaults)
 	writeFile(t, l.fs.root, "boot/grub/grub.cfg", "# old menu\n")
+	writeFile(t, l.fs.root, "usr/sbin/grub-mkconfig", "#!/bin/sh\nif test -d /etc/default/grub.d; then for x in /etc/default/grub.d/*.cfg; do . \"$x\"; done; fi\n")
 	writeFile(t, l.fs.root, "proc/cmdline", "BOOT_IMAGE=/vmlinuz root=UUID=u ro "+grubLine+"\n")
 	// grub-mkconfig, as far as the trial entry goes: our script's line, in the entry the distribution's script makes.
 	l.menu = func(l *bootLab) string {
@@ -583,4 +584,54 @@ func TestTheGeneratedMenuEntryCheckFindsTheTokens(t *testing.T) {
 	assert.Error(t, checkTrialEntry(cfg, []string{"loglevel=4"}))
 	assert.Error(t, checkTrialEntry("nothing", nil))
 	assert.Error(t, checkTrialEntry("menuentry 'x' $menuentry_id_option 'pictl-try' {\n}\n", nil))
+}
+
+func TestKeepRefusesWhenTheLineChangedAfterStaging(t *testing.T) {
+	l := newPiLab(t)
+	_, err := act(t, l, stage("loglevel", "3"))
+	require.NoError(t, err)
+	_, _, err = armTrialReboot(context.Background(), l.sysEnv)
+	require.NoError(t, err)
+	writeFile(t, l.fs.root, "proc/sys/kernel/random/boot_id", "boot-2\n")
+	writeFile(t, l.fs.root, "proc/cmdline", piCmdline+" loglevel=3\n")
+	// Someone edits the real file by hand between the trial and "keep".
+	writeFile(t, l.fs.root, "boot/firmware/cmdline.txt", "console=tty1 root=PARTUUID=other rootwait quiet\n")
+	_, err = act(t, l, &pb.BootLineRequest{Action: "make_permanent"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "changed after it was staged")
+	assert.Equal(t, "console=tty1 root=PARTUUID=other rootwait quiet\n", l.rd("boot/firmware/cmdline.txt"), "the file found is left as it is")
+}
+
+func TestAFailedSecondStageOnGrubDropsTheFirstOneAndItsNote(t *testing.T) {
+	l := newGrubLab(t, "")
+	_, err := act(t, l, &pb.BootLineRequest{Action: "stage", Setting: "loglevel", Value: "3"})
+	require.NoError(t, err)
+	l.fail["grub-set-default"] = true
+	l.fail["grub-mkconfig"] = true
+	_, err = act(t, l, &pb.BootLineRequest{Action: "stage", Setting: "quiet", Remove: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "dropped as well")
+	assert.False(t, l.exists("etc/grub.d/42_pictl_try"), "nothing of the first stage is left on disk")
+	v := bootView(context.Background(), l.sysEnv)
+	assert.Equal(t, "none", v.State, "and the state no longer says a change is staged")
+	assert.Empty(t, v.StagedLine)
+}
+
+func TestGrubWithoutDropInSupportIsRefusedForTrialsAndKeeps(t *testing.T) {
+	l := newGrubLab(t, "")
+	writeFile(t, l.fs.root, "usr/sbin/grub-mkconfig", "#!/bin/sh\n# a GRUB that does not read the drop-in directory\n")
+	v := bootView(context.Background(), l.sysEnv)
+	assert.False(t, v.OneTime)
+	assert.Contains(t, v.OneTimeNote, "does not read /etc/default/grub.d")
+	_, err := act(t, l, &pb.BootLineRequest{Action: "stage", Setting: "loglevel", Value: "3"})
+	require.Error(t, err)
+	req := &pb.BootLineRequest{Action: "set_permanent", Setting: "loglevel", Value: "3", AckRisk: true}
+	_, err = act(t, l, req)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not read /etc/default/grub.d")
+	assert.False(t, l.exists("etc/default/grub.d/90-pi-controller.cfg"))
+	// Where it cannot be told, nothing is written either.
+	require.NoError(t, os.Remove(l.fs.path("usr/sbin/grub-mkconfig")))
+	_, err = act(t, l, req)
+	require.Error(t, err)
 }

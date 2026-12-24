@@ -58,6 +58,10 @@ func parseNetworkd(st *ndSettings, name, text string) {
 		}
 		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
 		switch k {
+		case "VLAN", "Bridge", "Bond", "MACVLAN", "MACVTAP", "IPVLAN", "IPVTAP", "VXLAN", "VRF", "Tunnel":
+			if st.problem == "" {
+				st.problem = name + " has " + k + "=, so a VLAN, bridge, bond or tunnel is built on this interface or it belongs to one; change it there"
+			}
 		case "DHCP":
 			st.dhcp = strings.ToLower(v)
 		case "Address":
