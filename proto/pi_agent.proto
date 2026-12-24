@@ -865,9 +865,10 @@ message SecurityAccount {
   string shell = 3;
   string state = 4;       // ok, empty_password, locked, expired, unknown
   bool can_login = 5;     // a login shell
-  bool sudo = 6;          // in sudo, wheel or admin, or named in sudoers
+  bool sudo = 6;          // can run anything as root: sudo, wheel or admin group, or a rule granting ALL
   bool never_expires = 7; // the password never expires
   string note = 8;
+  bool limited_sudo = 9;  // has sudo rules that are not full ones; tools such as rsync, editors or find may still give root
 }
 
 message GetSecurityResponse {
@@ -881,4 +882,5 @@ message GetSecurityResponse {
   bool accounts_known = 8;
   repeated string warnings = 9;
   bool truncated = 10;
+  string sudo_detail = 11; // why the sudo rules are incomplete or could not be read
 }

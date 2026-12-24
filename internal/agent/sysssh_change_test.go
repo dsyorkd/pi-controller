@@ -339,3 +339,18 @@ func TestAFirewallThatCannotBeReadCountsAgainstTheKeptPort(t *testing.T) {
 	fw.Families[1].State = "protected"
 	assert.Empty(t, sshFirewallUnknown(fw, 2222))
 }
+
+func TestAnAccountWithOnlyAFewAllowedSudoCommandsIsNotCountedAsAWayIn(t *testing.T) {
+	e, _, _, _ := sshNode(t)
+	writeFile(t, e.fs.root, "etc/sudoers.d/91-pi", "pi ALL=(root) NOPASSWD: /usr/bin/rsync\n")
+	// pi has a key, sudo only through a rsync rule, and no group that grants sudo.
+	writeFile(t, e.fs.root, "etc/group", "root:x:0:\npi:x:1000:\n")
+	writeFile(t, e.fs.root, "etc/shadow", "root:*:19000:0:99999:7:::\npi:!:19000:0:99999:7:::\ndeploy:*:19000:0:99999:7:::\nwww:*:19000:0:99999:7:::\n")
+	r := collectSSH(context.Background(), e)
+	pi := userNamed(r, "pi")
+	require.NotNil(t, pi)
+	assert.NotEqual(t, "nopasswd", pi.SudoBasis, "a rule for rsync only is not NOPASSWD sudo")
+	for _, w := range sshWayIn(r, "", false) {
+		assert.NotContains(t, w, "pi (", "limited sudo does not count as a way in")
+	}
+}

@@ -172,3 +172,74 @@ func TestAnAccountWithOnlyAFewAllowedCommandsIsNotCalledAnAdministrator(t *testi
 	assert.True(t, sudo["pi"])
 	assert.False(t, sudo["backup"], "a rsync-only rule is not full sudo")
 }
+
+func TestASudoRuleLimitedToAnotherUserIsNotRoot(t *testing.T) {
+	e := secNode(t, nil, nil)
+	writeFile(t, e.fs.root, "etc/passwd", "root:x:0:0::/root:/bin/bash\ndba:x:1000:1000::/home/dba:/bin/bash\nops:x:1001:1001::/home/ops:/bin/bash\n")
+	writeFile(t, e.fs.root, "etc/shadow", "root:*:1:0:99999:7:::\ndba:$6$a$b:1:0:99999:7:::\nops:$6$a$b:1:0:99999:7:::\n")
+	writeFile(t, e.fs.root, "etc/sudoers.d/90-pi", "dba ALL=(postgres) NOPASSWD: ALL\nops ALL=(root) NOPASSWD: ALL\n")
+	writeFile(t, e.fs.root, "etc/sudoers.d/91-backup", "")
+	r := collectSecurity(context.Background(), e)
+	got := map[string]*bool{}
+	for _, a := range r.Accounts {
+		v := a.Sudo
+		got[a.Name] = &v
+	}
+	assert.False(t, *got["dba"], "(postgres) is not root")
+	assert.True(t, *got["ops"])
+	all := strings.Join(r.Warnings, "|")
+	assert.NotContains(t, all, "dba can run anything")
+	assert.Contains(t, all, "ops can run anything")
+}
+
+func TestLimitedSudoIsMarkedBecauseSomeToolsGiveARootShell(t *testing.T) {
+	e := secNode(t, nil, nil)
+	writeFile(t, e.fs.root, "etc/passwd", "root:x:0:0::/root:/bin/bash\nbackup:x:1001:1001::/home/backup:/bin/bash\nplain:x:1002:1002::/home/plain:/bin/bash\n")
+	writeFile(t, e.fs.root, "etc/shadow", "root:*:1:0:99999:7:::\nbackup:$6$a$b:1:0:99999:7:::\nplain:$6$a$b:1:0:99999:7:::\n")
+	r := collectSecurity(context.Background(), e)
+	for _, a := range r.Accounts {
+		switch a.Name {
+		case "backup":
+			assert.False(t, a.Sudo)
+			assert.True(t, a.LimitedSudo)
+			assert.Contains(t, a.Note, "may still allow full root access")
+		case "plain":
+			assert.False(t, a.LimitedSudo)
+		}
+	}
+}
+
+func TestSudoersThePageCannotFullyReadIsSaidToBeIncomplete(t *testing.T) {
+	for name, body := range map[string]string{
+		"alias":      "User_Alias ADMINS = alice\nADMINS ALL=(ALL) ALL\n",
+		"cmnd alias": "Cmnd_Alias PKG = /usr/bin/apt\nalice ALL=(ALL) PKG\n",
+		"include":    "@include /etc/sudoers.extra\n",
+		"hash":       "#include /etc/sudoers.extra\n",
+		"other dir":  "@includedir /opt/sudoers.d\n",
+	} {
+		e := secNode(t, nil, nil)
+		writeFile(t, e.fs.root, "etc/sudoers", body)
+		r := collectSecurity(context.Background(), e)
+		assert.False(t, r.SudoKnown, name)
+		assert.NotEmpty(t, r.SudoDetail, name)
+	}
+	e := secNode(t, nil, nil)
+	writeFile(t, e.fs.root, "etc/sudoers", "Defaults env_reset\n@includedir /etc/sudoers.d\n#includedir /etc/sudoers.d\n# User_Alias X = y\n%sudo ALL=(ALL:ALL) ALL\n")
+	r := collectSecurity(context.Background(), e)
+	assert.True(t, r.SudoKnown, r.SudoDetail)
+}
+
+func TestAZoneInASourceAddressAndAForgedUserNameDoNotPassAsRealLogins(t *testing.T) {
+	forged := "Invalid user x Failed password for root from 6.6.6.6 port 1 from 7.7.7.7 port 2"
+	e := fakeEnv(t, nil, nil)
+	writeFile(t, e.fs.root, "var/log/auth.log", "May  1 10:00:00 pi sshd[9]: Failed password for bob from fe80::1%evil-zone-text port 22 ssh2\nMay  1 10:00:01 pi sshd[9]: "+forged+"\nsomething said: Failed password for root from 8.8.8.8 port 22 ssh2\n")
+	l := securityLogins(context.Background(), e)
+	require.True(t, l.Known)
+	assert.Equal(t, int32(1), l.Total, "only the real line counts; the forged name and the text inside another line do not")
+	assert.Equal(t, "fe80::1", l.Top[0].Source, "the zone is dropped")
+	for _, f := range l.Top {
+		assert.NotContains(t, f.Source, "evil")
+		assert.NotEqual(t, "6.6.6.6", f.Source)
+		assert.NotEqual(t, "8.8.8.8", f.Source)
+	}
+}

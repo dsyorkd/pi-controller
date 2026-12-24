@@ -41,6 +41,16 @@ func TestRealSecurityView(t *testing.T) {
 	}
 	assert.Equal(t, "empty_password", states["nopass"])
 	assert.Equal(t, "ok", states["alice"])
+	for _, a := range r.Accounts {
+		if a.Name == "bkp" {
+			assert.False(t, a.Sudo, "a rsync-only rule is not full sudo")
+			assert.True(t, a.LimitedSudo)
+		}
+		if a.Name == "alice" {
+			assert.True(t, a.Sudo)
+		}
+	}
+	assert.True(t, r.SudoKnown, r.SudoDetail)
 
 	require.True(t, r.Logins.Known, r.Logins.Detail)
 	assert.GreaterOrEqual(t, r.Logins.Total, int32(2))
