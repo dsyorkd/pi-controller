@@ -508,3 +508,19 @@ func (h *NodeSystemHandler) BootLineAction(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, out)
 }
+
+// Wifi shows a node's Wi-Fi devices, saved networks and the networks in range. Admin only. It carries no secret.
+func (h *NodeSystemHandler) Wifi(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Wifi(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the Wi-Fi settings") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}

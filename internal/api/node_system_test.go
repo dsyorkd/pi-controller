@@ -151,6 +151,14 @@ func (f *fakeSystemAgent) BootLineAction(_ context.Context, _ *models.Node, req 
 	return &pb.BootLineView{Loader: "raspberrypi", State: "staged", Before: "quiet", After: "quiet loglevel=3"}, nil
 }
 
+func (f *fakeSystemAgent) GetWifi(context.Context, *models.Node) (*pb.WifiView, error) {
+	f.calls = append(f.calls, "wifi")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.WifiView{Supported: true, RadioEnabled: true, Devices: []*pb.WifiDevice{{Name: "wlan0", State: "connected", Connection: "Home", Ssid: "Home"}}}, nil
+}
+
 func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlResponse, error) {
 	f.calls = append(f.calls, "sysctl")
 	if f.err != nil {
@@ -403,6 +411,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/bootline", "viewer", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/wifi", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/wifi", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "operator", http.StatusForbidden},
@@ -1039,4 +1049,53 @@ func TestABanPastTheFirstHundredIsNotRolledBackForNotBeingInTheShortList(t *test
 	body = `{"kind":"security","security_action":"fail2ban_unban","security_jail":"sshd","security_ip":"198.51.100.5"}`
 	rec = rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
 	assert.GreaterOrEqual(t, rec.Code, 400, "the address is still in the list, so the change did not take")
+}
+
+func TestAWifiPassphraseReachesTheNodeAndNothingElse(t *testing.T) {
+	const secret = "correct-horse-battery"
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"wifi","interface":"wlan0","wifi_action":"connect","wifi_ssid":"Cafe","wifi_passphrase":"` + secret + `"}`
+	plan := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body)
+	require.Less(t, plan.Code, 300, plan.Body.String())
+	assert.NotContains(t, plan.Body.String(), secret)
+	require.NotNil(t, agent.lastChange)
+	assert.Equal(t, secret, agent.lastChange.WifiPassphrase, "the node gets it")
+
+	apply := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Less(t, apply.Code, 300, apply.Body.String())
+	assert.NotContains(t, apply.Body.String(), secret)
+
+	var rows []models.NodeAction
+	require.NoError(t, db.DB().Find(&rows).Error)
+	require.NotEmpty(t, rows)
+	for _, r := range rows {
+		assert.NotContains(t, fmt.Sprintf("%+v", r), secret, "the audit trail does not hold it")
+	}
+	assert.Equal(t, "join Cafe on wlan0", rows[0].Target)
+
+	// Printing a request never shows it either.
+	req := services.SystemChangeRequest{Kind: "wifi", WifiPassphrase: secret}
+	assert.NotContains(t, fmt.Sprintf("%v %+v %#v %s", req, req, req, req), secret)
+
+	// Too long a passphrase and a line break are refused without echoing it.
+	for _, bad := range []string{strings.Repeat("x", 129), "line\nbreak-pass"} {
+		rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"wifi","interface":"wlan0","wifi_action":"connect","wifi_ssid":"Cafe","wifi_passphrase":"`+bad+`"}`)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.NotContains(t, rec.Body.String(), bad)
+	}
+}
+
+func TestTheWifiViewIsAdminOnlyAndReadOnly(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/wifi", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "wlan0")
+	assert.Equal(t, []string{"wifi"}, agent.calls)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n)
 }

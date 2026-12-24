@@ -271,6 +271,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return securityChange{}, nil
 	case changeKindSysctl:
 		return sysctlChange{}, nil
+	case changeKindWifi:
+		return wifiChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -443,6 +445,14 @@ func alreadyUndone(argv []string, out string) bool {
 		return strings.Contains(out, "already mounted")
 	case "rmdir", "rm":
 		return strings.Contains(out, "no such file or directory")
+	case "nmcli":
+		// Taking a profile away or a device down twice is not a failure; anything else NetworkManager refuses is.
+		if len(argv) >= 3 && argv[1] == "connection" && argv[2] == "delete" {
+			return strings.Contains(out, "unknown connection")
+		}
+		if len(argv) >= 3 && argv[1] == "device" && argv[2] == "disconnect" {
+			return strings.Contains(out, "not active") || strings.Contains(out, "not an active")
+		}
 	}
 	return false
 }
@@ -490,7 +500,7 @@ const revertGiveUp = 10 * time.Minute
 // firewall's lock being held or the tool reloading, and giving up would leave the
 // node on rules that were never confirmed.
 func retryRevert(kind string) bool {
-	return kind == changeKindNetwork || kind == changeKindDNS || kind == changeKindFirewall || kind == changeKindSSH
+	return kind == changeKindNetwork || kind == changeKindWifi || kind == changeKindDNS || kind == changeKindFirewall || kind == changeKindSSH
 }
 
 // settleRevert rolls a change back and records how that went. c.mu must not be held.
@@ -898,6 +908,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindSecurity
 	case changeKindSysctl:
 		return changeKindSysctl + ":" + ch.GetSysctlKey()
+	case changeKindWifi:
+		return changeKindWifi + ":" + ch.GetInterface()
 	}
 	return ""
 }

@@ -35,6 +35,7 @@ const (
 	PiAgentService_GetSSH_FullMethodName                    = "/pi_agent.PiAgentService/GetSSH"
 	PiAgentService_GetSecurity_FullMethodName               = "/pi_agent.PiAgentService/GetSecurity"
 	PiAgentService_GetSensors_FullMethodName                = "/pi_agent.PiAgentService/GetSensors"
+	PiAgentService_GetWifi_FullMethodName                   = "/pi_agent.PiAgentService/GetWifi"
 	PiAgentService_GetSysctl_FullMethodName                 = "/pi_agent.PiAgentService/GetSysctl"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
 	PiAgentService_GetPackageJob_FullMethodName             = "/pi_agent.PiAgentService/GetPackageJob"
@@ -88,6 +89,7 @@ type PiAgentServiceClient interface {
 	GetSSH(ctx context.Context, in *GetSSHRequest, opts ...grpc.CallOption) (*GetSSHResponse, error)
 	GetSecurity(ctx context.Context, in *GetSecurityRequest, opts ...grpc.CallOption) (*GetSecurityResponse, error)
 	GetSensors(ctx context.Context, in *GetSensorsRequest, opts ...grpc.CallOption) (*GetSensorsResponse, error)
+	GetWifi(ctx context.Context, in *GetWifiRequest, opts ...grpc.CallOption) (*WifiView, error)
 	GetSysctl(ctx context.Context, in *GetSysctlRequest, opts ...grpc.CallOption) (*GetSysctlResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
@@ -284,6 +286,16 @@ func (c *piAgentServiceClient) GetSensors(ctx context.Context, in *GetSensorsReq
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetSensorsResponse)
 	err := c.cc.Invoke(ctx, PiAgentService_GetSensors_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetWifi(ctx context.Context, in *GetWifiRequest, opts ...grpc.CallOption) (*WifiView, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WifiView)
+	err := c.cc.Invoke(ctx, PiAgentService_GetWifi_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -557,6 +569,7 @@ type PiAgentServiceServer interface {
 	GetSSH(context.Context, *GetSSHRequest) (*GetSSHResponse, error)
 	GetSecurity(context.Context, *GetSecurityRequest) (*GetSecurityResponse, error)
 	GetSensors(context.Context, *GetSensorsRequest) (*GetSensorsResponse, error)
+	GetWifi(context.Context, *GetWifiRequest) (*WifiView, error)
 	GetSysctl(context.Context, *GetSysctlRequest) (*GetSysctlResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
@@ -646,6 +659,9 @@ func (UnimplementedPiAgentServiceServer) GetSecurity(context.Context, *GetSecuri
 }
 func (UnimplementedPiAgentServiceServer) GetSensors(context.Context, *GetSensorsRequest) (*GetSensorsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSensors not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetWifi(context.Context, *GetWifiRequest) (*WifiView, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetWifi not implemented")
 }
 func (UnimplementedPiAgentServiceServer) GetSysctl(context.Context, *GetSysctlRequest) (*GetSysctlResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSysctl not implemented")
@@ -1021,6 +1037,24 @@ func _PiAgentService_GetSensors_Handler(srv interface{}, ctx context.Context, de
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PiAgentServiceServer).GetSensors(ctx, req.(*GetSensorsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetWifi_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetWifiRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetWifi(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetWifi_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetWifi(ctx, req.(*GetWifiRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1502,6 +1536,10 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSensors",
 			Handler:    _PiAgentService_GetSensors_Handler,
+		},
+		{
+			MethodName: "GetWifi",
+			Handler:    _PiAgentService_GetWifi_Handler,
 		},
 		{
 			MethodName: "GetSysctl",
