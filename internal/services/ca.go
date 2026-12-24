@@ -30,6 +30,7 @@ type CAService struct {
 
 	mu       sync.Mutex // guards ca, remote, and serialises Init
 	remote   RemoteCaller
+	health   func(id string) HolderHealth
 	ca       *ca.CA
 	secretMu sync.RWMutex
 	secret   []byte

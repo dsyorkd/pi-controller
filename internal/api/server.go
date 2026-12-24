@@ -360,6 +360,12 @@ func (s *Server) adminFleetRoutes(v1 *gin.RouterGroup) {
 	if s.certStatus != nil {
 		v1.GET("/fleet/identity", s.requireRole("viewer"), func(c *gin.Context) { c.JSON(http.StatusOK, s.certStatus.View()) })
 	}
+	if s.caService != nil {
+		holders := handlers.NewCAHolderHandler(s.caService, s.logger)
+		v1.GET("/fleet/ca/holders", s.requireRole("admin"), holders.List)
+		v1.POST("/fleet/ca/holders", s.requireRole("admin"), holders.Add)
+		v1.DELETE("/fleet/ca/holders/:id", s.requireRole("admin"), holders.Remove)
+	}
 	if s.enrol != nil {
 		v1.POST("/fleet/enrol-tokens", s.requireRole("admin"), handlers.NewEnrolHandler(s.enrol, s.logger).CreateToken)
 	}

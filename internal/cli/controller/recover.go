@@ -3,12 +3,14 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
+	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 )
 
@@ -53,6 +55,9 @@ node.`,
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "This node is now a fleet of one. The database was backed up to %s.\n"+
 				"Start the controller. Other nodes must be wiped and joined again (see `pi fleet recover --help`).\n", backup)
+			if advice := holderAdvice(cfg, db); advice != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), advice)
+			}
 			return nil
 		},
 	}
@@ -81,4 +86,24 @@ func recoverFleet(cfg *config.Config, db *storage.Database, now time.Time) (stri
 		return backup, err
 	}
 	return backup, nil
+}
+
+// holderAdvice says what the fleet's root key needs after a recovery. A node that
+// is not a holder cannot sign, and if the holders were the nodes that were lost,
+// nothing in the fleet can be signed until a holder is restored or a new root is made.
+func holderAdvice(cfg *config.Config, db *storage.Database) string {
+	if !cfg.Fleet.Replication.CAHolderKeys {
+		return ""
+	}
+	svc := services.NewCAService(db, cfg.App.DataDir)
+	id, _, _, err := replicationIdentity(cfg)
+	if err != nil {
+		return ""
+	}
+	r := svc.HolderReportFor(id, filepath.Join(cfg.App.DataDir, "ca-holder"))
+	if !r.HolderKeys || r.ThisIsHolder {
+		return ""
+	}
+	return fmt.Sprintf("This node does not hold the fleet's root key (holders: %v). If those nodes are lost for good, restore a holder's CA directory and holder key from a backup on this node, "+
+		"or the fleet has to be given a new root: see docs/fleet.md, \"Who holds the fleet's root key\".", r.Holders)
 }

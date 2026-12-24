@@ -2,6 +2,9 @@ package services
 
 import (
 	"path/filepath"
+	"sync"
+
+	"github.com/dsyorkd/pi-controller/internal/models"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -54,12 +57,12 @@ func TestOnlyAHolderCanOpenTheRootAndAHolderCanMakeAnother(t *testing.T) {
 	// A holder makes another node a holder.
 	fp, err := b.LocalHolderFingerprint()
 	require.NoError(t, err)
-	assert.ErrorIs(t, a.AddHolder("pi-b", ""), ErrInvalidInput, "the fingerprint has to be confirmed")
-	assert.ErrorIs(t, a.AddHolder("pi-b", "00:11"), ErrInvalidInput)
+	assert.ErrorIs(t, a.AddHolder("tester", "pi-b", ""), ErrInvalidInput, "the fingerprint has to be confirmed")
+	assert.ErrorIs(t, a.AddHolder("tester", "pi-b", "00:11"), ErrInvalidInput)
 	shown, err := a.HolderKeyFingerprint("pi-b")
 	require.NoError(t, err)
 	assert.Equal(t, fp, shown, "what the fleet has for pi-b is what pi-b shows")
-	require.NoError(t, a.AddHolder("pi-b", fp))
+	require.NoError(t, a.AddHolder("tester", "pi-b", fp))
 	got, err := b.Get()
 	require.NoError(t, err)
 	assert.Equal(t, root.Fingerprint(), got.Fingerprint())
@@ -68,8 +71,8 @@ func TestOnlyAHolderCanOpenTheRootAndAHolderCanMakeAnother(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotHolder, "pi-c was never given a copy")
 
 	// A node that is not a holder cannot make one, and cannot add a node that never published a key.
-	assert.ErrorIs(t, c.AddHolder("pi-b", fp), ErrNotHolder)
-	assert.ErrorIs(t, a.AddHolder("pi-unknown", fp), ErrNotFound)
+	assert.ErrorIs(t, c.AddHolder("tester", "pi-b", fp), ErrNotHolder)
+	assert.ErrorIs(t, a.AddHolder("tester", "pi-unknown", fp), ErrNotFound)
 }
 
 func TestTheLastHolderCannotBeRemoved(t *testing.T) {
@@ -80,11 +83,11 @@ func TestTheLastHolderCannotBeRemoved(t *testing.T) {
 	_, err := a.Init("test fleet")
 	require.NoError(t, err)
 
-	assert.ErrorIs(t, a.RemoveHolder("pi-a"), ErrConflict, "the only holder")
+	assert.ErrorIs(t, a.RemoveHolder("tester", "pi-a"), ErrConflict, "the only holder")
 	fp, err := b.LocalHolderFingerprint()
 	require.NoError(t, err)
-	require.NoError(t, a.AddHolder("pi-b", fp))
-	require.NoError(t, a.RemoveHolder("pi-a"))
+	require.NoError(t, a.AddHolder("tester", "pi-b", fp))
+	require.NoError(t, a.RemoveHolder("tester", "pi-a"))
 	assert.Equal(t, []string{"pi-b"}, b.Holders())
 	_, err = b.Get()
 	require.NoError(t, err)
@@ -177,4 +180,118 @@ func TestANodeWithHolderKeysOffStopsInAHolderFleet(t *testing.T) {
 	after, _ := settingValue(t, f.db, caCertSetting)
 	assert.Equal(t, before, after, "the fleet's certificate is untouched")
 	assert.Equal(t, string(root.CACertPEM()), after)
+}
+
+// Two removals at once, from two nodes, cannot leave the fleet with no holder.
+func TestTwoRemovalsAtOnceCannotLeaveNoHolder(t *testing.T) {
+	f := newLifeFixture(t)
+	repl := raftOn(t, f.db)
+	a := holderNode(t, f.db, repl, "pi-a", true, true)
+	b := holderNode(t, f.db, repl, "pi-b", false, true)
+	_, err := a.Init("test fleet")
+	require.NoError(t, err)
+	fp, err := b.LocalHolderFingerprint()
+	require.NoError(t, err)
+	require.NoError(t, a.AddHolder("tester", "pi-b", fp))
+	require.Equal(t, []string{"pi-a", "pi-b"}, a.Holders())
+
+	for round := 0; round < 5; round++ {
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() { defer wg.Done(); <-start; errs[0] = a.RemoveHolder("one", "pi-a") }()
+		go func() { defer wg.Done(); <-start; errs[1] = b.RemoveHolder("two", "pi-b") }()
+		close(start)
+		wg.Wait()
+		assert.NotEmpty(t, a.Holders(), "round %d: a holder is left", round)
+		assert.False(t, errs[0] == nil && errs[1] == nil, "round %d: not both removals went through", round)
+		for _, e := range errs {
+			if e != nil {
+				assert.ErrorIs(t, e, ErrConflict, "round %d: the refused one says why", round)
+			}
+		}
+		// Put the removed one back for the next round.
+		for _, id := range []string{"pi-a", "pi-b"} {
+			if len(a.Holders()) == 2 {
+				break
+			}
+			node := map[string]*CAService{"pi-a": a, "pi-b": b}[id]
+			fp, ferr := node.LocalHolderFingerprint()
+			require.NoError(t, ferr)
+			survivor := a
+			if len(a.Holders()) == 1 && a.Holders()[0] == "pi-b" {
+				survivor = b
+			}
+			require.NoError(t, survivor.AddHolder("tester", id, fp))
+		}
+	}
+}
+
+// With holder keys off, changing holders is a conflict that says so, and nothing changes.
+func TestChangingHoldersWithTheSettingOffChangesNothing(t *testing.T) {
+	f := newLifeFixture(t)
+	repl := raftOn(t, f.db)
+	off := NewCAService(f.db, t.TempDir())
+	off.SetReplicator(repl)
+	var before int64
+	require.NoError(t, f.db.DB().Model(&models.Setting{}).Count(&before).Error)
+
+	err := off.AddHolder("tester", "pi-b", "AA:BB")
+	assert.ErrorIs(t, err, ErrHolderKeysOff)
+	assert.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "holder keys are off")
+	assert.ErrorIs(t, off.RemoveHolder("tester", "pi-b"), ErrHolderKeysOff)
+	var after int64
+	require.NoError(t, f.db.DB().Model(&models.Setting{}).Count(&after).Error)
+	assert.Equal(t, before, after, "not even an audit record was written")
+}
+
+func TestRemovingANodeThatIsNotAHolderSaysNotFound(t *testing.T) {
+	f := newLifeFixture(t)
+	repl := raftOn(t, f.db)
+	a := holderNode(t, f.db, repl, "pi-a", true, true)
+	_ = holderNode(t, f.db, repl, "pi-b", false, true)
+	_, err := a.Init("test fleet")
+	require.NoError(t, err)
+	assert.ErrorIs(t, a.RemoveHolder("tester", "pi-zzz"), ErrNotFound)
+	assert.ErrorIs(t, a.RemoveHolder("tester", "pi-b"), ErrNotFound, "it published a key but was never made a holder")
+	assert.Equal(t, []string{"pi-a"}, a.Holders())
+}
+
+// A change of holders is recorded before it is made and settled after, with who
+// asked and the key's fingerprint, and never the key.
+func TestChangesOfHoldersAreRecordedBeforeAndAfter(t *testing.T) {
+	f := newLifeFixture(t)
+	repl := raftOn(t, f.db)
+	a := holderNode(t, f.db, repl, "pi-a", true, true)
+	b := holderNode(t, f.db, repl, "pi-b", false, true)
+	_, err := a.Init("test fleet")
+	require.NoError(t, err)
+	fp, err := b.LocalHolderFingerprint()
+	require.NoError(t, err)
+
+	require.NoError(t, a.AddHolder("spencer", "pi-b", fp))
+	require.NoError(t, a.RemoveHolder("spencer", "pi-a"))
+	require.Error(t, b.RemoveHolder("spencer", "pi-b"), "the last holder cannot be removed")
+
+	log := a.CAAudit(20)
+	require.Len(t, log, 3, "one record per change, settled in place")
+	byAction := map[string][]CAAuditEntry{}
+	for _, e := range log {
+		byAction[e.Action] = append(byAction[e.Action], e)
+		assert.Equal(t, "spencer", e.Actor)
+		assert.NotEmpty(t, e.Fingerprint)
+		assert.NotContains(t, e.Detail+e.Fingerprint, "BEGIN")
+	}
+	require.Len(t, byAction["holder.add"], 1)
+	assert.Equal(t, "ok", byAction["holder.add"][0].Result)
+	assert.Equal(t, fp, byAction["holder.add"][0].Fingerprint)
+	var failed int
+	for _, e := range byAction["holder.remove"] {
+		if e.Result == "failed" {
+			failed++
+		}
+	}
+	assert.Equal(t, 1, failed, "the refused removal is recorded as failed")
 }

@@ -103,7 +103,7 @@ func TestAJunkHolderRecordDoesNotMakeAMemberAHolder(t *testing.T) {
 	b := holderNode(t, f.db, repl, "pi-b", false, true)
 	fp, err := b.LocalHolderFingerprint()
 	require.NoError(t, err)
-	require.NoError(t, a.AddHolder("pi-b", fp))
+	require.NoError(t, a.AddHolder("tester", "pi-b", fp))
 	assert.True(t, a.peerIsHolder("pi-b"))
 	sig, _ := settingValue(t, f.db, caAttestPrefix+"pi-b")
 	require.NoError(t, putSetting(f.db.DB(), repl, caAttestPrefix+"pi-x", sig))
@@ -114,7 +114,7 @@ func TestAJunkHolderRecordDoesNotMakeAMemberAHolder(t *testing.T) {
 	assert.False(t, a.peerIsHolder("pi-x"), "nor is it valid with pi-b's key under pi-x's name")
 
 	// Taking a holder away takes its attestation too.
-	require.NoError(t, a.RemoveHolder("pi-b"))
+	require.NoError(t, a.RemoveHolder("tester", "pi-b"))
 	_, still := settingValue(t, f.db, caAttestPrefix+"pi-b")
 	assert.False(t, still)
 	assert.False(t, a.peerIsHolder("pi-b"))
@@ -133,7 +133,7 @@ func holdersAndAnEnroller(t *testing.T) (b *CAService, enrolB, enrolC *FleetEnro
 	require.NoError(t, err)
 	fp, err := c.LocalHolderFingerprint()
 	require.NoError(t, err)
-	require.NoError(t, a.AddHolder("pi-c", fp))
+	require.NoError(t, a.AddHolder("tester", "pi-c", fp))
 	mk := func(s *CAService) *FleetEnrolService {
 		e, err := NewFleetEnrolService(f.db, s)
 		require.NoError(t, err)

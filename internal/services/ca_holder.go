@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
@@ -28,6 +31,18 @@ const (
 
 // ErrNotHolder means this node does not hold the fleet's root key.
 var ErrNotHolder = errors.New("this node does not hold the fleet's root key; ask a node that does")
+
+// ErrHolderKeysOff answers an attempt to change holders where holder keys are off.
+var ErrHolderKeysOff = fmt.Errorf("%w: holder keys are off on this node (fleet.replication.ca_holder_keys); nothing was changed", ErrConflict)
+
+// ErrHolderChangeInProgress answers a holder change while another is under way.
+var ErrHolderChangeInProgress = fmt.Errorf("%w: another change of the root key's holders is in progress; try again in a moment", ErrConflict)
+
+// holderChangeKey is the lease that lets one holder change at a time, across nodes.
+const (
+	holderChangeKey = "ca.holders.change"
+	holderChangeTTL = 2 * time.Minute
+)
 
 // ErrHolderFleet stops a node that has holder keys off in a fleet that uses them.
 var ErrHolderFleet = errors.New("this fleet keeps its root key on holder nodes, but holder keys are off on this node: set fleet.replication.ca_holder_keys to true (and ca_holder if this node should hold the root) and start again; nothing was changed")
@@ -276,13 +291,25 @@ func (s *CAService) publishedHolderKey(id string) ([]byte, error) {
 	return pub, nil
 }
 
+// requireHolder fails with a message that names the nodes that can do it.
+func (s *CAService) requireHolder() error {
+	if s.holderMode() == nil {
+		return ErrHolderKeysOff
+	}
+	if s.IsHolder() {
+		return nil
+	}
+	return fmt.Errorf("%w (holders: %s)", ErrNotHolder, strings.Join(s.Holders(), ", "))
+}
+
 // AddHolder makes another node a holder: the root is sealed to the key that node
 // published. Only a holder can do it, and only with the fingerprint of that key
 // as the node itself shows it: confirm is compared with the published key, so a
-// key someone else wrote in the node's place is not sealed to by accident.
-func (s *CAService) AddHolder(id, confirm string) error {
-	if s.holderMode() == nil {
-		return errors.New("holder keys are not on")
+// key someone else wrote in the node's place is not sealed to. actor is who asked,
+// for the record of the change.
+func (s *CAService) AddHolder(actor, id, confirm string) error {
+	if err := s.requireHolder(); err != nil {
+		return err
 	}
 	c, err := s.Get()
 	if err != nil {
@@ -292,23 +319,83 @@ func (s *CAService) AddHolder(id, confirm string) error {
 	if err != nil {
 		return err
 	}
-	if got := ca.HolderFingerprint(pub); !strings.EqualFold(strings.TrimSpace(confirm), got) {
+	got := ca.HolderFingerprint(pub)
+	if !strings.EqualFold(strings.TrimSpace(confirm), got) {
 		return fmt.Errorf("%w: the holder key published for %q has fingerprint %s; confirm it matches what that node shows, then add it with that fingerprint", ErrInvalidInput, id, got)
 	}
-	return s.sealTo(id, pub, c)
+	return s.changeHolders(actor, "holder.add", id, got, func() error { return s.sealTo(id, pub, c) })
 }
 
-// RemoveHolder takes a node's sealed copy away. It does not take the root out of
-// a node that already opened it: see docs/fleet.md. The last holder cannot be removed.
-func (s *CAService) RemoveHolder(id string) error {
-	if s.holderMode() == nil {
-		return errors.New("holder keys are not on")
+// changeHolders runs one change of the holders under a lease taken through the
+// fleet's log, so two changes on different nodes cannot interleave, and records
+// it before and after: who asked, which node, which key fingerprint (never the
+// key itself), and how it ended.
+func (s *CAService) changeHolders(actor, action, id, fingerprint string, do func() error) (err error) {
+	// Each change has its own owner: a claim by the same owner is renewed, so a
+	// shared process name would let two changes on one node through together.
+	owner := processOwner + "/" + uuid.NewString()
+	if cerr := claimLease(s.repl, holderChangeKey, owner, holderChangeTTL); cerr != nil {
+		if errors.Is(cerr, ErrClaimed) {
+			return ErrHolderChangeInProgress
+		}
+		return cerr
 	}
-	hs := s.Holders()
-	if len(hs) == 1 && hs[0] == id {
-		return fmt.Errorf("%w: %q is the only holder; the fleet could then never sign again", ErrConflict, id)
+	defer func() { _ = claimLease(s.repl, holderChangeKey, owner, 0) }()
+	settle := s.auditCA(actor, action, id, fingerprint)
+	defer func() { settle(err) }()
+	return do()
+}
+
+// RemoveHolder takes a node's sealed copy and its vouch away. It does not take
+// the root out of a node that already opened it: see docs/fleet.md. It is
+// refused if it would leave no holder with a sealed copy that is there and
+// intact. The count is made under the lease that serialises changes, after the
+// log has caught up, so two removals at once cannot both pass.
+func (s *CAService) RemoveHolder(actor, id string) error {
+	if err := s.requireHolder(); err != nil {
+		return err
 	}
-	return deleteSettings(s.db.DB(), s.repl, caAttestPrefix+id, caRootNodePrefix+id)
+	if _, ok := s.settingValue(caRootNodePrefix + id); !ok {
+		return fmt.Errorf("%w: node %q is not a holder", ErrNotFound, id)
+	}
+	fp := ""
+	if pub, err := s.publishedHolderKey(id); err == nil {
+		fp = ca.HolderFingerprint(pub)
+	}
+	return s.changeHolders(actor, "holder.remove", id, fp, func() error {
+		var left []string
+		for _, h := range s.healthyHolders() {
+			if h != id {
+				left = append(left, h)
+			}
+		}
+		if len(left) == 0 {
+			return fmt.Errorf("%w: removing %q would leave no holder with an intact sealed copy of the root; the fleet could then never sign again", ErrConflict, id)
+		}
+		return deleteSettings(s.db.DB(), s.repl, caAttestPrefix+id, caRootNodePrefix+id)
+	})
+}
+
+// sealedIntact says the sealed copy for id is there and well formed: a full
+// ephemeral key, a nonce and a ciphertext with its tag. Only its holder can open it.
+func (s *CAService) sealedIntact(id string) bool {
+	v, ok := s.settingValue(caRootNodePrefix + id)
+	if !ok {
+		return false
+	}
+	blob, err := base64.StdEncoding.DecodeString(v)
+	return err == nil && len(blob) >= 32+12+16+1
+}
+
+// healthyHolders are the holders the root vouches for whose sealed copy is intact.
+func (s *CAService) healthyHolders() []string {
+	var out []string
+	for _, id := range s.Holders() {
+		if s.sealedIntact(id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // Holders lists the nodes the root is sealed to.

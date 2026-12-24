@@ -231,7 +231,7 @@ func TestWithHolderKeysAJoinerHasNoRootUntilAHolderGrantsIt(t *testing.T) {
 
 	fp, err := joinCA.LocalHolderFingerprint()
 	require.NoError(t, err)
-	require.Eventually(t, func() bool { return seedCA.AddHolder("pi-04", fp) == nil }, 10*time.Second, 100*time.Millisecond, "the joiner's key reaches the seed")
+	require.Eventually(t, func() bool { return seedCA.AddHolder("tester", "pi-04", fp) == nil }, 10*time.Second, 100*time.Millisecond, "the joiner's key reaches the seed")
 	require.Eventually(t, joinCA.IsHolder, 10*time.Second, 50*time.Millisecond)
 	got, err := joinCA.Get()
 	require.NoError(t, err)

@@ -118,6 +118,7 @@ func fleetCommand() *cobra.Command {
 	fleet := agentcmd.NewFleetCommand()
 	fleet.AddCommand(controller.NewRecoverCommand())
 	fleet.AddCommand(controller.NewSecretCommand())
+	fleet.AddCommand(controller.NewHoldersCommand())
 	return fleet
 }
 

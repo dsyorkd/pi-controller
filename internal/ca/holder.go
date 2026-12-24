@@ -171,3 +171,17 @@ func holderAEAD(priv *ecdh.PrivateKey, peer *ecdh.PublicKey, ephPub, holderPub [
 	}
 	return cipher.NewGCM(b)
 }
+
+// HolderKeyFingerprintAt reads the holder key in dir and returns its fingerprint.
+// Unlike LoadOrCreateHolderKey it never makes a key: it is for commands that only
+// look.
+func HolderKeyFingerprintAt(dir string) (string, error) {
+	if _, err := os.Stat(filepath.Join(dir, holderKeyFile)); err != nil {
+		return "", err
+	}
+	k, err := LoadOrCreateHolderKey(dir)
+	if err != nil {
+		return "", err
+	}
+	return k.Fingerprint(), nil
+}
