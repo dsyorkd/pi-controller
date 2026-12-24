@@ -8,7 +8,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -194,7 +198,7 @@ func powerSupplies(e sysEnv) []*pb.PowerSupplyInfo {
 			p.CapacityPercent = int32(v) //nolint:gosec // checked to be 0..100
 		}
 		if v, ok := readNum(d + "/online"); ok {
-			p.Online = v == 1
+			p.Online, p.OnlineKnown = v == 1, true
 		}
 		out = append(out, p)
 	}
@@ -261,9 +265,35 @@ func collectSensors(ctx context.Context, e sysEnv) *pb.GetSensorsResponse {
 	return r
 }
 
-// GetSensors reports temperatures, fans, voltages, power and throttling. It only reads.
+// sensorsRunning lets one read of the sensors run at a time: a sysfs read of a dead sensor can block for good, and
+// the timeout cannot stop it, so a new request must not start another one behind it.
+var sensorsRunning atomic.Bool
+
+// Variables so tests can stand in for a stuck read and a short wait.
+var (
+	sensorsCollect = collectSensors
+	sensorsWait    = 10 * time.Second
+)
+
+// GetSensors reports temperatures, fans, voltages, power and throttling. It only reads. The read runs in its own
+// goroutine so that a stuck sensor costs one blocked goroutine, not one per request.
 func (s *AgentService) GetSensors(ctx context.Context, _ *pb.GetSensorsRequest) (*pb.GetSensorsResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return collectSensors(ctx, realSysEnv()), nil
+	if !sensorsRunning.CompareAndSwap(false, true) {
+		return nil, status.Error(codes.Unavailable, "an earlier read of the sensors has not finished; a sensor may be stuck")
+	}
+	done := make(chan *pb.GetSensorsResponse, 1)
+	go func() {
+		defer sensorsRunning.Store(false)
+		rctx, cancel := context.WithTimeout(context.Background(), sensorsWait)
+		defer cancel()
+		done <- sensorsCollect(rctx, realSysEnv())
+	}()
+	select {
+	case r := <-done:
+		return r, nil
+	case <-time.After(sensorsWait):
+		return nil, status.Error(codes.DeadlineExceeded, "reading the sensors took too long; a sensor may be stuck")
+	case <-ctx.Done():
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
 }

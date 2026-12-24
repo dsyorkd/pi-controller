@@ -3,6 +3,12 @@ package agent
 import (
 	"context"
 	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pb "github.com/dsyorkd/pi-controller/proto"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -107,4 +113,46 @@ func TestSensorsOnANodeWithNothingToReadAreEmptyNotAnError(t *testing.T) {
 	r := collectSensors(context.Background(), fakeEnv(t, nil, nil))
 	assert.Empty(t, r.Readings)
 	assert.Empty(t, r.Warnings)
+}
+
+func TestAStuckSensorReadIsNotStackedUpBehind(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 4)
+	oldCollect, oldWait := sensorsCollect, sensorsWait
+	sensorsCollect = func(context.Context, sysEnv) *pb.GetSensorsResponse {
+		started <- struct{}{}
+		<-release // a read that never comes back
+		return &pb.GetSensorsResponse{}
+	}
+	sensorsWait = 50 * time.Millisecond
+	t.Cleanup(func() {
+		close(release)
+		require.Eventually(t, func() bool { return !sensorsRunning.Load() }, time.Second, 5*time.Millisecond)
+		sensorsCollect, sensorsWait = oldCollect, oldWait
+	})
+	s := &AgentService{}
+	_, err := s.GetSensors(context.Background(), &pb.GetSensorsRequest{})
+	assert.Equal(t, codes.DeadlineExceeded, status.Code(err), "the request returns on time")
+	_, err = s.GetSensors(context.Background(), &pb.GetSensorsRequest{})
+	assert.Equal(t, codes.Unavailable, status.Code(err), "and no second read is started behind the stuck one")
+	assert.Len(t, started, 1)
+}
+
+func TestAPowerSupplyWhoseFlagCannotBeReadIsUnknownNotUnplugged(t *testing.T) {
+	e := fakeEnv(t, nil, nil)
+	writeFile(t, e.fs.root, "sys/class/power_supply/AC/type", "Mains\n")
+	writeFile(t, e.fs.root, "sys/class/power_supply/AC/online", "garbage\n")
+	writeFile(t, e.fs.root, "sys/class/power_supply/USB/type", "USB\n")
+	writeFile(t, e.fs.root, "sys/class/power_supply/USB/online", "0\n")
+	writeFile(t, e.fs.root, "sys/class/power_supply/BAT1/type", "Battery\n")
+	writeFile(t, e.fs.root, "sys/class/power_supply/BAT1/online", "1\n")
+	got := map[string]*pb.PowerSupplyInfo{}
+	for _, p := range powerSupplies(e) {
+		got[p.Name] = p
+	}
+	assert.False(t, got["AC"].OnlineKnown)
+	assert.False(t, got["AC"].Online)
+	assert.True(t, got["USB"].OnlineKnown)
+	assert.False(t, got["USB"].Online)
+	assert.True(t, got["BAT1"].OnlineKnown && got["BAT1"].Online)
 }

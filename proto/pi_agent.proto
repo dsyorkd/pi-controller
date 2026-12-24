@@ -1091,6 +1091,7 @@ message PowerSupplyInfo {
   string status = 3;
   int32 capacity_percent = 4;        // -1 when it does not say
   bool online = 5;
+  bool online_known = 6;             // false when the supply does not say, or its flag could not be read
 }
 
 message GetSensorsResponse {
