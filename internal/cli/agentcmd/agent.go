@@ -9,9 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
-	"time"
 
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
 	"github.com/dsyorkd/pi-controller/internal/agent"
@@ -282,36 +280,4 @@ func setupStructuredLogger() (logger.Interface, error) {
 	}
 
 	return structuredLogger, nil
-}
-
-func setupLogger() *logrus.Logger {
-	logger := logrus.New()
-
-	// Set log level
-	level, err := logrus.ParseLevel(logLevel)
-	if err != nil {
-		logger.Warnf("Invalid log level '%s', using info", logLevel)
-		level = logrus.InfoLevel
-	}
-	logger.SetLevel(level)
-
-	// Set log format
-	switch logFormat {
-	case "json":
-		logger.SetFormatter(&logrus.JSONFormatter{
-			TimestampFormat: time.RFC3339,
-		})
-	case "text":
-		logger.SetFormatter(&logrus.TextFormatter{
-			FullTimestamp:   true,
-			TimestampFormat: time.RFC3339,
-		})
-	default:
-		logger.Warnf("Invalid log format '%s', using json", logFormat)
-		logger.SetFormatter(&logrus.JSONFormatter{
-			TimestampFormat: time.RFC3339,
-		})
-	}
-
-	return logger
 }
