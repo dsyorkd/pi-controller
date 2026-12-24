@@ -33,6 +33,9 @@ import (
 //
 // The journal is a file, so an agent that restarts in the middle of any step
 // rolls back what was done, or carries on waiting for the deadline.
+// minConfirmSecs is the shortest time a person is given to confirm; a variable for tests.
+var minConfirmSecs = 30
+
 const (
 	changeApplying = "applying"
 	changePending  = "pending_confirm"
@@ -42,7 +45,6 @@ const (
 
 	defaultChangeDir     = "/var/lib/pi-agent/changes"
 	defaultConfirmSecs   = 120
-	minConfirmSecs       = 30
 	maxConfirmSecs       = 600
 	keepChanges          = 10
 	revertStepTimeout    = 30 * time.Second
