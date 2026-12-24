@@ -49,11 +49,14 @@ const testAgentToken = "test-agent-token"
 
 func startAgent(t *testing.T, port int) {
 	t.Helper()
-	startAgentWith(t, &agent.Config{Address: "127.0.0.1", Port: port, Token: testAgentToken})
+	startAgentWith(t, &agent.Config{Address: "127.0.0.1", Port: port, Token: testAgentToken, TLSDir: t.TempDir()})
 }
 
 func startAgentWith(t *testing.T, cfg *agent.Config) {
 	t.Helper()
+	if cfg.TLSCertFile == "" && cfg.TLSDir == "" {
+		cfg.TLSDir = t.TempDir()
+	}
 	srv, err := agent.NewServer(cfg, logger.Default())
 	require.NoError(t, err)
 	ctx := context.Background()

@@ -203,7 +203,19 @@ func runServer(cmd *cobra.Command, args []string) error {
 		if token == "" {
 			log.Warn("No agent token configured: agents will reject GPIO calls")
 		}
-		agentOpts := []agentclient.Option{agentclient.WithToken(token)}
+		pins := services.NewAgentPins(db)
+		if repl != nil {
+			pins.SetReplicator(repl)
+		}
+		if merr := pins.MarkLegacyCutoff(); merr != nil {
+			return errors.Wrap(merr, "record which nodes predate agent TLS")
+		}
+		agentOpts := []agentclient.Option{
+			agentclient.WithToken(token),
+			agentclient.WithPins(pins),
+			agentclient.WithLegacy(pins.IsLegacy),
+			agentclient.WithWarn(func(format string, args ...interface{}) { log.Warn(fmt.Sprintf(format, args...)) }),
+		}
 		if cfg.AgentClient.CAFile != "" {
 			creds, cerr := credentials.NewClientTLSFromFile(cfg.AgentClient.CAFile, "")
 			if cerr != nil {

@@ -88,3 +88,16 @@ func TestRequestFlowStopsWhenCancelled(t *testing.T) {
 	err := runRequestFlow(ctx, srv.Client(), srv.URL+"/api/v1", map[string]interface{}{"name": "x"}, filepath.Join(t.TempDir(), "t"))
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
+
+func TestJoinReportsTheAgentCertificateFingerprint(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "agent.token")
+	first := map[string]interface{}{}
+	require.NoError(t, addAgentFingerprint(first, tokenFile))
+	fp, _ := first["agent_cert_fingerprint"].(string)
+	assert.Len(t, fp, 64)
+
+	// the certificate is kept, so a later join (or the agent itself) agrees
+	again := map[string]interface{}{}
+	require.NoError(t, addAgentFingerprint(again, tokenFile))
+	assert.Equal(t, fp, again["agent_cert_fingerprint"])
+}

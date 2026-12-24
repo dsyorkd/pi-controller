@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/dsyorkd/pi-controller/internal/agent"
 	"github.com/dsyorkd/pi-controller/internal/config"
@@ -52,12 +53,28 @@ func startLocalNode(ctx context.Context, cfg *config.Config, db *storage.Databas
 		return nil, fmt.Errorf("register local node: %w", err)
 	}
 
+	// This machine is its own agent, so its certificate is pinned directly.
+	tlsDir := filepath.Join(cfg.App.DataDir, "agent")
+	_, _, fp, err := agent.EnsureSelfSigned(tlsDir)
+	if err != nil {
+		return nil, fmt.Errorf("local agent certificate: %w", err)
+	}
+	pins := services.NewAgentPins(db)
+	if repl != nil {
+		pins.SetReplicator(repl)
+	}
+	if cfg.AgentServer.TLSCertFile == "" {
+		if err := pins.SetPin(res.Node.ID, fp); err != nil {
+			return nil, fmt.Errorf("pin the local agent certificate: %w", err)
+		}
+	}
 	srv, err := agent.NewServer(&agent.Config{
 		Address:     cfg.AgentServer.Address,
 		Port:        cfg.AgentServer.Port,
 		Token:       res.AgentToken,
 		TLSCertFile: cfg.AgentServer.TLSCertFile,
 		TLSKeyFile:  cfg.AgentServer.TLSKeyFile,
+		TLSDir:      tlsDir,
 	}, log)
 	if err != nil {
 		return nil, fmt.Errorf("create local agent: %w", err)
