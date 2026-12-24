@@ -61,8 +61,26 @@ const (
 	CmdImport = "import.restore"
 )
 
+// CommandVersion is the newest command format this build understands. A
+// command carries the version of the node that proposed it. A node that finds a
+// command with a newer version stops applying the log (see fsm.Apply) rather
+// than apply part of it: it would otherwise skip fields it does not know, such
+// as a join that also stores the node.
+//
+// Never raise CommandVersion until the leader waits for every member to report
+// that it supports the new version before it proposes a command stamped with it.
+// Otherwise the first upgraded leader stops every older node at once. That check
+// is audit item B-027 and must land before the version is ever raised.
+const CommandVersion = 1
+
+// snapshotVersionKey holds CommandVersion in a snapshot. A snapshot without it
+// counts as version 0.
+const snapshotVersionKey = "_version"
+
 // Command is one change to a shared record.
 type Command struct {
+	// V is the command format version, set when the command is proposed.
+	V     int    `json:"v,omitempty"`
 	Type  string `json:"type"`
 	Key   string `json:"key,omitempty"`
 	Value string `json:"value,omitempty"`
@@ -242,6 +260,7 @@ func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 		// Decided here, once, and carried in the log: every node applies the same time.
 		cmd.Now = time.Now().UTC()
 	}
+	cmd.V = CommandVersion
 	data, err := json.Marshal(cmd)
 	if err != nil {
 		return 0, err
@@ -411,6 +430,18 @@ func (n *Node) IsLeader() bool { return n.r.State() == raft.Leader }
 func (n *Node) Leader() string { return string(n.r.Leader()) }
 
 // Close stops the node.
+// Halted is closed when this node meets a command written by a newer version
+// than it understands and stops applying the log. HaltReason says why.
+func (n *Node) Halted() <-chan struct{} { return n.fsm.haltChan() }
+
+// HaltReason is the error that stopped this node, or nil.
+func (n *Node) HaltReason() error {
+	if e := n.fsm.haltErr.Load(); e != nil {
+		return *e
+	}
+	return nil
+}
+
 func (n *Node) Close() error {
 	n.closeOnce.Do(func() { close(n.stopReady) })
 	if f := n.forward.Load(); f != nil {
@@ -433,13 +464,50 @@ type fsm struct {
 	// applied is the last log position whose command the store has finished
 	// applying. (Raft's own applied index only says the entry was handed over.)
 	applied atomic.Uint64
+
+	// version is the newest command version this node applies (CommandVersion
+	// unless a test says otherwise).
+	version int
+	// haltOnce, halted and haltErr record that the node met a command it cannot
+	// apply. From then on it applies nothing and takes no snapshot, so that on
+	// restart after an upgrade it replays from where it stopped.
+	haltOnce sync.Once
+	halted   chan struct{}
+	haltErr  atomic.Pointer[error]
+}
+
+func (f *fsm) haltChan() chan struct{} {
+	f.haltOnce.Do(func() { f.halted = make(chan struct{}) })
+	return f.halted
+}
+
+// halt stops this node applying the log, recording why.
+func (f *fsm) halt(err error) {
+	if f.haltErr.CompareAndSwap(nil, &err) {
+		close(f.haltChan())
+	}
+}
+
+func (f *fsm) newest() int {
+	if f.version > 0 {
+		return f.version
+	}
+	return CommandVersion
 }
 
 func (f *fsm) Apply(l *raft.Log) interface{} {
+	if err := f.haltErr.Load(); err != nil {
+		return *err
+	}
 	var cmd Command
 	if err := json.Unmarshal(l.Data, &cmd); err != nil {
 		f.applied.Store(l.Index)
 		return fmt.Errorf("replicated: bad command: %w", err)
+	}
+	if cmd.V > f.newest() {
+		err := fmt.Errorf("replicated: log entry %d was written by a newer version of pi-controller (command format %d, this build understands %d); this node stopped applying the fleet's log so it does not apply part of a change. Upgrade this node, then start it again", l.Index, cmd.V, f.newest())
+		f.halt(err)
+		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -448,6 +516,9 @@ func (f *fsm) Apply(l *raft.Log) interface{} {
 }
 
 func (f *fsm) Snapshot() (raft.FSMSnapshot, error) {
+	if err := f.haltErr.Load(); err != nil {
+		return nil, *err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	data, err := f.store.Snapshot()
@@ -461,6 +532,18 @@ func (f *fsm) Restore(rc io.ReadCloser) error {
 	defer rc.Close()
 	data, err := io.ReadAll(rc)
 	if err != nil {
+		return err
+	}
+	if e := f.haltErr.Load(); e != nil {
+		return *e
+	}
+	// A snapshot from a newer version is refused before anything is written.
+	var stamp struct {
+		V int `json:"_version"`
+	}
+	if jerr := json.Unmarshal(data, &stamp); jerr == nil && stamp.V > f.newest() {
+		err := fmt.Errorf("replicated: the fleet's snapshot was written by a newer version of pi-controller (command format %d, this build understands %d); this node stopped so it does not restore part of it. Upgrade this node, then start it again", stamp.V, f.newest())
+		f.halt(err)
 		return err
 	}
 	f.mu.Lock()

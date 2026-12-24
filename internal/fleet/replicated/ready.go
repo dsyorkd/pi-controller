@@ -61,7 +61,7 @@ func (n *Node) CaughtUp() bool {
 	if n == nil {
 		return true
 	}
-	if !n.ready.ok.Load() {
+	if (n.fsm != nil && n.fsm.haltErr.Load() != nil) || !n.ready.ok.Load() {
 		return false
 	}
 	return time.Since(time.Unix(0, n.ready.at.Load())) <= readyStale
