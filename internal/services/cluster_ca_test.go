@@ -194,39 +194,55 @@ func TestEnablingTwiceDoesNotMoveTheInstalledCertManager(t *testing.T) {
 	assert.Equal(t, "v1.14.5", has.installed[0].Version, "one that has it keeps its version, up or down")
 }
 
-func TestEnableChecksTheKubernetesVersionFirst(t *testing.T) {
+func TestEnablePicksCertManagerByKubernetesVersion(t *testing.T) {
 	_, db := newUnifiFixture(t)
 	caSvc := NewCAService(db, t.TempDir())
 	_, err := caSvc.Init("")
 	require.NoError(t, err)
-	enable := func(w *fakeWorker) error {
-		_, err := NewClusterCAService(caSvc, w).Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
-		return err
+	enable := func(w *fakeWorker) (ClusterCAStatus, error) {
+		return NewClusterCAService(caSvc, w).Enable(context.Background(), 1, "lab", []string{"apps.lab.lan"})
 	}
 
-	for _, v := range []string{"v1.33.0+k3s1", "v1.36.9+k3s2"} {
+	// The pin's own range gets the pin; 1.33 gets the older release.
+	for v, want := range map[string]string{
+		"v1.34.0+k3s1": CertManagerVersion, "v1.37.4+k3s1": CertManagerVersion, "v1.38.1+k3s2": CertManagerVersion,
+		"v1.33.7+k3s1": certManagerOlder,
+	} {
 		w := &fakeWorker{version: v}
-		require.NoError(t, enable(w), v)
-		assert.Len(t, w.installed, 1, v)
+		st, err := enable(w)
+		require.NoError(t, err, v)
+		require.Len(t, w.installed, 1, v)
+		assert.Equal(t, want, w.installed[0].Version, v)
+		assert.Empty(t, st.Message, v)
 	}
 
-	for _, v := range []string{"v1.31.4+k3s1", "v1.32.9+k3s1", "v1.37.0+k3s1"} {
+	// Newer than the range: installed, with a warning.
+	w := &fakeWorker{version: "v1.39.0+k3s1"}
+	st, err := enable(w)
+	require.NoError(t, err)
+	assert.Len(t, w.installed, 1)
+	assert.Contains(t, st.Message, "1.39.0")
+
+	// Older than anything supported: refused before anything reaches the cluster.
+	for _, v := range []string{"v1.31.4+k3s1", "v1.32.9+k3s1"} {
 		w := &fakeWorker{version: v}
-		err := enable(w)
+		_, err := enable(w)
 		require.ErrorIs(t, err, ErrInvalidInput, v)
-		assert.Contains(t, err.Error(), "1.33 to 1.36")
+		assert.Contains(t, err.Error(), "K3s v1.33")
 		assert.Contains(t, err.Error(), v)
-		assert.Empty(t, w.installed, "nothing is installed on an unsupported cluster")
-		assert.Empty(t, w.applied, "and no secret is put there either")
+		assert.Empty(t, w.installed)
+		assert.Empty(t, w.applied, "no secret is put there either")
 	}
 
 	// A version that cannot be read stops the install rather than guessing.
-	w := &fakeWorker{versionErr: errors.New("unreachable")}
-	require.Error(t, enable(w))
+	w = &fakeWorker{versionErr: errors.New("unreachable")}
+	_, err = enable(w)
+	require.Error(t, err)
 	assert.Empty(t, w.installed)
 
 	// A cluster that already has cert-manager is left alone, whatever its version.
 	w = &fakeWorker{version: "v1.31.4+k3s1", charts: []k8s.HelmRelease{{Name: "cert-manager", Namespace: "cert-manager", Version: "v1.14.5"}}}
-	require.NoError(t, enable(w))
+	_, err = enable(w)
+	require.NoError(t, err)
 	assert.Equal(t, "v1.14.5", w.installed[0].Version)
 }
