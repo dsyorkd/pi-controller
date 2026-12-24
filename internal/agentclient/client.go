@@ -402,6 +402,22 @@ func (c *Client) NetworkInfo(ctx context.Context, node *models.Node) (*pb.GetNet
 	return resp, nil
 }
 
+// SystemInventory asks the node's agent for its disks, mounts, services,
+// pending updates, time sync and DNS. The agent only reads.
+func (c *Client) SystemInventory(ctx context.Context, node *models.Node) (*pb.GetSystemInventoryResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetSystemInventory(ctx, &pb.GetSystemInventoryRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s system inventory: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // deviceNode is the device's node, with its ID filled in even when the node was
 // not preloaded.
 func deviceNode(dev *models.GPIODevice) *models.Node {

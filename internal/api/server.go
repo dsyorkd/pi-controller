@@ -35,6 +35,8 @@ type Server struct {
 	appService      *services.AppService
 	networkAgent    services.NetworkAgent
 	networkService  *services.NetworkService
+	systemAgent     services.SystemAgent
+	nodeSystem      *services.NodeSystemService
 	unifiService    *services.UnifiService
 	dnssdService    *services.DNSSDService
 	caService       *services.CAService
@@ -80,6 +82,13 @@ func WithAgentGPIO(agent services.AgentGPIO) Option {
 // asking their agents. Without it the app endpoints answer 501.
 func WithAppAgent(agent services.AppAgent) Option {
 	return func(s *Server) { s.appAgent = agent }
+}
+
+// WithSystemAgent lets the controller read each node's disks, services,
+// updates and settings from its agent. Without it the node system endpoint
+// answers 501.
+func WithSystemAgent(agent services.SystemAgent) Option {
+	return func(s *Server) { s.systemAgent = agent }
 }
 
 // WithNetworkAgent lets the controller read each node's network layout from its
@@ -242,6 +251,9 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 
 	if s.appAgent != nil {
 		s.appService = services.NewAppService(db, s.appAgent)
+	}
+	if s.systemAgent != nil {
+		s.nodeSystem = services.NewNodeSystemService(db, s.systemAgent)
 	}
 	if s.networkAgent != nil {
 		s.networkService = services.NewNetworkService(db, s.networkAgent)
@@ -488,6 +500,9 @@ func (s *Server) setupRoutes() {
 			nodes.GET("", s.requireRole("viewer"), nodeHandler.List)
 			nodes.GET("/:id", s.requireRole("viewer"), nodeHandler.Get)
 			nodes.GET("/:id/gpio", s.requireRole("viewer"), nodeHandler.ListGPIO)
+			// What is installed and running on a node. Operators only: it lists
+			// services, disks and mounts, which a read-only viewer does not need.
+			nodes.GET("/:id/system", s.requireRole("operator"), handlers.NewNodeSystemHandler(s.nodeSystem, s.logger).Get)
 			nodes.GET("/:id/apps/:app", s.requireRole("viewer"), appHandler.Status)
 
 			// Write operations - require operator role
