@@ -207,6 +207,28 @@ func getAllMigrations() []MigrationDefinition {
 			},
 			Down: func(db *gorm.DB) error { return db.Exec("ALTER TABLE nodes DROP COLUMN tls_only").Error },
 		},
+		{
+			ID:          "20261224000010",
+			Description: "Create node_actions, the audit trail of changes made to nodes' systems",
+			Up: func(db *gorm.DB) error {
+				return db.Exec(`
+				CREATE TABLE IF NOT EXISTS node_actions (
+					id INTEGER PRIMARY KEY AUTOINCREMENT,
+					created_at DATETIME,
+					actor TEXT,
+					node_id INTEGER NOT NULL,
+					node_name TEXT,
+					area TEXT,
+					action TEXT,
+					target TEXT,
+					result TEXT NOT NULL DEFAULT 'started',
+					detail TEXT
+				);
+				CREATE INDEX IF NOT EXISTS idx_node_actions_node_id ON node_actions(node_id);
+				`).Error
+			},
+			Down: func(db *gorm.DB) error { return db.Exec("DROP TABLE IF EXISTS node_actions").Error },
+		},
 	}
 }
 

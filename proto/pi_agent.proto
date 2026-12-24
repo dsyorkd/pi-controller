@@ -25,6 +25,10 @@ service PiAgentService {
   // Read-only OS inventory for the node page: disks, mounts, services,
   // pending updates, time sync and DNS.
   rpc GetSystemInventory(GetSystemInventoryRequest) returns (GetSystemInventoryResponse);
+
+  // Service control (systemd). Typed: a validated unit name and one action.
+  rpc ServiceAction(ServiceActionRequest) returns (ServiceActionResponse);
+  rpc GetServiceLogs(GetServiceLogsRequest) returns (GetServiceLogsResponse);
   
   // System metrics
   rpc GetSystemMetrics(GetSystemMetricsRequest) returns (GetSystemMetricsResponse);
@@ -259,6 +263,24 @@ message GetSystemInventoryResponse {
   string netboot_reason = 13;
   repeated string warnings = 14;
   google.protobuf.Timestamp timestamp = 15;
+}
+
+message ServiceActionRequest {
+  string unit = 1;                 // for example ssh.service
+  string action = 2;               // start, stop, restart, enable or disable
+}
+
+message ServiceActionResponse {
+  ServiceInfo service = 1;         // the unit's state after the action
+}
+
+message GetServiceLogsRequest {
+  string unit = 1;
+  int32 lines = 2;                 // 1 to 1000, default 200
+}
+
+message GetServiceLogsResponse {
+  repeated string lines = 1;
 }
 
 // System metrics requests and responses
