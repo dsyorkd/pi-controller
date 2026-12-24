@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/dsyorkd/pi-controller/internal/models"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -143,6 +145,9 @@ func (r SystemChangeRequest) target() string {
 	case "ssh":
 		switch r.SSHAction {
 		case "add_key":
+			if fp := publicKeyFingerprint(r.SSHKey); fp != "" {
+				return "add key " + fp + " for " + r.SSHUser
+			}
 			return "add a key for " + r.SSHUser
 		case "remove_key":
 			return "remove key " + r.SSHFingerprint + " from " + r.SSHUser
@@ -440,4 +445,18 @@ func (s *NodeSystemService) verifySSH(ctx context.Context, node *models.Node, re
 	}
 	// A new connection to the port the node now uses; any one of its ports answering is not enough when a new one was asked for.
 	return SSHBannerCheck(ctx, net.JoinHostPort(node.IPAddress, strconv.Itoa(port)))
+}
+
+// publicKeyFingerprint is the SHA256 fingerprint of a pasted public key, or "" when the text is not exactly one
+// public key (a private key or anything else is never repeated). A fingerprint is public, so the audit may hold it.
+func publicKeyFingerprint(line string) string {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.ContainsAny(line, "\r\n") {
+		return ""
+	}
+	pub, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(line))
+	if err != nil || len(strings.TrimSpace(string(rest))) > 0 {
+		return ""
+	}
+	return ssh.FingerprintSHA256(pub)
 }

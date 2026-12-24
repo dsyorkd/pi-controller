@@ -112,6 +112,11 @@ func openKeyDir(e sysEnv, u passwdEntry, create bool) (fd int, created bool, err
 			_ = unix.Close(d)
 			return -1, created, err
 		}
+		var mst unix.Stat_t
+		if err := unix.Fstat(d, &mst); err != nil || int(mst.Uid) != uid || int(mst.Gid) != gid {
+			_ = unix.Close(d)
+			return -1, created, fmt.Errorf("the new .ssh folder did not end up owned by the account")
+		}
 		if err := unix.Fchmod(d, 0o700); err != nil {
 			_ = unix.Close(d)
 			return -1, created, err
@@ -148,8 +153,8 @@ func readKeyFileAt(dfd int) (data []byte, exists bool, err error) {
 	f := os.NewFile(uintptr(ffd), sshKeyFile)
 	defer f.Close()
 	var st unix.Stat_t
-	if err := unix.Fstat(ffd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, false, errUnsafe
+	if err := unix.Fstat(ffd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 {
+		return nil, false, errUnsafe // not a plain file, or the same file is also reachable under another name
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxSSHKeyFile+1))
 	if err != nil {
@@ -181,6 +186,10 @@ func writeKeyFileAt(dfd int, u passwdEntry, data []byte) error {
 	}
 	if err := unix.Fchown(fd, uid, gid); err != nil {
 		return fail(err)
+	}
+	var wst unix.Stat_t
+	if err := unix.Fstat(fd, &wst); err != nil || int(wst.Uid) != uid || int(wst.Gid) != gid {
+		return fail(fmt.Errorf("the new key file did not end up owned by the account"))
 	}
 	if err := unix.Fchmod(fd, 0o600); err != nil {
 		return fail(err)
@@ -289,6 +298,11 @@ func planKeys(ctx context.Context, e sysEnv, w sshWanted) *keyPlan {
 			kp.user = x
 		}
 	}
+	for _, x := range readPasswd(e) {
+		if x.name == w.user && loginShell(x.shell) && x.uid != 0 && (x.uid < 1000 || x.uid >= 60000) {
+			return refuse("%s is a system account (user id %d), not a person's login, so keys are not added or removed for it here", w.user, x.uid)
+		}
+	}
 	if su == nil || kp.user.name == "" {
 		return refuse("%s is not an account with a login shell on this node", w.user)
 	}
@@ -357,9 +371,23 @@ func planKeys(ctx context.Context, e sysEnv, w sshWanted) *keyPlan {
 		if su.Sudo {
 			p.Warnings = append(p.Warnings, w.user+" can use sudo, so this key gives root-level access")
 		}
+		switch {
+		case w.user == "root":
+			rl := firstNonEmpty(su.RootLogin, sshSettingOf(r, "permitrootlogin"))
+			if rl == "no" || rl == "" {
+				p.Warnings = append(p.Warnings, "this key is for root, but sshd's PermitRootLogin is "+firstNonEmpty(rl, "unknown")+", so it will not give a login until that is changed. A key for root is full access to the node")
+			} else {
+				p.Warnings = append(p.Warnings, "this key is for root and PermitRootLogin is "+rl+", so the key gives a root login to the node")
+			}
+		}
 	case sshKeyRemove:
 		if removed == 0 {
 			return refuse("no key with that fingerprint is in %s", kp.path)
+		}
+		for _, k := range su.Keys {
+			if k.Fingerprint == kp.fp && k.File != "" && k.File != kp.path {
+				return refuse("the same key is also in %s, which sshd reads too, so removing it from %s would not take the login away. Remove it there as well, or by hand", k.File, kp.path)
+			}
 		}
 		if why := keyRemovalLocksOut(r, w.user, kp.fp); why != "" {
 			return refuse("%s", why)
@@ -405,8 +433,13 @@ func keyRemovalLocksOut(r *pb.GetSSHResponse, user, fp string) string {
 	if len(sshWayIn(cp, "", true)) > 0 {
 		return ""
 	}
+	if !r.SettingsKnown {
+		return "sshd would not say what it does, so it cannot be checked that someone can still log in"
+	}
 	for _, u := range r.Users {
-		if u.CanLogin && u.Allowed && u.Answered && u.Sudo && u.PasswordAuth == "yes" && !u.AddressDependent {
+		// The same test as the way-in check: a password only counts for an account that is not locked or expired
+		// and whose sudo works without a password it lacks.
+		if u.CanLogin && u.Allowed && u.Answered && u.PasswordAuth == "yes" && !u.AddressDependent && u.AccountState == "ok" && (u.SudoBasis == "nopasswd" || u.SudoBasis == "password") {
 			return "" // a password still lets a user who can use sudo in
 		}
 	}

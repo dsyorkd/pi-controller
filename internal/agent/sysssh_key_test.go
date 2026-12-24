@@ -224,3 +224,39 @@ func TestAnAccountIdTooBigToSetIsRefusedBeforeAnythingIsWritten(t *testing.T) {
 	_, err = os.Stat(filepath.Join(e.fs.root, "home/pi/.ssh/.authorized_keys.pi-new"))
 	assert.True(t, os.IsNotExist(err))
 }
+
+func TestAKeyFileWithAnotherNameForItIsRefused(t *testing.T) {
+	e, _, _, piFP := sshNode(t)
+	require.NoError(t, os.Link(filepath.Join(e.fs.root, "home/pi/.ssh/authorized_keys"), filepath.Join(e.fs.root, "other-name")))
+	line, _ := newPubKey(t, "second")
+	assert.Contains(t, planOf(t, e, addKey("pi", line)).Refused, "cannot be read safely")
+	assert.Contains(t, planOf(t, e, removeKey("pi", piFP)).Refused, "cannot be read safely")
+}
+
+func TestARemovalIsNotLetThroughByAPasswordThatCannotWork(t *testing.T) {
+	mk := func(state, basis string, known bool) *pb.GetSSHResponse {
+		return &pb.GetSSHResponse{SettingsKnown: known, Users: []*pb.SSHUser{
+			{Name: "pi", CanLogin: true, Allowed: true, Answered: true, Sudo: true, PubkeyAuth: "yes", PasswordAuth: "no", AccountState: "ok", SudoBasis: "nopasswd", Keys: []*pb.SSHKey{{Fingerprint: "SHA256:one"}}},
+			{Name: "bob", CanLogin: true, Allowed: true, Answered: true, Sudo: true, PubkeyAuth: "yes", PasswordAuth: "yes", AccountState: state, SudoBasis: basis},
+		}}
+	}
+	assert.Contains(t, keyRemovalLocksOut(mk("locked", "password", true), "pi", "SHA256:one"), "last working key", "a locked account's password does not count")
+	assert.Contains(t, keyRemovalLocksOut(mk("expired", "password", true), "pi", "SHA256:one"), "last working key")
+	assert.Contains(t, keyRemovalLocksOut(mk("ok", "", true), "pi", "SHA256:one"), "last working key", "sudo that would need a password it lacks does not count")
+	assert.Empty(t, keyRemovalLocksOut(mk("ok", "password", true), "pi", "SHA256:one"))
+	assert.NotEmpty(t, keyRemovalLocksOut(mk("ok", "password", false), "pi", "SHA256:one"), "when sshd could not say, refuse")
+}
+
+func TestAKeyForRootOrASystemAccountGetsItsOwnWarningOrIsRefused(t *testing.T) {
+	e, _, _, _ := sshNode(t)
+	line, _ := newPubKey(t, "x")
+	require.NoError(t, os.MkdirAll(filepath.Join(e.fs.root, "root"), 0o700))
+	p := planOf(t, e, addKey("root", line))
+	require.Empty(t, p.Refused)
+	assert.Contains(t, strings.Join(p.Warnings, "|"), "key is for root")
+	b, _ := os.ReadFile(filepath.Join(e.fs.root, "etc/passwd"))
+	writeFile(t, e.fs.root, "etc/passwd", string(b)+"svc:x:500:500::/home/svc:/bin/bash\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(e.fs.root, "home/svc"), 0o755))
+	p = planOf(t, e, addKey("svc", line))
+	assert.Contains(t, p.Refused, "system account", "a system account is refused outright")
+}
