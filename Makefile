@@ -147,6 +147,7 @@ UI_DIST         := internal/webui/dist
 
 ui: ## Build the kubes-aura web UI and stage it for embedding (needs Node >= 22.12)
 	@if [ -z "$(KUBES_AURA_DIR)" ]; then \
+		[ -n "$(KUBES_AURA_REF)" ] || { echo "ui: UI_VERSION is missing or empty; put a kubes-aura commit in it, or set KUBES_AURA_REF or KUBES_AURA_DIR" >&2; exit 1; }; \
 		rm -rf $(UI_SRC) && mkdir -p $(BUILD_DIR) && \
 		git clone --quiet $(KUBES_AURA_REPO) $(UI_SRC) && \
 		git -C $(UI_SRC) checkout --quiet $(KUBES_AURA_REF); \

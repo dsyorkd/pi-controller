@@ -5,7 +5,9 @@ ARG KUBES_AURA_REPO=https://github.com/dsyorkd/kubes-aura.git
 # The UI commit is the one in UI_VERSION unless a build argument names another
 ARG KUBES_AURA_REF=
 COPY UI_VERSION /UI_VERSION
-RUN git clone --quiet "${KUBES_AURA_REPO}" /ui && git -C /ui checkout --quiet "${KUBES_AURA_REF:-$(cat /UI_VERSION)}"
+RUN ref="${KUBES_AURA_REF:-$(cat /UI_VERSION)}" \
+    && { [ -n "$ref" ] || { echo "UI_VERSION is empty and no KUBES_AURA_REF was given" >&2; exit 1; }; } \
+    && git clone --quiet "${KUBES_AURA_REPO}" /ui && git -C /ui checkout --quiet "$ref"
 WORKDIR /ui
 RUN npm ci --ignore-scripts && npm run build
 
