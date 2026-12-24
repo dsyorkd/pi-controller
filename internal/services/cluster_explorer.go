@@ -35,6 +35,7 @@ type KubeExplorerClient interface {
 	InstallHelmChart(ctx context.Context, spec k8s.HelmChartSpec) error
 	ListHelmReleases(ctx context.Context) ([]k8s.HelmRelease, error)
 	UninstallHelmChart(ctx context.Context, name string) error
+	GetServerVersion(ctx context.Context) (string, error)
 }
 
 // KubeExplorerFactory builds a client from a kubeconfig.
@@ -244,6 +245,13 @@ func (s *ClusterExplorer) InstallChart(ctx context.Context, id uint, spec k8s.He
 		return fmt.Errorf("%w: %s", ErrConflict, err.Error())
 	}
 	return err
+}
+
+// ServerVersion returns the cluster's Kubernetes version, such as "v1.33.4+k3s1".
+func (s *ClusterExplorer) ServerVersion(ctx context.Context, id uint) (string, error) {
+	return explore(ctx, s, id, func(ctx context.Context, c KubeExplorerClient) (string, error) {
+		return c.GetServerVersion(ctx)
+	})
 }
 
 // Charts lists the Helm charts installed in the cluster.
