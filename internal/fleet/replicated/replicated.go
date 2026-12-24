@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -242,12 +243,82 @@ func (n *Node) waitApplied(index uint64, timeout time.Duration) error {
 	return nil
 }
 
+// catchUpTimeout bounds how long AddVoter waits for a new node to catch up
+// before it gives up and leaves the node as a non-voter.
+var catchUpTimeout = 30 * time.Second
+
 // AddVoter makes another node a voting member. Call it on the leader.
+//
+// A voter the leader cannot reach is a risk to the whole group: in a one-node
+// group the second voter is needed for every write, so a wrong address or a node
+// that is not up yet would stop the fleet. When this node serves forwarding, the
+// node is therefore added without a vote first, and given one only once it
+// answers and has applied everything the leader had when it was added. If it
+// never does, it stays a non-voter and an error says so; admit it again later.
 func (n *Node) AddVoter(id, addr string) error {
 	if n.r.State() != raft.Leader {
 		return ErrNotLeader{Leader: string(n.r.Leader())}
 	}
+	if err := validAddr(addr); err != nil {
+		return err
+	}
+	if n.forward != nil && !n.isVoter(id) {
+		if err := n.r.AddNonvoter(raft.ServerID(id), raft.ServerAddress(addr), 0, 10*time.Second).Error(); err != nil {
+			return err
+		}
+		if err := n.waitCaughtUp(addr, n.r.LastIndex()); err != nil {
+			return fmt.Errorf("replicated: node %s was added without a vote because it has not caught up (%v); admit it again once it is running", id, err)
+		}
+	}
 	return n.r.AddVoter(raft.ServerID(id), raft.ServerAddress(addr), 0, 10*time.Second).Error()
+}
+
+// validAddr checks a Raft address is host:port with a usable port.
+func validAddr(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return fmt.Errorf("replicated: %q is not a host:port address", addr)
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p+ForwardPortOffset > 65535 {
+		return fmt.Errorf("replicated: %q has no usable port", addr)
+	}
+	return nil
+}
+
+// isVoter reports whether id already votes.
+func (n *Node) isVoter(id string) bool {
+	f := n.r.GetConfiguration()
+	if f.Error() != nil {
+		return false
+	}
+	for _, s := range f.Configuration().Servers {
+		if string(s.ID) == id {
+			return s.Suffrage == raft.Voter
+		}
+	}
+	return false
+}
+
+// waitCaughtUp polls the node at raftAddr until it has applied the log up to
+// index. It can only answer once it has joined the group and trusts this node.
+func (n *Node) waitCaughtUp(raftAddr string, index uint64) error {
+	deadline := time.Now().Add(catchUpTimeout)
+	var last error
+	for time.Now().Before(deadline) {
+		reply, err := n.exchange(raftAddr, forwardRequest{Status: true}, 5*time.Second)
+		if err == nil && reply.Code == "" && reply.Index >= index {
+			return nil
+		}
+		if err != nil {
+			last = err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if last == nil {
+		last = errors.New("it is still applying the log")
+	}
+	return last
 }
 
 // RemoveServer takes a node out of the group. Call it on the leader. The node
