@@ -705,6 +705,21 @@ func (c *Client) Security(ctx context.Context, node *models.Node) (*pb.GetSecuri
 	return resp, nil
 }
 
+// Sensors reads temperatures, fans, voltages, power and throttling.
+func (c *Client) Sensors(ctx context.Context, node *models.Node) (*pb.GetSensorsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetSensors(ctx, &pb.GetSensorsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s sensors: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // Sysctl reads the kernel settings the page offers.
 func (c *Client) Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)

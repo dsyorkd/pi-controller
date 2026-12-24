@@ -252,6 +252,22 @@ func (h *NodeSystemHandler) Security(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Sensors returns a node's temperatures, fans, voltages, power and throttling. Read only.
+func (h *NodeSystemHandler) Sensors(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Sensors(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's sensors") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Sysctl returns the kernel settings the page offers, with their running and saved values. Admin only; read only.
 func (h *NodeSystemHandler) Sysctl(c *gin.Context) {
 	if h.unavailable(c) {
