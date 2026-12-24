@@ -39,6 +39,8 @@ service PiAgentService {
   rpc StartPackageJob(StartPackageJobRequest) returns (StartPackageJobResponse);
   rpc GetPackageJob(GetPackageJobRequest) returns (PackageJobStatus);
   rpc PreviewPackageJob(StartPackageJobRequest) returns (PackagePreview);
+  rpc PlanPower(PowerRequest) returns (PowerPlan);
+  rpc ApplyPower(PowerRequest) returns (PowerStatus);
   rpc PlanSystemChange(SystemChange) returns (SystemChangePlan);
   rpc ApplySystemChange(ApplySystemChangeRequest) returns (SystemChangeStatus);
   rpc ConfirmSystemChange(ConfirmSystemChangeRequest) returns (SystemChangeStatus);
@@ -491,6 +493,35 @@ message ConfirmSystemChangeRequest {
 
 message GetSystemChangeRequest {
   string change_id = 1;            // empty means the latest change
+}
+
+// PowerRequest asks to reboot or shut down the node. confirm_hostname must repeat the node's own name for a
+// shutdown; acknowledge says the person has read the warnings.
+message PowerRequest {
+  string action = 1;            // reboot or shutdown
+  string confirm_hostname = 2;
+  bool acknowledge = 3;
+  string plan_digest = 4;       // the digest of the plan the person read; a different fresh plan is refused
+}
+
+// PowerPlan says what a reboot or shutdown would interrupt, and whether it is refused.
+message PowerPlan {
+  string action = 1;
+  string hostname = 2;
+  string boot_id = 3;           // changes when the node has restarted
+  string refused = 4;           // why it cannot be done now; empty if it can
+  repeated string warnings = 5; // what runs here and what the person must acknowledge
+  string comes_back = 6;        // yes, unknown or no: whether the node can start again by itself
+  string comes_back_detail = 7;
+  bool needs_hostname = 8;      // the person must type the node's name
+  string digest = 9;            // of the action, name, refusal, warnings and comes-back text
+}
+
+// PowerStatus says the request was accepted; the restart follows a moment later.
+message PowerStatus {
+  string action = 1;
+  string boot_id = 2;           // the boot before the restart
+  int64 at_unix = 3;            // when the restart was scheduled
 }
 
 // SystemChangeStatus is a change's state. pending_confirm means it is applied and
