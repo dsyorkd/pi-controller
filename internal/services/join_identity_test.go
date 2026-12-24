@@ -254,4 +254,6 @@ func TestAnEditMadeBeforeAReplacementCannotClearTLSOnly(t *testing.T) {
 	var n models.Node
 	require.NoError(t, s.db.DB().First(&n, first.Node.ID).Error)
 	assert.True(t, n.TLSOnly, "the stale write did not clear the marker")
+	assert.NotEqual(t, first.AgentToken, n.AgentToken, "nor restore the old agent token")
+	assert.Equal(t, "192.0.2.1", n.IPAddress)
 }

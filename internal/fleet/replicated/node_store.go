@@ -93,7 +93,9 @@ func upsertIdentity(tx *gorm.DB, id NodeIdentity) error {
 	n.SerialNumber = id.SerialNumber
 	n.CPUCores = id.CPUCores
 	n.Memory = id.Memory
-	n.AgentToken = id.AgentToken
+	if id.AgentToken != "" || n.ID == 0 {
+		n.AgentToken = id.AgentToken // an empty token (an edit) keeps the stored one
+	}
 	// Decided here, from the row this node really holds, not from the sender's
 	// possibly stale read: a confirmed replacement of an existing node is TLS-only.
 	if id.TLSOnly || (err == nil && id.Guard && id.Replace) {
