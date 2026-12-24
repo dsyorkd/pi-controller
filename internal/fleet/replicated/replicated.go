@@ -418,6 +418,23 @@ func (n *Node) isMember(id string) bool {
 	return false
 }
 
+// idAt returns the id of the member whose Raft or forward address is addr.
+func (n *Node) idAt(addr string) (string, bool) {
+	f := n.r.GetConfiguration()
+	if f.Error() != nil {
+		return "", false
+	}
+	for _, s := range f.Configuration().Servers {
+		if string(s.Address) == addr {
+			return string(s.ID), true
+		}
+		if fwd, err := ForwardAddr(string(s.Address)); err == nil && fwd == addr {
+			return string(s.ID), true
+		}
+	}
+	return "", false
+}
+
 // joining is true while this node has not been given any membership yet.
 func (n *Node) joining() bool {
 	f := n.r.GetConfiguration()

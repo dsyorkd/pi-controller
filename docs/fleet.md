@@ -178,7 +178,8 @@ it is treated carefully: a new connection, a forwarded write and a renewal are
 refused, but connections that are already open are kept. Dropping every link
 because of one failed read could cost the fleet its majority, and a revoked node
 is still refused on its next connection and write. Dialling a peer whose
-certificate is revoked is refused too. Removing a node revokes first and removes
+certificate is revoked is refused too, and so is dialling an address where a
+different member's identity answers than the one the group says lives there. Removing a node revokes first and removes
 second, so a failure part way leaves it locked out, and doing it again finishes
 the job.
 
