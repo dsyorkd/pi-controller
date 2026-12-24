@@ -205,3 +205,22 @@ func TestANewSshFolderOnASELinuxNodeIsLabelledOrRefused(t *testing.T) {
 	assert.Contains(t, ran[0], "restorecon -R ")
 	assert.True(t, strings.HasSuffix(ran[0], "/home/deploy/.ssh"))
 }
+
+func TestAnAccountIdTooBigToSetIsRefusedBeforeAnythingIsWritten(t *testing.T) {
+	e, _, _, _ := sshNode(t)
+	writeFile(t, e.fs.root, "etc/passwd", "root:x:0:0:root:/root:/bin/bash\npi:x:4294967000:1000::/home/pi:/bin/bash\n")
+	line, _ := newPubKey(t, "second")
+	before, _ := os.ReadFile(filepath.Join(e.fs.root, "home/pi/.ssh/authorized_keys"))
+	p := planOf(t, e, addKey("pi", line))
+	assert.NotEmpty(t, p.Refused)
+	_, _, idErr := ownerIDs(4294967000, 1000)
+	require.ErrorContains(t, idErr, "outside the range")
+	_, _, idErr = ownerIDs(1000, 1000)
+	require.NoError(t, idErr)
+	_, err := newChanges(t).apply(context.Background(), e, addKey("pi", line), 60)
+	require.Error(t, err)
+	after, _ := os.ReadFile(filepath.Join(e.fs.root, "home/pi/.ssh/authorized_keys"))
+	assert.Equal(t, string(before), string(after))
+	_, err = os.Stat(filepath.Join(e.fs.root, "home/pi/.ssh/.authorized_keys.pi-new"))
+	assert.True(t, os.IsNotExist(err))
+}

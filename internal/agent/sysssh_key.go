@@ -90,6 +90,10 @@ func keyLine(pub ssh.PublicKey, comment string) string {
 // openKeyDir reaches the account's .ssh folder: the home may be a link an administrator made, nothing below it
 // may be. With create it makes the folder (0700, owned by the account) when it is missing.
 func openKeyDir(e sysEnv, u passwdEntry, create bool) (fd int, created bool, err error) {
+	uid, gid, err := ownerIDs(u.uid, u.gid)
+	if err != nil {
+		return -1, false, err
+	}
 	hfd, err := unix.Open(e.fs.path(u.home), sshOpenDir&^unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return -1, false, err
@@ -104,7 +108,7 @@ func openKeyDir(e sysEnv, u passwdEntry, create bool) (fd int, created bool, err
 		if d, err = unix.Openat(hfd, keyDirName, sshOpenDir, 0); err != nil {
 			return -1, created, err
 		}
-		if err := unix.Fchown(d, ownerID(u.uid), ownerID(u.gid)); err != nil {
+		if err := unix.Fchown(d, uid, gid); err != nil {
 			_ = unix.Close(d)
 			return -1, created, err
 		}
@@ -160,6 +164,10 @@ func readKeyFileAt(dfd int) (data []byte, exists bool, err error) {
 // writeKeyFileAt replaces the file with a new one made in the same folder (0600, owned by the account).
 func writeKeyFileAt(dfd int, u passwdEntry, data []byte) error {
 	const tmp = ".authorized_keys.pi-new"
+	uid, gid, err := ownerIDs(u.uid, u.gid)
+	if err != nil {
+		return err
+	}
 	_ = unix.Unlinkat(dfd, tmp, 0)
 	fd, err := unix.Openat(dfd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
@@ -171,7 +179,7 @@ func writeKeyFileAt(dfd int, u passwdEntry, data []byte) error {
 		_ = unix.Unlinkat(dfd, tmp, 0)
 		return err
 	}
-	if err := unix.Fchown(fd, ownerID(u.uid), ownerID(u.gid)); err != nil {
+	if err := unix.Fchown(fd, uid, gid); err != nil {
 		return fail(err)
 	}
 	if err := unix.Fchmod(fd, 0o600); err != nil {
@@ -283,6 +291,9 @@ func planKeys(ctx context.Context, e sysEnv, w sshWanted) *keyPlan {
 	}
 	if su == nil || kp.user.name == "" {
 		return refuse("%s is not an account with a login shell on this node", w.user)
+	}
+	if _, _, err := ownerIDs(kp.user.uid, kp.user.gid); err != nil {
+		return refuse("%s: %v", w.user, err)
 	}
 	if kp.user.home == "" || !filepath.IsAbs(kp.user.home) || filepath.Clean(kp.user.home) == "/" {
 		return refuse("%s has no home folder of its own", w.user)
@@ -473,12 +484,11 @@ func verifyKeys(ctx context.Context, e sysEnv, w sshWanted, fp string) error {
 
 func isKeyAction(a string) bool { return a == sshKeyAdd || a == sshKeyRemove }
 
-// ownerID turns an id read from /etc/passwd into the int chown wants. An id above the largest int on this platform
-// is not a real account, so it becomes -1, which chown reads as "leave unchanged"; the later ownership check then
-// refuses the file.
-func ownerID(id uint32) int {
-	if uint64(id) > uint64(math.MaxInt32) {
-		return -1
+// ownerIDs turns the ids read from /etc/passwd into the ints chown wants. An id above the largest int on this
+// platform is not a real account; chown reads -1 as "leave unchanged", so it is refused here, before anything is written.
+func ownerIDs(uid, gid uint32) (int, int, error) {
+	if uid > math.MaxInt32 || gid > math.MaxInt32 {
+		return 0, 0, fmt.Errorf("the account's user or group id is outside the range this node can set")
 	}
-	return int(id)
+	return int(uid), int(gid), nil
 }
