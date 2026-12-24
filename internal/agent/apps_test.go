@@ -528,3 +528,41 @@ func TestEnsureDockerInstallsOnceWhenAppsDeployTogether(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, 1, installs)
 }
+
+// A docker that cannot answer is not the same as a container that is absent:
+// nothing is deployed, and nothing existing is removed, on a guess.
+func TestAppDeployRefusedWhenDockerCannotAnswer(t *testing.T) {
+	r := &fakeRunner{hook: func(c runCall) ([]byte, error) {
+		if c.name == "docker" && len(c.args) > 0 && c.args[0] == "inspect" {
+			return []byte("Cannot connect to the Docker daemon"), errors.New("exit 1")
+		}
+		return nil, nil
+	}}
+	m := newTestApps(t, r)
+	err := m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass"}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "could not check")
+	for _, c := range r.calls {
+		assert.NotContains(t, c.args, "run")
+		assert.NotContains(t, c.args, "rm")
+	}
+	// The reservation was given back.
+	st, _ := m.Status(context.Background(), "pihole")
+	assert.NotEqual(t, pb.AppPhase_APP_PHASE_DEPLOYING, st.Phase)
+}
+
+func TestAppDeployDoesNotRemoveAContainerItDidNotCreate(t *testing.T) {
+	d := &dockerState{hasDocker: true, runErr: errors.New("exit 125")}
+	r := &fakeRunner{hook: func(c runCall) ([]byte, error) {
+		if c.name == "docker" && c.args[0] == "run" {
+			return []byte("Conflict. The container name \"/pihole\" is already in use"), errors.New("exit 125")
+		}
+		return d.hook(c)
+	}}
+	m := newTestApps(t, r)
+	require.NoError(t, m.Deploy(piholeRequest(map[string]string{"password": "s3cr3tpass"})))
+	m.Wait()
+	for _, c := range r.calls {
+		assert.NotEqual(t, "rm", c.args[0], "someone else's container is left alone")
+	}
+}

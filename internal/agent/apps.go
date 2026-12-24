@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -86,7 +88,10 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	if err := m.reserve(spec.name, pb.AppPhase_APP_PHASE_DEPLOYING); err != nil {
 		return err
 	}
-	if m.exists(spec) {
+	if there, err := m.exists(spec); err != nil {
+		m.release(spec.name)
+		return err
+	} else if there {
 		m.release(spec.name)
 		return fmt.Errorf("%s is already deployed; remove it first", spec.name)
 	}
@@ -122,11 +127,20 @@ func (m *AppManager) release(name string) {
 // existsTimeout bounds the "is it deployed" check against a hung Docker daemon.
 var existsTimeout = 15 * time.Second
 
-func (m *AppManager) exists(spec *appSpec) bool {
+// exists asks Docker whether the app's container is there. Only a clear "no
+// such container" answer, or no Docker at all, means it is not; a timeout or
+// any other failure is returned, so callers do not go on as if it were absent.
+func (m *AppManager) exists(spec *appSpec) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), existsTimeout)
 	defer cancel()
-	_, err := m.runner.Run(ctx, nil, "docker", "inspect", "-f", "{{.State.Status}}", spec.container)
-	return err == nil
+	out, err := m.runner.Run(ctx, nil, "docker", "inspect", "-f", "{{.State.Status}}", spec.container)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, exec.ErrNotFound) || strings.Contains(string(out), "No such") {
+		return false, nil
+	}
+	return false, fmt.Errorf("could not check whether %s is deployed: %w", spec.name, err)
 }
 
 func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}) {
@@ -162,8 +176,11 @@ func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []strin
 	runArgs = append(runArgs, spec.image)
 	runArgs = append(runArgs, cmd...)
 	if out, err := m.runner.Run(ctx, env, "docker", runArgs...); err != nil {
-		// A failed run can leave a created container behind, which would block a retry.
-		_, _ = m.runner.Run(context.Background(), nil, "docker", "rm", "-f", spec.container)
+		// A failed run can leave a created container behind, which would block a
+		// retry. But if the name was already taken the container is not ours: leave it.
+		if !strings.Contains(string(out), "already in use") {
+			_, _ = m.runner.Run(context.Background(), nil, "docker", "rm", "-f", spec.container)
+		}
 		return fmt.Errorf("docker run failed: %w: %s", err, tail(string(out)))
 	}
 	return nil
@@ -209,9 +226,14 @@ func (m *AppManager) Remove(req *pb.RemoveAppRequest) error {
 	if err := m.reserve(spec.name, pb.AppPhase_APP_PHASE_REMOVING); err != nil {
 		return err
 	}
-	if !req.DeleteData && !m.exists(spec) {
-		m.release(spec.name)
-		return fmt.Errorf("%s is not deployed", spec.name)
+	if !req.DeleteData {
+		if there, err := m.exists(spec); err != nil {
+			m.release(spec.name)
+			return err
+		} else if !there {
+			m.release(spec.name)
+			return fmt.Errorf("%s is not deployed", spec.name)
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
