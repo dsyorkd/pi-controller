@@ -79,6 +79,8 @@ func (f *fakeExplorer) UninstallHelmChart(_ context.Context, name string) error 
 	return nil
 }
 
+func (f *fakeExplorer) GetServerVersion(context.Context) (string, error) { return "v1.34.2+k3s1", nil }
+
 func explorerServer(t *testing.T) (*api.Server, *fakeExplorer, string) {
 	t.Helper()
 	db, log := newTestDB(t)
