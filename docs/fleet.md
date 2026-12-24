@@ -155,6 +155,24 @@ survivor. Its own records are backed up and replaced by the fleet's. If the
 controller is still running the command refuses, and with no Raft state it
 changes nothing.
 
+### Upgrade every node before turning replication on
+
+Replicated commands can change between versions. A node that does not know a
+command (or one that carries more than it used to, such as a join that also stores
+the node) cannot apply it correctly. Upgrade every node to the same version before
+replication is turned on, and keep them in step afterwards.
+
+### Certificate problems are said out loud
+
+When replication starts, the node checks its fleet certificate and logs an error
+if it has expired, is not valid yet (a clock that is wrong), was issued for another
+node id, or does not name the address in `fleet.advertise_addr` any more. The first
+node holds the fleet's root and makes itself a new certificate. Any other node is
+told to enrol again. From 30 days before expiry the log also warns every few
+hours if the certificate has not renewed, and what Raft itself reports at warning
+level (refused certificates, lost leaders) is written to the log instead of thrown
+away. A node whose address changes must be enrolled again with the new address.
+
 ### Known limits (this release)
 
 - A node's certificate is not renewed automatically: enrol it again before the

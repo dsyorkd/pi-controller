@@ -196,6 +196,9 @@ func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.
 			if err != nil {
 				log.WithError(err).Warn("Could not renew this node's fleet certificate")
 			}
+			if left := time.Until(expires); !expires.IsZero() && left < identityWarnWindow {
+				log.WithField("days_left", int(left.Hours()/24)).Warn("This node's fleet certificate is close to expiring and has not been renewed")
+			}
 			t.Reset(renewCheckPeriod)
 		}
 	}()

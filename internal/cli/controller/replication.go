@@ -78,12 +78,15 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 			return nil, err
 		}
 	}
+	// Say so now if the certificate cannot work, rather than leave peers that
+	// silently cannot connect (the first node makes a new one itself).
+	checkFleetIdentity(cfg, id, addr, time.Now(), log)
 	tc, err := fleetTLS(cfg, id, addr)
 	if err != nil {
 		return nil, err
 	}
 	store := replicated.NewMultiStore(db.DB())
-	node, err := replicated.Start(replicated.Config{ID: id, Addr: addr, DataDir: dir, Store: store, Bootstrap: rc.Bootstrap, TLS: tc})
+	node, err := replicated.Start(replicated.Config{ID: id, Addr: addr, DataDir: dir, Store: store, Bootstrap: rc.Bootstrap, TLS: tc, Warn: func(m string) { log.Warn(m) }})
 	if err != nil {
 		return nil, err
 	}
