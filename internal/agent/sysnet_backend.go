@@ -23,7 +23,7 @@ type netBackend interface {
 }
 
 // netBackendFor picks the tool that manages the node's network: NetworkManager when it runs, else netplan, else
-// systemd-networkd. It is nil when none of them applies.
+// systemd-networkd, else ifupdown. It is nil when none of them applies.
 func netBackendFor(ctx context.Context, e sysEnv) netBackend {
 	switch {
 	case nmRunning(ctx, e):
@@ -32,6 +32,8 @@ func netBackendFor(ctx context.Context, e sysEnv) netBackend {
 		return netplanBackend{}
 	case networkdInUse(ctx, e):
 		return networkdBackend{}
+	case ifupdownInUse(ctx, e):
+		return ifupdownBackend{}
 	}
 	return nil
 }

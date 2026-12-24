@@ -28,9 +28,9 @@ func notNMReason(e sysEnv) string {
 		what = "ifupdown (/etc/network/interfaces)"
 	}
 	if what == "" {
-		return "this node's network is not managed by NetworkManager, netplan or systemd-networkd, and only those are supported for network changes so far"
+		return "this node's network is not managed by NetworkManager, netplan, systemd-networkd or ifupdown, and only those are supported for network changes so far"
 	}
-	return "this node's network is set up with " + what + ". " + what + " could not be used for a change here (its tool is missing or not running); NetworkManager, netplan and systemd-networkd are supported, ifupdown is planned"
+	return "this node's network is set up with " + what + ". " + what + " could not be used for a change here (its tool is missing or not running); NetworkManager, netplan, systemd-networkd and ifupdown are supported"
 }
 
 // nmTarget finds the NetworkManager connection a change is about and reads it.
