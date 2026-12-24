@@ -61,3 +61,16 @@ func TestASnapshotSetsTheVersionExactly(t *testing.T) {
 	require.NoError(t, s.DB.Where("username = ?", "a").First(&u).Error)
 	assert.Equal(t, 17, u.TokenVersion)
 }
+
+func TestAGuardedNodeUpsertRefusesAKnownMACInTheApplyStep(t *testing.T) {
+	s := NodeStore{DB: userStoreForTest(t).DB}
+	id := NodeIdentity{Name: "pi", IPAddress: "10.0.0.1", MACAddress: "aa:bb:cc:00:00:01", Guard: true}
+	require.NoError(t, s.Apply(Command{Type: CmdNodeUpsert, Node: &id}), "a new node is fine")
+	id.Name, id.IPAddress = "evil", "10.9.9.9"
+	assert.ErrorIs(t, s.Apply(Command{Type: CmdNodeUpsert, Node: &id}), ErrKnownNode)
+	id.Replace = true
+	require.NoError(t, s.Apply(Command{Type: CmdNodeUpsert, Node: &id}))
+	var n models.Node
+	require.NoError(t, s.DB.Where("mac_address = ?", id.MACAddress).First(&n).Error)
+	assert.Equal(t, "evil", n.Name)
+}

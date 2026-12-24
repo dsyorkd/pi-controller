@@ -1,6 +1,7 @@
 package services
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 
 func (s *JoinService) createTokenReplicated(jt *models.JoinToken) (*models.JoinToken, error) {
 	err := s.repl.Replicate(replicated.Command{Type: replicated.CmdTokenCreate, Token: &replicated.TokenRecord{
-		Hash: jt.TokenHash, Description: jt.Description, ExpiresAt: jt.ExpiresAt,
+		Hash: jt.TokenHash, Description: jt.Description, ExpiresAt: jt.ExpiresAt, AllowReplace: jt.AllowReplace,
 	}})
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to create join token")
@@ -71,8 +72,11 @@ func (s *JoinService) replicateIdentity(req JoinRequest, agentToken string) (*mo
 	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: &replicated.NodeIdentity{
 		Name: req.Name, IPAddress: req.IPAddress, MACAddress: req.MACAddress, Architecture: req.Architecture,
 		Model: req.Model, SerialNumber: req.SerialNumber, CPUCores: req.CPUCores, Memory: req.Memory,
-		AgentToken: agentToken,
+		AgentToken: agentToken, Guard: !req.self, Replace: req.Replace,
 	}})
+	if err != nil && strings.Contains(err.Error(), replicated.ErrKnownNode.Error()) {
+		return nil, false, fmt.Errorf("%w: this machine is already registered. Ask an admin to confirm the replacement", ErrConflict)
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -107,7 +111,7 @@ func (s *JoinService) createRequestReplicated(jr *models.JoinRequest, remoteAddr
 	return &out, nil
 }
 
-func (s *JoinService) approveReplicated(id uint, replace bool) (*models.Node, error) {
+func (s *JoinService) approveReplicated(id uint, replace bool) (*Approval, error) {
 	agentToken, err := randomToken("")
 	if err != nil {
 		return nil, err
@@ -132,14 +136,14 @@ func (s *JoinService) approveReplicated(id uint, replace bool) (*models.Node, er
 	if err != nil {
 		return nil, err
 	}
-	s.recordPin(node.ID, jr.AgentCertFingerprint)
+	cleared := s.recordPin(node.ID, jr.AgentCertFingerprint, !isNew)
 	s.log.WithFields(map[string]interface{}{"request_id": id, "node_id": node.ID, "node": node.Name, "replaced": replace && !isNew}).Info("Join request approved")
 	if isNew {
 		s.publish(TopicNodes, EventNodeCreated, node)
 	} else {
 		s.publish(TopicNodes, EventNodeUpdated, node)
 	}
-	return node, nil
+	return &Approval{Node: node, PinCleared: cleared}, nil
 }
 
 func (s *JoinService) denyReplicated(id uint) error {

@@ -28,7 +28,15 @@ type NodeIdentity struct {
 	CPUCores     int    `json:"cpu_cores,omitempty"`
 	Memory       int64  `json:"memory,omitempty"`
 	AgentToken   string `json:"agent_token,omitempty"`
+	// Guard asks the apply step itself to refuse the command when a live node
+	// with this MAC address exists, unless Replace is set. Checking here, not
+	// only before sending, closes the gap between the check and the log.
+	Guard   bool `json:"guard,omitempty"`
+	Replace bool `json:"replace,omitempty"`
 }
+
+// ErrKnownNode is the answer when a guarded upsert meets a registered node.
+var ErrKnownNode = errors.New("a node with this MAC address is already registered")
 
 // NodeStore keeps replicated node identities in a node's SQLite database.
 type NodeStore struct{ DB *gorm.DB }
@@ -64,6 +72,9 @@ func upsertIdentity(tx *gorm.DB, id NodeIdentity) error {
 	}
 	var n models.Node
 	err := tx.Where(whereMAC, id.MACAddress).First(&n).Error
+	if err == nil && id.Guard && !id.Replace {
+		return ErrKnownNode
+	}
 	switch {
 	case err == nil:
 	case errors.Is(err, gorm.ErrRecordNotFound):

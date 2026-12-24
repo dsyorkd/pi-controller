@@ -187,5 +187,9 @@ func (h *JoinHandler) Join(c *gin.Context) {
 		respondServiceError(c, h.logger, err, "Node", "Failed to join node")
 		return
 	}
-	c.JSON(http.StatusCreated, gin.H{"node": res.Node, "agent_token": res.AgentToken})
+	resp := gin.H{"node": res.Node, "agent_token": res.AgentToken}
+	if res.PinCleared {
+		resp["pin_cleared"] = true
+	}
+	c.JSON(http.StatusCreated, resp)
 }

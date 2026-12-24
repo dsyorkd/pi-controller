@@ -146,3 +146,31 @@ func TestTheOfferedCertificateIsPinnedAndAChangeIsShown(t *testing.T) {
 	got, _ = pins.Pin(res.Node.ID)
 	assert.Equal(t, fpB, got, "approval pins the new certificate")
 }
+
+func TestAReplacementWithoutACertificateClearsThePinButKeepsTheNodeTLSOnly(t *testing.T) {
+	s := newJoinFixture(t)
+	pins := NewAgentPins(s.db)
+	s.SetAgentPins(pins)
+
+	// A node registered before agents served TLS is legacy, and may be reached in plaintext.
+	old := joinOnce(t, s, "pi", "aa:bb:cc:00:00:70")
+	require.NoError(t, pins.MarkLegacyCutoff())
+	assert.True(t, pins.IsLegacy(old.Node))
+
+	// Once it has a pin it is not legacy any more.
+	require.NoError(t, pins.SetPin(old.Node.ID, fpA))
+	assert.False(t, pins.IsLegacy(old.Node))
+
+	// An admin confirms a replacement that offers no certificate.
+	_, _, err := s.CreateRequest(askToJoin("pi", "aa:bb:cc:00:00:70"), "203.0.113.2")
+	require.NoError(t, err)
+	list, err := s.ListRequests()
+	require.NoError(t, err)
+	approval, err := s.ApproveRequest(list[0].ID, true)
+	require.NoError(t, err)
+	assert.True(t, approval.PinCleared, "the admin is told the old pin was removed")
+
+	_, ok := pins.Pin(old.Node.ID)
+	assert.False(t, ok, "the old pin is gone")
+	assert.False(t, pins.IsLegacy(approval.Node), "a node that has had a pin never gets the plaintext fallback back")
+}

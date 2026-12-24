@@ -67,6 +67,9 @@ type JoinRequest struct {
 type JoinResult struct {
 	Node       *models.Node
 	AgentToken string
+	// PinCleared is true when the node was replaced by a machine that offered no
+	// agent certificate, so the old certificate pin was removed.
+	PinCleared bool
 }
 
 func randomToken(prefix string) (string, error) {
@@ -175,7 +178,7 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 
 // finishJoin logs and announces a node that has joined.
 func (s *JoinService) finishJoin(result *JoinResult, isNew bool, fingerprint string) *JoinResult {
-	s.recordPin(result.Node.ID, fingerprint)
+	result.PinCleared = s.recordPin(result.Node.ID, fingerprint, !isNew)
 	s.log.WithFields(map[string]interface{}{"node_id": result.Node.ID, "node": result.Node.Name}).Info("Node joined")
 	if isNew {
 		s.publish(TopicNodes, EventNodeCreated, result.Node)

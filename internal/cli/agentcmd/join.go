@@ -139,7 +139,7 @@ func runJoin(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if status != http.StatusCreated {
-		return fmt.Errorf("control plane refused the join (HTTP %d): %s", status, strings.TrimSpace(string(respBody)))
+		return refusal("join", status, respBody)
 	}
 	return finishJoin(respBody, tokenFile)
 }
@@ -249,4 +249,16 @@ func checkControllerURL(raw string, allowInsecure bool) error {
 	default:
 		return fmt.Errorf("--controller must start with https:// (or http:// with --insecure)")
 	}
+}
+
+// refusal turns the control plane's answer into a sentence a person can act on.
+// The server's own message says what to do next; the status is kept for logs.
+func refusal(what string, status int, body []byte) error {
+	var parsed struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &parsed) == nil && parsed.Message != "" {
+		return fmt.Errorf("the control plane refused the %s (HTTP %d): %s", what, status, parsed.Message)
+	}
+	return fmt.Errorf("the control plane refused the %s (HTTP %d): %s", what, status, strings.TrimSpace(string(body)))
 }

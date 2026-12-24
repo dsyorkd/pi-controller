@@ -26,6 +26,10 @@ const settingKeyIs = "key = ?"
 
 func pinKey(nodeID uint) string { return fmt.Sprintf("agent.pin.%d", nodeID) }
 
+// hadPinKey marks a node that has had a pin at any time. Such a node is never
+// reached in plaintext again, even if its pin is later cleared.
+func hadPinKey(nodeID uint) string { return fmt.Sprintf("agent.hadpin.%d", nodeID) }
+
 // Pin returns the fingerprint pinned for a node.
 func (p *AgentPins) Pin(nodeID uint) (string, bool) {
 	var s models.Setting
@@ -41,11 +45,32 @@ func (p *AgentPins) SetPin(nodeID uint, fingerprint string) error {
 	if _, err := hex.DecodeString(fp); err != nil || len(fp) != 64 {
 		return fmt.Errorf("%w: an agent certificate fingerprint is 64 hex digits", ErrInvalidInput)
 	}
+	if err := putSetting(p.db.DB(), p.repl, hadPinKey(nodeID), "1"); err != nil {
+		return err
+	}
 	return putSetting(p.db.DB(), p.repl, pinKey(nodeID), fp)
+}
+
+// ClearPin drops a node's pin, for example when an admin confirms replacing the
+// node by a machine that offered no certificate. Unlike Forget it keeps the
+// record that the node once had a pin, so it does not become eligible for the
+// plaintext fallback that only older nodes get.
+func (p *AgentPins) ClearPin(nodeID uint) error {
+	return deleteSettings(p.db.DB(), p.repl, pinKey(nodeID))
+}
+
+// hasHadPin reports whether the node has ever been pinned.
+func (p *AgentPins) hasHadPin(nodeID uint) bool {
+	var s models.Setting
+	err := p.db.DB().Where(settingKeyIs, hadPinKey(nodeID)).Limit(1).Find(&s).Error
+	return err == nil && s.Key != ""
 }
 
 // Forget drops a node's pin, for example when the node is deleted.
 func (p *AgentPins) Forget(nodeID uint) error {
+	if err := deleteSettings(p.db.DB(), p.repl, hadPinKey(nodeID)); err != nil {
+		return err
+	}
 	return deleteSettings(p.db.DB(), p.repl, pinKey(nodeID))
 }
 
@@ -86,5 +111,5 @@ func (p *AgentPins) IsLegacy(n *models.Node) bool {
 	if err != nil {
 		return false
 	}
-	return !n.CreatedAt.IsZero() && n.CreatedAt.Before(cutoff)
+	return !n.CreatedAt.IsZero() && n.CreatedAt.Before(cutoff) && !p.hasHadPin(n.ID)
 }

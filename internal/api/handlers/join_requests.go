@@ -117,12 +117,17 @@ func (h *JoinHandler) ApproveRequest(c *gin.Context) {
 			return
 		}
 	}
-	node, err := h.service.ApproveRequest(id, body.Replace)
+	approval, err := h.service.ApproveRequest(id, body.Replace)
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Join request", "Failed to approve join request")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"node": node})
+	resp := gin.H{"node": approval.Node}
+	if approval.PinCleared {
+		resp["pin_cleared"] = true
+		resp["warning"] = "The old certificate pinned for this node was removed because the new machine did not offer one. Until it joins with its own certificate, the controller cannot verify its agent."
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // DenyRequest rejects a request (admin).

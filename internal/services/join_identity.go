@@ -3,6 +3,7 @@ package services
 import (
 	"encoding/hex"
 	"fmt"
+	"net"
 	"strings"
 
 	"gorm.io/gorm"
@@ -45,6 +46,13 @@ func validateJoinFields(req *JoinRequest) error {
 	); err != nil {
 		return err
 	}
+	// One spelling per machine, so "AA:BB..." and "aa-bb..." cannot be two nodes
+	// or slip past the known-node check.
+	hw, err := net.ParseMAC(req.MACAddress)
+	if err != nil || len(hw) != 6 {
+		return invalid("mac_address %q is not a 6-byte MAC address", req.MACAddress)
+	}
+	req.MACAddress = hw.String()
 	fp, err := normalizeFingerprint(req.AgentCertFingerprint)
 	if err != nil {
 		return err
@@ -72,10 +80,10 @@ func checkReplace(existing *models.Node, replace, self bool) error {
 		return nil
 	}
 	if !replace {
-		return fmt.Errorf("%w: a node with this MAC address is already registered as %q; replacing it needs an explicit confirmation", ErrConflict, existing.Name)
+		return fmt.Errorf("%w: this machine is already registered as the node %q. To replace it, ask an admin to tick \"Replace an existing node\" when creating the join token, or to approve your request with Replace ticked in the web UI", ErrConflict, existing.Name)
 	}
 	if existing.ClusterID != nil && existing.Role == models.NodeRoleMaster {
-		return fmt.Errorf("%w: %q is a server of a cluster; remove it from the cluster before replacing it", ErrConflict, existing.Name)
+		return fmt.Errorf("%w: the node %q is a server in a cluster. Remove it from the cluster first, then join again", ErrConflict, existing.Name)
 	}
 	return nil
 }
@@ -95,14 +103,31 @@ func (s *JoinService) replacesNode(db *gorm.DB, mac, offered string) *models.Rep
 	return out
 }
 
-// recordPin pins the agent certificate a node offered when it joined.
-func (s *JoinService) recordPin(nodeID uint, fingerprint string) {
-	if fingerprint == "" || s.pins == nil {
-		return
+// recordPin pins the agent certificate a node offered when it joined. When a
+// registered node was replaced by a machine that offered none, the old pin
+// would make the new machine fail its certificate check with no explanation,
+// so it is cleared (the node stays TLS-only) and the caller is told.
+func (s *JoinService) recordPin(nodeID uint, fingerprint string, replaced bool) (cleared bool) {
+	if s.pins == nil {
+		return false
 	}
-	if err := s.pins.SetPin(nodeID, fingerprint); err != nil {
-		s.log.WithError(err).WithField("node_id", nodeID).Error("Could not record the agent certificate of a node that joined")
+	if fingerprint != "" {
+		if err := s.pins.SetPin(nodeID, fingerprint); err != nil {
+			s.log.WithError(err).WithField("node_id", nodeID).Error("Could not record the agent certificate of a node that joined")
+		}
+		return false
 	}
+	if !replaced {
+		return false
+	}
+	if _, had := s.pins.Pin(nodeID); !had {
+		return false
+	}
+	if err := s.pins.ClearPin(nodeID); err != nil {
+		s.log.WithError(err).WithField("node_id", nodeID).Error("Could not clear the old agent certificate of a replaced node")
+		return false
+	}
+	return true
 }
 
 // tokenAllowsReplace reports whether the join token was issued with allow_replace.

@@ -297,7 +297,16 @@ func TestReplicatedJoinRefusesAKnownMACWithoutConfirmation(t *testing.T) {
 	require.NoError(t, err)
 	_, err = join.Approve(jr.ID)
 	assert.ErrorIs(t, err, ErrConflict)
-	node, err := join.ApproveRequest(jr.ID, true)
+	approval, err := join.ApproveRequest(jr.ID, true)
 	require.NoError(t, err)
-	assert.Equal(t, res.Node.ID, node.ID)
+	assert.Equal(t, res.Node.ID, approval.Node.ID)
+
+	// A token issued with allow_replace survives replication and takes over a known MAC.
+	allow, _, err := join.CreateTokenFor("reflash", time.Hour, true)
+	require.NoError(t, err)
+	again, err := join.Join(JoinRequest{Token: allow, Name: "pi-07", IPAddress: "10.0.0.70", MACAddress: "aa:00:00:00:00:07"})
+	require.NoError(t, err)
+	assert.Equal(t, res.Node.ID, again.Node.ID)
+	_, err = join.Join(JoinRequest{Token: allow, Name: "pi-07", IPAddress: "10.0.0.71", MACAddress: "aa:00:00:00:00:07"})
+	assert.ErrorIs(t, err, ErrUnauthorized, "the allow_replace token is spent")
 }

@@ -94,9 +94,9 @@ func TestJoinRequestApproveKeepsIdentityOfKnownNode(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.Approve(jr.ID)
 	assert.ErrorIs(t, err, ErrConflict, "taking over a registered node must be confirmed")
-	node, err := s.ApproveRequest(jr.ID, true)
+	approval, err := s.ApproveRequest(jr.ID, true)
 	require.NoError(t, err)
-	assert.Equal(t, joined.Node.ID, node.ID, "re-joining by request keeps the node")
+	assert.Equal(t, joined.Node.ID, approval.Node.ID, "re-joining by request keeps the node")
 
 	p, err := s.Poll(poll)
 	require.NoError(t, err)

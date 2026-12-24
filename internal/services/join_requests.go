@@ -122,11 +122,25 @@ func (s *JoinService) pendingRequest(tx *gorm.DB, id uint) (*models.JoinRequest,
 
 // Approve enrolls the node behind a request. The node collects its agent token
 // by polling; the token is never returned to the admin.
-func (s *JoinService) Approve(id uint) (*models.Node, error) { return s.ApproveRequest(id, false) }
+func (s *JoinService) Approve(id uint) (*models.Node, error) {
+	a, err := s.ApproveRequest(id, false)
+	if err != nil {
+		return nil, err
+	}
+	return a.Node, nil
+}
+
+// Approval is the outcome of approving a join request.
+type Approval struct {
+	Node *models.Node
+	// PinCleared is true when a replaced node's old agent certificate pin was
+	// removed because the new machine offered no certificate.
+	PinCleared bool
+}
 
 // ApproveRequest is Approve with the admin's say on replacing a registered node
 // that has the request's MAC address. Without replace such an approval is refused.
-func (s *JoinService) ApproveRequest(id uint, replace bool) (*models.Node, error) {
+func (s *JoinService) ApproveRequest(id uint, replace bool) (*Approval, error) {
 	if s.repl != nil {
 		return s.approveReplicated(id, replace)
 	}
@@ -163,14 +177,14 @@ func (s *JoinService) ApproveRequest(id uint, replace bool) (*models.Node, error
 	if err != nil {
 		return nil, err
 	}
-	s.recordPin(node.ID, fingerprint)
+	cleared := s.recordPin(node.ID, fingerprint, !isNew)
 	s.log.WithFields(map[string]interface{}{"request_id": id, "node_id": node.ID, "node": node.Name, "replaced": replace && !isNew}).Info("Join request approved")
 	if isNew {
 		s.publish(TopicNodes, EventNodeCreated, node)
 	} else {
 		s.publish(TopicNodes, EventNodeUpdated, node)
 	}
-	return node, nil
+	return &Approval{Node: node, PinCleared: cleared}, nil
 }
 
 // Deny rejects a request.
