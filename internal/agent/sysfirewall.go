@@ -151,7 +151,7 @@ func collectFirewall(ctx context.Context, e sysEnv) *pb.GetFirewallResponse {
 	if r := reads[chosen]; r != nil {
 		resp.Active, resp.DefaultOutgoing = r.active, r.out
 		resp.Rules, resp.Raw = r.rules, r.raw
-		resp.HiddenRules = int32(r.hidden)
+		resp.HiddenRules = int32(min(r.hidden, 1<<30))
 		resp.Warnings = append(resp.Warnings, r.other...)
 	} else if len(resp.Installed) == 0 {
 		resp.Warnings = append(resp.Warnings, "No firewall tool is installed (ufw, firewalld, nftables or iptables), so every port this node listens on is reachable from its network.")
@@ -460,11 +460,11 @@ func splitHostPort(s string) (string, int) {
 	if i < 0 {
 		return s, 0
 	}
-	port, err := strconv.Atoi(s[i+1:])
+	port, err := strconv.ParseUint(s[i+1:], 10, 16) // a port is 16 bits
 	if err != nil {
 		return s, 0
 	}
-	return strings.Trim(s[:i], "[]"), port
+	return strings.Trim(s[:i], "[]"), int(port)
 }
 
 // GetFirewall reads the node's firewall and what is listening. It changes nothing.
