@@ -455,6 +455,10 @@ message SystemChange {
   string firewall_protocol = 21;   // kind "firewall": tcp or udp
   string firewall_source = 22;     // kind "firewall": an address or network the rule is limited to; empty for anyone
   string firewall_backend = 23;    // kind "firewall": the tool the person saw in control (ufw, firewalld or nftables)
+  string ssh_action = 24;        // kind "ssh": set
+  string ssh_password_auth = 25; // yes or no
+  string ssh_root_login = 26;    // no or prohibit-password
+  string ssh_port = 27;          // the port sshd should listen on
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -756,6 +760,8 @@ message SSHUser {
   repeated string warnings = 11;
   bool answered = 12;           // sshd said what it does for this user; false means "could not tell"
   bool address_dependent = 13;  // sshd treats connections from other addresses differently (a Match Address rule)
+  string account_state = 14;    // ok, locked, expired, password_expired or unknown (from /etc/shadow)
+  string sudo_basis = 15;       // nopasswd (sudoers), password (a usable password hash), root, or empty: how sudo would work without asking for a password nobody has
 }
 
 message SSHHostKey {
@@ -787,4 +793,6 @@ message GetSSHResponse {
   bool truncated = 20;
   bool settings_known = 21;     // sshd -T answered
   repeated string other_login_sources = 22; // keys or certificates may also come from these (AuthorizedKeysCommand, a certificate authority, principals)
+  repeated int32 session_ports = 23;        // the port of each open session, so one on the port being closed can be told from the others
+  bool sessions_known = 24;                 // the list of open sessions could be read
 }

@@ -64,6 +64,7 @@ type sshConfig struct {
 	files    []string
 	lines    []sshCfgLine
 	dropins  bool // an Include reaches the drop-in directory
+	dropinAt int  // how many lines had been read when the drop-in directory was included
 	hasMatch bool
 	cut      bool
 }
@@ -108,8 +109,8 @@ func readSSHConfig(e sysEnv) *sshConfig {
 						pat = filepath.Join(sshConfigDir, pat)
 					}
 					if filepath.Dir(pat) == sshDropinDir || strings.HasPrefix(pat, sshDropinDir+"/") {
-						if !*inMatch {
-							c.dropins = true
+						if !*inMatch && !c.dropins {
+							c.dropins, c.dropinAt = true, len(c.lines)
 						}
 					}
 					matches, _ := filepath.Glob(e.fs.path(pat))
@@ -586,12 +587,14 @@ func collectSSH(ctx context.Context, e sysEnv) *pb.GetSSHResponse {
 	sort.Slice(resp.Ports, func(i, j int) bool { return resp.Ports[i] < resp.Ports[j] })
 	resp.ListenAddresses = eff["listenaddress"]
 	if out, err := fwRun(ctx, e, "ss", "-H", "-tnp"); err == nil {
+		resp.SessionsKnown = true
 		for _, l := range lines(out) {
 			f := strings.Fields(l)
 			if len(f) > 3 && strings.HasPrefix(f[0], "ESTAB") && strings.Contains(l, `"sshd"`) {
 				_, port := splitHostPort(f[3])
 				if seenPort[toInt32(port)] {
 					resp.Sessions++
+					resp.SessionPorts = append(resp.SessionPorts, toInt32(port))
 				}
 			}
 		}
@@ -737,6 +740,13 @@ func sshUsers(ctx context.Context, e sysEnv, bin string, resp *pb.GetSSHResponse
 		}
 		groups := groupsOf(e, u)
 		su := &pb.SSHUser{Name: u.name, Uid: u.uid, Home: u.home, CanLogin: true, Sudo: canSudo(e, u, groups)}
+		sh, shFound := readShadow(e, u.name)
+		su.AccountState = accountState(sh, shFound, first(eff, "usepam") == "yes", time.Now())
+		su.SudoBasis = sudoBasis(e, u, groups, sh, shFound)
+		switch su.AccountState {
+		case "locked", "expired", "password_expired", "unknown":
+			su.Warnings = append(su.Warnings, "the account is "+strings.ReplaceAll(su.AccountState, "_", " ")+", so a key may not let it in")
+		}
 		ueff := eff
 		if resp.SettingsKnown {
 			if out, err := fwRun(ctx, e, bin, "-T", "-C", "user="+u.name+",host=localhost,addr=127.0.0.1"); err == nil {

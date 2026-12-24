@@ -674,7 +674,12 @@ func (firewallChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s
 	fwStash.Lock()
 	fwStash.before, fwStash.keep, fwStash.tag = fw, k, tag
 	fwStash.Unlock()
-	// Every undo is on disk before its step, and the undo of the later steps runs first.
+	return runFirewallCmds(ctx, s, w, cmds)
+}
+
+// runFirewallCmds runs the commands of a firewall change with every undo on disk first. The undo of the later
+// steps runs first. Another kind of change that has to open a port (SSH) uses it too.
+func runFirewallCmds(ctx context.Context, s *stepper, w fwWanted, cmds []fwCmd) error {
 	if w.backend == backendUFW {
 		// ufw keeps its rules in files: they are saved whole and put back whole, so the rules come back
 		// in the order they had and the on or off state is what it was, whatever rules were made by hand.
