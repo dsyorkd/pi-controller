@@ -193,7 +193,7 @@ const (
 
 // startCertRenewal renews this node's certificate before it expires, by asking
 // the leader to sign a fresh one, until ctx ends.
-func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.Node, status *services.CertStatus, log logger.Interface) {
+func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.Node, holders func() []string, status *services.CertStatus, log logger.Interface) {
 	dir := tlsDir(cfg)
 	go func() {
 		t := time.NewTimer(time.Minute) // soon after start-up, once there is a leader
@@ -204,7 +204,7 @@ func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.
 				return
 			case <-t.C:
 			}
-			err := renewIfDue(dir, node)
+			err := renewIfDue(dir, node, holders)
 			expires, _ := certExpiry(filepath.Join(dir, tlsNodeFile))
 			status.Record(expires, err)
 			if err != nil {
@@ -218,7 +218,7 @@ func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.
 	}()
 }
 
-func renewIfDue(dir string, node *replicated.Node) error {
+func renewIfDue(dir string, node *replicated.Node, holders func() []string) error {
 	path := filepath.Join(dir, tlsNodeFile)
 	raw, err := os.ReadFile(path) //nolint:gosec // fixed name under the configured dir
 	if err != nil {
@@ -236,7 +236,7 @@ func renewIfDue(dir string, node *replicated.Node) error {
 	if err != nil {
 		return err
 	}
-	fresh, err := node.RenewCertificate(csr, 30*time.Second)
+	fresh, err := node.RenewCertificateFrom(holders(), csr, 30*time.Second)
 	if err != nil {
 		return err
 	}

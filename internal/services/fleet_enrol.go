@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -104,6 +105,9 @@ func (s *FleetEnrolService) CreateToken(id, address string, ttl time.Duration, b
 	if ttl > enrolMaxTTL {
 		return nil, fmt.Errorf("%w: a token can last at most %s", ErrInvalidInput, enrolMaxTTL)
 	}
+	if !s.ca.IsHolder() {
+		return nil, fmt.Errorf("%w: make enrolment tokens on a node that holds the fleet's root key (%s)", ErrNotHolder, strings.Join(s.ca.Holders(), ", "))
+	}
 	root, err := s.ca.Get()
 	if err != nil {
 		return nil, err
@@ -141,6 +145,9 @@ func (s *FleetEnrolService) CreateToken(id, address string, ttl time.Duration, b
 // Redeem signs the node's CSR if the MAC proves it holds a live token, and
 // uses the token up. Every failure looks the same to the caller.
 func (s *FleetEnrolService) Redeem(tokenID string, csrPEM []byte, mac string) (caPEM, certPEM []byte, err error) {
+	if !s.ca.IsHolder() {
+		return s.redeemRemote(tokenID, csrPEM, mac)
+	}
 	rec, err := s.load(tokenID)
 	if err != nil {
 		return nil, nil, ErrUnauthorized
