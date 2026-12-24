@@ -117,11 +117,12 @@ func collectLogs(ctx context.Context, e sysEnv, req *pb.GetLogsRequest) (*pb.Get
 			continue
 		}
 		us, _ := strconv.ParseInt(j.Realtime, 10, 64)
-		p, perr := strconv.Atoi(j.Priority)
-		if perr != nil || p < 0 || p > 7 {
-			p = 6
+		p64, perr := strconv.ParseInt(j.Priority, 10, 32)
+		p := int32(6)
+		if perr == nil && p64 >= 0 && p64 <= 7 {
+			p = int32(p64)
 		}
-		matched = append(matched, &pb.LogEntry{TimeMs: us / 1000, Priority: int32(p), Source: clip(firstNonEmpty(j.Unit, j.Ident), 80), Message: clip(msg, maxLogMessage)})
+		matched = append(matched, &pb.LogEntry{TimeMs: us / 1000, Priority: p, Source: clip(firstNonEmpty(j.Unit, j.Ident), 80), Message: clip(msg, maxLogMessage)})
 	}
 	if len(matched) > lines {
 		matched, res.Truncated = matched[len(matched)-lines:], true
