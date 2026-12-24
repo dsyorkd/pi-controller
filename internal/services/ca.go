@@ -37,6 +37,8 @@ type CAService struct {
 	secret     []byte
 	legacy     [][]byte
 	warn       func(msg string, err error)
+	notify     Notify
+	bg         stopper
 	holder     *holderState // set when holder keys are on (see ca_holder.go)
 	// joiner is set on a node that must never make a root of its own: with a
 	// shared fleet it takes the fleet's, and until that arrives it has none.
