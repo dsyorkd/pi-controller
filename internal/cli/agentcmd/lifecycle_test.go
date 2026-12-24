@@ -312,3 +312,25 @@ func TestUninstall_RemoveServerFlagRemovesTheServerAndItsData(t *testing.T) {
 	assert.True(t, n.ranCall("systemctl disable --now "+serverServiceName))
 	assert.NoFileExists(t, filepath.Join(n.root, serverDataDir, "pi-controller.db"))
 }
+
+func TestUninstall_RemoveServerFollowsTheConfiguredLocations(t *testing.T) {
+	cp := newStubController(t)
+	n := newTestNode(t, cp)
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/systemd/system", serverServiceName), []byte("[Unit]"), 0o644))
+	elsewhere := filepath.Join(n.root, "srv/pi")
+	tls := filepath.Join(n.root, "srv/pi-tls")
+	require.NoError(t, os.MkdirAll(tls, 0o700))
+	require.NoError(t, os.MkdirAll(elsewhere, 0o700))
+	db := filepath.Join(elsewhere, "pi.db")
+	for _, f := range []string{db, db + "-wal", filepath.Join(tls, "ca.pem"), filepath.Join(tls, "node.pem"), filepath.Join(tls, "node.key")} {
+		require.NoError(t, os.WriteFile(f, []byte("secret"), 0o600))
+	}
+	cfg := "role: server\napp:\n  data_dir: " + elsewhere + "\ndatabase:\n  path: " + db + "\nfleet:\n  replication:\n    tls_dir: " + tls + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(n.root, "etc/pi/pi.yaml"), []byte(cfg), 0o644))
+
+	require.NoError(t, runUninstall(n.sys, n.api(t), n.flags(), false, true))
+
+	assert.NoFileExists(t, db)
+	assert.NoFileExists(t, db+"-wal")
+	assert.NoDirExists(t, tls, "the fleet identity in a configured directory is deleted")
+}
