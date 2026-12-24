@@ -250,6 +250,17 @@ a snapshot that holds only older data.
 
 CommandVersion stays at 1 in this release. Raising it is a later, separate change.
 
+### Removing the old-key fallback (F-024)
+
+The sealed CA root and the other shared keys are still opened with the earlier key
+derivation as a fallback, and sealed again under the current one when that worked
+(`SetSealingSecret`'s `legacy` secrets). That fallback exists only so a fleet
+upgrading across the change keeps working. It can be removed in the **first release
+after** the one that introduced the current derivation (`pi-fleet/ca-seal/v2`),
+and only once every node has run that earlier release long enough to have opened
+and sealed the root again; a node that skipped it would then no longer open the
+root. Until then it stays. Nothing in this release removes it.
+
 ### The fleet secret
 
 `fleet.secret_file` protects gossip and the secrets the fleet shares (login
