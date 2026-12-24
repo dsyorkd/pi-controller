@@ -227,7 +227,7 @@ func (n *Node) exchange(raftAddr string, req forwardRequest, timeout time.Durati
 		return reply, err
 	}
 	d := &net.Dialer{Timeout: 5 * time.Second}
-	c, err := tls.DialWithDialer(d, "tcp", fwd, fwdr.tls.clientConfig(pool, host))
+	c, err := tls.DialWithDialer(d, "tcp", fwd, fwdr.tls.clientConfig(pool, host, fwd))
 	if err != nil {
 		return reply, err
 	}
