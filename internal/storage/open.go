@@ -203,6 +203,13 @@ func backupBeforeWAL(path string, logger applogger.Interface) error {
 		_ = os.Remove(tmp)
 		return err
 	}
+	// Create the file private before SQLite writes into it (VACUUM INTO accepts an
+	// empty file and keeps its mode), so the copy is never readable by others.
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // beside the configured database
+	if err != nil {
+		return errors.Wrapf(err, "failed to create the backup %s", tmp)
+	}
+	_ = f.Close()
 	if _, err := raw.Exec("VACUUM INTO ?", tmp); err != nil {
 		return fail(errors.Wrapf(err, "failed to back up %s before switching it to WAL", path))
 	}
