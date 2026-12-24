@@ -2,9 +2,9 @@ package storage
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"gorm.io/gorm"
@@ -42,145 +42,15 @@ func DefaultConfig() *Config {
 	}
 }
 
-// New creates a new database connection
+// New creates a new database connection and brings the schema up to date.
 func New(config *Config, logger applogger.Interface) (*Database, error) {
-	if config == nil {
-		config = DefaultConfig()
-	}
-
-	// Ensure directory exists
-	if err := ensureDirExists(filepath.Dir(config.Path)); err != nil {
-		return nil, errors.Wrapf(err, "failed to create database directory")
-	}
-
-	// Configure GORM logger
-	gormLogger := logger.WithField("component", "database")
-	var logLevel func(msg string, args ...interface{})
-	switch config.LogLevel {
-	case "error":
-		logLevel = gormLogger.Error
-	case "warn":
-		logLevel = gormLogger.Warn
-	case "info":
-		logLevel = gormLogger.Info
-	default:
-		logLevel = gormLogger.Info
-	}
-
-	// Open database connection
-	db, err := gorm.Open(SQLite(config.Path), &gorm.Config{
-		Logger: &gormSlogAdapter{
-			logger: gormLogger,
-			level:  logLevel,
-		},
-		NowFunc: func() time.Time {
-			return time.Now().UTC()
-		},
-	})
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to connect to database")
-	}
-
-	// Configure connection pool
-	sqlDB, err := db.DB()
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to get underlying sql.DB")
-	}
-
-	sqlDB.SetMaxOpenConns(config.MaxOpenConns)
-	sqlDB.SetMaxIdleConns(config.MaxIdleConns)
-
-	if config.ConnMaxLifetime != "" {
-		duration, err := time.ParseDuration(config.ConnMaxLifetime)
-		if err != nil {
-			logger.Warnf("Invalid conn_max_lifetime '%s', using default 5m", config.ConnMaxLifetime)
-			duration = 5 * time.Minute
-		}
-		sqlDB.SetConnMaxLifetime(duration)
-	}
-
-	database := &Database{
-		db:     db,
-		logger: logger,
-	}
-
-	// Run migrations
-	if err := database.migrate(); err != nil {
-		return nil, errors.Wrapf(err, "failed to migrate database")
-	}
-
-	logger.WithField("path", config.Path).Info("Database connection established")
-	return database, nil
+	return open(config, logger, true)
 }
 
-// NewWithoutMigration creates a new database connection without running migrations
-// This is useful for migration commands that need to manage migrations explicitly
+// NewWithoutMigration creates a new database connection without running migrations.
+// This is useful for migration commands that need to manage migrations explicitly.
 func NewWithoutMigration(config *Config, logger applogger.Interface) (*Database, error) {
-	if config == nil {
-		config = DefaultConfig()
-	}
-
-	// Ensure directory exists
-	if err := ensureDirExists(filepath.Dir(config.Path)); err != nil {
-		return nil, errors.Wrapf(err, "failed to create database directory")
-	}
-
-	// Configure GORM logger
-	gormLogger := logger.WithField("component", "database")
-	var logLevel func(msg string, args ...interface{})
-	switch config.LogLevel {
-	case "error":
-		logLevel = gormLogger.Error
-	case "warn":
-		logLevel = gormLogger.Warn
-	case "info":
-		logLevel = gormLogger.Info
-	default:
-		logLevel = gormLogger.Info
-	}
-
-	// Open database connection
-	db, err := gorm.Open(SQLite(config.Path), &gorm.Config{
-		Logger: &gormSlogAdapter{
-			logger: gormLogger,
-			level:  logLevel,
-		},
-		NowFunc: func() time.Time {
-			return time.Now().UTC()
-		},
-	})
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to connect to database")
-	}
-
-	// Configure connection pool
-	sqlDB, err := db.DB()
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to get underlying sql.DB")
-	}
-
-	sqlDB.SetMaxOpenConns(config.MaxOpenConns)
-	sqlDB.SetMaxIdleConns(config.MaxIdleConns)
-
-	if config.ConnMaxLifetime != "" {
-		duration, err := time.ParseDuration(config.ConnMaxLifetime)
-		if err != nil {
-			logger.Warnf("Invalid conn_max_lifetime '%s', using default 5m", config.ConnMaxLifetime)
-			duration = 5 * time.Minute
-		}
-		sqlDB.SetConnMaxLifetime(duration)
-	}
-
-	database := &Database{
-		db:     db,
-		logger: logger,
-	}
-
-	// NOTE: We deliberately do NOT run migrations here
-	// This function is for migration commands that manage migrations explicitly
-
-	logger.WithField("path", config.Path).Info("Database connection established (without migrations)")
-	return database, nil
+	return open(config, logger, false)
 }
 
 // DB returns the underlying GORM database instance
@@ -272,13 +142,15 @@ func ensureDirExists(dir string) error {
 		return err
 	}
 
-	return os.MkdirAll(dir, 0755)
+	return os.MkdirAll(dir, 0o700)
 }
 
 // gormSlogAdapter adapts our structured logger to GORM logger interface
 type gormSlogAdapter struct {
 	logger applogger.Interface
 	level  func(msg string, args ...interface{})
+	// debug turns on logging of every successful query.
+	debug bool
 }
 
 func (g *gormSlogAdapter) LogMode(level logger.LogLevel) logger.Interface {
@@ -298,15 +170,17 @@ func (g *gormSlogAdapter) Error(ctx context.Context, msg string, data ...interfa
 }
 
 func (g *gormSlogAdapter) Trace(ctx context.Context, begin time.Time, fc func() (string, int64), err error) {
+	// A lookup that finds nothing is normal (an unknown user name at login, for
+	// example) and must not log the statement with the value that was typed.
+	if err != nil && stderrors.Is(err, gorm.ErrRecordNotFound) {
+		return
+	}
+	if err == nil && !g.debug {
+		return // do not build the SQL text for a query nobody will read
+	}
 	elapsed := time.Since(begin)
 	sql, rows := fc()
-
-	fields := map[string]interface{}{
-		"duration": elapsed.String(),
-		"rows":     rows,
-		"sql":      sql,
-	}
-
+	fields := map[string]interface{}{"duration": elapsed.String(), "rows": rows, "sql": sql}
 	if err != nil {
 		g.logger.WithFields(fields).WithError(err).Error("Database query failed")
 	} else {
