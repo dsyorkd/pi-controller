@@ -41,6 +41,20 @@ Without TLS no command is returned unless the request body is
 `{"insecure": true}`, because the token and the binary could then be read or
 replaced on the network.
 
+### The certificate on a fresh install
+
+`pi install-server` writes no certificate settings, and the defaults point at
+`/etc/pi-controller/tls/server.{crt,key}`, which nothing creates. A node whose
+settings are still those defaults and whose files are missing makes a
+self-signed certificate under `<data_dir>/tls` and serves HTTPS with it (a
+browser warns until you trust it, or until you install one from the fleet CA,
+see `ca.md`). Files already at the default paths, such as ones a playbook put
+there, are used as they are and are never replaced, so a saved pin stays valid.
+If you set `api.tls_cert_file` and `api.tls_key_file` yourself and a file is
+missing, the node stops with an error that names it; it never falls back to
+plain HTTP. Versions before this fix stopped at start-up on a fresh install
+unless the files were put there by hand.
+
 With TLS on, the command pins the control plane's public key, so a self-signed
 certificate is safe to use. If a proxy in front of the control plane presents a
 different certificate, leave TLS off on the control plane itself (no
