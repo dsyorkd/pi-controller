@@ -25,22 +25,28 @@ type Constraints struct {
 // DefaultConstraints permits private, loopback, link-local and Tailscale
 // addresses, and the domains homes and labs use for names that never leave them.
 func DefaultConstraints() Constraints {
-	var ips []*net.IPNet
-	for _, c := range []string{
-		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", // private
-		"127.0.0.0/8", "169.254.0.0/16", // loopback, link-local
-		"100.64.0.0/10",                    // Tailscale and other carrier-grade NAT space
-		"::1/128", "fc00::/7", "fe80::/10", // loopback, unique-local (includes Tailscale's), link-local
-	} {
-		_, n, err := net.ParseCIDR(c)
-		if err != nil {
-			panic("ca: bad built-in range " + c) // a typo in this file, caught by every test
-		}
-		ips = append(ips, n)
+	// Built from numbers, not strings: these are the fixed private ranges, not
+	// addresses a person typed, and nothing here is parsed that could fail.
+	v4 := func(a, b byte, bits int) *net.IPNet {
+		return &net.IPNet{IP: net.IPv4(a, b, 0, 0).To4(), Mask: net.CIDRMask(bits, 32)}
 	}
+	v6 := func(first byte, second byte, bits int) *net.IPNet {
+		ip := make(net.IP, net.IPv6len)
+		ip[0], ip[1] = first, second
+		return &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, 128)}
+	}
+	loop6 := make(net.IP, net.IPv6len)
+	loop6[net.IPv6len-1] = 1
 	return Constraints{
 		DNS: []string{"local", "lan", "home.arpa", "internal", "localdomain", "localhost", "ts.net"},
-		IPs: ips,
+		IPs: []*net.IPNet{
+			v4(10, 0, 8), v4(172, 16, 12), v4(192, 168, 16), // private
+			v4(127, 0, 8), v4(169, 254, 16), // loopback, link-local
+			v4(100, 64, 10), // Tailscale and other carrier-grade NAT space
+			{IP: loop6, Mask: net.CIDRMask(128, 128)}, // IPv6 loopback
+			v6(0xfc, 0, 7),     // IPv6 unique-local, which includes Tailscale's
+			v6(0xfe, 0x80, 10), // IPv6 link-local
+		},
 	}
 }
 
@@ -125,6 +131,9 @@ func (k Constraints) checkIntermediate(o IntermediateOptions) error {
 		}
 	}
 	for _, r := range o.IPRanges {
+		if len(r.IP) != len(r.Mask) {
+			return fmt.Errorf("ca: the range %s has an address and a mask of different lengths", r)
+		}
 		last := make(net.IP, len(r.IP))
 		for i := range r.IP {
 			last[i] = r.IP[i] | ^r.Mask[i]
@@ -176,4 +185,37 @@ func (k Constraints) Extend(domains, ranges []string) (Constraints, error) {
 		out.IPs = append(out.IPs, n)
 	}
 	return out, nil
+}
+
+// CheckDomain says whether a whole domain, and every name under it, is inside the
+// limits. With none set, anything is.
+func (k Constraints) CheckDomain(d string) error {
+	if k.empty() || k.permitsDNS(strings.TrimPrefix(d, ".")) {
+		return nil
+	}
+	return fmt.Errorf("ca: the domain %q is outside what this fleet's root may sign: use a domain under %s, or set fleet.ca_extra_domains before the first node starts (limits are fixed when the root is made, so a root that exists needs a new one)", d, strings.Join(k.DNS, ", "))
+}
+
+// FallbackDomain is a domain under home.arpa, or under the first permitted domain,
+// that a cluster named name can use when its first choice is not allowed. It is
+// empty if the limits permit neither.
+func (k Constraints) FallbackDomain(name string) string {
+	label := strings.Trim(strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + 'a' - 'A'
+		}
+		return '-'
+	}, name), "-")
+	if label == "" {
+		return ""
+	}
+	for _, base := range append([]string{"home.arpa"}, k.DNS...) {
+		if d := label + "." + base; k.permitsDNS(d) {
+			return d
+		}
+	}
+	return ""
 }

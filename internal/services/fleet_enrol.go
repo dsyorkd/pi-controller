@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -96,7 +95,8 @@ func (s *FleetEnrolService) CreateToken(id, address string, ttl time.Duration, b
 	if !ValidNodeID(id) {
 		return nil, fmt.Errorf("%w: a node id is letters, digits, dot, dash and underscore, up to 63 characters", ErrInvalidInput)
 	}
-	if _, err := nodeHost(address); err != nil {
+	host, err := nodeHost(address)
+	if err != nil {
 		return nil, err
 	}
 	if ttl <= 0 {
@@ -110,6 +110,10 @@ func (s *FleetEnrolService) CreateToken(id, address string, ttl time.Duration, b
 	}
 	root, err := s.ca.Get()
 	if err != nil {
+		return nil, err
+	}
+	// An address the root would refuse is told now, not when the token is used.
+	if _, err := nodeSignOptions(root, id, host, NodeCertTTL); err != nil {
 		return nil, err
 	}
 	if existing, err := liveIssued(s.db.DB(), id); err != nil {
@@ -185,6 +189,20 @@ func (s *FleetEnrolService) Redeem(tokenID string, csrPEM []byte, mac string) (c
 				ErrConflict, rec.ID, live[0].By)
 		}
 	}
+	// Work out what to sign before the token is spent: a request the root would
+	// refuse (an address outside its limits) must not cost a token.
+	root, err := s.ca.Get()
+	if err != nil {
+		return nil, nil, err
+	}
+	host := rec.Address
+	if h, _, serr := net.SplitHostPort(host); serr == nil {
+		host = h
+	}
+	opts, err := nodeSignOptions(root, rec.ID, host, NodeCertTTL)
+	if err != nil {
+		return nil, nil, err
+	}
 	// Use the token up before signing. Consuming it is one atomic step (and on a
 	// fleet, one log entry), so of any number of racing requests only one wins.
 	if err := consumeSetting(s.db.DB(), s.repl, enrolPrefix+tokenID); err != nil {
@@ -192,20 +210,6 @@ func (s *FleetEnrolService) Redeem(tokenID string, csrPEM []byte, mac string) (c
 			return nil, nil, ErrUnauthorized
 		}
 		return nil, nil, err
-	}
-	root, err := s.ca.Get()
-	if err != nil {
-		return nil, nil, err
-	}
-	opts := ca.SignOptions{TTL: NodeCertTTL, Usage: ca.UsageBoth, URIs: []*url.URL{ca.NodeURI(rec.ID)}}
-	host := rec.Address
-	if h, _, serr := net.SplitHostPort(host); serr == nil {
-		host = h
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		opts.IPs = []net.IP{ip}
-	} else {
-		opts.Names = []string{host}
 	}
 	certPEM, err = root.Sign(csrPEM, opts)
 	if err != nil {

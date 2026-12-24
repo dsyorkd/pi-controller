@@ -53,6 +53,27 @@ func nodeHost(address string) (string, error) {
 	return host, nil
 }
 
+// nodeSignOptions says what a node's certificate is for: its identity, and the
+// address it is reached at when the root can sign it. A constrained root cannot
+// sign a bare host name, so that is left out (the identity does not depend on it).
+// An address outside the root's limits is refused, with a message that says what
+// is allowed. Nothing is signed or spent here, so callers can ask before they
+// use a token up.
+func nodeSignOptions(root *ca.CA, id, host string, ttl time.Duration) (ca.SignOptions, error) {
+	opts := ca.SignOptions{TTL: ttl, Usage: ca.UsageBoth, URIs: []*url.URL{ca.NodeURI(id)}}
+	if ip := net.ParseIP(host); ip != nil {
+		opts.IPs = []net.IP{ip}
+	} else if root.Constraints().Limited() {
+		opts.Names, _ = root.Constraints().Permitted([]string{host}, nil)
+	} else {
+		opts.Names = []string{host}
+	}
+	if err := root.Constraints().Check(opts.Names, opts.IPs); err != nil {
+		return opts, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	return opts, nil
+}
+
 // IssueNodeBundle makes a key and a node-identity certificate for the node
 // called id, reached at address (an IP or a host name, with or without a port).
 // Only the root signs these, so only a certificate from here is accepted as a
@@ -65,16 +86,9 @@ func IssueNodeBundle(root *ca.CA, id, address string, ttl time.Duration) (*NodeB
 	if err != nil {
 		return nil, err
 	}
-	opts := ca.SignOptions{TTL: ttl, Usage: ca.UsageBoth, URIs: nil}
-	opts.URIs = append(opts.URIs, ca.NodeURI(id))
-	if ip := net.ParseIP(host); ip != nil {
-		opts.IPs = []net.IP{ip}
-	} else if root.Constraints().Limited() {
-		// The node is known by its URI identity; a bare host name is only a hint,
-		// and a constrained root cannot sign one. Keep it only if it can.
-		opts.Names, _ = root.Constraints().Permitted([]string{host}, nil)
-	} else {
-		opts.Names = []string{host}
+	opts, err := nodeSignOptions(root, id, host, ttl)
+	if err != nil {
+		return nil, err
 	}
 	key, err := ca.NewKey()
 	if err != nil {

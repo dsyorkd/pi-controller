@@ -282,7 +282,7 @@ func (n *Node) exchangeBy(raftAddr string, req forwardRequest, deadline time.Tim
 		dial = left
 	}
 	d := &net.Dialer{Timeout: dial}
-	c, err := tls.DialWithDialer(d, "tcp", fwd, fwdr.tls.clientConfig(pool, host, fwd))
+	c, err := dialTLS(d, fwd, host, fwdr.tls.clientConfig(pool, host, fwd))
 	if err != nil {
 		return reply, err
 	}

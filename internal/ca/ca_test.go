@@ -518,3 +518,26 @@ func TestOpenSSLAgreesWithGoAboutTheConstraints(t *testing.T) {
 	check("outside-name", nil, []string{"example.com"}, "example.com", false)
 	check("outside-ip", []net.IP{net.ParseIP("8.8.8.8")}, []string{"pi-03.local"}, "", false)
 }
+
+func TestAnIntermediateRangeWithAMismatchedMaskIsRefusedNotAPanic(t *testing.T) {
+	root, _ := NewConstrained(t.TempDir(), "", DefaultConstraints())
+	bad := &net.IPNet{IP: net.ParseIP("10.1.0.0"), Mask: net.CIDRMask(16, 32)} // 16-byte address, 4-byte mask
+	_, _, err := root.IssueIntermediate("c", IntermediateOptions{Domains: []string{"lab.lan"}, IPRanges: []*net.IPNet{bad}})
+	if err == nil {
+		t.Fatal("a range with an address and mask of different lengths must be refused")
+	}
+}
+
+func TestDefaultRangesAreWhatTheyShouldBe(t *testing.T) {
+	k := DefaultConstraints()
+	for _, in := range []string{"10.1.2.3", "172.31.0.1", "192.168.4.12", "127.0.0.1", "169.254.1.1", "100.100.1.1", "::1", "fd7a:115c:a1e0::1", "fe80::1"} {
+		if !k.permitsIP(net.ParseIP(in)) {
+			t.Fatalf("%s should be allowed", in)
+		}
+	}
+	for _, out := range []string{"8.8.8.8", "172.32.0.1", "192.169.0.1", "100.128.0.1", "2606:4700::1111", "::2"} {
+		if k.permitsIP(net.ParseIP(out)) {
+			t.Fatalf("%s should not be allowed", out)
+		}
+	}
+}
