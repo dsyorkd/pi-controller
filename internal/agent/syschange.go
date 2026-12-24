@@ -89,6 +89,7 @@ type changeRecord struct {
 	Final    string     `json:"final,omitempty"` // the state it ends in once rolled back
 	Since    time.Time  `json:"since,omitempty"` // when the first roll back began
 	Tries    int        `json:"tries,omitempty"` // how many roll backs have failed
+	Scope    string     `json:"scope,omitempty"` // what the change is about beyond its kind (the interface of a network change), to tell whether a newer change overlaps it
 	Stuck    bool       `json:"stuck,omitempty"` // the last roll back did not finish; it can be tried again
 	Kept     []string   `json:"kept,omitempty"`  // edited copies saved beside restored files, removed with the record
 }
@@ -320,13 +321,29 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 				}
 			}
 		case "cmd":
-			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil {
+			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil && !alreadyUndone(u.Argv, string(out)) {
 				errs = append(errs, fmt.Errorf("%s: %w %s", strings.Join(u.Argv, " "), err, firstLine(string(out), nil)))
 			}
 		}
 		cancel()
 	}
 	return notes, errors.Join(errs...)
+}
+
+// alreadyUndone says whether a failed undo command failed only because what it
+// puts back is already back, as when an earlier pass stopped part way: a roll
+// back has to be safe to run again.
+func alreadyUndone(argv []string, out string) bool {
+	out = strings.ToLower(out)
+	switch filepath.Base(argv[0]) {
+	case "umount":
+		return strings.Contains(out, "not mounted") || strings.Contains(out, "no mount point specified")
+	case "mount":
+		return strings.Contains(out, "already mounted")
+	case "rmdir", "rm":
+		return strings.Contains(out, "no such file or directory")
+	}
+	return false
 }
 
 // keepEditedCopy saves a file that someone or something changed after this
@@ -525,7 +542,7 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	}
 	var idb [6]byte
 	_, _ = rand.Read(idb[:])
-	rec := &changeRecord{ID: fmt.Sprintf("%d-%s", time.Now().Unix(), hex.EncodeToString(idb[:])), Kind: ch.GetKind(), Summary: plan.Summary, State: changeApplying, Started: time.Now(), Undo: []undoStep{}}
+	rec := &changeRecord{ID: fmt.Sprintf("%d-%s", time.Now().Unix(), hex.EncodeToString(idb[:])), Kind: ch.GetKind(), Scope: scopeOf(ch), Summary: plan.Summary, State: changeApplying, Started: time.Now(), Undo: []undoStep{}}
 	c.prune(keepChanges - 1)
 	c.save(rec)
 	c.mu.Unlock()
@@ -568,6 +585,11 @@ func packageWorkBusy(e sysEnv) string {
 func (c *changes) inFlight() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.inFlightLocked()
+}
+
+// inFlightLocked is inFlight for a caller that already holds c.mu.
+func (c *changes) inFlightLocked() string {
 	for _, r := range c.load() {
 		if r.State == changeApplying || r.State == changePending || r.State == changeReverting {
 			return "a settings change (" + r.Summary + ") is still waiting to be confirmed or rolled back"
@@ -605,10 +627,12 @@ func (c *changes) confirm(e sysEnv, id string) (*pb.SystemChangeStatus, error) {
 // was down, a link that was cut) has been put right. Only one change at a time.
 func (c *changes) retryRollback(e sysEnv, id string) (*pb.SystemChangeStatus, error) {
 	c.recoverAll(e)
-	if busy := c.inFlight(); busy != "" {
+	// One lock from the checks to the state change, so an apply cannot slip in beside the retry.
+	c.mu.Lock()
+	if busy := c.inFlightLocked(); busy != "" {
+		c.mu.Unlock()
 		return nil, status.Error(codes.FailedPrecondition, busy)
 	}
-	c.mu.Lock()
 	rec := c.find(id)
 	if rec == nil {
 		c.mu.Unlock()
@@ -617,6 +641,13 @@ func (c *changes) retryRollback(e sysEnv, id string) (*pb.SystemChangeStatus, er
 	if !rec.Stuck || (rec.State != changeFailed && rec.State != changeReverted) {
 		c.mu.Unlock()
 		return nil, status.Errorf(codes.FailedPrecondition, "this change is %s and its roll back did not fail, so there is nothing to try again", rec.State)
+	}
+	// Putting back an old value over a newer change would undo that change.
+	for _, other := range c.load() {
+		if other.ID != rec.ID && other.Started.After(rec.Started) && overlaps(rec, other) && holdsSetting(other) {
+			c.mu.Unlock()
+			return nil, status.Errorf(codes.FailedPrecondition, "a newer change (%s) on the same setting is %s; trying this roll back again would put the old value over it", other.Summary, other.State)
+		}
 	}
 	why := "rolling back was tried again by request"
 	rec.State, rec.Why, rec.Final = changeReverting, why, changeReverted
@@ -627,6 +658,43 @@ func (c *changes) retryRollback(e sysEnv, id string) (*pb.SystemChangeStatus, er
 	c.mu.Unlock()
 	go c.settleRevert(e, rec, why, changeReverted)
 	return st, nil
+}
+
+// holdsSetting says whether a change is, or may still be, what the node runs on.
+func holdsSetting(r *changeRecord) bool {
+	switch r.State {
+	case changeApplying, changePending, changeDone, changeReverting:
+		return true
+	}
+	return r.Stuck // a roll back that did not finish may have left it in place
+}
+
+// overlaps says whether two changes touch the same setting: the same kind and
+// scope (the interface of a network change, the mount point of a mount), or a
+// file they both wrote. A mount's roll back also counts any change that wrote
+// /etc/fstab.
+func overlaps(a, b *changeRecord) bool {
+	if a.Kind == b.Kind && a.Scope == b.Scope {
+		return true
+	}
+	pa, pb := undoPaths(a), undoPaths(b)
+	for p := range pa {
+		if pb[p] {
+			return true
+		}
+	}
+	const fstab = "/etc/fstab"
+	return a.Kind == "mount" && pb[fstab] || b.Kind == "mount" && pa[fstab]
+}
+
+func undoPaths(r *changeRecord) map[string]bool {
+	m := map[string]bool{}
+	for _, u := range r.Undo {
+		if (u.Op == "file" || u.Op == "link") && u.Path != "" {
+			m[u.Path] = true
+		}
+	}
+	return m
 }
 
 // get reports one change, or the latest.
@@ -674,4 +742,12 @@ func (s *AgentService) GetSystemChange(_ context.Context, req *pb.GetSystemChang
 // StartChangeRecovery rolls back changes a restart interrupted. It is called as the agent starts.
 func StartChangeRecovery() {
 	go agentChanges.recoverAll(realSysEnv())
+}
+
+// scopeOf names what a change is about beyond its kind.
+func scopeOf(ch *pb.SystemChange) string {
+	if ch.GetKind() == changeKindNetwork {
+		return ch.GetInterface()
+	}
+	return ""
 }
