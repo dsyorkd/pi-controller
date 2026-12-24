@@ -551,7 +551,7 @@ func (s *NodeService) Deprovision(id uint) error {
 
 	oldClusterID := node.ClusterID
 
-	if s.k3s != nil && node.IsMaster() && node.Cluster != nil && node.Cluster.IsBootstrapped() {
+	if s.k3s != nil && node.IsMaster() && node.Cluster != nil && node.Cluster.MayHaveServer() {
 		return errors.Wrapf(ErrConflict, "node %q is a server of cluster %q; removing control plane servers is not supported yet", node.Name, node.Cluster.Name)
 	}
 	inCluster := oldClusterID != nil

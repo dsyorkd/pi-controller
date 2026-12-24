@@ -483,3 +483,16 @@ func TestK3s_DegradedClusterKeepsItsGuards(t *testing.T) {
 	require.NoError(t, f.nodes.Provision(worker.ID, f.cluster.ID), "a replacement worker can join a degraded cluster")
 	f.k3s.Wait()
 }
+
+func TestK3s_ServerCannotBeRemovedWhileClusterInstalls(t *testing.T) {
+	f := newK3sFixture(t)
+	master := f.addNode(t, "master", "10.0.0.10", "02:00:00:00:00:10")
+	require.NoError(t, f.db.DB().Model(master).Updates(map[string]interface{}{
+		"cluster_id": f.cluster.ID, "role": models.NodeRoleMaster}).Error)
+	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).
+		Update("status", models.ClusterStatusProvisioning).Error)
+
+	err := f.nodes.Deprovision(master.ID)
+	assert.True(t, IsConflict(err))
+	assert.Zero(t, f.agent.uninstalls)
+}

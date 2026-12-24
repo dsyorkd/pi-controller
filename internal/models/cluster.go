@@ -76,6 +76,13 @@ func (c *Cluster) IsBootstrapped() bool {
 	return c.MasterEndpoint != "" && c.NodeToken != ""
 }
 
+// MayHaveServer reports whether a K3s server may be running or being installed,
+// which is IsBootstrapped plus a bootstrap in progress. Removing a server is
+// refused in either case; joining workers still needs IsBootstrapped.
+func (c *Cluster) MayHaveServer() bool {
+	return c.Status == ClusterStatusProvisioning || c.IsBootstrapped()
+}
+
 // IsHealthy returns true if the cluster is in a healthy state
 func (c *Cluster) IsHealthy() bool {
 	return c.Status == ClusterStatusActive || c.Status == ClusterStatusMaintenance
