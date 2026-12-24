@@ -3,13 +3,16 @@ package controller
 import (
 	"net"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dsyorkd/pi-controller/internal/config"
+	"github.com/dsyorkd/pi-controller/internal/fleet"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
@@ -57,4 +60,38 @@ func TestReconcilerFollowsSettings(t *testing.T) {
 	require.NoError(t, err)
 	r.reconcile()
 	assert.False(t, svc.Runtime().Running, "turning serving off stops the server")
+}
+
+// Gossip with no secret lets anyone on the network add themselves to the member
+// list, so such members are never published to DNS as controllers.
+func TestUnauthenticatedGossipIsNotPublished(t *testing.T) {
+	self := discovery.Instance{Name: "pi-03", Host: "pi-03", IPs: []net.IP{net.ParseIP("10.0.0.3")}, Port: 8080, Scheme: "https"}
+	start := func(name string, port int, key []byte) *fleet.Fleet {
+		f, err := fleet.Start(fleet.Config{Name: name, BindAddr: "127.0.0.1", Port: port, SecretKey: key, Meta: fleet.Meta{Serves: true, APIPort: 8080, Version: "t"}})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Leave() })
+		return f
+	}
+	for name, key := range map[string][]byte{"open": nil, "secret": []byte("0123456789abcdef")} {
+		t.Run(name, func(t *testing.T) {
+			base := 17960
+			if key != nil {
+				base = 17970
+			}
+			a := start("pi-03", base, key)
+			b := start("pi-04", base+1, key)
+			_, err := b.Join([]string{net.JoinHostPort("127.0.0.1", strconv.Itoa(base))})
+			require.NoError(t, err)
+			require.Eventually(t, func() bool { return len(a.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
+
+			got := fleetInstances(self, a)
+			if key == nil {
+				assert.False(t, a.Authenticated())
+				assert.Len(t, got, 1, "an unauthenticated member list publishes only this node")
+			} else {
+				assert.True(t, a.Authenticated())
+				assert.Len(t, got, 2)
+			}
+		})
+	}
 }

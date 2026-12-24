@@ -17,7 +17,8 @@ the UI:
 Put the same text in `secret_file` on every node: gossip is encrypted and
 authenticated with a key derived from it, and a node with a different key is
 refused. Without a `secret_file` anyone on the network can join the list, and
-the server logs a warning.
+the server logs a warning. Such a list is not trusted: its members are never
+published to DNS-SD as controllers (only this node is).
 
 `GET /api/v1/fleet/members` (viewer role) returns
 `{"enabled": true, "members": [{"name", "address", "port", "online", "self", "serves", "api_port", "version"}]}`.

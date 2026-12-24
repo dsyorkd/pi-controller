@@ -422,6 +422,17 @@ func (s *Server) setupRoutes() {
 					}
 					return d.Domain
 				}
+				clusterCA.NodeNames = func() []string {
+					nodes, _, err := s.nodeService.List(services.NodeListOptions{})
+					if err != nil {
+						return nil
+					}
+					names := make([]string, 0, len(nodes))
+					for _, n := range nodes {
+						names = append(names, n.Name)
+					}
+					return names
+				}
 			}
 		}
 		clusterCAHandler := handlers.NewClusterCAHandler(clusterCA, s.clusterService, s.logger)

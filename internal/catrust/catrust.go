@@ -71,10 +71,17 @@ func NormalizeFingerprint(fp string) string {
 	return strings.Join(parts, ":")
 }
 
+// parseOne parses a PEM that holds exactly one certificate and nothing else. A
+// bundle, or a certificate followed by other blocks or text, is refused: only
+// the first block would be checked against a fingerprint, so anything after it
+// would be trusted unchecked.
 func parseOne(certPEM []byte) (*x509.Certificate, error) {
-	b, _ := pem.Decode(certPEM)
+	b, rest := pem.Decode(certPEM)
 	if b == nil || b.Type != "CERTIFICATE" {
 		return nil, errors.New("not a PEM certificate")
+	}
+	if len(strings.TrimSpace(string(rest))) != 0 {
+		return nil, errors.New("the file holds more than one certificate (or trailing data): give exactly one")
 	}
 	cert, err := x509.ParseCertificate(b.Bytes)
 	if err != nil {
@@ -138,6 +145,11 @@ func Fetch(controller, wantFingerprint string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	cert, err := parseOne(body)
+	if err != nil {
+		return nil, err
+	}
+	body = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}) // only what was checked
 	got, err := Fingerprint(body)
 	if err != nil {
 		return nil, err
@@ -151,10 +163,12 @@ func Fetch(controller, wantFingerprint string) ([]byte, error) {
 // Install writes the certificate into the store and refreshes the bundle.
 // run is how the refresh command is executed (nil runs it for real).
 func (s Store) Install(certPEM []byte, run func(...string) error) error {
-	if _, err := parseOne(certPEM); err != nil {
+	cert, err := parseOne(certPEM)
+	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.Dir, 0o755); err != nil { //nolint:gosec // system trust directory
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}) // write what was parsed, nothing else
+	if err := os.MkdirAll(s.Dir, 0o755); err != nil {                              //nolint:gosec // system trust directory
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, fileName), certPEM, 0o644); err != nil { //nolint:gosec // a CA certificate is public

@@ -106,36 +106,43 @@ func sanitize(s string) string {
 // them in a stable order, once each, and an empty list when none answered.
 func Find(ctx context.Context, wait time.Duration) ([]Controller, error) {
 	entries := make(chan *mdns.ServiceEntry, 16)
-	var found []Controller
-	seen := map[string]bool{}
+	// The browser keeps filling in an entry after it has sent it, so entries are
+	// only collected while the query runs and read once it has finished.
+	var raw []*mdns.ServiceEntry
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for e := range entries {
-			c, err := parseEntry(e)
-			if err != nil || seen[c.URL()] {
-				continue
-			}
-			seen[c.URL()] = true
-			found = append(found, c)
+			raw = append(raw, e)
 		}
 	}()
 
 	params := mdns.DefaultParams(ServiceType)
 	params.Entries = entries
 	params.Timeout = wait
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < wait {
+		// The browser only ends when its own timeout does, so a shorter deadline
+		// on ctx is passed on to it.
+		params.Timeout = max(time.Until(dl), time.Millisecond)
+	}
 	params.DisableIPv6 = true // the LAN setups here are IPv4
 	params.Logger = log.New(io.Discard, "", 0)
-	errc := make(chan error, 1)
-	go func() { errc <- mdns.Query(params) }()
-	var err error
-	select {
-	case err = <-errc:
-	case <-ctx.Done():
-		err = ctx.Err()
-	}
+	// Only after the query has returned is nothing sending on the channel or
+	// changing an entry, so only then is the channel closed and entries read.
+	err := mdns.QueryContext(ctx, params)
 	close(entries)
 	<-done
+
+	var found []Controller
+	seen := map[string]bool{}
+	for _, e := range raw {
+		c, perr := parseEntry(e)
+		if perr != nil || seen[c.URL()] {
+			continue
+		}
+		seen[c.URL()] = true
+		found = append(found, c)
+	}
 	if err != nil && len(found) == 0 {
 		return nil, fmt.Errorf("browse for control planes: %w", err)
 	}

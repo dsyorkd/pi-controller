@@ -209,6 +209,11 @@ func fleetInstances(self discovery.Instance, fl *fleet.Fleet) []discovery.Instan
 	if fl == nil {
 		return out
 	}
+	// Anyone on the network can add themselves to gossip that has no secret, so
+	// their addresses are never published as controllers.
+	if !fl.Authenticated() {
+		return out
+	}
 	for _, m := range fl.Members() {
 		ip := net.ParseIP(m.Address)
 		if m.Self || !m.Online || !m.Serves || m.APIPort == 0 || ip == nil || m.Name == self.Host {

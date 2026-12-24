@@ -58,7 +58,14 @@ type Member struct {
 // Fleet is this node's view of the fleet.
 type Fleet struct {
 	list *memberlist.Memberlist
+	// authenticated is true when gossip is encrypted with a shared secret.
+	authenticated bool
 }
+
+// Authenticated reports whether only nodes holding the fleet's secret can take
+// part in gossip. Without it anyone on the network can add themselves to the
+// member list, so what it says must not be published or trusted.
+func (f *Fleet) Authenticated() bool { return f != nil && f.authenticated }
 
 // Start begins gossiping. It does not join anyone yet; call Join.
 func Start(cfg Config) (*Fleet, error) {
@@ -97,7 +104,7 @@ func Start(cfg Config) (*Fleet, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fleet: start gossip: %w", err)
 	}
-	return &Fleet{list: list}, nil
+	return &Fleet{list: list, authenticated: len(cfg.SecretKey) > 0}, nil
 }
 
 // Join contacts any of the given nodes ("host" or "host:port") and returns how
