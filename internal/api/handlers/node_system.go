@@ -10,6 +10,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
+	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
 const (
@@ -265,7 +266,61 @@ func (h *NodeSystemHandler) Sensors(c *gin.Context) {
 	if h.fail(c, err, "Failed to read the node's sensors") {
 		return
 	}
-	c.JSON(http.StatusOK, out)
+	c.JSON(http.StatusOK, sensorsBody(out))
+}
+
+// The generated message types leave a zero out of the JSON, which would turn a stopped fan, a 0 V rail or a
+// battery at 0% into "unknown". These copies always send the numbers; a reading the node could not take is not
+// in the list at all, and an unknown charge is -1.
+type sensorReadingJSON struct {
+	Source   string  `json:"source,omitempty"`
+	Name     string  `json:"name,omitempty"`
+	Kind     string  `json:"kind,omitempty"`
+	Value    float64 `json:"value"`
+	Unit     string  `json:"unit,omitempty"`
+	High     float64 `json:"high"`
+	Critical float64 `json:"critical"`
+}
+
+type sensorCPUJSON struct {
+	Known      bool   `json:"known"`
+	CurrentKHz int64  `json:"current_khz"`
+	MinKHz     int64  `json:"min_khz"`
+	MaxKHz     int64  `json:"max_khz"`
+	Governor   string `json:"governor,omitempty"`
+}
+
+type sensorSupplyJSON struct {
+	Name            string `json:"name,omitempty"`
+	Type            string `json:"type,omitempty"`
+	Status          string `json:"status,omitempty"`
+	CapacityPercent int32  `json:"capacity_percent"`
+	Online          bool   `json:"online"`
+	OnlineKnown     bool   `json:"online_known"`
+}
+
+type sensorsJSON struct {
+	Readings  []sensorReadingJSON `json:"readings"`
+	Throttle  *pb.ThrottleState   `json:"throttle,omitempty"`
+	CPU       *sensorCPUJSON      `json:"cpu,omitempty"`
+	Supplies  []sensorSupplyJSON  `json:"supplies"`
+	Warnings  []string            `json:"warnings,omitempty"`
+	Pi        bool                `json:"pi"`
+	Truncated bool                `json:"truncated,omitempty"`
+}
+
+func sensorsBody(in *pb.GetSensorsResponse) sensorsJSON {
+	out := sensorsJSON{Readings: []sensorReadingJSON{}, Supplies: []sensorSupplyJSON{}, Throttle: in.GetThrottle(), Warnings: in.GetWarnings(), Pi: in.GetPi(), Truncated: in.GetTruncated()}
+	for _, r := range in.GetReadings() {
+		out.Readings = append(out.Readings, sensorReadingJSON{Source: r.GetSource(), Name: r.GetName(), Kind: r.GetKind(), Value: r.GetValue(), Unit: r.GetUnit(), High: r.GetHigh(), Critical: r.GetCritical()})
+	}
+	if c := in.GetCpu(); c != nil {
+		out.CPU = &sensorCPUJSON{Known: c.GetKnown(), CurrentKHz: c.GetCurrentKhz(), MinKHz: c.GetMinKhz(), MaxKHz: c.GetMaxKhz(), Governor: c.GetGovernor()}
+	}
+	for _, p := range in.GetSupplies() {
+		out.Supplies = append(out.Supplies, sensorSupplyJSON{Name: p.GetName(), Type: p.GetType(), Status: p.GetStatus(), CapacityPercent: p.GetCapacityPercent(), Online: p.GetOnline(), OnlineKnown: p.GetOnlineKnown()})
+	}
+	return out
 }
 
 // Sysctl returns the kernel settings the page offers, with their running and saved values. Admin only; read only.
