@@ -194,6 +194,9 @@ func (s *NodeService) GetByIPAddress(ipAddress string) (*models.Node, error) {
 
 // Create creates a new node
 func (s *NodeService) Create(req CreateNodeRequest) (*models.Node, error) {
+	if err := req.validate(); err != nil {
+		return nil, err
+	}
 	// Check if node with same name already exists
 	if _, err := s.GetByName(req.Name); err != ErrNotFound {
 		if err == nil {
@@ -256,6 +259,9 @@ func (s *NodeService) Create(req CreateNodeRequest) (*models.Node, error) {
 
 // Update updates an existing node
 func (s *NodeService) Update(id uint, req UpdateNodeRequest) (*models.Node, error) {
+	if err := req.validate(); err != nil {
+		return nil, err
+	}
 	node, err := s.GetByID(id, false)
 	if err != nil {
 		return nil, err
@@ -284,7 +290,7 @@ func (s *NodeService) Update(id uint, req UpdateNodeRequest) (*models.Node, erro
 	}
 
 	// Validate cluster exists if being changed
-	if req.ClusterID != nil && req.ClusterID != node.ClusterID {
+	if req.ClusterID != nil && (node.ClusterID == nil || *req.ClusterID != *node.ClusterID) {
 		var cluster models.Cluster
 		if err := s.db.DB().First(&cluster, *req.ClusterID).Error; err != nil {
 			if err == gorm.ErrRecordNotFound {

@@ -215,60 +215,37 @@ func (suite *SecurityFixesTestSuite) TestGPIOSecurityEnhancements() {
 
 // TestInputValidation tests that input validation is working
 func (suite *SecurityFixesTestSuite) TestInputValidation() {
-	suite.Run("SQL injection attempts are blocked", func() {
+	suite.Run("Malformed pagination parameters are rejected", func() {
 		router := gin.New()
 		router.Use(suite.validator.ValidateRequest())
-		router.POST("/test", func(c *gin.Context) {
+		router.GET("/test", func(c *gin.Context) {
 			c.JSON(200, gin.H{"message": "success"})
 		})
 
-		sqlInjectionPayloads := []string{
-			"'; DROP TABLE users; --",
-			"' OR '1'='1",
-			"admin'--",
-			"'; DELETE FROM clusters; --",
-		}
-
-		for _, payload := range sqlInjectionPayloads {
-			body := map[string]string{"name": payload}
-			jsonBody, _ := json.Marshal(body)
-
-			req := httptest.NewRequest("POST", "/test", bytes.NewBuffer(jsonBody))
-			req.Header.Set("Content-Type", "application/json")
+		for _, q := range []string{"limit=abc", "limit=-1", "limit=99999999", "offset=x", "offset=-5"} {
+			req := httptest.NewRequest("GET", "/test?"+q, nil)
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
-
-			assert.Equal(suite.T(), http.StatusBadRequest, w.Code,
-				"SQL injection payload should be blocked: %s", payload)
+			assert.Equal(suite.T(), http.StatusBadRequest, w.Code, "query %s should be rejected", q)
 		}
 	})
 
-	suite.Run("XSS attempts are blocked", func() {
+	suite.Run("Free-text bodies are not filtered by content", func() {
+		// Injection is prevented by parameterised queries and output
+		// escaping, not by rejecting words; field-level validation lives in
+		// the services.
 		router := gin.New()
 		router.Use(suite.validator.ValidateRequest())
 		router.POST("/test", func(c *gin.Context) {
 			c.JSON(200, gin.H{"message": "success"})
 		})
 
-		xssPayloads := []string{
-			"<script>alert('XSS')</script>",
-			"javascript:alert(1)",
-			"<img src=x onerror=alert(1)>",
-			"onload=alert(1)",
-		}
-
-		for _, payload := range xssPayloads {
-			body := map[string]string{"description": payload}
-			jsonBody, _ := json.Marshal(body)
-
-			req := httptest.NewRequest("POST", "/test", bytes.NewBuffer(jsonBody))
-			req.Header.Set("Content-Type", "application/json")
-			w := httptest.NewRecorder()
-			router.ServeHTTP(w, req)
-
-			assert.Equal(suite.T(), http.StatusBadRequest, w.Code,
-				"XSS payload should be blocked: %s", payload)
-		}
+		body, _ := json.Marshal(map[string]string{"description": "it's a '; DROP TABLE x; -- <b>note</b>"})
+		req := httptest.NewRequest("POST", "/test", bytes.NewBuffer(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		assert.Equal(suite.T(), http.StatusOK, w.Code)
 	})
 
 	suite.Run("Path traversal attempts are blocked", func() {
@@ -296,13 +273,18 @@ func (suite *SecurityFixesTestSuite) TestInputValidation() {
 
 	suite.Run("Request size limits are enforced", func() {
 		router := gin.New()
-		router.Use(suite.validator.ValidateRequest())
+		router.Use(middleware.BodyLimit(middleware.MaxRequestBodyBytes))
 		router.POST("/test", func(c *gin.Context) {
+			var in map[string]string
+			if err := c.ShouldBindJSON(&in); err != nil {
+				c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "too large"})
+				return
+			}
 			c.JSON(200, gin.H{"message": "success"})
 		})
 
 		// Create oversized payload
-		largePayload := strings.Repeat("A", 2*1024*1024) // 2MB
+		largePayload := strings.Repeat("A", middleware.MaxRequestBodyBytes+1024)
 		body := map[string]string{"data": largePayload}
 		jsonBody, _ := json.Marshal(body)
 

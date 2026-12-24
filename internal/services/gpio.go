@@ -172,6 +172,9 @@ func (s *GPIOService) GetByNodeAndPin(nodeID uint, pinNumber int) (*models.GPIOD
 
 // Create creates a new GPIO device
 func (s *GPIOService) Create(req CreateGPIODeviceRequest) (*models.GPIODevice, error) {
+	if err := req.validate(); err != nil {
+		return nil, err
+	}
 	// Validate node exists
 	var node models.Node
 	if err := s.db.DB().First(&node, req.NodeID).Error; err != nil {
@@ -224,6 +227,9 @@ func (s *GPIOService) Create(req CreateGPIODeviceRequest) (*models.GPIODevice, e
 
 // Update updates an existing GPIO device
 func (s *GPIOService) Update(id uint, req UpdateGPIODeviceRequest) (*models.GPIODevice, error) {
+	if err := req.validate(); err != nil {
+		return nil, err
+	}
 	device, err := s.GetByID(id)
 	if err != nil {
 		return nil, err

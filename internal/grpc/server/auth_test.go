@@ -91,3 +91,25 @@ func TestGRPCClusterRoles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "c1", got.Name)
 }
+
+func TestGRPCCreateNodeValidatesInput(t *testing.T) {
+	s, am := newTestServer(t)
+	ctx := ctxWithRole(t, am, middleware.RoleOperator)
+
+	bad := []*pb.CreateNodeRequest{
+		{Name: "bad name; DROP", IpAddress: "10.0.0.1", MacAddress: "02:00:00:00:00:01"},
+		{Name: "n1", IpAddress: "not-an-ip", MacAddress: "02:00:00:00:00:01"},
+		{Name: "n1", IpAddress: "10.0.0.1", MacAddress: "zz"},
+	}
+	for _, req := range bad {
+		_, err := s.CreateNode(ctx, req)
+		assert.Equal(t, codes.InvalidArgument, code(err), "%+v", req)
+	}
+
+	n, err := s.CreateNode(ctx, &pb.CreateNodeRequest{Name: "n1", IpAddress: "10.0.0.1", MacAddress: "02:00:00:00:00:01"})
+	require.NoError(t, err)
+	assert.Equal(t, "n1", n.Name)
+
+	_, err = s.CreateNode(ctx, &pb.CreateNodeRequest{Name: "n1", IpAddress: "10.0.0.2", MacAddress: "02:00:00:00:00:02"})
+	assert.Equal(t, codes.AlreadyExists, code(err))
+}

@@ -13,9 +13,13 @@ import (
 
 var (
 	appPasswordPattern = regexp.MustCompile(`^[\x21-\x7e]{8,128}$`)
-	appTimezonePattern = regexp.MustCompile(`^[A-Za-z0-9_+\-/]{1,64}$`)
-	appIdentPattern    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
-	appHostPattern     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+	// The replication password is written inside a SQL string literal by
+	// replicationScript, so it may not contain quotes, backslashes,
+	// semicolons, backticks or shell/SQL expansion characters.
+	appReplPasswordPattern = regexp.MustCompile(`^[A-Za-z0-9_.~!@#%^*+=:,-]{8,128}$`)
+	appTimezonePattern     = regexp.MustCompile(`^[A-Za-z0-9_+\-/]{1,64}$`)
+	appIdentPattern        = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	appHostPattern         = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
 )
 
 // setting describes one value a caller may give an app.
@@ -47,10 +51,11 @@ func checkPort(v string) error {
 }
 
 var (
-	passwordCheck = checkPattern(appPasswordPattern, "must be 8 to 128 printable characters without spaces")
-	timezoneCheck = checkPattern(appTimezonePattern, "must be a name such as Europe/London")
-	identCheck    = checkPattern(appIdentPattern, "must be lowercase letters, digits and underscores, starting with a letter (32 at most)")
-	hostCheck     = checkPattern(appHostPattern, "must be a host name or IP address")
+	passwordCheck     = checkPattern(appPasswordPattern, "must be 8 to 128 printable characters without spaces")
+	replPasswordCheck = checkPattern(appReplPasswordPattern, "must be 8 to 128 letters, digits or _.~!@#%^*+=:,- (no quotes, backslashes, semicolons or spaces)")
+	timezoneCheck     = checkPattern(appTimezonePattern, "must be a name such as Europe/London")
+	identCheck        = checkPattern(appIdentPattern, "must be lowercase letters, digits and underscores, starting with a letter (32 at most)")
+	hostCheck         = checkPattern(appHostPattern, "must be a host name or IP address")
 )
 
 // appSpec describes one app the agent knows how to run as a container. The
@@ -300,7 +305,7 @@ var appCatalog = map[string]*appSpec{
 			{name: "replication", def: "", check: checkReplication},
 			{name: "primary_host", def: "", check: optional(hostCheck)},
 			{name: "primary_port", def: "3306", check: checkPort},
-			{name: "repl_password", def: "", secretEnv: "REPL_PASSWORD", check: optional(passwordCheck)},
+			{name: "repl_password", def: "", secretEnv: "REPL_PASSWORD", check: optional(replPasswordCheck)},
 		},
 		validate: func(v map[string]string) error {
 			if v["replication"] != "" && v["repl_password"] == "" {

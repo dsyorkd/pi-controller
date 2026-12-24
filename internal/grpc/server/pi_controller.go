@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -134,31 +136,38 @@ func (s *PiControllerServer) CreateNode(ctx context.Context, req *pb.CreateNodeR
 		return nil, err
 	}
 
-	node := models.Node{
+	create := services.CreateNodeRequest{
 		Name:         req.Name,
 		IPAddress:    req.IpAddress,
 		MACAddress:   req.MacAddress,
+		Role:         models.NodeRoleWorker,
 		Architecture: req.Architecture,
 		Model:        req.Model,
 		SerialNumber: req.SerialNumber,
 		CPUCores:     int(req.CpuCores),
 		Memory:       req.Memory,
-		Status:       models.NodeStatusDiscovered,
-		Role:         models.NodeRoleWorker,
 	}
-
 	if req.ClusterId != nil {
 		clusterID := uint(*req.ClusterId)
-		node.ClusterID = &clusterID
+		create.ClusterID = &clusterID
 	}
 
-	result := s.database.DB().Create(&node)
-	if result.Error != nil {
-		s.logger.WithError(result.Error).Error("Failed to create node")
+	// Same validation and uniqueness rules as the REST API.
+	node, err := services.NewNodeService(s.database, s.logger).Create(create)
+	if err != nil {
+		switch {
+		case errors.Is(err, services.ErrInvalidInput):
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		case errors.Is(err, services.ErrAlreadyExists):
+			return nil, status.Error(codes.AlreadyExists, "node already exists")
+		case errors.Is(err, services.ErrNotFound):
+			return nil, status.Error(codes.NotFound, "cluster not found")
+		}
+		s.logger.WithError(err).Error("Failed to create node")
 		return nil, status.Error(codes.Internal, "Failed to create node")
 	}
 
-	return s.nodeToProto(&node), nil
+	return s.nodeToProto(node), nil
 }
 
 // GetNode retrieves a node by ID

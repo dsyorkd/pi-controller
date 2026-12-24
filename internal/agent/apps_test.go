@@ -345,6 +345,9 @@ func TestMariaDBReplicationNeedsItsSettings(t *testing.T) {
 		"no repl password":   {"password": "s3cr3tpass", "replication": "primary"},
 		"replica no primary": {"password": "s3cr3tpass", "replication": "replica", "repl_password": "replpass12"},
 		"bad mode":           {"password": "s3cr3tpass", "replication": "both"},
+		"quote in repl pw":   {"password": "s3cr3tpass", "replication": "primary", "repl_password": "abc'def12345"},
+		"backslash repl pw":  {"password": "s3cr3tpass", "replication": "primary", "repl_password": `abc\def12345`},
+		"semicolon repl pw":  {"password": "s3cr3tpass", "replication": "primary", "repl_password": "abcdef12;drop"},
 		"injection in host":  {"password": "s3cr3tpass", "replication": "replica", "repl_password": "replpass12", "primary_host": "x'; DROP"},
 	} {
 		t.Run(name, func(t *testing.T) {
