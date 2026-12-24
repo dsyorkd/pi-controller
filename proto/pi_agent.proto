@@ -21,6 +21,10 @@ service PiAgentService {
 
   // Network layout of the node: interfaces, addresses, gateway and neighbours.
   rpc GetNetworkInfo(GetNetworkInfoRequest) returns (GetNetworkInfoResponse);
+
+  // Read-only OS inventory for the node page: disks, mounts, services,
+  // pending updates, time sync and DNS.
+  rpc GetSystemInventory(GetSystemInventoryRequest) returns (GetSystemInventoryResponse);
   
   // System metrics
   rpc GetSystemMetrics(GetSystemMetricsRequest) returns (GetSystemMetricsResponse);
@@ -179,6 +183,82 @@ message GetNetworkInfoResponse {
   repeated string dns_servers = 4;
   repeated NetworkNeighbor neighbors = 5;  // ARP table entries
   google.protobuf.Timestamp timestamp = 6;
+}
+
+// Read-only operating system inventory. Every collector is best effort: a part
+// that cannot be read leaves its field empty and adds a line to warnings.
+message GetSystemInventoryRequest {}
+
+message BlockDeviceInfo {
+  string name = 1;
+  string path = 2;
+  string type = 3;                 // disk, part, loop, rom, lvm, crypt, raid
+  int64 size_bytes = 4;
+  string model = 5;
+  string fstype = 6;
+  string label = 7;
+  string mountpoint = 8;
+  bool read_only = 9;
+  bool removable = 10;
+  repeated BlockDeviceInfo children = 11;
+}
+
+message MountInfo {
+  string source = 1;
+  string target = 2;
+  string fstype = 3;
+  string options = 4;
+  int64 total_bytes = 5;
+  int64 used_bytes = 6;
+  int64 avail_bytes = 7;
+  bool network = 8;                // nfs, cifs and similar
+}
+
+message ServiceInfo {
+  string name = 1;                 // unit name, for example ssh.service
+  string description = 2;
+  string load_state = 3;
+  string active_state = 4;
+  string sub_state = 5;
+  string enabled_state = 6;        // enabled, disabled, static, masked, ...
+}
+
+message PackageUpdateInfo {
+  string name = 1;
+  string current_version = 2;
+  string new_version = 3;
+}
+
+message TimeInfo {
+  string timezone = 1;
+  bool ntp_enabled = 2;
+  bool synchronized = 3;
+  string service = 4;              // systemd-timesyncd, chrony, or empty
+  repeated string servers = 5;
+}
+
+message DNSInfo {
+  repeated string servers = 1;
+  repeated string search = 2;
+  string resolver = 3;             // systemd-resolved, networkmanager, static
+}
+
+message GetSystemInventoryResponse {
+  string hostname = 1;
+  string os_name = 2;              // PRETTY_NAME from os-release
+  string architecture = 3;
+  string package_manager = 4;      // apt, dnf, apk, pacman or empty
+  string init_system = 5;          // systemd or empty
+  TimeInfo time = 6;
+  DNSInfo dns = 7;
+  repeated BlockDeviceInfo block_devices = 8;
+  repeated MountInfo mounts = 9;
+  repeated ServiceInfo services = 10;
+  repeated PackageUpdateInfo updates = 11;
+  bool netboot = 12;               // the root filesystem is on the network
+  string netboot_reason = 13;
+  repeated string warnings = 14;
+  google.protobuf.Timestamp timestamp = 15;
 }
 
 // System metrics requests and responses
