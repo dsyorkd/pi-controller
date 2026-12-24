@@ -274,3 +274,11 @@ interrupted installs then; a node that loses the lead stops starting new work,
 and the writes of anything still running are refused by the fleet. Without
 replication there is one node and everything runs as before. Replication is
 still not ready to enable; see the list of open items.
+
+What each node records about agents (when it last answered, upgrade-mode end,
+whether K3s cleanup is pending) stays on that node, so a new leader starts
+without it. It therefore waits one full grace period after taking over before it
+removes any node, and upgrade mode is also written to a shared setting so a node
+being upgraded is kept whichever node the person asked. A removal that still
+needs K3s cleaned off the machine is remembered only on the leader that made it;
+if the lead changes before the node comes back, the cleanup is not retried.

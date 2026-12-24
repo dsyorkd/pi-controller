@@ -50,6 +50,11 @@ type AgentWatcher struct {
 	kube   KubeNodeFactory
 	gate   LeaderGate
 
+	// openedAt is when this node started acting as the leader. What it knows of
+	// the agents' silence is only its own, so it counts from there.
+	openedAt time.Time
+	wasOpen  bool
+
 	interval time.Duration
 	grace    time.Duration
 	now      func() time.Time
@@ -153,12 +158,24 @@ func isLocalNode(n *models.Node) bool {
 // agents that have been silent too long.
 func (w *AgentWatcher) CheckAll(ctx context.Context) {
 	if !w.gate.Open() {
+		w.wasOpen = false
 		return // only the fleet's leader probes and removes, so a node is not removed twice
+	}
+	if !w.wasOpen {
+		w.wasOpen = true
+		w.openedAt = w.now()
 	}
 	var nodes []models.Node
 	if err := w.db.DB().Where("agent_token <> ''").Find(&nodes).Error; err != nil {
 		w.logger.WithError(err).Warn("Could not list nodes to watch")
 		return
+	}
+	for i := range nodes {
+		// Upgrade mode may have been set on another serving node.
+		if t := sharedMaintenance(w.db.DB(), nodes[i].MACAddress); t != nil &&
+			(nodes[i].MaintenanceUntil == nil || t.After(*nodes[i].MaintenanceUntil)) {
+			nodes[i].MaintenanceUntil = t
+		}
 	}
 	results := w.probeAll(ctx, nodes)
 
@@ -215,6 +232,16 @@ func (w *AgentWatcher) probeAll(ctx context.Context, nodes []models.Node) []prob
 
 // silentSince is when the node's silence counts from: its last answer, or the
 // end of upgrade mode if that is later.
+func (w *AgentWatcher) silentSince(n *models.Node) time.Time {
+	t := silentSince(n)
+	// In a fleet this node only knows what it saw itself, so a node that
+	// became the leader waits a full grace period before it removes anyone.
+	if w.gate != nil && w.openedAt.After(t) {
+		t = w.openedAt
+	}
+	return t
+}
+
 func silentSince(n *models.Node) time.Time {
 	var t time.Time
 	if n.AgentSeenAt != nil {
@@ -324,11 +351,11 @@ func (w *AgentWatcher) shouldRemove(n *models.Node, now time.Time) bool {
 	if n.ClusterID == nil || n.IsMaster() || n.InMaintenance(now) {
 		return false
 	}
-	return now.After(silentSince(n).Add(w.grace))
+	return now.After(w.silentSince(n).Add(w.grace))
 }
 
 func (w *AgentWatcher) remove(ctx context.Context, n *models.Node) {
-	w.logger.WithFields(map[string]interface{}{"node_id": n.ID, "node": n.Name, "since": silentSince(n)}).
+	w.logger.WithFields(map[string]interface{}{"node_id": n.ID, "node": n.Name, "since": w.silentSince(n)}).
 		Warn("Agent silent past the grace period; taking the node out of its cluster")
 	cctx, cancel := context.WithTimeout(ctx, watchCallTimeout)
 	defer cancel()
@@ -458,7 +485,7 @@ func (w *AgentWatcher) piNodeState(n *models.Node) k8s.PiNodeState {
 		st.Message = "agent answered but refused the controller; check the agent's token and version"
 	case n.AgentState == AgentStateUnreachable:
 		st.Phase = k8s.PiNodePhaseUnreachable
-		due := silentSince(n).Add(w.grace)
+		due := w.silentSince(n).Add(w.grace)
 		if n.IsMaster() {
 			st.Message = "agent is silent; control plane servers are not removed automatically"
 		} else {
