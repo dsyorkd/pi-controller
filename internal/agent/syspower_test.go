@@ -50,8 +50,16 @@ func powerNode(t *testing.T, active ...string) (sysEnv, *[]string, *sync.Mutex) 
 	changeInFlight = func() string { return "" }
 	t.Cleanup(func() { changeInFlight = changeInFlightOld })
 	powerDelay = 0
-	t.Cleanup(func() { powerDelay = 3 * time.Second; powerMu.Lock(); powerPending = ""; powerMu.Unlock() })
+	t.Cleanup(func() { powerDelay = 3 * time.Second; clearPowerPending() })
 	return e, &log, &mu
+}
+
+// dg is the digest of the plan the person read.
+func dg(t *testing.T, e sysEnv, action string) string {
+	t.Helper()
+	p, err := planPower(context.Background(), e, action)
+	require.NoError(t, err)
+	return p.Digest
 }
 
 func TestAPlanNamesWhatTheNodeIsRunning(t *testing.T) {
@@ -79,7 +87,7 @@ func TestAShutdownNeedsTheNodesNameAndSaysItMayNotComeBack(t *testing.T) {
 	assert.Contains(t, p.ComesBackDetail, "Raspberry Pi")
 
 	for _, typed := range []string{"", "pi-05", "PI-04"} {
-		_, err := applyPower(context.Background(), e, &pb.PowerRequest{Action: "shutdown", ConfirmHostname: typed, Acknowledge: true})
+		_, err := applyPower(context.Background(), e, &pb.PowerRequest{Action: "shutdown", ConfirmHostname: typed, Acknowledge: true, PlanDigest: dg(t, e, "shutdown")})
 		require.Error(t, err, typed)
 		assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	}
@@ -88,7 +96,7 @@ func TestAShutdownNeedsTheNodesNameAndSaysItMayNotComeBack(t *testing.T) {
 	assert.NotContains(t, strings.Join(*log, "\n"), "poweroff")
 	mu.Unlock()
 
-	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "shutdown", ConfirmHostname: "pi-04", Acknowledge: true})
+	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "shutdown", ConfirmHostname: "pi-04", Acknowledge: true, PlanDigest: dg(t, e, "shutdown")})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		mu.Lock()
@@ -103,10 +111,10 @@ func TestARebootNeedsTheWarningsAcknowledgedAndRunsOnce(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 
-	st, err := applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true})
+	st, err := applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: dg(t, e, "reboot")})
 	require.NoError(t, err)
 	assert.Equal(t, "boot-1", st.BootId)
-	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true})
+	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: dg(t, e, "reboot")})
 	require.Error(t, err, "a second request while one is scheduled is refused")
 	require.Eventually(t, func() bool {
 		mu.Lock()
@@ -126,7 +134,7 @@ func TestARestartIsRefusedWhileAnInstallOrAChangeIsRunning(t *testing.T) {
 	p, err := planPower(context.Background(), e, "reboot")
 	require.NoError(t, err)
 	assert.Contains(t, p.Refused, "waiting to be confirmed")
-	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true})
+	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: dg(t, e, "reboot")})
 	require.Error(t, err)
 
 	changeInFlight = func() string { return "" }
@@ -135,7 +143,7 @@ func TestARestartIsRefusedWhileAnInstallOrAChangeIsRunning(t *testing.T) {
 	p, err = planPower(context.Background(), e, "reboot")
 	require.NoError(t, err)
 	assert.Contains(t, p.Refused, "another package manager is running")
-	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true})
+	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: dg(t, e, "reboot")})
 	require.Error(t, err)
 	time.Sleep(20 * time.Millisecond)
 	assert.NotContains(t, strings.Join(*log, "\n"), "systemctl reboot")
@@ -161,7 +169,69 @@ func TestAFailedRestartCommandAllowsANewRequest(t *testing.T) {
 		}
 		return base(ctx, name, args...)
 	}
-	_, err := applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true})
+	_, err := applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: dg(t, e, "reboot")})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { powerMu.Lock(); defer powerMu.Unlock(); return powerPending == "" }, time.Second, 5*time.Millisecond)
+}
+
+func TestARestartIsRefusedWhileAnInstallerRunsAndAnInstallerWhileARestartIsPending(t *testing.T) {
+	e, log, _ := powerNode(t)
+	done, err := beginInstaller()
+	require.NoError(t, err)
+	p, err := planPower(context.Background(), e, "reboot")
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "install is running")
+	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: p.Digest})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	time.Sleep(20 * time.Millisecond)
+	assert.NotContains(t, strings.Join(*log, "\n"), "systemctl reboot")
+	assert.False(t, powerFlag.Load(), "a refused request leaves nothing pending")
+	done()
+
+	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: dg(t, e, "reboot")})
+	require.NoError(t, err)
+	_, err = beginInstaller()
+	require.ErrorIs(t, err, errPowerPending, "an installer cannot start once a restart is scheduled")
+	assert.Zero(t, installersRunning())
+
+	// systemctl said yes but the node never went down: the block lifts by itself.
+	old := powerPendingTTL
+	powerPendingTTL = 10 * time.Millisecond
+	defer func() { powerPendingTTL = old }()
+	clearPowerPending()
+	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: dg(t, e, "reboot")})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		d, err := beginInstaller()
+		if err == nil {
+			d()
+		}
+		return err == nil
+	}, time.Second, 10*time.Millisecond)
+}
+
+func TestAnAcknowledgementOnlyCoversThePlanThePersonRead(t *testing.T) {
+	e, log, _ := powerNode(t)
+	seen := dg(t, e, "reboot")
+	// K3s starts on the node after the plan was shown.
+	base := e.run
+	e.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && len(args) == 2 && args[0] == "is-active" && args[1] == "k3s" {
+			return []byte("active\n"), nil
+		}
+		return base(ctx, name, args...)
+	}
+	_, err := applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: seen})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, err.Error(), "read the plan again")
+	// An acknowledgement with no digest never counts when there are warnings.
+	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true})
+	require.Error(t, err)
+	time.Sleep(20 * time.Millisecond)
+	assert.NotContains(t, strings.Join(*log, "\n"), "systemctl reboot")
+	// Reading the new plan and acknowledging it goes through.
+	_, err = applyPower(context.Background(), e, &pb.PowerRequest{Action: "reboot", Acknowledge: true, PlanDigest: dg(t, e, "reboot")})
+	require.NoError(t, err)
 }

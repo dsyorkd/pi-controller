@@ -31,6 +31,14 @@ func beginInstaller() (done func(), err error) {
 	}
 	installers.n++
 	installers.mu.Unlock()
+	// A reboot or shutdown that is about to start would cut this one off. The restart checks the count after it
+	// sets the flag, and this checks the flag after it counts, so one of the two always sees the other.
+	if powerFlag.Load() {
+		installers.mu.Lock()
+		installers.n--
+		installers.mu.Unlock()
+		return nil, errPowerPending
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {

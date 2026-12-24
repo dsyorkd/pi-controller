@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -28,10 +31,28 @@ const (
 // controller first. It is a variable for tests.
 var powerDelay = 3 * time.Second
 
+// powerPendingTTL is how long a scheduled restart blocks new requests when systemctl said yes but the node
+// never went down (the restart was cancelled or held back).
+var powerPendingTTL = 5 * time.Minute
+
 var (
 	powerMu      sync.Mutex
 	powerPending string // the action already scheduled, until the node goes down
+	powerFlag    atomic.Bool
 )
+
+// errPowerPending is what an installer gets when a restart is about to start: it would be cut off.
+var errPowerPending = fmt.Errorf("the node is about to restart, so nothing that installs software was started; try again when it is back")
+
+// PlanDigest is a short fingerprint of what a plan told the person, so that an acknowledgement covers exactly
+// that and a plan that changed afterwards has to be read again.
+func planDigest(p *pb.PowerPlan) string {
+	h := sha256.New()
+	for _, f := range append([]string{p.Action, p.Hostname, p.Refused, p.ComesBack, p.ComesBackDetail, fmt.Sprint(p.NeedsHostname)}, p.Warnings...) {
+		fmt.Fprintf(h, "%d:%s\n", len(f), f)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
 
 func activeUnit(ctx context.Context, e sysEnv, u string) bool {
 	out, _ := fwRun(ctx, e, systemctl, "is-active", u)
@@ -122,6 +143,8 @@ func planPower(ctx context.Context, e sysEnv, action string) (*pb.PowerPlan, err
 	if p.Refused == "" {
 		if msg := changeInFlight(); msg != "" {
 			p.Refused = msg + ", and a restart now would cut it off"
+		} else if n := installersRunning(); n > 0 {
+			p.Refused = "a K3s or app install is running on this node, and a restart now would cut it off. Wait until it has finished"
 		} else if msg := packageWorkBusy(e); msg != "" {
 			p.Refused = msg + ". Wait until it has finished: a restart in the middle of an install can leave packages half installed"
 		}
@@ -132,6 +155,7 @@ func planPower(ctx context.Context, e sysEnv, action string) (*pb.PowerPlan, err
 	}
 	powerMu.Unlock()
 	p.Warnings = powerWarnings(ctx, e, action)
+	p.Digest = planDigest(p)
 	return p, nil
 }
 
@@ -150,26 +174,44 @@ func applyPower(ctx context.Context, e sysEnv, req *pb.PowerRequest) (*pb.PowerS
 	if len(p.Warnings) > 0 && !req.GetAcknowledge() {
 		return nil, status.Error(codes.FailedPrecondition, "this node runs things a restart interrupts; say that you have read the warnings to go on")
 	}
+	if d := req.GetPlanDigest(); d != p.Digest && (d != "" || len(p.Warnings) > 0) {
+		return nil, status.Error(codes.FailedPrecondition, "things changed on the node since you looked, read the plan again")
+	}
 	powerMu.Lock()
 	if powerPending != "" {
 		powerMu.Unlock()
 		return nil, status.Error(codes.FailedPrecondition, "a "+powerPending+" has already been asked for")
 	}
 	powerPending = p.Action
+	powerFlag.Store(true)
 	powerMu.Unlock()
+	// An installer that began between the plan and now is counted by now, or refused by the flag it sees.
+	if installersRunning() > 0 {
+		clearPowerPending()
+		return nil, status.Error(codes.FailedPrecondition, "a K3s or app install has just started on this node, and a restart now would cut it off")
+	}
 	verb := map[string]string{powerReboot: "reboot", powerShutdown: "poweroff"}[p.Action]
+	delay, ttl := powerDelay, powerPendingTTL
 	go func() {
-		time.Sleep(powerDelay)
+		time.Sleep(delay)
 		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if out, err := e.run(cctx, systemctl, verb); err != nil {
 			log.Printf("power: systemctl %s failed: %v %s", verb, err, firstLine(string(out), nil))
-			powerMu.Lock()
-			powerPending = "" // it did not start; a new request may be made
-			powerMu.Unlock()
+			clearPowerPending() // it did not start; a new request may be made
+			return
 		}
+		// systemctl said yes. If the node is still up after a while the restart was held back or cancelled.
+		time.AfterFunc(ttl, clearPowerPending)
 	}()
 	return &pb.PowerStatus{Action: p.Action, BootId: p.BootId, AtUnix: time.Now().Unix()}, nil
+}
+
+func clearPowerPending() {
+	powerMu.Lock()
+	powerPending = ""
+	powerFlag.Store(false)
+	powerMu.Unlock()
 }
 
 // PlanPower says what a reboot or shutdown would interrupt.

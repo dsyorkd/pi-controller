@@ -2,13 +2,40 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"net"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
+
+// powerProbePorts are the TCP ports tried to see whether a node whose agent stopped answering is still up: ssh,
+// and the agent's usual port (the agent may be the very thing that stopped).
+var powerProbePorts = []int{22, 9091}
+
+// nodeAnswers says whether anything on the host still answers on the network. A refused connection counts: it
+// comes from the node's own network stack. Silence for the whole timeout does not. It is a variable for tests.
+var nodeAnswers = func(host string) bool {
+	for _, port := range powerProbePorts {
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 2*time.Second)
+		if err == nil {
+			_ = c.Close()
+			return true
+		}
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return true
+		}
+	}
+	return false
+}
 
 // Timings for waiting on a restart; variables for tests.
 var (
@@ -22,6 +49,8 @@ type PowerRequest struct {
 	Action          string `json:"action"`
 	ConfirmHostname string `json:"confirm_hostname,omitempty"`
 	Acknowledge     bool   `json:"acknowledge,omitempty"`
+	// PlanDigest is the digest of the plan the person read. An acknowledgement covers that plan only.
+	PlanDigest string `json:"plan_digest,omitempty"`
 }
 
 // PowerPlanView is what a restart would interrupt, from the node and from what the controller knows of its cluster.
@@ -33,6 +62,7 @@ type PowerPlanView struct {
 	ComesBack       string   `json:"comes_back"`
 	ComesBackDetail string   `json:"comes_back_detail"`
 	NeedsHostname   bool     `json:"needs_hostname"`
+	Digest          string   `json:"digest"`
 }
 
 // PowerStateView follows a restart until the node is back (or gone).
@@ -105,7 +135,12 @@ func (s *NodeSystemService) PlanPower(ctx context.Context, nodeID uint, action s
 	}
 	v := &PowerPlanView{Action: p.Action, Hostname: p.Hostname, Refused: p.Refused, Warnings: append([]string{}, p.Warnings...),
 		ComesBack: p.ComesBack, ComesBackDetail: p.ComesBackDetail, NeedsHostname: p.NeedsHostname}
-	v.Warnings = append(v.Warnings, s.clusterPowerWarnings(node)...)
+	cluster := s.clusterPowerWarnings(node)
+	v.Warnings = append(v.Warnings, cluster...)
+	// The node's own digest and a digest of what the controller added: the agent checks its part again at the
+	// moment of the action, and the controller checks the rest.
+	ch := sha256.Sum256([]byte(strings.Join(cluster, "\n")))
+	v.Digest = p.Digest + ":" + hex.EncodeToString(ch[:])
 	if st := powerTrack.get(nodeID); st != nil && st.State == "waiting" && v.Refused == "" {
 		v.Refused = "a " + st.Action + " of this node is already under way"
 	}
@@ -128,6 +163,12 @@ func (s *NodeSystemService) ApplyPower(ctx context.Context, nodeID uint, req Pow
 	if len(plan.Warnings) > 0 && !req.Acknowledge {
 		return nil, fmt.Errorf("%w: this node runs things a restart interrupts; say that you have read the warnings to go on", ErrConflict)
 	}
+	agentDigest, clusterDigest, _ := strings.Cut(req.PlanDigest, ":")
+	if req.PlanDigest != "" || len(plan.Warnings) > 0 {
+		if _, fresh, _ := strings.Cut(plan.Digest, ":"); clusterDigest != fresh || agentDigest == "" {
+			return nil, fmt.Errorf("%w: things changed since you looked, read the plan again", ErrConflict)
+		}
+	}
 	node, err := s.loadNode(nodeID)
 	if err != nil {
 		return nil, err
@@ -136,7 +177,7 @@ func (s *NodeSystemService) ApplyPower(ctx context.Context, nodeID uint, req Pow
 	if err := s.db.DB().Create(rec).Error; err != nil {
 		return nil, fmt.Errorf("record the action: %w", err)
 	}
-	st, err := s.agent.ApplyPower(ctx, node, &pb.PowerRequest{Action: req.Action, ConfirmHostname: req.ConfirmHostname, Acknowledge: req.Acknowledge})
+	st, err := s.agent.ApplyPower(ctx, node, &pb.PowerRequest{Action: req.Action, ConfirmHostname: req.ConfirmHostname, Acknowledge: req.Acknowledge, PlanDigest: agentDigest})
 	if err != nil {
 		result, detail := models.NodeActionFailed, ""
 		if timedOut(err) {
@@ -153,17 +194,17 @@ func (s *NodeSystemService) ApplyPower(ctx context.Context, nodeID uint, req Pow
 	view := &PowerStateView{Action: req.Action, State: "waiting", StartedAt: started, Detail: "the node was told to " + map[string]string{"reboot": "restart", "shutdown": "shut down"}[req.Action]}
 	powerTrack.set(nodeID, view)
 	_ = s.db.DB().Model(rec).Updates(map[string]any{"result": models.NodeActionOK, "detail": "scheduled; waiting to see the node " + map[string]string{"reboot": "come back", "shutdown": "go down"}[req.Action]}).Error
-	go s.watchPower(node, rec, st.GetBootId(), req.Action, started)
+	limit := powerRebootWait
+	if req.Action == "shutdown" {
+		limit = powerShutdownWait
+	}
+	go s.watchPower(node, rec, st.GetBootId(), req.Action, started, limit, powerPollEvery, nodeAnswers)
 	out := *view
 	return &out, nil
 }
 
 // watchPower follows the node until it has restarted or gone down, or the time is up.
-func (s *NodeSystemService) watchPower(node *models.Node, rec *models.NodeAction, oldBoot, action string, started time.Time) {
-	limit := powerRebootWait
-	if action == "shutdown" {
-		limit = powerShutdownWait
-	}
+func (s *NodeSystemService) watchPower(node *models.Node, rec *models.NodeAction, oldBoot, action string, started time.Time, limit, pollEvery time.Duration, answers func(string) bool) {
 	finish := func(state, detail string) {
 		secs := int(time.Since(started).Seconds())
 		powerTrack.set(node.ID, &PowerStateView{Action: action, State: state, StartedAt: started, Seconds: secs, Detail: detail})
@@ -173,8 +214,9 @@ func (s *NodeSystemService) watchPower(node *models.Node, rec *models.NodeAction
 		}
 		_ = s.db.DB().Model(rec).Updates(map[string]any{"result": result, "detail": detail}).Error
 	}
+	unconfirmed := false
 	for time.Since(started) < limit {
-		time.Sleep(powerPollEvery)
+		time.Sleep(pollEvery)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		p, err := s.agent.PlanPower(ctx, node, &pb.PowerRequest{Action: "reboot"})
 		cancel()
@@ -183,9 +225,22 @@ func (s *NodeSystemService) watchPower(node *models.Node, rec *models.NodeAction
 			finish("back", fmt.Sprintf("the node restarted and answered again after %d seconds", int(time.Since(started).Seconds())))
 			return
 		case action == "shutdown" && err != nil:
-			finish("off", fmt.Sprintf("the node stopped answering after %d seconds", int(time.Since(started).Seconds())))
-			return
+			// The agent closes its own server first when it is asked to stop and then waits for installers, so
+			// its silence alone does not mean the node is off. Off needs the rest of the node to be silent too.
+			if !answers(node.IPAddress) {
+				finish("off", fmt.Sprintf("the node stopped answering after %d seconds", int(time.Since(started).Seconds())))
+				return
+			}
+			unconfirmed = true
+			powerTrack.set(node.ID, &PowerStateView{Action: action, State: "waiting", StartedAt: started, Seconds: int(time.Since(started).Seconds()),
+				Detail: "the agent stopped answering, but the node still answers on the network; it may still be finishing something"})
+		case action == "shutdown":
+			unconfirmed = false
 		}
+	}
+	if action == "shutdown" && unconfirmed {
+		finish("still_running", "the agent stopped answering, but the node still answers on the network; it may still be finishing something, so it is not shown as off")
+		return
 	}
 	if action == "reboot" {
 		finish("not_back", fmt.Sprintf("the node did not come back within %d minutes; it may still be starting, or it may need someone at it", int(limit.Minutes())))
@@ -208,4 +263,19 @@ func SetPowerPollForTest(d time.Duration) func() {
 	old := powerPollEvery
 	powerPollEvery = d
 	return func() { powerPollEvery = old }
+}
+
+// SetPowerProbeForTest replaces the network check and shortens the wait for a shutdown; it returns what puts
+// them back.
+func SetPowerProbeForTest(answers func(host string) bool, shutdownWait time.Duration) func() {
+	oldA, oldW := nodeAnswers, powerShutdownWait
+	nodeAnswers, powerShutdownWait = answers, shutdownWait
+	return func() { nodeAnswers, powerShutdownWait = oldA, oldW }
+}
+
+// ResetPowerForTest forgets every restart the controller was following.
+func ResetPowerForTest() {
+	powerTrack.mu.Lock()
+	powerTrack.by = nil
+	powerTrack.mu.Unlock()
 }

@@ -501,6 +501,7 @@ message PowerRequest {
   string action = 1;            // reboot or shutdown
   string confirm_hostname = 2;
   bool acknowledge = 3;
+  string plan_digest = 4;       // the digest of the plan the person read; a different fresh plan is refused
 }
 
 // PowerPlan says what a reboot or shutdown would interrupt, and whether it is refused.
@@ -513,6 +514,7 @@ message PowerPlan {
   string comes_back = 6;        // yes, unknown or no: whether the node can start again by itself
   string comes_back_detail = 7;
   bool needs_hostname = 8;      // the person must type the node's name
+  string digest = 9;            // of the action, name, refusal, warnings and comes-back text
 }
 
 // PowerStatus says the request was accepted; the restart follows a moment later.

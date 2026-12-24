@@ -59,7 +59,8 @@ func (f *fakeSystemAgent) PlanPower(_ context.Context, _ *models.Node, req *pb.P
 	if f.power.down {
 		return nil, fmt.Errorf("agent unreachable")
 	}
-	return &pb.PowerPlan{Action: req.Action, Hostname: "pi-04", BootId: f.power.boot, Warnings: f.power.warnings, ComesBack: "yes", NeedsHostname: req.Action == "shutdown"}, nil
+	return &pb.PowerPlan{Action: req.Action, Hostname: "pi-04", BootId: f.power.boot, Warnings: f.power.warnings, ComesBack: "yes", NeedsHostname: req.Action == "shutdown",
+		Digest: "digest-" + strings.Join(f.power.warnings, "|")}, nil
 }
 
 func (f *fakeSystemAgent) ApplyPower(_ context.Context, _ *models.Node, req *pb.PowerRequest) (*pb.PowerStatus, error) {
@@ -69,6 +70,10 @@ func (f *fakeSystemAgent) ApplyPower(_ context.Context, _ *models.Node, req *pb.
 	}
 	f.power.mu.Lock()
 	defer f.power.mu.Unlock()
+	// Like the node: an acknowledgement covers the plan that was read, and only that.
+	if d := req.PlanDigest; d != "digest-"+strings.Join(f.power.warnings, "|") && (d != "" || len(f.power.warnings) > 0) {
+		return nil, status.Error(codes.FailedPrecondition, "things changed on the node since you looked, read the plan again")
+	}
 	f.power.applied = req
 	return &pb.PowerStatus{Action: req.Action, BootId: f.power.boot}, nil
 }
