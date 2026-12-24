@@ -10,6 +10,9 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/logger"
 )
 
+// fleetNodeNoun names what these handlers act on in error responses.
+const fleetNodeNoun = "fleet node"
+
 // VoterAdmitter adds a node to the fleet's shared-state group. It works on the
 // leader only.
 type VoterAdmitter interface {
@@ -57,7 +60,7 @@ func (h *VoterHandler) Admit(c *gin.Context) {
 		err = h.voters.AddVoter(req.ID, req.Addr)
 	}
 	if err != nil {
-		respondServiceError(c, h.log, err, "fleet node", "Could not admit the node to the fleet")
+		respondServiceError(c, h.log, err, fleetNodeNoun, "Could not admit the node to the fleet")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"admitted": req.ID})
@@ -88,13 +91,13 @@ func (h *VoterHandler) Remove(c *gin.Context) {
 	if h.revoker != nil {
 		n, err := h.revoker.RevokeNode(id)
 		if err != nil {
-			respondServiceError(c, h.log, err, "fleet node", "The node's certificates could not be revoked, so it was not removed; try again")
+			respondServiceError(c, h.log, err, fleetNodeNoun, "The node's certificates could not be revoked, so it was not removed; try again")
 			return
 		}
 		revoked = n
 	}
 	if err := h.voters.RemoveServer(id); err != nil {
-		respondServiceError(c, h.log, err, "fleet node", "The node's certificates are revoked but it could not be removed from the group; remove it again")
+		respondServiceError(c, h.log, err, fleetNodeNoun, "The node's certificates are revoked but it could not be removed from the group; remove it again")
 		return
 	}
 	h.log.WithField("node", id).WithField("revoked", revoked).Warn("Node removed from the fleet")

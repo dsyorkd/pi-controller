@@ -148,6 +148,10 @@ func (s *FleetEnrolService) Redeem(tokenID string, csrPEM []byte, mac string) (c
 	// two tokens made before either was used could both pass.
 	issueMu.Lock()
 	defer issueMu.Unlock()
+	// A request that lost a race for this same token is just unauthorized.
+	if _, lerr := s.load(tokenID); lerr != nil {
+		return nil, nil, ErrUnauthorized
+	}
 	if !rec.Replace {
 		live, err := liveIssued(s.db.DB(), rec.ID)
 		if err != nil {
