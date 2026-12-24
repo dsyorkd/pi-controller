@@ -174,3 +174,44 @@ func TestAReplacementWithoutACertificateClearsThePinButKeepsTheNodeTLSOnly(t *te
 	assert.False(t, ok, "the old pin is gone")
 	assert.False(t, pins.IsLegacy(approval.Node), "a node that has had a pin never gets the plaintext fallback back")
 }
+
+func TestAMACStoredInUpperCaseStillCountsAsKnown(t *testing.T) {
+	s := newJoinFixture(t)
+	// A node created some other way (the admin API) with a dashed, upper-case MAC.
+	require.NoError(t, s.db.DB().Create(&models.Node{Name: "admin-made", IPAddress: "192.0.2.3", MACAddress: "AA-BB-CC-00-00-80",
+		Status: models.NodeStatusDiscovered, Role: models.NodeRoleWorker}).Error)
+	var stored models.Node
+	require.NoError(t, s.db.DB().Where("name = ?", "admin-made").First(&stored).Error)
+	assert.Equal(t, "aa:bb:cc:00:00:80", stored.MACAddress, "writes are normalised")
+
+	token, _, err := s.CreateToken("", 0)
+	require.NoError(t, err)
+	_, err = s.Join(JoinRequest{Token: token, Name: "other", MACAddress: "aa:bb:cc:00:00:80", IPAddress: "192.0.2.4"})
+	assert.ErrorIs(t, err, ErrConflict)
+	_, err = s.Join(JoinRequest{Token: token, Name: "other", MACAddress: "AA:BB:CC:00:00:80", IPAddress: "192.0.2.4"})
+	assert.ErrorIs(t, err, ErrConflict, "the spelling of the join does not matter either")
+}
+
+func TestAnyReplacedNodeBecomesTLSOnly(t *testing.T) {
+	s := newJoinFixture(t)
+	pins := NewAgentPins(s.db)
+	s.SetAgentPins(pins)
+	old := joinOnce(t, s, "pi", "aa:bb:cc:00:00:81") // never pinned
+	require.NoError(t, pins.MarkLegacyCutoff())
+	assert.True(t, pins.IsLegacy(old.Node))
+
+	_, jr, err := s.CreateRequest(askToJoin("pi", "aa:bb:cc:00:00:81"), "203.0.113.3")
+	require.NoError(t, err)
+	approval, err := s.ApproveRequest(jr.ID, true)
+	require.NoError(t, err)
+	assert.False(t, pins.IsLegacy(approval.Node), "a replaced node is TLS-only, pinned or not")
+}
+
+func TestARefusalNeverNamesANodeToSomeoneWithoutAValidToken(t *testing.T) {
+	s := newJoinFixture(t)
+	joinOnce(t, s, "secret-name", "aa:bb:cc:00:00:90")
+	_, err := s.Join(JoinRequest{Token: "pijt_nonsense", Name: "x", MACAddress: "aa:bb:cc:00:00:90", IPAddress: "192.0.2.1"})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "secret-name")
+	assert.ErrorIs(t, err, ErrUnauthorized)
+}

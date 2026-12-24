@@ -147,6 +147,11 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 	}
 	err = s.db.DB().Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
+		allow, live := liveToken(tx, req.Token)
+		if !live {
+			return ErrUnauthorized
+		}
+		req.Replace = allow
 		// Atomically consume the token: only one concurrent caller can win.
 		res := tx.Model(&models.JoinToken{}).
 			Where("token_hash = ? AND used_at IS NULL AND expires_at > ?", hashToken(req.Token), now).
@@ -158,7 +163,6 @@ func (s *JoinService) Join(req JoinRequest) (*JoinResult, error) {
 			return ErrUnauthorized
 		}
 
-		req.Replace = tokenAllowsReplace(tx, req.Token)
 		node, created, err := upsertNode(tx, req, agentToken)
 		if err != nil {
 			return err

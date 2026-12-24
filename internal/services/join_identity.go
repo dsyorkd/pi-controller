@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -120,6 +121,10 @@ func (s *JoinService) recordPin(nodeID uint, fingerprint string, replaced bool) 
 	if !replaced {
 		return false
 	}
+	// A replaced node is TLS-only from now on, pinned or not.
+	if err := s.pins.MarkTLSOnly(nodeID); err != nil {
+		s.log.WithError(err).WithField("node_id", nodeID).Error("Could not mark a replaced node as TLS-only")
+	}
 	if _, had := s.pins.Pin(nodeID); !had {
 		return false
 	}
@@ -130,9 +135,15 @@ func (s *JoinService) recordPin(nodeID uint, fingerprint string, replaced bool) 
 	return true
 }
 
-// tokenAllowsReplace reports whether the join token was issued with allow_replace.
-func tokenAllowsReplace(db *gorm.DB, plain string) bool {
+// liveToken says whether the join token exists, is unused and has not expired,
+// and whether it was issued with allow_replace. Anything that would tell the
+// caller about existing nodes (a refusal names the node) must wait until this
+// is true: the join endpoint is public.
+func liveToken(db *gorm.DB, plain string) (allowReplace, ok bool) {
 	var t models.JoinToken
-	res := db.Where("token_hash = ?", hashToken(plain)).Limit(1).Find(&t)
-	return res.Error == nil && res.RowsAffected == 1 && t.AllowReplace
+	res := db.Where("token_hash = ? AND used_at IS NULL AND expires_at > ?", hashToken(plain), time.Now()).Limit(1).Find(&t)
+	if res.Error != nil || res.RowsAffected != 1 {
+		return false, false
+	}
+	return t.AllowReplace, true
 }

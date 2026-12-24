@@ -59,6 +59,12 @@ func (p *AgentPins) ClearPin(nodeID uint) error {
 	return deleteSettings(p.db.DB(), p.repl, pinKey(nodeID))
 }
 
+// MarkTLSOnly records that a node must never be reached in plaintext, without
+// giving it a pin.
+func (p *AgentPins) MarkTLSOnly(nodeID uint) error {
+	return putSetting(p.db.DB(), p.repl, hadPinKey(nodeID), "1")
+}
+
 // hasHadPin reports whether the node has ever been pinned.
 func (p *AgentPins) hasHadPin(nodeID uint) bool {
 	var s models.Setting

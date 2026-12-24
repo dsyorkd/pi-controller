@@ -34,7 +34,11 @@ func (s *JoinService) createTokenReplicated(jt *models.JoinToken) (*models.JoinT
 // one wins on every node.
 func (s *JoinService) joinReplicated(req JoinRequest, agentToken string) (*JoinResult, bool, error) {
 	// Refuse a takeover before the token is spent, so a refusal does not burn it.
-	req.Replace = tokenAllowsReplace(s.db.DB(), req.Token)
+	allow, live := liveToken(s.db.DB(), req.Token)
+	if !live {
+		return nil, false, errors.Wrap(ErrUnauthorized, "invalid or expired join token")
+	}
+	req.Replace = allow
 	existing, err := registeredNode(s.db.DB(), req.MACAddress)
 	if err != nil {
 		return nil, false, err

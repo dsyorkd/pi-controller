@@ -1,7 +1,11 @@
 package migrations
 
 import (
+	"log"
+
 	"gorm.io/gorm"
+
+	"github.com/dsyorkd/pi-controller/internal/models"
 )
 
 // getAllMigrations returns all migration definitions in chronological order
@@ -188,6 +192,12 @@ func getAllMigrations() []MigrationDefinition {
 				ALTER TABLE join_tokens DROP COLUMN allow_replace;
 				`).Error
 			},
+		},
+		{
+			ID:          "20261224000003",
+			Description: "Store node MAC addresses in one spelling",
+			Up:          canonicalizeNodeMACs,
+			Down:        func(db *gorm.DB) error { return nil },
 		},
 	}
 }
@@ -476,4 +486,38 @@ func dropClusterK3sColumns(db *gorm.DB) error {
 	ALTER TABLE clusters DROP COLUMN status_message;
 	ALTER TABLE clusters DROP COLUMN node_token;
 	`).Error
+}
+
+// canonicalizeNodeMACs rewrites stored MAC addresses to lower case with colons.
+// A row whose canonical form is already used by another node is logged and left
+// alone rather than failing the migration.
+func canonicalizeNodeMACs(db *gorm.DB) error {
+	var rows []struct {
+		ID         uint
+		MACAddress string
+	}
+	if err := db.Raw("SELECT id, mac_address FROM nodes WHERE mac_address IS NOT NULL AND mac_address <> ''").Scan(&rows).Error; err != nil {
+		return err
+	}
+	taken := make(map[string]uint, len(rows))
+	for _, r := range rows {
+		if models.CanonicalMAC(r.MACAddress) == r.MACAddress {
+			taken[r.MACAddress] = r.ID
+		}
+	}
+	for _, r := range rows {
+		want := models.CanonicalMAC(r.MACAddress)
+		if want == r.MACAddress {
+			continue
+		}
+		if other, clash := taken[want]; clash {
+			log.Printf("migration: node %d keeps MAC %q: its normal form %q is already node %d", r.ID, r.MACAddress, want, other)
+			continue
+		}
+		if err := db.Exec("UPDATE nodes SET mac_address = ? WHERE id = ?", want, r.ID).Error; err != nil {
+			return err
+		}
+		taken[want] = r.ID
+	}
+	return nil
 }
