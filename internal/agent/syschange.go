@@ -219,6 +219,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return dnsChange{}, nil
 	case changeKindNetwork:
 		return networkChange{}, nil
+	case changeKindMount:
+		return mountChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
