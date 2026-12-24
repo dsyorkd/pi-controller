@@ -33,6 +33,8 @@ type SystemAgent interface {
 	Sensors(ctx context.Context, node *models.Node) (*pb.GetSensorsResponse, error)
 	GetBootLine(ctx context.Context, node *models.Node) (*pb.BootLineView, error)
 	BootLineAction(ctx context.Context, node *models.Node, req *pb.BootLineRequest) (*pb.BootLineView, error)
+	GetPiConfig(ctx context.Context, node *models.Node) (*pb.PiConfigView, error)
+	PiConfigAction(ctx context.Context, node *models.Node, req *pb.PiConfigRequest) (*pb.PiConfigView, error)
 	Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlResponse, error)
 	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)

@@ -508,3 +508,40 @@ func (h *NodeSystemHandler) BootLineAction(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, out)
 }
+
+// PiConfig shows the hardware settings in a Raspberry Pi's config.txt. Admin only.
+func (h *NodeSystemHandler) PiConfig(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.PiConfig(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read config.txt") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// PiConfigAction stages, keeps or discards a change of config.txt. Admin only; audited.
+func (h *NodeSystemHandler) PiConfigAction(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.PiConfigRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action"})
+		return
+	}
+	out, err := h.service.PiConfigAction(c.Request.Context(), id, req, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to change config.txt") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
