@@ -28,6 +28,8 @@ const (
 	PiAgentService_GetSystemInfo_FullMethodName       = "/pi_agent.PiAgentService/GetSystemInfo"
 	PiAgentService_GetNetworkInfo_FullMethodName      = "/pi_agent.PiAgentService/GetNetworkInfo"
 	PiAgentService_GetSystemInventory_FullMethodName  = "/pi_agent.PiAgentService/GetSystemInventory"
+	PiAgentService_ServiceAction_FullMethodName       = "/pi_agent.PiAgentService/ServiceAction"
+	PiAgentService_GetServiceLogs_FullMethodName      = "/pi_agent.PiAgentService/GetServiceLogs"
 	PiAgentService_GetSystemMetrics_FullMethodName    = "/pi_agent.PiAgentService/GetSystemMetrics"
 	PiAgentService_StreamSystemMetrics_FullMethodName = "/pi_agent.PiAgentService/StreamSystemMetrics"
 	PiAgentService_InstallK3S_FullMethodName          = "/pi_agent.PiAgentService/InstallK3s"
@@ -58,6 +60,9 @@ type PiAgentServiceClient interface {
 	// Read-only OS inventory for the node page: disks, mounts, services,
 	// pending updates, time sync and DNS.
 	GetSystemInventory(ctx context.Context, in *GetSystemInventoryRequest, opts ...grpc.CallOption) (*GetSystemInventoryResponse, error)
+	// Service control (systemd). Typed: a validated unit name and one action.
+	ServiceAction(ctx context.Context, in *ServiceActionRequest, opts ...grpc.CallOption) (*ServiceActionResponse, error)
+	GetServiceLogs(ctx context.Context, in *GetServiceLogsRequest, opts ...grpc.CallOption) (*GetServiceLogsResponse, error)
 	// System metrics
 	GetSystemMetrics(ctx context.Context, in *GetSystemMetricsRequest, opts ...grpc.CallOption) (*GetSystemMetricsResponse, error)
 	StreamSystemMetrics(ctx context.Context, in *StreamSystemMetricsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SystemMetricsResponse], error)
@@ -165,6 +170,26 @@ func (c *piAgentServiceClient) GetSystemInventory(ctx context.Context, in *GetSy
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetSystemInventoryResponse)
 	err := c.cc.Invoke(ctx, PiAgentService_GetSystemInventory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) ServiceAction(ctx context.Context, in *ServiceActionRequest, opts ...grpc.CallOption) (*ServiceActionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ServiceActionResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_ServiceAction_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetServiceLogs(ctx context.Context, in *GetServiceLogsRequest, opts ...grpc.CallOption) (*GetServiceLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetServiceLogsResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetServiceLogs_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -280,6 +305,9 @@ type PiAgentServiceServer interface {
 	// Read-only OS inventory for the node page: disks, mounts, services,
 	// pending updates, time sync and DNS.
 	GetSystemInventory(context.Context, *GetSystemInventoryRequest) (*GetSystemInventoryResponse, error)
+	// Service control (systemd). Typed: a validated unit name and one action.
+	ServiceAction(context.Context, *ServiceActionRequest) (*ServiceActionResponse, error)
+	GetServiceLogs(context.Context, *GetServiceLogsRequest) (*GetServiceLogsResponse, error)
 	// System metrics
 	GetSystemMetrics(context.Context, *GetSystemMetricsRequest) (*GetSystemMetricsResponse, error)
 	StreamSystemMetrics(*StreamSystemMetricsRequest, grpc.ServerStreamingServer[SystemMetricsResponse]) error
@@ -329,6 +357,12 @@ func (UnimplementedPiAgentServiceServer) GetNetworkInfo(context.Context, *GetNet
 }
 func (UnimplementedPiAgentServiceServer) GetSystemInventory(context.Context, *GetSystemInventoryRequest) (*GetSystemInventoryResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSystemInventory not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ServiceAction(context.Context, *ServiceActionRequest) (*ServiceActionResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ServiceAction not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetServiceLogs(context.Context, *GetServiceLogsRequest) (*GetServiceLogsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetServiceLogs not implemented")
 }
 func (UnimplementedPiAgentServiceServer) GetSystemMetrics(context.Context, *GetSystemMetricsRequest) (*GetSystemMetricsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSystemMetrics not implemented")
@@ -537,6 +571,42 @@ func _PiAgentService_GetSystemInventory_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_ServiceAction_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ServiceActionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ServiceAction(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ServiceAction_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ServiceAction(ctx, req.(*ServiceActionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetServiceLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetServiceLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetServiceLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetServiceLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetServiceLogs(ctx, req.(*GetServiceLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_GetSystemMetrics_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetSystemMetricsRequest)
 	if err := dec(in); err != nil {
@@ -716,6 +786,14 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSystemInventory",
 			Handler:    _PiAgentService_GetSystemInventory_Handler,
+		},
+		{
+			MethodName: "ServiceAction",
+			Handler:    _PiAgentService_ServiceAction_Handler,
+		},
+		{
+			MethodName: "GetServiceLogs",
+			Handler:    _PiAgentService_GetServiceLogs_Handler,
 		},
 		{
 			MethodName: "GetSystemMetrics",
