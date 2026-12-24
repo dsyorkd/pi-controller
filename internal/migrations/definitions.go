@@ -165,6 +165,14 @@ func getAllMigrations() []MigrationDefinition {
 			},
 			Down: func(db *gorm.DB) error { return db.Exec("DROP TABLE IF EXISTS network_objects").Error },
 		},
+		{
+			ID:          "20261224000001",
+			Description: "Add users.token_version so logout and password changes can end sessions",
+			Up: func(db *gorm.DB) error {
+				return db.Exec("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0").Error
+			},
+			Down: func(db *gorm.DB) error { return db.Exec("ALTER TABLE users DROP COLUMN token_version").Error },
+		},
 	}
 }
 

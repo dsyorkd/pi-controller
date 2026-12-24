@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -26,6 +27,8 @@ const (
 	UserRoleKey = "user_role"
 	// TokenTypeKey is the context key for token type
 	TokenTypeKey = "token_type"
+	// TokenExpiryKey is the context key for the time the access token expires
+	TokenExpiryKey = "token_expires_at"
 )
 
 // Role constants for authorization
@@ -47,6 +50,8 @@ type JWTClaims struct {
 	UserID    string `json:"user_id"`
 	Role      string `json:"role"`
 	TokenType string `json:"token_type"`
+	// Version is the user's TokenVersion when the token was issued.
+	Version int `json:"ver,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -62,6 +67,10 @@ type AuthConfig struct {
 	RateLimitPerMinute int           `yaml:"rate_limit_per_minute"`
 	RequireHTTPS       bool          `yaml:"require_https"`
 	EnableAuditLog     bool          `yaml:"enable_audit_log"`
+	// TrustedProxies are the addresses or networks whose X-Forwarded-Proto
+	// header is believed when RequireHTTPS is on. Anyone else can set that
+	// header to anything, so it is ignored for them.
+	TrustedProxies []string `yaml:"trusted_proxies"`
 }
 
 // DefaultAuthConfig returns environment-aware default authentication configuration
@@ -96,6 +105,39 @@ type AuthManager struct {
 
 	mu     sync.RWMutex
 	secret []byte
+
+	sessionCheck SessionCheck
+	proxyOnce    sync.Once
+	proxyNets    []*net.IPNet
+}
+
+// SessionCheck decides whether a signed token still stands for a live session.
+// It returns the user's current role, so a role change or a disabled account
+// takes effect at once rather than when the token expires.
+type SessionCheck func(userID string, version int) (role string, ok bool)
+
+// SetSessionCheck installs the check Auth runs on every access token.
+func (am *AuthManager) SetSessionCheck(f SessionCheck) {
+	am.mu.Lock()
+	am.sessionCheck = f
+	am.mu.Unlock()
+}
+
+// CheckSession reports whether the session behind validated claims is still
+// alive and returns the role the account has now. Tokens that are not user
+// sessions, and managers with no check installed, pass unchanged.
+func (am *AuthManager) CheckSession(claims *JWTClaims) (string, bool) {
+	check := am.currentSessionCheck()
+	if check == nil || claims.TokenType != TokenTypeAccess {
+		return claims.Role, true
+	}
+	return check(claims.UserID, claims.Version)
+}
+
+func (am *AuthManager) currentSessionCheck() SessionCheck {
+	am.mu.RLock()
+	defer am.mu.RUnlock()
+	return am.sessionCheck
 }
 
 // signingSecret returns the current signing secret.
@@ -133,6 +175,9 @@ func NewAuthManager(config *AuthConfig, logger logger.Interface) (*AuthManager, 
 	return am, nil
 }
 
+// MinJWTSecretBytes is the shortest signing secret accepted.
+const MinJWTSecretBytes = 32
+
 // loadSecret loads the JWT secret from config or file, generates if missing
 func (am *AuthManager) loadSecret() error {
 	// Try to load from file first
@@ -141,6 +186,9 @@ func (am *AuthManager) loadSecret() error {
 		if err != nil {
 			return fmt.Errorf("failed to read JWT secret file: %w", err)
 		}
+		if len(data) < MinJWTSecretBytes {
+			return fmt.Errorf("JWT secret file must hold at least %d bytes", MinJWTSecretBytes)
+		}
 		am.secret = data
 		am.logger.Info("JWT secret loaded from file")
 		return nil
@@ -148,6 +196,9 @@ func (am *AuthManager) loadSecret() error {
 
 	// Use provided secret
 	if len(am.config.JWTSecret) > 0 {
+		if len(am.config.JWTSecret) < MinJWTSecretBytes {
+			return fmt.Errorf("JWT secret must be at least %d bytes", MinJWTSecretBytes)
+		}
 		am.secret = am.config.JWTSecret
 		am.logger.Info("JWT secret loaded from config")
 		return nil
@@ -173,6 +224,12 @@ func (am *AuthManager) AccessTokenTTL() time.Duration {
 
 // GenerateToken generates a JWT token for the given user
 func (am *AuthManager) GenerateToken(userID, role, tokenType string) (string, error) {
+	return am.GenerateSessionToken(userID, role, tokenType, 0)
+}
+
+// GenerateSessionToken is GenerateToken for a user session: the token carries
+// the user's current token version so it can be revoked.
+func (am *AuthManager) GenerateSessionToken(userID, role, tokenType string, version int) (string, error) {
 	now := time.Now().UTC()
 	var expiry time.Duration
 
@@ -191,6 +248,7 @@ func (am *AuthManager) GenerateToken(userID, role, tokenType string) (string, er
 		UserID:    userID,
 		Role:      role,
 		TokenType: tokenType,
+		Version:   version,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    "pi-controller",
 			Subject:   userID,
@@ -222,12 +280,8 @@ func (am *AuthManager) GenerateToken(userID, role, tokenType string) (string, er
 func (am *AuthManager) ValidateToken(tokenString string) (*JWTClaims, error) {
 	// Parse token with validation
 	token, err := jwt.ParseWithClaims(tokenString, &JWTClaims{}, func(token *jwt.Token) (interface{}, error) {
-		// Validate signing method
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-		}
 		return am.signingSecret(), nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired(), jwt.WithIssuer("pi-controller"))
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse token: %w", err)
@@ -247,6 +301,12 @@ func (am *AuthManager) ValidateToken(tokenString string) (*JWTClaims, error) {
 		return nil, errors.New("missing role in token")
 	}
 
+	switch claims.TokenType {
+	case TokenTypeAccess, TokenTypeRefresh, TokenTypeAPI:
+	default:
+		return nil, fmt.Errorf("invalid token type: %q", claims.TokenType)
+	}
+
 	// Validate role
 	if !isValidRole(claims.Role) {
 		return nil, fmt.Errorf("invalid role: %s", claims.Role)
@@ -259,7 +319,7 @@ func (am *AuthManager) ValidateToken(tokenString string) (*JWTClaims, error) {
 func (am *AuthManager) Auth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Check HTTPS requirement
-		if am.config.RequireHTTPS && c.Request.Header.Get("X-Forwarded-Proto") != "https" && c.Request.TLS == nil {
+		if !am.secureTransport(c) {
 			am.auditLog(c, "auth_failure", "HTTPS required", "")
 			c.JSON(http.StatusUpgradeRequired, gin.H{
 				"error":   "HTTPS Required",
@@ -321,12 +381,87 @@ func (am *AuthManager) Auth() gin.HandlerFunc {
 			return
 		}
 
+		// A signed token only counts while the session behind it is alive. The
+		// role comes from the account, not the token, so changes apply at once.
+		role, alive := am.CheckSession(claims)
+		if !alive {
+			am.auditLog(c, "auth_failure", "Session ended", claims.UserID)
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error":   "Unauthorized",
+				"message": "Invalid or expired token",
+			})
+			c.Abort()
+			return
+		}
+
 		// Set context values
 		c.Set(UserIDKey, claims.UserID)
-		c.Set(UserRoleKey, claims.Role)
+		c.Set(UserRoleKey, role)
 		c.Set(TokenTypeKey, claims.TokenType)
+		if claims.ExpiresAt != nil {
+			c.Set(TokenExpiryKey, claims.ExpiresAt.Time)
+		}
 
 		am.auditLog(c, "auth_success", "Authentication successful", claims.UserID)
+		c.Next()
+	}
+}
+
+// secureTransport reports whether the request arrived over TLS, or whether TLS
+// is not required. X-Forwarded-Proto is believed only from a trusted proxy.
+func (am *AuthManager) secureTransport(c *gin.Context) bool {
+	if !am.config.RequireHTTPS || c.Request.TLS != nil {
+		return true
+	}
+	if c.Request.Header.Get("X-Forwarded-Proto") != "https" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(c.Request.RemoteAddr)
+	if err != nil {
+		host = c.Request.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	for _, n := range am.trustedProxyNets() {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (am *AuthManager) trustedProxyNets() []*net.IPNet {
+	am.proxyOnce.Do(func() {
+		for _, p := range am.config.TrustedProxies {
+			if !strings.Contains(p, "/") {
+				if ip := net.ParseIP(p); ip != nil {
+					if ip.To4() != nil {
+						p += "/32"
+					} else {
+						p += "/128"
+					}
+				}
+			}
+			if _, n, err := net.ParseCIDR(p); err == nil {
+				am.proxyNets = append(am.proxyNets, n)
+			}
+		}
+	})
+	return am.proxyNets
+}
+
+// RequireSecureTransport refuses plain-HTTP requests when HTTPS is required.
+// Put it in front of login and refresh, which are public but carry passwords
+// and tokens.
+func (am *AuthManager) RequireSecureTransport() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !am.secureTransport(c) {
+			c.JSON(http.StatusUpgradeRequired, gin.H{"error": "HTTPS Required", "message": "This API requires HTTPS"})
+			c.Abort()
+			return
+		}
 		c.Next()
 	}
 }
@@ -446,7 +581,7 @@ func (am *AuthManager) auditLog(c *gin.Context, eventType, message, userID strin
 		"user_agent": c.GetHeader("User-Agent"),
 		"method":     c.Request.Method,
 		"path":       c.Request.URL.Path,
-		"request_id": c.GetHeader("X-Request-ID"),
+		"request_id": requestIDOf(c),
 	}).Info("Auth event")
 }
 
@@ -546,4 +681,15 @@ func EnsureSecretFile(path string) error {
 		return fmt.Errorf("failed to write JWT secret file: %w", err)
 	}
 	return nil
+}
+
+// requestIDOf returns the ID the RequestID middleware assigned to this request,
+// falling back to the client-supplied header.
+func requestIDOf(c *gin.Context) string {
+	if id, ok := c.Get("request_id"); ok {
+		if s, ok := id.(string); ok {
+			return s
+		}
+	}
+	return c.GetHeader("X-Request-ID")
 }

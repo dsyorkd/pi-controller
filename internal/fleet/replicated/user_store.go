@@ -17,6 +17,7 @@ type UserRecord struct {
 	PasswordHash string `json:"password_hash"`
 	Role         string `json:"role"`
 	Disabled     bool   `json:"disabled,omitempty"`
+	TokenVersion int    `json:"token_version,omitempty"`
 }
 
 // UserStore keeps replicated accounts, so a login works on any serving node.
@@ -49,7 +50,7 @@ func upsertUser(tx *gorm.DB, r UserRecord) error {
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
-	u.Username, u.PasswordHash, u.Role, u.Disabled = r.Username, r.PasswordHash, r.Role, r.Disabled
+	u.Username, u.PasswordHash, u.Role, u.Disabled, u.TokenVersion = r.Username, r.PasswordHash, r.Role, r.Disabled, r.TokenVersion
 	if u.Role == "" {
 		u.Role = "viewer"
 	}
@@ -64,7 +65,7 @@ func (s UserStore) Snapshot() ([]byte, error) {
 	}
 	out := make([]UserRecord, 0, len(users))
 	for _, u := range users {
-		out = append(out, UserRecord{Username: u.Username, PasswordHash: u.PasswordHash, Role: u.Role, Disabled: u.Disabled})
+		out = append(out, UserRecord{Username: u.Username, PasswordHash: u.PasswordHash, Role: u.Role, Disabled: u.Disabled, TokenVersion: u.TokenVersion})
 	}
 	return json.Marshal(out)
 }

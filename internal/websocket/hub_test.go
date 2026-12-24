@@ -70,3 +70,23 @@ func TestCloseDisconnectsClientsAndRefusesNew(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, 503, resp.StatusCode)
 }
+
+func TestConnectionEndsWhenItsTokenExpires(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := NewHub(logger.Default())
+	r := gin.New()
+	r.GET("/ws", func(c *gin.Context) {
+		c.Set("token_expires_at", time.Now().Add(300*time.Millisecond))
+		h.Handler()(c)
+	})
+	ts := httptest.NewServer(r)
+	t.Cleanup(ts.Close)
+	t.Cleanup(h.Close)
+
+	conn := dial(t, ts)
+	require.Eventually(t, func() bool { return h.ClientCount() == 1 }, time.Second, 10*time.Millisecond)
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, _, err := conn.ReadMessage()
+	assert.Error(t, err, "the server closes the connection when the token expires")
+	require.Eventually(t, func() bool { return h.ClientCount() == 0 }, time.Second, 10*time.Millisecond)
+}

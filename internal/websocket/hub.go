@@ -120,6 +120,14 @@ func (h *Hub) Handler() gin.HandlerFunc {
 		h.clients[cl] = struct{}{}
 		h.mu.Unlock()
 
+		// The token that opened this connection expires; so does the connection.
+		if exp, ok := c.Get("token_expires_at"); ok {
+			if t, ok := exp.(time.Time); ok {
+				timer := time.AfterFunc(time.Until(t), cl.close)
+				defer timer.Stop()
+			}
+		}
+
 		go cl.writePump()
 		cl.readPump() // returns when the connection ends
 	}

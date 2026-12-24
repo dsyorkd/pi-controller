@@ -512,6 +512,7 @@ func setupDatabaseForMigration(config *storage.Config, logger *logger.Logger) (*
 // makes sure an initial admin account exists.
 func setupAuth(cfg *config.Config, db *storage.Database, log *logger.Logger, repl services.Replicator) (*middleware.AuthManager, error) {
 	authCfg := middleware.DefaultAuthConfig()
+	authCfg.TrustedProxies = cfg.API.TrustedProxies
 	if secret := os.Getenv("PI_CONTROLLER_JWT_SECRET"); secret != "" {
 		authCfg.JWTSecret = []byte(secret)
 	} else {
