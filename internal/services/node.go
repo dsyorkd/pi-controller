@@ -71,6 +71,13 @@ type UpdateNodeRequest struct {
 	NodeName      *string            `json:"node_name,omitempty" validate:"omitempty,max=100"`
 }
 
+// TouchesIdentity reports whether the request changes where a node is, what it
+// claims to be or where it sits: the fields that decide where the controller
+// sends the node's agent token and cluster commands.
+func (r UpdateNodeRequest) TouchesIdentity() bool {
+	return r.IPAddress != nil || r.MACAddress != nil || r.Status != nil || r.Role != nil || r.ClusterID != nil
+}
+
 // NodeListOptions represents options for listing nodes
 type NodeListOptions struct {
 	ClusterID   *uint

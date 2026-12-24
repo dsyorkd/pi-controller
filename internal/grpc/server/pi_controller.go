@@ -132,7 +132,9 @@ func (s *PiControllerServer) ListClusters(ctx context.Context, req *pb.ListClust
 
 // CreateNode creates a new node
 func (s *PiControllerServer) CreateNode(ctx context.Context, req *pb.CreateNodeRequest) (*pb.Node, error) {
-	if _, err := s.authorize(ctx, middleware.RoleOperator); err != nil {
+	// A node registered by hand gets the credentials the controller sends to its
+	// address, so this is an admin action, as in REST.
+	if _, err := s.authorize(ctx, middleware.RoleAdmin); err != nil {
 		return nil, err
 	}
 

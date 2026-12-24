@@ -488,7 +488,9 @@ func (s *Server) setupRoutes() {
 			nodes.GET("/:id/apps/:app", s.requireRole("viewer"), appHandler.Status)
 
 			// Write operations - require operator role
-			nodes.POST("", s.requireRole("operator"), nodeHandler.Create)
+			// Registering a node by hand names the address the controller will send
+			// that node's credentials to, so it is an admin action.
+			nodes.POST("", s.requireRole("admin"), nodeHandler.Create)
 			nodes.PUT("/:id", s.requireRole("operator"), nodeHandler.Update)
 			nodes.POST("/:id/provision", s.requireRole("operator"), nodeHandler.Provision)
 			nodes.POST("/:id/deprovision", s.requireRole("operator"), nodeHandler.Deprovision)

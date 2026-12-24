@@ -68,9 +68,14 @@ func TestGRPCEnforcesRoles(t *testing.T) {
 	_, err = s.ListClusters(viewer, &pb.ListClustersRequest{})
 	assert.NoError(t, err)
 
-	// An operator can create
+	// An operator cannot register a node by hand (it names where credentials go)
 	op := ctxWithRole(t, am, middleware.RoleOperator)
-	node, err := s.CreateNode(op, req)
+	_, err = s.CreateNode(op, req)
+	assert.Equal(t, codes.PermissionDenied, code(err))
+
+	// An admin can
+	admin := ctxWithRole(t, am, middleware.RoleAdmin)
+	node, err := s.CreateNode(admin, req)
 	require.NoError(t, err)
 	_, err = s.GetNode(viewer, &pb.GetNodeRequest{Id: node.Id})
 	assert.NoError(t, err)
@@ -94,7 +99,7 @@ func TestGRPCClusterRoles(t *testing.T) {
 
 func TestGRPCCreateNodeValidatesInput(t *testing.T) {
 	s, am := newTestServer(t)
-	ctx := ctxWithRole(t, am, middleware.RoleOperator)
+	ctx := ctxWithRole(t, am, middleware.RoleAdmin)
 
 	bad := []*pb.CreateNodeRequest{
 		{Name: "bad name; DROP", IpAddress: "10.0.0.1", MacAddress: "02:00:00:00:00:01"},

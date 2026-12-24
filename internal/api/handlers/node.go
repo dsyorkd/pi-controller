@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/services"
@@ -109,6 +110,13 @@ func (h *NodeHandler) Update(c *gin.Context) {
 	var req services.UpdateNodeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": err.Error()})
+		return
+	}
+
+	// Where a node is, what it is, and which cluster it belongs to decide where the
+	// controller sends its agent token and K3s commands, so only an admin changes them.
+	if role := middleware.GetUserRole(c); role != "" && role != middleware.RoleAdmin && req.TouchesIdentity() {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden", "message": "Changing a node's address, MAC address, status, role or cluster needs the admin role"})
 		return
 	}
 
