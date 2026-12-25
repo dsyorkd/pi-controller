@@ -226,6 +226,48 @@ func (h *NodeSystemHandler) ApplyPartition(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// PlanLvm says what an LVM change would do and whether it is allowed. Nothing is written.
+func (h *NodeSystemHandler) PlanLvm(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.LvmRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action (createvg, createlv or extendlv) and the names it needs"})
+		return
+	}
+	out, err := h.service.PlanLvm(c.Request.Context(), id, req)
+	if h.fail(c, err, "Failed to plan the LVM change") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// ApplyLvm makes one LVM change. Admin only; audited.
+func (h *NodeSystemHandler) ApplyLvm(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.LvmRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send the plan's request with the plan's digest and the confirmation"})
+		return
+	}
+	out, err := h.service.ApplyLvm(c.Request.Context(), id, req, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to change LVM") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // ServiceLogs returns the newest journal lines of a service.
 func (h *NodeSystemHandler) ServiceLogs(c *gin.Context) {
 	if h.unavailable(c) {

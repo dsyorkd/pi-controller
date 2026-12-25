@@ -52,6 +52,8 @@ const (
 	PiAgentService_GetAccessControl_FullMethodName          = "/pi_agent.PiAgentService/GetAccessControl"
 	PiAgentService_PlanPartition_FullMethodName             = "/pi_agent.PiAgentService/PlanPartition"
 	PiAgentService_ApplyPartition_FullMethodName            = "/pi_agent.PiAgentService/ApplyPartition"
+	PiAgentService_PlanLvm_FullMethodName                   = "/pi_agent.PiAgentService/PlanLvm"
+	PiAgentService_ApplyLvm_FullMethodName                  = "/pi_agent.PiAgentService/ApplyLvm"
 	PiAgentService_GetFirmware_FullMethodName               = "/pi_agent.PiAgentService/GetFirmware"
 	PiAgentService_GetStorageLayout_FullMethodName          = "/pi_agent.PiAgentService/GetStorageLayout"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
@@ -126,6 +128,8 @@ type PiAgentServiceClient interface {
 	GetAccessControl(ctx context.Context, in *GetAccessControlRequest, opts ...grpc.CallOption) (*GetAccessControlResponse, error)
 	PlanPartition(ctx context.Context, in *PartitionRequest, opts ...grpc.CallOption) (*PartitionPlan, error)
 	ApplyPartition(ctx context.Context, in *PartitionRequest, opts ...grpc.CallOption) (*PartitionResult, error)
+	PlanLvm(ctx context.Context, in *LvmRequest, opts ...grpc.CallOption) (*LvmPlan, error)
+	ApplyLvm(ctx context.Context, in *LvmRequest, opts ...grpc.CallOption) (*LvmResult, error)
 	GetFirmware(ctx context.Context, in *GetFirmwareRequest, opts ...grpc.CallOption) (*GetFirmwareResponse, error)
 	GetStorageLayout(ctx context.Context, in *GetStorageLayoutRequest, opts ...grpc.CallOption) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
@@ -503,6 +507,26 @@ func (c *piAgentServiceClient) ApplyPartition(ctx context.Context, in *Partition
 	return out, nil
 }
 
+func (c *piAgentServiceClient) PlanLvm(ctx context.Context, in *LvmRequest, opts ...grpc.CallOption) (*LvmPlan, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LvmPlan)
+	err := c.cc.Invoke(ctx, PiAgentService_PlanLvm_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) ApplyLvm(ctx context.Context, in *LvmRequest, opts ...grpc.CallOption) (*LvmResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LvmResult)
+	err := c.cc.Invoke(ctx, PiAgentService_ApplyLvm_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) GetFirmware(ctx context.Context, in *GetFirmwareRequest, opts ...grpc.CallOption) (*GetFirmwareResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetFirmwareResponse)
@@ -827,6 +851,8 @@ type PiAgentServiceServer interface {
 	GetAccessControl(context.Context, *GetAccessControlRequest) (*GetAccessControlResponse, error)
 	PlanPartition(context.Context, *PartitionRequest) (*PartitionPlan, error)
 	ApplyPartition(context.Context, *PartitionRequest) (*PartitionResult, error)
+	PlanLvm(context.Context, *LvmRequest) (*LvmPlan, error)
+	ApplyLvm(context.Context, *LvmRequest) (*LvmResult, error)
 	GetFirmware(context.Context, *GetFirmwareRequest) (*GetFirmwareResponse, error)
 	GetStorageLayout(context.Context, *GetStorageLayoutRequest) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
@@ -972,6 +998,12 @@ func (UnimplementedPiAgentServiceServer) PlanPartition(context.Context, *Partiti
 }
 func (UnimplementedPiAgentServiceServer) ApplyPartition(context.Context, *PartitionRequest) (*PartitionResult, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ApplyPartition not implemented")
+}
+func (UnimplementedPiAgentServiceServer) PlanLvm(context.Context, *LvmRequest) (*LvmPlan, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PlanLvm not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ApplyLvm(context.Context, *LvmRequest) (*LvmResult, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApplyLvm not implemented")
 }
 func (UnimplementedPiAgentServiceServer) GetFirmware(context.Context, *GetFirmwareRequest) (*GetFirmwareResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetFirmware not implemented")
@@ -1669,6 +1701,42 @@ func _PiAgentService_ApplyPartition_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_PlanLvm_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LvmRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).PlanLvm(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_PlanLvm_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).PlanLvm(ctx, req.(*LvmRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_ApplyLvm_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LvmRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ApplyLvm(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ApplyLvm_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ApplyLvm(ctx, req.(*LvmRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_GetFirmware_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetFirmwareRequest)
 	if err := dec(in); err != nil {
@@ -2286,6 +2354,14 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ApplyPartition",
 			Handler:    _PiAgentService_ApplyPartition_Handler,
+		},
+		{
+			MethodName: "PlanLvm",
+			Handler:    _PiAgentService_PlanLvm_Handler,
+		},
+		{
+			MethodName: "ApplyLvm",
+			Handler:    _PiAgentService_ApplyLvm_Handler,
 		},
 		{
 			MethodName: "GetFirmware",

@@ -576,6 +576,36 @@ func (c *Client) ApplyPartition(ctx context.Context, node *models.Node, req *pb.
 	return resp, nil
 }
 
+// PlanLvm says what an LVM change would do and whether it is allowed; nothing is written.
+func (c *Client) PlanLvm(ctx context.Context, node *models.Node, req *pb.LvmRequest) (*pb.LvmPlan, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PlanLvm(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s lvm plan: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// ApplyLvm makes one LVM change.
+func (c *Client) ApplyLvm(ctx context.Context, node *models.Node, req *pb.LvmRequest) (*pb.LvmResult, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 7*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ApplyLvm(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s lvm: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ServiceAction runs one validated systemd action on the node.
 func (c *Client) ServiceAction(ctx context.Context, node *models.Node, unit, action string) (*pb.ServiceInfo, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
