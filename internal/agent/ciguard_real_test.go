@@ -106,14 +106,7 @@ func realRunnerUnpack(t *testing.T, ctx context.Context, g *CIGuard, sh func(str
 	require.NoError(t, os.MkdirAll(c.p.workdir, 0o755))
 	require.NoError(t, os.Chown(c.p.workdir, uid, uid))
 
-	const digest = "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
-	for _, src := range []string{"public.ecr.aws/docker/library/alpine", "mirror.gcr.io/library/alpine", "docker.io/library/alpine"} {
-		if _, err := c.asJob(ctx, uid, "podman", "pull", "-q", src+"@"+digest); err == nil {
-			c.image = src + "@" + digest
-			break
-		}
-	}
-	require.NotEmpty(t, c.image, "the test image could not be pulled from any registry")
+	c.image = pullFromAny(t, ctx, c, uid, "", []string{"public.ecr.aws/docker/library/alpine", "mirror.gcr.io/library/alpine", "docker.io/library/alpine"}, "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc")
 	out, err := c.asJob(ctx, uid, "podman", "run", "--rm", "--network", "none", c.image, "sha256sum", "/bin/busybox")
 	require.NoError(t, err, out)
 	sum := strings.Fields(out)[0]
@@ -155,21 +148,7 @@ func realRunnerImage(t *testing.T, ctx context.Context, g *CIGuard, sh func(stri
 	sources := []string{"docker.io/gitea/act_runner", "mirror.gcr.io/gitea/act_runner"}
 
 	for _, platform := range []string{"amd64", "arm64"} {
-		var image string
-		for round := 1; round <= 4 && image == ""; round++ {
-			for _, src := range sources {
-				if out, err := c.asJob(ctx, uid, "podman", "pull", "-q", "--platform", "linux/"+platform, src+"@"+digest); err == nil {
-					image = src + "@" + digest
-					break
-				} else {
-					t.Logf("pull %s for %s: %s", src, platform, oneLine([]byte(out)))
-				}
-			}
-			if image == "" {
-				time.Sleep(time.Duration(round*15) * time.Second)
-			}
-		}
-		require.NotEmpty(t, image, "the runner image for %s could not be pulled from any registry: the sums are not proven", platform)
+		image := pullFromAny(t, ctx, c, uid, platform, sources, digest)
 		id, err := c.asJob(ctx, uid, "podman", "create", "--platform", "linux/"+platform, image)
 		require.NoError(t, err, id)
 		copyTo := filepath.Join(c.p.workdir, platform+".bin")
@@ -190,4 +169,26 @@ func realRunnerImage(t *testing.T, ctx context.Context, g *CIGuard, sh func(stri
 			assert.Contains(t, out, ciRunnerVersion)
 		}
 	}
+}
+
+// pullFromAny pulls the same digest from each registry in turn, a few rounds with a pause between, because each registry
+// turns away shared CI runners now and then. It fails the test when none gives it. The platform may be empty.
+func pullFromAny(t *testing.T, ctx context.Context, c *CIRunner, uid int, platform string, sources []string, digest string) string {
+	t.Helper()
+	for round := 1; round <= 4; round++ {
+		for _, src := range sources {
+			args := []string{"podman", "pull", "-q"}
+			if platform != "" {
+				args = append(args, "--platform", "linux/"+platform)
+			}
+			if out, err := c.asJob(ctx, uid, append(args, src+"@"+digest)...); err == nil {
+				return src + "@" + digest
+			} else {
+				t.Logf("pull %s: %s", src, oneLine([]byte(out)))
+			}
+		}
+		time.Sleep(time.Duration(round*15) * time.Second)
+	}
+	require.FailNow(t, "the image could not be pulled from any registry after retries: what it proves is not proven")
+	return ""
 }
