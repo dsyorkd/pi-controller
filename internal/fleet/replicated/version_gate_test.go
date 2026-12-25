@@ -45,12 +45,29 @@ func allBuildsKnowFormat2(ms ...*member) {
 	}
 }
 
-func lastStamp(t *testing.T, m *member) int {
+// lastCommandLog returns the newest log entry that holds a Command. Raft also writes entries of its own (a
+// no-op when a node becomes leader, membership changes), and an election that happens during a slow test
+// must not make the newest entry one of those.
+func lastCommandLog(t *testing.T, m *member) raft.Log {
 	t.Helper()
 	last, err := m.node.logs.LastIndex()
 	require.NoError(t, err)
-	var l raft.Log
-	require.NoError(t, m.node.logs.GetLog(last, &l))
+	for i := last; i > 0; i-- {
+		var l raft.Log
+		if err := m.node.logs.GetLog(i, &l); err != nil {
+			continue // compacted away
+		}
+		if l.Type == raft.LogCommand {
+			return l
+		}
+	}
+	t.Fatal("the log holds no command")
+	return raft.Log{}
+}
+
+func lastStamp(t *testing.T, m *member) int {
+	t.Helper()
+	l := lastCommandLog(t, m)
 	var c Command
 	require.NoError(t, json.Unmarshal(l.Data, &c))
 	return c.V
@@ -186,9 +203,5 @@ func TestAWriteFromAFollowerNeedingANewerFormatIsRefused(t *testing.T) {
 
 func lastLogJSON(t *testing.T, m *member) string {
 	t.Helper()
-	last, err := m.node.logs.LastIndex()
-	require.NoError(t, err)
-	var l raft.Log
-	require.NoError(t, m.node.logs.GetLog(last, &l))
-	return string(l.Data)
+	return string(lastCommandLog(t, m).Data)
 }

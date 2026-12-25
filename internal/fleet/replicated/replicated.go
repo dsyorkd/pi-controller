@@ -207,9 +207,11 @@ func Start(cfg Config) (*Node, error) {
 		rc.Logger = warnLogger(cfg.Warn)
 	}
 	if cfg.Fast {
-		rc.HeartbeatTimeout = 100 * time.Millisecond
-		rc.ElectionTimeout = 100 * time.Millisecond
-		rc.LeaderLeaseTimeout = 50 * time.Millisecond
+		// Short enough that tests are quick, long enough that a busy CI runner running the race detector does
+		// not starve a leader of its heartbeats and make it step down mid-test.
+		rc.HeartbeatTimeout = 250 * time.Millisecond
+		rc.ElectionTimeout = 250 * time.Millisecond
+		rc.LeaderLeaseTimeout = 125 * time.Millisecond
 		rc.CommitTimeout = 10 * time.Millisecond
 		// Small batches, so a node that is far behind catches up in several steps.
 		rc.MaxAppendEntries = 8

@@ -35,6 +35,7 @@ type fakeSystemAgent struct {
 	calls       []string
 	jobState    string
 	jobErr      string
+	lastLogs    *pb.GetLogsRequest
 	lastChange  *pb.SystemChange // the change the node was last asked to plan or apply
 	power       *fakePower       // when set, what the node says about a restart
 	format      *fakeFormat      // when set, the node's one data disk
@@ -168,6 +169,14 @@ func (f *fakeSystemAgent) PiConfigAction(_ context.Context, _ *models.Node, req 
 	return &pb.PiConfigView{Supported: true, State: "staged", Diff: []string{"+ dtparam=i2c_arm=on"}}, nil
 }
 
+func (f *fakeSystemAgent) GetWifi(context.Context, *models.Node) (*pb.WifiView, error) {
+	f.calls = append(f.calls, "wifi")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.WifiView{Supported: true, RadioEnabled: true, Devices: []*pb.WifiDevice{{Name: "wlan0", State: "connected", Connection: "Home", Ssid: "Home"}}}, nil
+}
+
 func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlResponse, error) {
 	f.calls = append(f.calls, "sysctl")
 	if f.err != nil {
@@ -190,6 +199,23 @@ func (f *fakeSystemAgent) Accounts(context.Context, *models.Node) (*pb.GetAccoun
 		return nil, f.err
 	}
 	return &pb.GetAccountsResponse{Known: true, CanChange: true, SudoGroup: "sudo", Users: []*pb.AccountUser{{Name: "pi", Uid: 1000, Password: "set"}}}, nil
+}
+
+func (f *fakeSystemAgent) Jobs(context.Context, *models.Node) (*pb.GetJobsResponse, error) {
+	f.calls = append(f.calls, "jobs")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetJobsResponse{TimersKnown: true, CronKnown: true, Timers: []*pb.JobTimer{{Unit: "backup.timer", NextUnix: 1798000000}}}, nil
+}
+
+func (f *fakeSystemAgent) Logs(_ context.Context, _ *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error) {
+	f.calls = append(f.calls, "logs")
+	f.lastLogs = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetLogsResponse{Scanned: 1, Entries: []*pb.LogEntry{{Priority: 0, Source: "kernel", Message: "panic"}}}, nil
 }
 
 func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecurityResponse, error) {
@@ -432,6 +458,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/bootline", "viewer", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/wifi", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/wifi", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/piconfig", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/piconfig", "viewer", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/piconfig", "operator", http.StatusForbidden},
@@ -441,6 +469,9 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/sensors", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/accounts", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/accounts", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/jobs", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/logs", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/logs", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "operator", http.StatusForbidden},
@@ -1103,6 +1134,34 @@ func TestAKernelSettingTypedWithALeadingZeroOrSignIsStillSeenAsDone(t *testing.T
 	}
 }
 
+func TestJobsAndLogsAreAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/jobs", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "backup.timer")
+	rec = rawCall(srv, "GET", "/api/v1/nodes/1/system/logs?unit=ssh.service&priority=3&since=6h&boot=previous&kernel=true&text=fail&lines=50", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"priority":0`, "emergency is a real priority, not a missing one")
+	assert.Contains(t, rec.Body.String(), `"time_ms":0`)
+	l := agent.lastLogs
+	require.NotNil(t, l)
+	assert.Equal(t, "ssh.service", l.Unit)
+	assert.EqualValues(t, 3, l.Priority)
+	assert.Equal(t, "6h", l.Since)
+	assert.Equal(t, "previous", l.Boot)
+	assert.True(t, l.Kernel)
+	assert.Equal(t, "fail", l.Text)
+	assert.EqualValues(t, 50, l.Lines)
+	for _, q := range []string{"priority=9", "priority=x", "lines=0", "lines=5000", "text=a%0Ab"} {
+		assert.Equal(t, http.StatusBadRequest, rawCall(srv, "GET", "/api/v1/nodes/1/system/logs?"+q, "", "").Code, q)
+	}
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "reading is not an action")
+}
+
 func TestAReadingOfExactlyZeroIsSentNotLeftOut(t *testing.T) {
 	srv, db := systemServer(t, &fakeSystemAgent{zeroSensors: true})
 	addNode(t, db)
@@ -1154,4 +1213,53 @@ func TestABanPastTheFirstHundredIsNotRolledBackForNotBeingInTheShortList(t *test
 	body = `{"kind":"security","security_action":"fail2ban_unban","security_jail":"sshd","security_ip":"198.51.100.5"}`
 	rec = rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
 	assert.GreaterOrEqual(t, rec.Code, 400, "the address is still in the list, so the change did not take")
+}
+
+func TestAWifiPassphraseReachesTheNodeAndNothingElse(t *testing.T) {
+	const secret = "correct-horse-battery"
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"wifi","interface":"wlan0","wifi_action":"connect","wifi_ssid":"Cafe","wifi_passphrase":"` + secret + `"}`
+	plan := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body)
+	require.Less(t, plan.Code, 300, plan.Body.String())
+	assert.NotContains(t, plan.Body.String(), secret)
+	require.NotNil(t, agent.lastChange)
+	assert.Equal(t, secret, agent.lastChange.WifiPassphrase, "the node gets it")
+
+	apply := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Less(t, apply.Code, 300, apply.Body.String())
+	assert.NotContains(t, apply.Body.String(), secret)
+
+	var rows []models.NodeAction
+	require.NoError(t, db.DB().Find(&rows).Error)
+	require.NotEmpty(t, rows)
+	for _, r := range rows {
+		assert.NotContains(t, fmt.Sprintf("%+v", r), secret, "the audit trail does not hold it")
+	}
+	assert.Equal(t, "join Cafe on wlan0", rows[0].Target)
+
+	// Printing a request never shows it either.
+	req := services.SystemChangeRequest{Kind: "wifi", WifiPassphrase: secret}
+	assert.NotContains(t, fmt.Sprintf("%v %+v %#v %s", req, req, req, req), secret)
+
+	// Too long a passphrase and a line break are refused without echoing it.
+	for _, bad := range []string{strings.Repeat("x", 129), "line\nbreak-pass"} {
+		rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"wifi","interface":"wlan0","wifi_action":"connect","wifi_ssid":"Cafe","wifi_passphrase":"`+bad+`"}`)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.NotContains(t, rec.Body.String(), bad)
+	}
+}
+
+func TestTheWifiViewIsAdminOnlyAndReadOnly(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/wifi", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "wlan0")
+	assert.Equal(t, []string{"wifi"}, agent.calls)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n)
 }

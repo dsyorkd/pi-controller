@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -80,6 +81,9 @@ type appSpec struct {
 	uid int
 	// endpoints lists the ports the app listens on, given its main port.
 	endpoints func(port int) []*pb.AppEndpoint
+	// finish, when set, completes the app's own first-time setup once its container has started. It only runs when
+	// the caller gave an admin_password, which is kept in memory and never reaches the container or a command line.
+	finish func(ctx context.Context, m *AppManager, v map[string]string, web int) error
 }
 
 // prepare checks the caller's settings against the spec, fills in defaults,
@@ -494,7 +498,15 @@ var appCatalog = map[string]*appSpec{
 			{name: "db_user", def: "app", check: identCheck},
 			{name: "db_password", required: true, secretEnv: "WORDPRESS_DB_PASSWORD", check: passwordCheck},
 			webPortSetting("8082"), // 80 belongs to K3s's ingress on cluster nodes
+			// The next four finish WordPress's first-time setup when an admin_password is given; see finishWordPress.
+			{name: "admin_user", def: "admin", check: adminUserCheck},
+			{name: "admin_password", check: allowEmpty(passwordCheck)},
+			{name: "admin_email", def: "admin@example.com", check: emailCheck},
+			{name: "site_title", def: "My site", check: titleCheck},
+			// "skip" says another web server on the same database does the setup, so this one must not report the site as taken.
+			{name: "site_setup", def: "auto", check: checkPattern(regexp.MustCompile(`^(auto|skip)$`), "must be auto or skip")},
 		},
+		finish: finishWordPress,
 		run: func(v map[string]string, dir string) []string {
 			return []string{
 				"-p", v["web_port"] + ":80/tcp",

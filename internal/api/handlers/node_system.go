@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -355,6 +356,55 @@ func (h *NodeSystemHandler) Accounts(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Jobs returns the node's scheduled jobs. Admin only (a command line can hold a secret); read only.
+func (h *NodeSystemHandler) Jobs(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Jobs(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's scheduled jobs") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Logs returns journal entries through the filters in the query: unit, priority, since, boot, kernel, text, lines.
+// Admin only (a log can hold anything a program printed); read only.
+func (h *NodeSystemHandler) Logs(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	prio, err := strconv.Atoi(c.DefaultQuery("priority", "-1"))
+	if err != nil || prio < -1 || prio > 7 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "priority is a number from 0 to 7"})
+		return
+	}
+	lines, err := strconv.Atoi(c.DefaultQuery("lines", "200"))
+	if err != nil || lines < 1 || lines > 1000 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "lines must be a number from 1 to 1000"})
+		return
+	}
+	req := &pb.GetLogsRequest{Unit: c.Query("unit"), Priority: int32(prio), Since: c.Query("since"), Boot: c.Query("boot"),
+		Kernel: c.Query("kernel") == "true", Text: c.Query("text"), Lines: int32(lines)}
+	if len(req.Unit) > 120 || len(req.Text) > 100 || strings.ContainsAny(req.Text+req.Unit, "\r\n\x00") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "the unit or the text is too long or has a line break"})
+		return
+	}
+	out, err := h.service.Logs(c.Request.Context(), id, req)
+	if h.fail(c, err, "Failed to read the node's log") {
+		return
+	}
+	c.JSON(http.StatusOK, logsBody(out))
+}
+
 // Firewall returns the node's firewall and what is listening on it. Admin only (it shows what the node exposes); read only.
 func (h *NodeSystemHandler) Firewall(c *gin.Context) {
 	if h.unavailable(c) {
@@ -615,4 +665,43 @@ func (h *NodeSystemHandler) PiConfigAction(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, out)
+}
+
+// Wifi shows a node's Wi-Fi devices, saved networks and the networks in range. Admin only. It carries no secret.
+func (h *NodeSystemHandler) Wifi(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Wifi(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the Wi-Fi settings") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// logEntryJSON is a journal entry with every field always present: priority 0 (emergency) and an unknown time
+// are real values, and the generated type leaves zeros out.
+type logEntryJSON struct {
+	TimeMs   int64  `json:"time_ms"`
+	Priority int32  `json:"priority"`
+	Source   string `json:"source"`
+	Message  string `json:"message"`
+}
+
+type logsJSON struct {
+	Entries   []logEntryJSON `json:"entries"`
+	Truncated bool           `json:"truncated"`
+	Scanned   int32          `json:"scanned"`
+}
+
+func logsBody(in *pb.GetLogsResponse) logsJSON {
+	out := logsJSON{Entries: []logEntryJSON{}, Truncated: in.GetTruncated(), Scanned: in.GetScanned()}
+	for _, e := range in.GetEntries() {
+		out.Entries = append(out.Entries, logEntryJSON{TimeMs: e.GetTimeMs(), Priority: e.GetPriority(), Source: e.GetSource(), Message: e.GetMessage()})
+	}
+	return out
 }

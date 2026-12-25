@@ -750,6 +750,36 @@ func (c *Client) Accounts(ctx context.Context, node *models.Node) (*pb.GetAccoun
 	return resp, nil
 }
 
+// Jobs reads the node's scheduled jobs.
+func (c *Client) Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetJobs(ctx, &pb.GetJobsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s jobs: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Logs reads the node's journal through the filters.
+func (c *Client) Logs(ctx context.Context, node *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetLogs(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s logs: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ConfirmSystemChange keeps an applied change.
 func (c *Client) ConfirmSystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
@@ -918,6 +948,21 @@ func (c *Client) PiConfigAction(ctx context.Context, node *models.Node, req *pb.
 	resp, err := stub.PiConfigAction(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("agent %s config.txt change: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// GetWifi reads the node's Wi-Fi devices, saved networks and the networks in range.
+func (c *Client) GetWifi(ctx context.Context, node *models.Node) (*pb.WifiView, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetWifi(ctx, &pb.GetWifiRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s wifi: %w", node.IPAddress, err)
 	}
 	return resp, nil
 }

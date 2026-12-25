@@ -20,6 +20,21 @@ Raspberry Pi) and armv7 (32-bit Raspberry Pi 2 and later). The Pi Zero and Pi 1
    This writes `data/binaries/pi-linux-{amd64,arm64,armv7}`. The control plane
    looks in `api.binary_dir`, which defaults to `binaries` under `app.data_dir`.
 
+   **Checksums.** To use binaries someone else built, such as a release, put the
+   release's `SHA256SUMS` file in the same directory. The control plane then
+   compares each binary with it and refuses to serve one that is not listed or
+   does not match, with an error that names the file. Without that file it serves
+   what is there, as before, and logs that the binary is unverified.
+
+   Every download carries the binary's SHA-256 (the `X-Pi-Sha256` header, or
+   `/download/pi-linux-<arch>.sha256` as one line of `sha256sum` output). The
+   install script and `pi upgrade` compare what they downloaded with it and stop
+   if it differs; against an older control plane that gives none, they continue
+   and print a warning. This checksum comes from the same control plane as the
+   binary, so it guards against a damaged or partial download, not against a
+   control plane someone has taken over. Signing the checksum list is not done
+   yet.
+
 2. Set `api.public_url` (or `PI_CONTROLLER_PUBLIC_URL`) to the address nodes
    reach the control plane at, for example `https://pi-controller.lan:8080`.
    Without it, the address your own API request used goes into the command.
