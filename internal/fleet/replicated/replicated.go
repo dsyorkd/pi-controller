@@ -157,6 +157,10 @@ type Config struct {
 	// (failed handshakes, lost leaders, certificates that are refused), which is
 	// otherwise discarded and leaves a node that cannot connect without a reason.
 	Warn func(msg string)
+	// LeaseForTests, for tests, is how long a leader keeps leading without hearing from a majority, with the election
+	// and heartbeat timeouts raised to match. A test that needs a write to be in flight when the majority is lost
+	// uses a long one, so the write is sent before the leader gives up. Zero leaves Fast's or Raft's own timeouts.
+	LeaseForTests time.Duration
 	// CompactEvery, for tests, makes Raft take a snapshot (and drop old log
 	// entries) every this many entries, so a node that was away has to install
 	// one. Zero leaves Raft's defaults.
@@ -215,6 +219,12 @@ func Start(cfg Config) (*Node, error) {
 		rc.CommitTimeout = 10 * time.Millisecond
 		// Small batches, so a node that is far behind catches up in several steps.
 		rc.MaxAppendEntries = 8
+	}
+
+	if cfg.LeaseForTests > 0 {
+		rc.HeartbeatTimeout = cfg.LeaseForTests
+		rc.ElectionTimeout = cfg.LeaseForTests
+		rc.LeaderLeaseTimeout = cfg.LeaseForTests
 	}
 
 	if cfg.CompactEvery > 0 {

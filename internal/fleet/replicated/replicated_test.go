@@ -2,6 +2,7 @@ package replicated
 
 import (
 	"errors"
+	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -28,6 +29,12 @@ type member struct {
 
 func newMember(t *testing.T, id, addr string, bootstrap bool) *member {
 	t.Helper()
+	return newMemberCfg(t, id, addr, bootstrap, nil)
+}
+
+// newMemberCfg is newMember with a chance to change the node's configuration first.
+func newMemberCfg(t *testing.T, id, addr string, bootstrap bool, tune func(*Config)) *member {
+	t.Helper()
 	cfg := storage.DefaultConfig()
 	dir := t.TempDir()
 	cfg.Path = filepath.Join(dir, "pi.db")
@@ -35,7 +42,11 @@ func newMember(t *testing.T, id, addr string, bootstrap bool) *member {
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 	store := NewMultiStore(db.DB())
-	n, err := Start(Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true})
+	c := Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true}
+	if tune != nil {
+		tune(&c)
+	}
+	n, err := Start(c)
 	require.NoError(t, err)
 	m := &member{id: id, addr: addr, dir: dir, db: db, node: n, store: store}
 	t.Cleanup(func() { _ = m.node.Close() })
@@ -91,6 +102,16 @@ func threeNodes(t *testing.T, base int) (a, b, c *member) {
 }
 
 func addr(port int) string { return "127.0.0.1:" + strconv.Itoa(port) }
+
+// freeAddr is an address nothing is listening on right now, for tests that must not depend on a fixed port being free.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	a := l.Addr().String()
+	require.NoError(t, l.Close())
+	return a
+}
 
 func TestAWriteOnTheLeaderReachesEveryNode(t *testing.T) {
 	a, b, c := threeNodes(t, 18100)
