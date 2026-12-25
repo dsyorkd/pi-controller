@@ -34,7 +34,7 @@ jobs:
       - name: Write SHA256SUMS
         working-directory: desktop/dist
         run: |
-          shasum -a 256 *.dmg *.zip > SHA256SUMS
+          shasum -a 256 ./*.dmg ./*.zip > SHA256SUMS
           cat SHA256SUMS
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
