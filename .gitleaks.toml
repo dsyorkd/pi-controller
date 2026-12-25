@@ -6,11 +6,13 @@ title = "pi-controller secret scan"
 useDefault = true
 
 [[allowlists]]
-description = "Made-up tokens and keys that tests use as sample input"
-paths = [
-  '''internal/bootcfg/bootcfg_test\.go''',
-  '''internal/api/middleware/auth_test\.go''',
-  '''pkg/discovery/dnssd_test\.go''',
+description = "Made-up tokens and keys that tests use as sample input (only these exact values)"
+regexes = [
+  '''pij_abcdef0123456789''',
+  '''pij_abcdef01''',
+  '''c2VjcmV0LXNlY3JldC1zZWNyZXQtMzItYnl0ZXM=''',
+  '''^(hunter2|admin:s3cret|abc123def|topsecret|dXNlcjpwdw==)$''',
+  '''eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJ1c2VyX2lkIjoidXNlcjEyMyIsInJvbGUiOiJhZG1pbiIsInRv[A-Za-z0-9_.-]*''',
 ]
 
 [[allowlists]]
