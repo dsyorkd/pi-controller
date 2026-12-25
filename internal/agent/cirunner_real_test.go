@@ -167,7 +167,7 @@ func TestRealCIJob(t *testing.T) {
 	t.Logf("status: %+v", status)
 	if out, _ := sh("systemctl is-active pi-ci-podman.service"); !strings.Contains(out, "active") || strings.Contains(out, "inactive") {
 		by, _ := sh("id -u pi-ci")
-		hand, _ := sh("timeout 10 setpriv --reuid pi-ci --regid pi-ci --init-groups env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/lib/pi-ci XDG_RUNTIME_DIR=/run/user/" + by + " /usr/bin/podman system service --time=2 unix:///run/user/" + by + "/podman/by-hand.sock 2>&1")
+		hand, _ := sh("timeout 10 setpriv --reuid pi-ci --regid pi-ci --init-groups env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/lib/pi-ci XDG_RUNTIME_DIR=/run/user/" + by + " sh -c 'cd \"$HOME\" && exec /usr/bin/podman --log-level=debug system service --time=2 unix:///run/user/" + by + "/podman/by-hand.sock' 2>&1 | tail -25; systemctl cat pi-ci-podman.service | head -20")
 		t.Logf("the Podman socket unit is not active; by hand it says:\n%s", hand)
 	}
 	dump := func() {
