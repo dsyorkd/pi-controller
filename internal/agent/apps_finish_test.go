@@ -20,6 +20,7 @@ import (
 type fakeWordPress struct {
 	mu        sync.Mutex
 	installed bool
+	owner     url.Values // the administrator whoever set the site up chose; nil for a site set up by someone else
 	submitted url.Values
 	downFor   int // requests answered with 500 first, like a database that is not up yet
 	posts     int
@@ -34,6 +35,13 @@ func (f *fakeWordPress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.URL.Path == "/wp-login.php" && r.Method == http.MethodPost:
+		_ = r.ParseForm()
+		if f.installed && f.owner != nil && r.PostForm.Get("log") == f.owner.Get("user_name") && r.PostForm.Get("pwd") == f.owner.Get("admin_password") {
+			http.Redirect(w, r, "/wp-admin/", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
 	case r.URL.Path == "/wp-login.php":
 		if !f.installed {
 			http.Redirect(w, r, "/wp-admin/install.php", http.StatusFound)
@@ -44,6 +52,7 @@ func (f *fakeWordPress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.posts++
 		_ = r.ParseForm()
 		f.submitted = r.PostForm
+		f.owner = r.PostForm
 		f.installed = true
 		w.WriteHeader(http.StatusOK)
 	default:
@@ -165,8 +174,10 @@ func TestRealWordPressSetupIsFinished(t *testing.T) {
 	done, err := wordPressInstalled(ctx, m.siteClient(), base)
 	require.NoError(t, err)
 	assert.True(t, done)
-	// A second attempt finds the site taken.
-	assert.ErrorIs(t, finishWordPress(ctx, m, v, 0), errSetupDone)
+	// The same administrator again is still ours; any other password finds the site taken.
+	require.NoError(t, finishWordPress(ctx, m, v, 0))
+	other := map[string]string{"site_title": "Lab", "admin_user": "owner", "admin_password": "SomeOtherPassw0rd", "admin_email": "me@lab.example"}
+	assert.ErrorIs(t, finishWordPress(ctx, m, other, 0), errSetupDone)
 }
 
 func TestASecondWebServerOnTheSameDatabaseDoesNotTouchTheSetup(t *testing.T) {
@@ -179,4 +190,42 @@ func TestASecondWebServerOnTheSameDatabaseDoesNotTouchTheSetup(t *testing.T) {
 	assert.NotContains(t, st.Message, "someone else")
 	assert.Zero(t, site.posts)
 	assert.Error(t, m.Deploy(wpRequest(map[string]string{"site_setup": "later"})), "only auto and skip are accepted")
+}
+
+// Someone else finishing the setup while the site is still starting must not be taken for this deploy's own work.
+func TestASetupDoneByAnotherPersonWhileTheSiteWasStartingIsNotReportedAsOurs(t *testing.T) {
+	site := &fakeWordPress{installed: true, downFor: 3}
+	m, _ := newFinishApps(t, site)
+	require.NoError(t, m.Deploy(wpRequest(map[string]string{"admin_password": "AdminPassw0rd"})))
+	m.Wait()
+	st, err := m.Status(context.Background(), "wordpress")
+	require.NoError(t, err)
+	assert.Contains(t, st.Message, "already set up by someone else")
+	assert.Zero(t, site.posts)
+}
+
+// Our own form goes in, but another person's setup wins the race: their administrator is the one that works.
+func TestALostRaceForTheSetupFormIsReportedAsTaken(t *testing.T) {
+	site := &racedWordPress{fakeWordPress: &fakeWordPress{}}
+	m, _ := newFinishApps(t, site)
+	require.NoError(t, m.Deploy(wpRequest(map[string]string{"admin_password": "AdminPassw0rd"})))
+	m.Wait()
+	st, err := m.Status(context.Background(), "wordpress")
+	require.NoError(t, err)
+	assert.Contains(t, st.Message, "already set up by someone else")
+}
+
+// racedWordPress lets someone else's setup win just as ours is submitted.
+type racedWordPress struct{ *fakeWordPress }
+
+func (f *racedWordPress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/wp-admin/install.php" && r.Method == http.MethodPost {
+		f.mu.Lock()
+		f.installed = true
+		f.owner = url.Values{"user_name": {"someone"}, "admin_password": {"TheirPassword1"}}
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	f.fakeWordPress.ServeHTTP(w, r)
 }

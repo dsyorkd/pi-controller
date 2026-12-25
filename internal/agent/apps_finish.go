@@ -80,10 +80,12 @@ func finishWordPress(ctx context.Context, m *AppManager, v map[string]string, we
 	for {
 		done, err := wordPressInstalled(ctx, client, base)
 		if err == nil && done {
-			if last == nil {
-				return errSetupDone
+			// Installed, but by whom? Only the administrator made here proves the site is ours: if someone else got
+			// there first (even while the site was still starting) their login is the one that works.
+			if adminLoginWorks(ctx, client, base, v["admin_user"], v["admin_password"]) {
+				return nil
 			}
-			return nil // our own earlier attempt went through
+			return errSetupDone
 		}
 		if err == nil {
 			req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, base+"/wp-admin/install.php?step=2", strings.NewReader(form.Encode()))
@@ -96,21 +98,37 @@ func finishWordPress(ctx context.Context, m *AppManager, v map[string]string, we
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 				resp.Body.Close()
 				last = fmt.Errorf("the setup form answered %d", resp.StatusCode)
-				if done, cerr := wordPressInstalled(ctx, client, base); cerr == nil && done {
-					return nil
-				}
 			} else {
 				last = perr
 			}
-		} else {
-			last = err
+			continue // the next round asks whether the site is set up and whose it is, without waiting
 		}
+		last = err
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("could not finish the WordPress setup before the time ran out: %v", last)
 		case <-time.After(m.setupPoll):
 		}
 	}
+}
+
+// adminLoginWorks signs in with the administrator made for this deploy. WordPress answers a good login with a
+// redirect to the dashboard and a bad one with the login form again.
+func adminLoginWorks(ctx context.Context, client *http.Client, base, user, password string) bool {
+	form := url.Values{"log": {user}, "pwd": {password}, "wp-submit": {"Log In"}, "testcookie": {"1"}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/wp-login.php", strings.NewReader(form.Encode()))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "wordpress_test_cookie", Value: "WP Cookie check"})
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	return resp.StatusCode >= 300 && resp.StatusCode < 400 && strings.Contains(resp.Header.Get("Location"), "wp-admin")
 }
 
 // wordPressInstalled asks the login page: it redirects to the setup page until a site exists.
