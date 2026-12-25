@@ -4,7 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,4 +86,29 @@ func TestTheRealSysfsIsReadable(t *testing.T) {
 		assert.NotEmpty(t, p.Address)
 		assert.NotEmpty(t, p.VendorId, p.Address)
 	}
+}
+
+func TestTextAUsbDeviceChoosesForItselfIsCleanedAndClipped(t *testing.T) {
+	hostile := "Evil\nDevice\x00\x1b[31m\u202eelbisiv\u2066x\u2069\u200bZ\ufeff\u2028end" + strings.Repeat("A", 500) + "\xff"
+	e := devicesNode(t, false)
+	writeFile(t, e.fs.root, "sys/bus/usb/devices/1-1/product", hostile)
+	writeFile(t, e.fs.root, "sys/bus/usb/devices/1-1/manufacturer", "\u202e"+hostile)
+	r := collectDevices(context.Background(), e)
+	require.Len(t, r.Usb, 1)
+	for _, s := range []string{r.Usb[0].Product, r.Usb[0].Manufacturer} {
+		assert.LessOrEqual(t, len([]rune(s)), 128)
+		assert.NotEqual(t, "", s)
+		for _, c := range s {
+			assert.False(t, unicode.IsControl(c) || unicode.Is(unicode.Cf, c) || unicode.Is(unicode.Zl, c) || c == utf8.RuneError, "%q", c)
+		}
+	}
+	assert.True(t, strings.HasPrefix(r.Usb[0].Product, "Evil Device [31m"), r.Usb[0].Product)
+}
+
+func TestCleanShownKeepsOrdinaryTextAndSquashesBlanks(t *testing.T) {
+	assert.Equal(t, "USB 10/100/1000 LAN", cleanShown("  USB   10/100/1000\tLAN \n", 0))
+	assert.Equal(t, "Zürich Ü 日本", cleanShown("Zürich Ü 日本", 0))
+	assert.Equal(t, "", cleanShown("\u202e\u200b\n", 0))
+	assert.Equal(t, "abc", cleanShown("abcdef", 3))
+	assert.Equal(t, "a b", cleanShown("a\xffb", 0))
 }

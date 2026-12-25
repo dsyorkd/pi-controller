@@ -28,7 +28,7 @@ func sysfsString(e sysEnv, dir, name string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(b))
+	return cleanShown(string(b), 0)
 }
 
 func driverName(e sysEnv, dir string) string {
@@ -36,7 +36,7 @@ func driverName(e sysEnv, dir string) string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Base(t)
+	return cleanShown(filepath.Base(t), 0)
 }
 
 func readUSB(e sysEnv) (list []*pb.UsbDevice, truncated bool) {
@@ -54,7 +54,7 @@ func readUSB(e sysEnv) (list []*pb.UsbDevice, truncated bool) {
 			return list, true
 		}
 		list = append(list, &pb.UsbDevice{
-			Path: en.Name(), VendorId: vid, ProductId: sysfsString(e, dir, "idProduct"),
+			Path: cleanShown(en.Name(), 0), VendorId: vid, ProductId: sysfsString(e, dir, "idProduct"),
 			Manufacturer: sysfsString(e, dir, "manufacturer"), Product: sysfsString(e, dir, "product"),
 			Speed: sysfsString(e, dir, "speed"), DeviceClass: sysfsString(e, dir, "bDeviceClass"),
 			Driver: usbInterfaceDrivers(e, en.Name()),
@@ -100,7 +100,7 @@ func lspciNames(ctx context.Context, e sysEnv) map[string][3]string {
 		}
 		f := lspciField.FindAllStringSubmatch(rest, -1)
 		if len(f) >= 3 {
-			names[addr] = [3]string{f[0][1], f[1][1], f[2][1]} // class, vendor, device
+			names[addr] = [3]string{cleanShown(f[0][1], 0), cleanShown(f[1][1], 0), cleanShown(f[2][1], 0)} // class, vendor, device
 		}
 	}
 	return names
@@ -119,7 +119,7 @@ func readPCI(ctx context.Context, e sysEnv) (list []*pb.PciDevice, truncated boo
 		dir := filepath.Join(sysPCIDevices, en.Name())
 		n := names[en.Name()]
 		list = append(list, &pb.PciDevice{
-			Address: en.Name(), VendorId: strings.TrimPrefix(sysfsString(e, dir, "vendor"), "0x"), DeviceId: strings.TrimPrefix(sysfsString(e, dir, "device"), "0x"),
+			Address: cleanShown(en.Name(), 0), VendorId: strings.TrimPrefix(sysfsString(e, dir, "vendor"), "0x"), DeviceId: strings.TrimPrefix(sysfsString(e, dir, "device"), "0x"),
 			ClassCode: strings.TrimPrefix(sysfsString(e, dir, "class"), "0x"), Driver: driverName(e, dir),
 			ClassName: n[0], VendorName: n[1], DeviceName: n[2],
 		})
