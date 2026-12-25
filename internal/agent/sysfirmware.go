@@ -83,6 +83,9 @@ func collectPiBootloader(ctx context.Context, e sysEnv) *pb.PiBootloader {
 	if !e.has(rpiEepromUpdate) {
 		return &pb.PiBootloader{}
 	}
+	if timeRanOut(ctx) {
+		return &pb.PiBootloader{Installed: true, Detail: "not asked: the time for reading the firmware ran out"}
+	}
 	out, err := e.run(ctx, rpiEepromUpdate)
 	if len(out) == 0 {
 		return &pb.PiBootloader{Installed: true, Detail: "rpi-eeprom-update did not answer (it needs root): " + errText(err)}
@@ -133,7 +136,9 @@ type fwupdDevice struct {
 }
 
 func fwupdList(ctx context.Context, e sysEnv, verb string) (devs []fwupdDevice, ok bool) {
-	out, err := e.run(ctx, fwupdmgr, verb, "--json")
+	// The two flags keep fwupdmgr from offering to refresh its metadata or report devices, which would contact the
+	// internet: the page only reads what fwupd already has.
+	out, err := e.run(ctx, fwupdmgr, verb, "--json", "--no-metadata-check", "--no-unreported-check")
 	var doc struct {
 		Devices []fwupdDevice `json:"Devices"`
 	}
@@ -149,11 +154,19 @@ func collectFwupd(ctx context.Context, e sysEnv, r *pb.GetFirmwareResponse) {
 		return
 	}
 	r.FwupdInstalled = true
+	if timeRanOut(ctx) {
+		r.Warnings = append(r.Warnings, "fwupd was not asked: the time for reading the firmware ran out")
+		return
+	}
 	devs, ok1 := fwupdList(ctx, e, "get-devices")
-	ups, ok2 := fwupdList(ctx, e, "get-updates")
+	var ups []fwupdDevice
+	ok2 := false
+	if ok1 && !timeRanOut(ctx) {
+		ups, ok2 = fwupdList(ctx, e, "get-updates")
+	}
 	r.FwupdKnown = ok1 && ok2
 	if !r.FwupdKnown {
-		r.Warnings = append(r.Warnings, "fwupd did not answer, so device firmware is not listed")
+		r.Warnings = append(r.Warnings, "fwupd did not answer in time, or at all, so device firmware is not listed")
 		return
 	}
 	offer := map[string]struct{ version, summary string }{}
@@ -180,6 +193,8 @@ func collectFwupd(ctx context.Context, e sysEnv, r *pb.GetFirmwareResponse) {
 }
 
 func collectFirmware(ctx context.Context, e sysEnv) *pb.GetFirmwareResponse {
+	ctx, cancel := withViewDeadline(ctx)
+	defer cancel()
 	r := &pb.GetFirmwareResponse{Platform: "other"}
 	dmi := func(n string) string { return sysfsString(e, "/sys/class/dmi/id", n) }
 	r.BiosVendor, r.BiosVersion, r.BiosDate = dmi("bios_vendor"), dmi("bios_version"), dmi("bios_date")

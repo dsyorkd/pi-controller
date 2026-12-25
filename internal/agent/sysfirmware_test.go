@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -136,6 +137,52 @@ func TestNoUpdatesIsAnAnswerAndAFwupdThatFailsIsNot(t *testing.T) {
 	assert.Contains(t, strings.Join(r.Warnings, " "), "fwupd did not answer")
 
 	r = collectFirmware(context.Background(), fwupdEnv(t, "not json", "", exitStatusErr(1)))
+	assert.False(t, r.FwupdKnown)
+}
+
+// TestOnlyTheReadOnlyCommandsCanRun fails if the view ever starts running anything but the three reads: a later edit
+// that added -a, update, refresh or install to these tools would stage or download something from a page that
+// only looks.
+func TestOnlyTheReadOnlyCommandsCanRun(t *testing.T) {
+	allowed := map[string]bool{
+		"fwupdmgr get-devices --json --no-metadata-check --no-unreported-check": true,
+		"fwupdmgr get-updates --json --no-metadata-check --no-unreported-check": true,
+		"rpi-eeprom-update":      true,
+		"vcgencmd get_throttled": true,
+	}
+	e := fakeEnv(t, []string{"fwupdmgr", "rpi-eeprom-update", "vcgencmd"}, nil)
+	writeFile(t, e.fs.root, "proc/device-tree/model", "Raspberry Pi 5 Model B\x00")
+	var ran []string
+	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		cmd := strings.TrimSpace(name + " " + strings.Join(args, " "))
+		ran = append(ran, cmd)
+		if !allowed[cmd] {
+			t.Errorf("the firmware view ran %q, which is not one of the read-only commands", cmd)
+		}
+		return nil, os.ErrNotExist
+	}
+	collectFirmware(context.Background(), e)
+	assert.GreaterOrEqual(t, len(ran), 3, "the three tools were all asked")
+}
+
+func TestWhenTheTimeRunsOutNothingMoreIsStartedAndTheViewSaysSo(t *testing.T) {
+	old := viewDeadline
+	viewDeadline = 50 * time.Millisecond
+	defer func() { viewDeadline = old }()
+	e := fakeEnv(t, []string{"fwupdmgr", "rpi-eeprom-update"}, nil)
+	writeFile(t, e.fs.root, "proc/device-tree/model", "Raspberry Pi 5 Model B\x00")
+	calls := 0
+	e.run = func(ctx context.Context, name string, _ ...string) ([]byte, error) {
+		calls++
+		<-ctx.Done() // a tool that hangs
+		return nil, ctx.Err()
+	}
+	start := time.Now()
+	r := collectFirmware(context.Background(), e)
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, 1, calls, "only the first command was started")
+	assert.Contains(t, r.Pi.Detail, "did not answer")
+	assert.Contains(t, strings.Join(r.Warnings, " "), "ran out")
 	assert.False(t, r.FwupdKnown)
 }
 
