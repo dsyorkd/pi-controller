@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,7 +74,19 @@ func threeNodes(t *testing.T, base int) (a, b, c *member) {
 	b = newMember(t, "pi-04", addr(base+1), false)
 	c = newMember(t, "pi-05", addr(base+2), false)
 	require.NoError(t, a.node.AddVoter(b.id, b.addr))
-	require.NoError(t, a.node.AddVoter(c.id, c.addr))
+	// With two voters the leader needs the second one to answer before its lease runs out. A node still
+	// catching up on a slow disk can make it step down, so the third is added once the second has caught up
+	// (the controller does the same: it adds a node without a vote first, see AddVoter).
+	require.Eventually(t, func() bool { return b.node.r.AppliedIndex() >= a.node.r.LastIndex() }, 10*time.Second, 20*time.Millisecond, "the second node catches up")
+	// A leader that still steps down mid-change is given a few more tries once it leads again.
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if err = a.node.AddVoter(c.id, c.addr); err == nil || !strings.Contains(err.Error(), "leadership lost") {
+			break
+		}
+		waitLeader(t, a)
+	}
+	require.NoError(t, err)
 	return
 }
 
