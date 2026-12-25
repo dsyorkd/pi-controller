@@ -103,10 +103,17 @@ func TestRealCIJob(t *testing.T) {
 	var seen []string
 	for try := 0; try < 15 && token == ""; try++ {
 		seen = seen[:0]
-		for _, path := range []string{"/api/v1/admin/actions/runners/registration-token", "/api/v1/admin/runners/registration-token"} {
-			code, b := call("GET", path, "")
-			if code != 200 {
-				seen = append(seen, fmt.Sprintf("%s: %d %.200s", path, code, b))
+		for _, try := range []struct{ method, path string }{
+			{"POST", "/api/v1/admin/actions/runners/registration-token"},
+			{"GET", "/api/v1/admin/actions/runners/registration-token"},
+			{"POST", "/api/v1/admin/runners/registration-token"},
+			{"GET", "/api/v1/admin/runners/registration-token"},
+			{"POST", "/api/v1/user/actions/runners/registration-token"},
+			{"GET", "/api/v1/user/actions/runners/registration-token"},
+		} {
+			code, b := call(try.method, try.path, "")
+			if code != 200 && code != 201 {
+				seen = append(seen, fmt.Sprintf("%s %s: %d %.120s", try.method, try.path, code, b))
 				continue
 			}
 			var r struct {
