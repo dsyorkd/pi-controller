@@ -135,6 +135,7 @@ table inet pi_ci {
     type filter hook output priority 0; policy accept;
     meta skuid != ${JOB_UID} accept
     ip daddr ${GIT_ADDR} tcp dport 8000 accept
+    ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
     ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } reject with icmp type admin-prohibited
     ip6 daddr { ::1/128, fc00::/7, fe80::/10, fd7a:115c:a1e0::/48, ff00::/8, ::ffff:0:0/96, 64:ff9b::/96 } reject with icmpv6 type admin-prohibited
   }
@@ -148,6 +149,7 @@ check "the job user reaches the git server address"      test "$(reach "${GIT_UR
 for u in "${PRIVATE[@]}"; do
   check "the job user is refused ${u}" test "$(reach "${u}")" != 200
 done
+check "the job user resolves names (the host resolver answers on 127.0.0.53 port 53 only)" asjob getent hosts api.github.com
 check "the job user reaches the internet" test "$(reach https://api.github.com/)" != 000
 
 # the same from inside a job with Podman's own networking on
