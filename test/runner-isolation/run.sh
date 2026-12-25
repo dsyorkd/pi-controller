@@ -9,18 +9,26 @@
 #      root, and cannot see or read the agent's folder.
 #   3. The job's memory, process and cpu limits are really in force (read back inside the job, and a job over its
 #      memory is killed).
-#   4. Firewall rules by user id keep a job off every private, loopback, link-local and VPN range, in both IP
-#      families, while the git server's address and the internet stay reachable. Tested with and without Podman's
-#      own networking.
+#   4. Firewall rules by user id (the job user's own and its whole sub-id range) keep a job off the node itself on any
+#      of its addresses, every private, loopback, link-local and VPN range and all of IPv6, while the git server's
+#      address and the internet stay reachable. Tested with Podman's own networking, with none, and on the host
+#      network as root and as another user inside the container.
 #   5. The start check refuses when the rule table is missing or changed.
 set -u
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 fail=0
 ok()   { echo "PASS  $*"; }
 bad()  { echo "FAIL  $*"; fail=1; }
 check() {
   local what=$1
   shift
-  if "$@"; then ok "${what}"; else bad "${what}"; fi
+  if "$@"; then
+    ok "${what}"
+  else
+    bad "${what}"
+    # What the last job printed, so a failure says why and not only that.
+    if [[ -s /tmp/job.last ]]; then sed 's/^/        job said: /' /tmp/job.last; fi
+  fi
   return 0
 }
 not() { ! "$@"; }
@@ -34,7 +42,7 @@ cleanup() {
   pkill -f "http.server 8000 --bind" 2>/dev/null
   loginctl disable-linger "${JOB_USER}" 2>/dev/null
   userdel -r "${JOB_USER}" 2>/dev/null
-  rm -rf "${AGENT_DIR}" /tmp/pi_ci.nft /tmp/oom-*.out
+  rm -rf "${AGENT_DIR}" /tmp/pi_ci.nft /tmp/oom-*.out /tmp/job.last
   return 0
 }
 trap cleanup EXIT
@@ -47,6 +55,9 @@ check "cgroups v2 is in use" test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
 id "${JOB_USER}" >/dev/null 2>&1 || useradd -m -s /bin/bash "${JOB_USER}"
 grep -q "^${JOB_USER}:" /etc/subuid || echo "${JOB_USER}:200000:65536" >> /etc/subuid
 grep -q "^${JOB_USER}:" /etc/subgid || echo "${JOB_USER}:200000:65536" >> /etc/subgid
+# The job user's sub-id range as the node has it (useradd may have made one): the rules must judge all of it.
+IFS=: read -r _ SUB_START SUB_COUNT < <(grep "^${JOB_USER}:" /etc/subuid | head -n 1)
+SUB_END=$((SUB_START + SUB_COUNT - 1))
 loginctl enable-linger "${JOB_USER}"
 JOB_UID=$(id -u "${JOB_USER}")
 JOB_HOME=/home/${JOB_USER}
@@ -62,10 +73,25 @@ asjob() {
     XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}" XDG_CONFIG_HOME="${JOB_HOME}/.config" XDG_DATA_HOME="${JOB_HOME}/.local/share" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus" "$@"
 }
-# Pinned by digest (the index of alpine 3.20), so the check does not change under us. Pulled from the AWS mirror of the
-# same image: Docker Hub turns away the shared addresses of CI runners.
-IMAGE=public.ecr.aws/docker/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
-asjob podman pull -q "${IMAGE}" >/dev/null || { bad "could not pull ${IMAGE}"; exit 1; }
+# Pinned by digest (the index of alpine 3.20), so the check does not change under us. The same image is tried from three
+# registries: each one rate-limits the shared addresses of CI runners now and then, and a digest names the same content
+# wherever it is pulled from, so any one of them will do.
+DIGEST=sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+IMAGE=""
+pull_image() {
+  local round src
+  for round in 1 2 3; do
+    for src in public.ecr.aws/docker/library/alpine mirror.gcr.io/library/alpine docker.io/library/alpine; do
+      if asjob podman pull -q "${src}@${DIGEST}" >/dev/null 2>&1; then
+        IMAGE="${src}@${DIGEST}"
+        return 0
+      fi
+    done
+    sleep $((round * 20))
+  done
+  return 1
+}
+pull_image || { bad "could not pull the test image from any of three registries"; exit 1; }
 SAFE=(--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges)
 
 # --- 2 -----------------------------------------------------------------------------------------------------------
@@ -101,16 +127,18 @@ check "the same job with enough memory finishes (control)" grep -q survived /tmp
 check "a job over its memory is killed"                    not grep -q survived /tmp/oom-limited.out
 
 # --- 4 -----------------------------------------------------------------------------------------------------------
-for a in 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 100.64.1.1 169.254.9.9; do ip addr add "${a}/32" dev lo; done
-for a in fd00::5 fd7a:115c:a1e0::5 fe80::99; do ip -6 addr add "${a}/128" dev lo nodad; done
-for a in 127.0.0.1 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 100.64.1.1 169.254.9.9 fd00::5 fd7a:115c:a1e0::5; do
+# 198.51.100.7 and 2001:db8:1::5 are in none of the listed ranges: they stand for the node's own public IPv4 address and
+# global IPv6 address, which only the "everything that is local" and "all of IPv6" rules can refuse.
+for a in 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 198.51.100.7; do ip addr add "${a}/32" dev lo; done
+for a in fd00::5 fd7a:115c:a1e0::5 fe80::99 2001:db8:1::5; do ip -6 addr add "${a}/128" dev lo nodad; done
+for a in 127.0.0.1 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 198.51.100.7 fd00::5 fd7a:115c:a1e0::5 2001:db8:1::5; do
   (python3 -m http.server 8000 --bind "${a}" >/dev/null 2>&1 &)
 done
 sleep 2
 # Local addresses are given as host:port, without a scheme: curl and busybox wget then speak plain HTTP to our own
 # throwaway listeners, which is all they are.
 GIT_URL="${GIT_ADDR}:8000/"
-PRIVATE=(127.0.0.1:8000/ 10.99.0.1:8000/ 192.168.77.5:8000/ 100.64.1.1:8000/ 169.254.9.9:8000/ '[fd00::5]:8000/' '[fd7a:115c:a1e0::5]:8000/')
+PRIVATE=(127.0.0.1:8000/ 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 172.31.255.9:8000/ 100.64.1.1:8000/ 169.254.9.9:8000/ 198.51.100.7:8000/ '[fd00::5]:8000/' '[fd7a:115c:a1e0::5]:8000/' '[2001:db8:1::5]:8000/')
 reach() {
   local target=$1
   asjob curl -s -m 4 -o /dev/null -w '%{http_code}' "${target}" 2>/dev/null
@@ -118,29 +146,64 @@ reach() {
 }
 job() {
   local target=$1
-  asjob podman run --rm "${SAFE[@]}" --memory 128m --pids-limit 50 "${IMAGE}" wget -q -T 4 -O /dev/null "${target}"
+  : > /tmp/job.last
+  asjob podman run --rm "${SAFE[@]}" --memory 128m --pids-limit 50 "${IMAGE}" sh -c 'cat /etc/resolv.conf; wget -T 4 -O /dev/null "$1"' sh "${target}" > /tmp/job.last 2>&1
+}
+# True when the other end answered at all. A public site may turn away a shared runner address with an HTTP error (it
+# did, with 403, for api.github.com); that answer still proves the job got out, which is all this asks.
+job_gets_an_answer() {
+  local target=$1
+  job "${target}" && return 0
+  grep -q 'server returned error: HTTP/' /tmp/job.last
 }
 # Positive controls: before any rule exists, the job user and a job with a network reach every one of these, so a
 # "refused" below can only come from the rules and not from a listener that was never there.
 for u in "${PRIVATE[@]}" "${GIT_URL}"; do
   check "before the rules the job user reaches ${u} (control)" test "$(reach "${u}")" = 200
 done
-for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 100.64.1.1:8000/; do
+for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 100.64.1.1:8000/ 198.51.100.7:8000/; do
   check "before the rules a job with a network reaches ${u} (control)" job "${u}"
 done
-
-cat > /tmp/pi_ci.nft <<RULES
-table inet pi_ci {
-  chain out {
-    type filter hook output priority 0; policy accept;
-    meta skuid != ${JOB_UID} accept
-    ip daddr ${GIT_ADDR} tcp dport 8000 accept
-    ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
-    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } reject with icmp type admin-prohibited
-    ip6 daddr { ::1/128, fc00::/7, fe80::/10, fd7a:115c:a1e0::/48, ff00::/8, ::ffff:0:0/96, 64:ff9b::/96 } reject with icmpv6 type admin-prohibited
-  }
+# A job on the host network whose processes run as a user other than root inside the container: their host id comes from
+# the job user's sub-id range, not from its own id, so a rule on the job user's id alone would never judge them.
+hostjob() {
+  local inside_user=$1 target=$2
+  : > /tmp/job.last
+  asjob podman run --rm --network host --user "${inside_user}" "${SAFE[@]}" --memory 128m --pids-limit 50 "${IMAGE}" wget -T 4 -O /dev/null "${target}" > /tmp/job.last 2>&1
 }
-RULES
+for iu in 0:0 1000:1000; do
+  for u in 10.99.0.1:8000/ 198.51.100.7:8000/ 127.0.0.1:8000/; do
+    check "before the rules a host-network job as ${iu} reaches ${u} (control)" hostjob "${iu}" "${u}"
+  done
+done
+
+# The rules are the agent's own file, filled in the same way (internal/agent/cirules renders it too).
+RULES_TEMPLATE="${SCRIPT_DIR}/../../internal/agent/cirules/pi_ci.nft"
+# The node's own name servers, as the agent lists them (CIGuard.usableNameServers): the stub resolver when listed, then
+# at most three others, IPv4, once each. Left out: this node's own addresses (a node running its own resolver would
+# otherwise open that to jobs), loopback other than the stub, 0.0.0.0, multicast and link-local. Jobs may ask these on
+# port 53 and nothing else of theirs.
+OWN_ADDRS=$(ip -o -4 addr show | awk '{for (i=1;i<NF;i++) if ($i=="inet") {split($(i+1),a,"/"); print a[1]}}')
+DNS_ADDRS="127.0.0.53"
+others=0
+for f in /run/systemd/resolve/resolv.conf /etc/resolv.conf; do
+  while read -r ns; do
+    case " ${DNS_ADDRS//,/} " in
+      *" ${ns} "*) continue ;;
+      *) ;;
+    esac
+    case "${ns}" in
+      127.*|0.*|169.254.*|22[4-9].*|23[0-9].*) continue ;;
+      *) ;;
+    esac
+    if grep -qxF "${ns}" <<<"${OWN_ADDRS}"; then continue; fi
+    if [[ "${others}" -ge 3 ]]; then continue; fi
+    others=$((others + 1))
+    DNS_ADDRS="${DNS_ADDRS}, ${ns}"
+  done < <(awk '$1=="nameserver" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print $2}' "${f}" 2>/dev/null)
+done
+echo "name servers jobs may ask: ${DNS_ADDRS}"
+sed -e "s/@DNS_ADDRS@/{ ${DNS_ADDRS} }/g" -e "s/@JOB_UIDS@/{ ${JOB_UID}, ${SUB_START}-${SUB_END} }/g" -e "s/@GIT_ADDR@/${GIT_ADDR}/g" -e 's/@GIT_PORT@/8000/g' "${RULES_TEMPLATE}" > /tmp/pi_ci.nft
 if nft -c -f /tmp/pi_ci.nft && nft -f /tmp/pi_ci.nft; then ok "the rule set loads"; else bad "the rule set does not load"; exit 1; fi
 EXPECTED=$(nft list table inet pi_ci | sha256sum)
 
@@ -154,9 +217,17 @@ check "the job user reaches the internet" test "$(reach https://api.github.com/)
 
 # the same from inside a job with Podman's own networking on
 check "a job with a network reaches the git server address" job "${GIT_URL}"
-check "a job with a network reaches the internet"           job https://api.github.com/
-for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 100.64.1.1:8000/; do
+check "a job with a network reaches the internet"           job_gets_an_answer https://api.github.com/
+for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 100.64.1.1:8000/; do
   check "a job with a network is refused ${u}" not job "${u}"
+done
+
+# A host-network job as root, and as a user other than root, inside the container: judged by the sub-id range.
+for iu in 0:0 1000:1000; do
+  check "a host-network job as ${iu} still reaches the git server address" hostjob "${iu}" "${GIT_URL}"
+  for u in 10.99.0.1:8000/ 198.51.100.7:8000/ 127.0.0.1:8000/ 172.20.5.5:8000/; do
+    check "a host-network job as ${iu} is refused ${u}" not hostjob "${iu}" "${u}"
+  done
 done
 
 # --- 5 -----------------------------------------------------------------------------------------------------------
