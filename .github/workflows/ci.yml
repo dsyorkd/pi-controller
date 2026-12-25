@@ -269,3 +269,20 @@ jobs:
       # harmless script, kills a stand-in agent mid-install and checks the installer still finishes
       - name: Run the installer unit test
         run: test/real/systemd.sh
+
+  real-networkd:
+    name: Network changes on real systemd-networkd
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Runs in a throw-away privileged container with its own network namespace, so the runner's network is not touched
+      - name: Run the networkd test
+        run: test/real/networkd.sh
