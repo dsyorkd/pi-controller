@@ -76,6 +76,9 @@ type appSpec struct {
 	validate func(v map[string]string) error
 	// cmd, when set, is appended after the image: the command the container runs.
 	cmd func(v map[string]string) []string
+	// prepareData, when set, makes the folders the app needs on the node before its container starts. It gets the same
+	// settings as run, with defaults filled in.
+	prepareData func(v map[string]string, appDir string) error
 	// uid, when not zero, is the user the container runs as; the app's data
 	// directory is handed to it before the container starts.
 	uid int
@@ -497,6 +500,7 @@ var appCatalog = map[string]*appSpec{
 			return []*pb.AppEndpoint{{Name: "web", Port: int32(web), Protocol: "tcp"}}
 		},
 	},
+	"fileserver": fileServerSpec(),
 	"wordpress": {
 		name: "wordpress", container: "wordpress", image: "wordpress:latest@sha256:02ef7e6591ddaf2d34d17412c4b2119a49097a125739e59ff4cac4c7866e47e8", port: "web_port",
 		settings: []setting{

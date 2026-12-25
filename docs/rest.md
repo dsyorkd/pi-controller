@@ -213,7 +213,7 @@ and `X-Pi-Node: <node name>`). See [Upgrading and removing nodes](agent-lifecycl
 The controller can deploy apps from a built-in catalog onto a node. The agent
 runs them as Docker containers, installing Docker first if the node has none.
 The catalog has `pihole` (Pi-hole DNS ad blocker), `mariadb` (a database) and
-`wordpress` (a web app that needs a database) `loadbalancer` (nginx that spreads requests over web servers), and `nodeexporter`, `prometheus` and `grafana` (node metrics, collected and drawn).
+`wordpress` (a web app that needs a database) `loadbalancer` (nginx that spreads requests over web servers), and `nodeexporter`, `prometheus` and `grafana` (node metrics, collected and drawn), and `fileserver` (one folder shared over SMB).
 
 | Method and path | Role | What it does |
 |---|---|---|
@@ -236,6 +236,8 @@ suggested in the message ("web_port 80 is already used by the K3s ingress
 (Traefik) on this node; try 8080"). On a node with K3s, ports 80, 443, 2379,
 2380, 6443 and 10250 are taken. A second deploy while
 the app exists answers 409. Without an app agent the endpoints answer 501.
+
+For `fileserver`: `password` (required for sign-in; the controller makes one when left out and returns it once), `user` (default `share`), `share` (the share's name, default `files`), `folder` (optional; a plain path under `/srv`, `/mnt` or `/media` that already exists; left out, the app shares `/var/lib/pi-agent/apps/fileserver-files`), `read_only` (`yes` or `no`, default `no`), `owner_uid` (default 1000) and `smb_port` (default 445). There is no guest access, only the one folder is visible, and the container runs with a minimal set of capabilities. Removing the app never deletes the shared files, even with `?purge=true`; that only clears the app's own settings.
 
 **Who can reach the monitoring apps.** `nodeexporter`, `prometheus` and `grafana` take a `bind_address` setting: `auto` (the default) listens on the node's own address only, not on every interface such as a VPN or a second network card; `all` listens everywhere, as these apps did before; or give an IP address, such as `127.0.0.1` to keep an app on the node. Node-exporter and Prometheus have no login, so anyone on a network the chosen address reaches can read their metrics; Grafana asks for its `admin` password. Prometheus and Grafana now run as ordinary users (`nobody` and `grafana`) and the agent hands them their data directory. Apps deployed by an earlier build keep running as they were, listening on every interface: to narrow one, remove it (keeping its data is fine) and deploy it again. The app's status says which address it listens on. An app published on one address does not start after a reboot if that address is not up yet or has changed (a lease that moved): start it again once the node has its address, or deploy it with `bind_address` `all`. With no route to any network at deploy time, `auto` falls back to `127.0.0.1`, which is safe but leaves the app unreachable from the network until it is deployed again.
 

@@ -56,6 +56,22 @@ func (a *appSpec) finisher(given map[string]string) func(ctx context.Context, m 
 	return func(ctx context.Context, m *AppManager, web int) error { return a.finish(ctx, m, v, web) }
 }
 
+// beforeRun returns the step that makes the app's folders on the node, or nil when the app has none.
+func (a *appSpec) beforeRun(given map[string]string, appDir string) func() error {
+	if a.prepareData == nil {
+		return nil
+	}
+	v := map[string]string{}
+	for _, st := range a.settings {
+		val := given[st.name]
+		if val == "" {
+			val = st.def
+		}
+		v[st.name] = val
+	}
+	return func() error { return a.prepareData(v, appDir) }
+}
+
 // errSetupDone says the site was already set up by someone else before the agent got there.
 var errSetupDone = errors.New("the site was already set up by someone else; check its administrators")
 

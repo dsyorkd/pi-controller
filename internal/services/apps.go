@@ -27,7 +27,7 @@ type AppAgent interface {
 
 // generatesPassword lists the apps whose "password" setting is made up for the
 // user when they leave it out.
-var generatesPassword = map[string]bool{"pihole": true, "mariadb": true}
+var generatesPassword = map[string]bool{"pihole": true, "mariadb": true, "fileserver": true}
 
 // AppService deploys catalog apps (such as Pi-hole) onto nodes through their
 // agents. The agent is the source of truth for what is running, so the
