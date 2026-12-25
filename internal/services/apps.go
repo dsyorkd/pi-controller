@@ -124,6 +124,15 @@ func (s *AppService) Deploy(ctx context.Context, nodeID uint, app string, settin
 		}
 		used["admin_password"] = pw
 	}
+	if app == "gitea" && used["admin_password"] == "" {
+		// The first administrator is made with a password made here, which comes back once like the others and is not
+		// stored. A removal that kept the repositories and a new deploy over them sets it again, so a lost one is recoverable.
+		pw, err := randomPassword()
+		if err != nil {
+			return nil, err
+		}
+		used["admin_password"] = pw
+	}
 	if err := s.agent.DeployApp(ctx, node, &pb.DeployAppRequest{App: app, Settings: used}); err != nil {
 		return nil, agentError(err)
 	}

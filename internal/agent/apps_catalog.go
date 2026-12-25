@@ -84,6 +84,8 @@ type appSpec struct {
 	uid int
 	// endpoints lists the ports the app listens on, given its main port.
 	endpoints func(port int) []*pb.AppEndpoint
+	// endpointsExtra, when set, is used instead of endpoints for an app with a second port, kept on a label.
+	endpointsExtra func(port, extra int) []*pb.AppEndpoint
 	// finish, when set, completes the app's own first-time setup once its container has started. It only runs when
 	// the caller gave an admin_password, which is kept in memory and never reaches the container or a command line.
 	finish func(ctx context.Context, m *AppManager, v map[string]string, web int) error
@@ -501,6 +503,7 @@ var appCatalog = map[string]*appSpec{
 		},
 	},
 	"fileserver": fileServerSpec(),
+	"gitea":      giteaSpec(),
 	"wordpress": {
 		name: "wordpress", container: "wordpress", image: "wordpress:latest@sha256:02ef7e6591ddaf2d34d17412c4b2119a49097a125739e59ff4cac4c7866e47e8", port: "web_port",
 		settings: []setting{

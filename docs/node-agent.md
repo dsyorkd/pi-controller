@@ -84,7 +84,7 @@ The installer is fetched from `https://get.k3s.io` when an install is requested.
 ## Apps
 
 `DeployApp`, `RemoveApp` and `GetAppStatus` run apps from a catalog compiled
-into the agent (`pihole`, `mariadb`, `wordpress`, `loadbalancer`, `nodeexporter`, `prometheus`, `grafana` and `fileserver`) as Docker containers named after the app. The
+into the agent (`pihole`, `mariadb`, `wordpress`, `loadbalancer`, `nodeexporter`, `prometheus`, `grafana`, `fileserver` and `gitea`) as Docker containers named after the app. The
 catalog fixes the image, so a controller cannot ask for an arbitrary one. Deploy
 and remove run in the background; `GetAppStatus` reports `not_deployed`,
 `deploying`, `running`, `stopped`, `removing` or `failed` with the last error and
