@@ -194,3 +194,29 @@ func TestAnUndoOfSwapOnOrOffThatHasNothingToDoIsSkipped(t *testing.T) {
 	assert.True(t, swapUndoSkippable(e, []string{"swapon", swapFile}), "already on")
 	assert.False(t, swapUndoSkippable(e, []string{"rm", "-f", swapFile}))
 }
+
+func TestAnUnconfirmedRemovalPutsTheSwapFileTheLineAndTheSwapBack(t *testing.T) {
+	e, log := swapNode(t, "ext4", 4<<30)
+	_, err := newChanges(t).apply(context.Background(), e, swapReq("create_file", 128), 1)
+	require.NoError(t, err)
+	fstabWith := mustRead(t, e, "etc/fstab")
+	before, err := os.Stat(filepath.Join(e.fs.root, strings.TrimPrefix(swapFile, "/")))
+	require.NoError(t, err)
+
+	c := newChanges(t)
+	st, err := c.apply(context.Background(), e, swapReq("remove_file", 0), 1)
+	require.NoError(t, err)
+	assert.False(t, swapActive(e))
+	_, err = os.Stat(filepath.Join(e.fs.root, strings.TrimPrefix(swapFile, "/")))
+	require.True(t, os.IsNotExist(err), "the file is deleted while the change waits")
+
+	require.Eventually(t, func() bool { g, _ := c.get(e, st.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
+	assert.True(t, swapActive(e), "swapped on again")
+	assert.Equal(t, fstabWith, mustRead(t, e, "etc/fstab"), "the line is back")
+	after, err := os.Stat(filepath.Join(e.fs.root, strings.TrimPrefix(swapFile, "/")))
+	require.NoError(t, err, "the file is back")
+	assert.Equal(t, before.Size(), after.Size(), "of the same size")
+	all := strings.Join(*log, "\n")
+	assert.Contains(t, all, "fallocate -l")
+	assert.Less(t, strings.LastIndex(all, "mkswap "), strings.LastIndex(all, "swapon "), "made into swap before it is switched on")
+}

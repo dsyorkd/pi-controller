@@ -43,11 +43,31 @@ func TestRealASwapFileIsMadeAndRolledBack(t *testing.T) {
 	assert.False(t, swapActive(e))
 	_, err = os.Stat(swapFile)
 	assert.True(t, os.IsNotExist(err))
-	// Run the whole thing again: a rolled back change leaves nothing in the way of the next one.
-	_, err = c.apply(context.Background(), e, req, 1)
+	// Run the whole thing again, keep it, then take it away and let that roll back: the file comes back, the
+	// real kernel swaps on it again, and the fstab line is there.
+	c2 := newChanges(t)
+	st2, err := c2.apply(context.Background(), e, req, 1)
+	require.NoError(t, err)
+	_, err = c2.confirm(e, st2.ChangeId)
 	require.NoError(t, err)
 	rm := swapReq("remove_file", 0)
-	_, err = newChanges(t).apply(context.Background(), e, rm, 1)
+	c3 := newChanges(t)
+	st3, err := c3.apply(context.Background(), e, rm, 1)
 	require.NoError(t, err)
+	assert.False(t, swapActive(e))
+	_, err = os.Stat(swapFile)
+	assert.True(t, os.IsNotExist(err))
+	require.Eventually(t, func() bool { g, _ := c3.get(e, st3.ChangeId); return g != nil && g.State == changeReverted }, 20*time.Second, 100*time.Millisecond)
+	assert.True(t, swapActive(e), "the removal was rolled back: the kernel swaps on the file again")
+	fi, err = os.Stat(swapFile)
+	require.NoError(t, err)
+	assert.EqualValues(t, 64<<20, fi.Size())
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	b, _ := os.ReadFile(fstabFile)
+	assert.Contains(t, string(b), swapFile+" none swap")
+	// And taking it away for good leaves nothing.
+	st4, err := newChanges(t).apply(context.Background(), e, rm, 1)
+	require.NoError(t, err)
+	_ = st4
 	assert.False(t, swapActive(e))
 }

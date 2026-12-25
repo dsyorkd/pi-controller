@@ -306,6 +306,14 @@ func (swapChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *st
 		if err := s.writeFile(fstabFile, []byte(b.String()), mode); err != nil {
 			return err
 		}
+		// Deleting the file cannot be undone by itself, so the steps that make a file of the same size are
+		// journalled first. A roll back runs them last to first: make it, allow only root, mkswap, then the
+		// fstab line and swapon recorded above.
+		if fi, err := os.Stat(e.fs.path(swapFile)); err == nil && fi.Mode().IsRegular() {
+			s.record([]string{"mkswap", swapFile})
+			s.record([]string{"chmod", "600", swapFile})
+			s.record([]string{"fallocate", "-l", strconv.FormatInt(fi.Size(), 10), swapFile})
+		}
 		return s.run(ctx, nil, "rm", "-f", swapFile)
 	}
 	if n := len(lines); n > 0 && lines[n-1].ending == "" {
