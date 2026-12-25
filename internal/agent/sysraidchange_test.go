@@ -465,8 +465,14 @@ func TestSavingAnArrayAddsOneMarkedLineAndKeepsTheRest(t *testing.T) {
 	l := newRaidLab(t)
 	writeFile(t, l.fs.root, "etc/mdadm/mdadm.conf", "DEVICE partitions\nMAILADDR root\n")
 	req := l.confirmed(t, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	plan, err := planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	require.NoError(t, err)
+	require.Contains(t, plan.Summary, "the boot image is not rebuilt")
+	require.Contains(t, strings.Join(plan.Warnings, "\n"), "update-initramfs -u")
+	require.NotContains(t, plan.After, "comes back under the same name")
 	res, err := applyRaid(context.Background(), l.sysEnv, req)
 	require.NoError(t, err, "%v", res)
+	require.Contains(t, strings.Join(res.Steps, "\n"), "the boot image was not rebuilt")
 	want := "DEVICE partitions\nMAILADDR root\nARRAY /dev/md/data metadata=1.2 name=node:data UUID=1a2b3c4d:5e6f7a8b:9c0d1e2f:3a4b5c6d # pi-controller\n"
 	require.Equal(t, want, l.conf(t))
 	// Saved again with the same line: nothing to do.
@@ -522,4 +528,23 @@ func TestSavingUsesTheNameInDevMdWhenMdadmPrintsTheKernelName(t *testing.T) {
 	_, err := applyRaid(context.Background(), l.sysEnv, req)
 	require.NoError(t, err)
 	require.Contains(t, l.conf(t), "ARRAY /dev/md/data metadata=1.2 UUID=")
+}
+
+func TestAnEntryThatContinuesOverSeveralLinesCountsAsListedByHand(t *testing.T) {
+	l := newRaidLab(t)
+	conf := "DEVICE partitions\nARRAY /dev/md0\n   metadata=1.2\n\tUUID=1A2B3C4D:5E6F7A8B:9C0D1E2F:3A4B5C6D\nMAILADDR root\n"
+	writeFile(t, l.fs.root, "etc/mdadm/mdadm.conf", conf)
+	p, err := planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	require.NoError(t, err)
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "already listed in mdadm.conf by hand")
+	// A continued entry for another array under the same device name is a different array.
+	writeFile(t, l.fs.root, "etc/mdadm/mdadm.conf", "ARRAY /dev/md/data\n   UUID=ffffffff:ffffffff:ffffffff:ffffffff\n")
+	p, _ = planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "different array")
+	// Other continued entries are copied unchanged when our line is added.
+	writeFile(t, l.fs.root, "etc/mdadm/mdadm.conf", "ARRAY /dev/md/other\n   UUID=ffffffff:ffffffff:ffffffff:ffffffff\n")
+	req := l.confirmed(t, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	_, err = applyRaid(context.Background(), l.sysEnv, req)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(l.conf(t), "ARRAY /dev/md/other\n   UUID=ffffffff:ffffffff:ffffffff:ffffffff\nARRAY /dev/md/data "))
 }

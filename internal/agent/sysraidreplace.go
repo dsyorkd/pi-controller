@@ -167,19 +167,33 @@ func raidStableName(e sysEnv, name string) string {
 	return found
 }
 
-// raidConfNew works out the file as it would be: our line for this array added or replaced. It says why not when the
-// array is already listed some other way.
-func raidConfNew(old []byte, line, uuid string) (out []byte, same bool, refusal string) {
-	var b strings.Builder
-	replaced := false
+// raidConfEntries groups the lines of mdadm.conf into entries: a line that starts with a space or a tab continues the
+// one before it. Each entry keeps its own lines, so it is copied unchanged.
+func raidConfEntries(old []byte) [][]string {
+	var out [][]string
 	for _, l := range strings.SplitAfter(string(old), "\n") {
 		if l == "" {
 			continue
 		}
-		t := strings.TrimSpace(l)
+		if n := len(out); n > 0 && (l[0] == ' ' || l[0] == '\t') && strings.TrimSpace(l) != "" && !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			out[n-1] = append(out[n-1], l)
+			continue
+		}
+		out = append(out, []string{l})
+	}
+	return out
+}
+
+// raidConfNew works out the file as it would be: our line for this array added or replaced. It says why not when the
+// array is already listed some other way, including by an entry that continues over several lines.
+func raidConfNew(old []byte, line, uuid string) (out []byte, same bool, refusal string) {
+	var b strings.Builder
+	replaced := false
+	for _, entry := range raidConfEntries(old) {
+		t := strings.TrimSpace(strings.Join(entry, " "))
 		if strings.HasPrefix(t, "ARRAY") {
 			if m := reRaidUUID.FindStringSubmatch(t); m != nil && strings.ToLower(strings.ReplaceAll(m[1], ":", "")) == uuid {
-				if !strings.HasSuffix(t, raidConfMarker) {
+				if len(entry) > 1 || !strings.HasSuffix(t, raidConfMarker) {
 					return nil, false, "this array is already listed in mdadm.conf by hand; it is left as it is"
 				}
 				if strings.TrimSpace(strings.TrimSuffix(t, raidConfMarker)) == line {
@@ -193,7 +207,9 @@ func raidConfNew(old []byte, line, uuid string) (out []byte, same bool, refusal 
 				return nil, false, fmt.Sprintf("mdadm.conf already has an ARRAY line for %s that is a different array; it is left as it is", f[1])
 			}
 		}
-		b.WriteString(l)
+		for _, l := range entry {
+			b.WriteString(l)
+		}
 	}
 	if !replaced {
 		if s := b.String(); s != "" && !strings.HasSuffix(s, "\n") {
@@ -203,6 +219,9 @@ func raidConfNew(old []byte, line, uuid string) (out []byte, same bool, refusal 
 	}
 	return []byte(b.String()), false, ""
 }
+
+// raidConfBootNote says what the saved line does not do: the boot image keeps its own copy of the file.
+const raidConfBootNote = "The boot image is not rebuilt from here. On Debian, Ubuntu and Raspberry Pi OS the initramfs holds its own copy of mdadm.conf and assembles the arrays it finds before the copy on the root file system is read, so an array it assembles as md127 keeps that name until the image is rebuilt (update-initramfs -u; dracut --force on Fedora-style systems)."
 
 func planRaidSaveConf(ctx context.Context, e sysEnv, p *pb.RaidPlan, st *raidState) []string {
 	line, uuid, err := raidConfLine(ctx, e, st.name)
@@ -219,11 +238,11 @@ func planRaidSaveConf(ctx context.Context, e sysEnv, p *pb.RaidPlan, st *raidSta
 		return []string{why}
 	}
 	p.Ids = append(p.Ids, line)
-	p.Summary = fmt.Sprintf("Save %s in %s", st.name, path)
-	p.Before = fmt.Sprintf("%s is not saved from here; after a restart it may come back under another name", st.name)
-	p.After = fmt.Sprintf("%s has this line in %s, so it comes back under the same name", st.name, path)
+	p.Summary = fmt.Sprintf("Save %s in %s (the boot image is not rebuilt)", st.name, path)
+	p.Before = fmt.Sprintf("%s is not saved from here", st.name)
+	p.After = fmt.Sprintf("%s has this line in %s; once the boot image is rebuilt it keeps the name in the line after a restart", st.name, path)
 	p.Steps = []string{"write the line below, ending in the Pi Controller marker, and leave every other line as it is", "read the file back and check it"}
-	p.Warnings = append(p.Warnings, "mdadm reads this file when the node starts. A line that does not match the array is ignored by mdadm, so a wrong line cannot stop the node from booting.")
+	p.Warnings = append(p.Warnings, raidConfBootNote, "A line that does not match the array is ignored by mdadm, so a wrong line cannot stop the node from booting.")
 	if same {
 		return []string{"this array is already saved from here with the same line; nothing to do"}
 	}
@@ -263,6 +282,6 @@ func applyRaidSaveConf(ctx context.Context, e sysEnv, req *pb.RaidRequest, res *
 		res.Undone = true
 		return status.Errorf(codes.Internal, "%s does not read back as written; it was put back as it was", path)
 	}
-	res.Steps = append(res.Steps, "read the file back: it is as planned")
+	res.Steps = append(res.Steps, "read the file back: it is as planned", "the line is saved, but the boot image was not rebuilt, so the name may not hold after a restart until it is: rebuild it with update-initramfs -u (dracut --force on Fedora-style systems)")
 	return nil
 }
