@@ -115,6 +115,7 @@ type SystemChangePlanView struct {
 	Refused    string   `json:"refused,omitempty"`
 	InFstab    bool     `json:"in_fstab,omitempty"`    // an unmount: the mount has a line in /etc/fstab
 	SharedKind string   `json:"shared_kind,omitempty"` // a mount: an iSCSI, Fibre Channel or NBD disk other machines may use
+	NeedsAck   bool     `json:"needs_ack,omitempty"`   // the change is not applied unless ack_risk is sent: the page shows a tick
 	KeptOpen   []string `json:"kept_open"`             // a firewall change: what the node keeps reachable whatever the rule says, and why
 }
 
@@ -311,7 +312,7 @@ func (s *NodeSystemService) PlanSystemChange(ctx context.Context, nodeID uint, r
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
-	v := &SystemChangePlanView{Summary: p.Summary, Before: p.Before, After: p.After, Steps: p.Steps, Warnings: p.Warnings, Refused: p.Refused, InFstab: p.InFstab, SharedKind: p.SharedKind, KeptOpen: p.KeptOpen}
+	v := &SystemChangePlanView{Summary: p.Summary, Before: p.Before, After: p.After, Steps: p.Steps, Warnings: p.Warnings, Refused: p.Refused, InFstab: p.InFstab, SharedKind: p.SharedKind, NeedsAck: p.NeedsAck, KeptOpen: p.KeptOpen}
 	if v.KeptOpen == nil {
 		v.KeptOpen = []string{}
 	}

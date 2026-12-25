@@ -420,6 +420,22 @@ func (h *NodeSystemHandler) Devices(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// StorageLayout returns the node's partition tables, LVM volumes and RAID arrays. Admin only; read only.
+func (h *NodeSystemHandler) StorageLayout(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.StorageLayout(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's storage layout") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Certificates returns the node's trusted certificate authorities. Admin only; read only.
 func (h *NodeSystemHandler) Certificates(c *gin.Context) {
 	if h.unavailable(c) {

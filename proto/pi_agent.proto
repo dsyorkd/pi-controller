@@ -48,6 +48,7 @@ service PiAgentService {
   rpc GetProcesses(GetProcessesRequest) returns (GetProcessesResponse);
   rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
   rpc GetCertificates(GetCertificatesRequest) returns (GetCertificatesResponse);
+  rpc GetStorageLayout(GetStorageLayoutRequest) returns (GetStorageLayoutResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -535,6 +536,7 @@ message SystemChangePlan {
   bool in_fstab = 7;               // an unmount: the mount has a line in /etc/fstab, so it comes back at boot
   string shared_kind = 8;          // a mount: the disk is reached over iSCSI, Fibre Channel or NBD, so another machine may use it
   repeated string kept_open = 9;   // a firewall change: what the node keeps reachable whatever the rule says, and why
+  bool needs_ack = 10;             // the change will not be applied unless ack_risk is sent: the page shows a tick for it
 }
 
 message ApplySystemChangeRequest {
@@ -1514,4 +1516,101 @@ message GetCertificatesResponse {
   bool truncated = 6;
   bool can_change = 7;
   repeated string warnings = 8;
+}
+
+// Storage layout: partition tables, LVM and software RAID. Read only; nothing here changes a disk.
+message GetStorageLayoutRequest {}
+
+message StoragePartition {
+  string path = 1;                // /dev/sda1
+  int32 number = 2;
+  int64 start_bytes = 3;
+  int64 size_bytes = 4;
+  string type_id = 5;             // GPT type GUID or the DOS type byte, as the table says
+  string label = 6;               // GPT partition name
+  string fstype = 7;              // from blkid's low-level probe
+  string fs_label = 8;
+  string fs_uuid = 9;
+  repeated string mountpoints = 10;
+  repeated string used_by = 11;   // swap, lvm (volume group), raid (array), or the device that holds it
+  bool bootable = 12;             // DOS active flag
+}
+
+message StorageGap {
+  int64 start_bytes = 1;
+  int64 size_bytes = 2;
+}
+
+message StorageDisk {
+  string path = 1;                // /dev/sda
+  int64 size_bytes = 2;
+  string table = 3;               // gpt, dos, or empty when there is no table
+  string table_id = 4;
+  int32 sector_size = 5;
+  repeated StoragePartition partitions = 6;
+  repeated StorageGap free = 7;   // gaps of at least 1 MiB
+  bool root_disk = 8;             // holds the root filesystem, directly or through LVM or RAID
+  bool table_known = 9;           // false: the table could not be read, so nothing is claimed about it
+  string note = 10;
+}
+
+message LvmPv {
+  string name = 1;
+  string vg = 2;
+  int64 size_bytes = 3;
+  int64 free_bytes = 4;
+}
+
+message LvmVg {
+  string name = 1;
+  int64 size_bytes = 2;
+  int64 free_bytes = 3;
+  int32 pv_count = 4;
+  int32 lv_count = 5;
+}
+
+message LvmLv {
+  string name = 1;
+  string vg = 2;
+  int64 size_bytes = 3;
+  string kind = 4;                // linear, striped, thin-pool, thin, snapshot, raid1 ...
+  string origin = 5;
+  string pool = 6;
+  bool active = 7;
+  bool open = 8;                  // in use: mounted or held open
+  repeated string mountpoints = 9;
+}
+
+message RaidMember {
+  string device = 1;
+  string state = 2;               // in_sync, spare, faulty, write_mostly ...
+  int32 slot = 3;                 // -1 when it has none
+}
+
+message RaidArray {
+  string name = 1;                // md0
+  string level = 2;               // raid1, raid5 ...
+  string state = 3;               // clean, active, inactive ...
+  int64 size_bytes = 4;
+  repeated RaidMember members = 5;
+  string sync_action = 6;         // idle, resync, recover, check ...
+  double sync_percent = 7;        // -1 when nothing is syncing
+  bool degraded = 8;
+  repeated string mountpoints = 9;
+}
+
+message GetStorageLayoutResponse {
+  repeated StorageDisk disks = 1;
+  bool sfdisk_installed = 2;
+  bool lvm_installed = 3;
+  bool lvm_known = 4;
+  repeated LvmPv pvs = 5;
+  repeated LvmVg vgs = 6;
+  repeated LvmLv lvs = 7;
+  bool raid_known = 8;            // /proc/mdstat could be read
+  bool mdadm_installed = 9;
+  bool mdadm_conf = 10;           // an mdadm.conf exists
+  repeated RaidArray raids = 11;
+  bool truncated = 12;
+  repeated string warnings = 13;
 }

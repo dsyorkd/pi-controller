@@ -324,6 +324,7 @@ func (certChange) plan(_ context.Context, e sysEnv, c *pb.SystemChange) (*pb.Sys
 	if time.Until(w.cert.NotAfter) < 30*24*time.Hour {
 		p.Warnings = append(p.Warnings, "It expires within 30 days.")
 	}
+	p.NeedsAck = p.Refused == ""
 	if p.Refused == "" && !c.GetAckRisk() {
 		p.Warnings = append(p.Warnings, "Read the warnings above and tick the box to go on.")
 	}
