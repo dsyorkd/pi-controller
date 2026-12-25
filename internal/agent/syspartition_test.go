@@ -665,3 +665,29 @@ func TestTheResultSaysWhetherTheKernelListsTheNewPartition(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, strings.Join(res.Steps, ";"), "the kernel")
 }
+
+func TestARefusedPlanIsNeverAppliedEvenWithAMatchingDigestAndTick(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	l.disk.Children[0].Mountpoint = "/mnt/data" // a type change of a mounted partition is refused
+	ask := func() *pb.PartitionRequest {
+		return &pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 1, TypeId: "swap"}
+	}
+	p, err := planPartition(context.Background(), l.sysEnv, ask())
+	require.NoError(t, err)
+	require.NotEmpty(t, p.Refusals)
+
+	// The refusals are not in the fingerprint, so the digest of the same plan without them is the same: the
+	// refusal alone must stop the write.
+	assert.Equal(t, partDigest(&pb.PartitionPlan{Action: p.Action, Disk: p.Disk, Name: p.Name, DiskSizeBytes: p.DiskSizeBytes, Model: p.Model, Serial: p.Serial,
+		Wwn: p.Wwn, Transport: p.Transport, Table: p.Table, StartBytes: p.StartBytes, SizeBytes: p.SizeBytes, Summary: p.Summary, Before: p.Before, After: p.After,
+		Ids: p.Ids, Steps: p.Steps}, snapshotTable(l.table)), p.Digest)
+
+	r := ask()
+	r.Serial, r.Wwn, r.PlanDigest, r.Ack = p.Serial, p.Wwn, p.Digest, true
+	_, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, err.Error(), "this disk is not changed")
+	assert.Empty(t, l.writes(), "nothing was saved or written")
+	assert.NotContains(t, l.ran(), "sfdisk --dump")
+}

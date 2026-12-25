@@ -102,7 +102,9 @@ func extendedDos(t string) bool {
 
 // partDigest is a fingerprint of everything the plan said, so that a confirmation covers exactly that plan. What
 // it covers includes names and types read from the disk, which whoever prepared the disk controls, so it is
-// SHA-256 and not a short hash. It is a fingerprint of a plan, not a password: nothing here is secret.
+// SHA-256 and not a short hash. It is a fingerprint of a plan, not a password: nothing here is secret. The refusals
+// are not part of it: a plan with a refusal is turned down before the digest is ever compared, so a tick can never
+// cover one.
 func partDigest(p *pb.PartitionPlan, snapshot []string) string {
 	h := sha256.New()
 	field := func(s string) { fmt.Fprintf(h, "%d:%s\n", len(s), s) }
@@ -118,9 +120,6 @@ func partDigest(p *pb.PartitionPlan, snapshot []string) string {
 	}
 	for _, s := range p.Steps {
 		field("s:" + s)
-	}
-	for _, s := range p.Refusals {
-		field("r:" + s)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -304,9 +303,10 @@ func planPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*pb
 }
 
 func finishPartitionPlan(p *pb.PartitionPlan, req *pb.PartitionRequest, refusals, snapshot []string) *pb.PartitionPlan {
+	// The fingerprint covers the plan as it was read, before the refusals (which it does not include) are set.
+	p.Digest = partDigest(p, snapshot)
 	sort.Strings(refusals)
 	p.Refusals = dedupe(refusals)
-	p.Digest = partDigest(p, snapshot)
 	return p
 }
 
