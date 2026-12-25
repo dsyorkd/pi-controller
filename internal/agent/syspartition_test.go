@@ -53,7 +53,7 @@ func newPartLab(t *testing.T, label string) *partLab {
 		l.table.Table.FirstLBA, l.table.Table.LastLBA = 34, 204766
 	}
 	l.table.Table.Partitions = []sfdiskPart{{Node: "/dev/sdb1", Start: 2048, Size: 20480, Type: partTypeNames["linux"][map[bool]int{true: 0, false: 1}[label == "gpt"]], Name: "first"}}
-	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "partprobe", "udevadm", "fuser"}, nil)
+	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "partprobe", "partx", "udevadm", "fuser"}, nil)
 	writeFile(t, l.fs.root, "proc/self/mounts", "/dev/sda2 / ext4 rw 0 0\n")
 	l.run = l.runFake
 	l.runIn = l.runInFake
@@ -655,6 +655,7 @@ func TestTheResultSaysWhetherTheKernelListsTheNewPartition(t *testing.T) {
 	// The kernel lists it at the planned start: the result says that.
 	l = newPartLab(t, "gpt")
 	writeFile(t, l.fs.root, "sys/block/sdb/sdb2/start", "22528\n")
+	writeFile(t, l.fs.root, "sys/block/sdb/sdb2/size", "40960\n")
 	res, err = applyPartition(context.Background(), l.sysEnv, l.confirmed(t, l.req()))
 	require.NoError(t, err)
 	assert.Contains(t, strings.Join(res.Steps, ";"), "the kernel lists the new partition (sdb2)")
@@ -690,4 +691,62 @@ func TestARefusedPlanIsNeverAppliedEvenWithAMatchingDigestAndTick(t *testing.T) 
 	assert.Contains(t, err.Error(), "this disk is not changed")
 	assert.Empty(t, l.writes(), "nothing was saved or written")
 	assert.NotContains(t, l.ran(), "sfdisk --dump")
+}
+
+func TestANewPartitionIsAddedToTheKernelWithPartxAndOnlyThatOne(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	_, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, l.req()))
+	require.NoError(t, err)
+	assert.Contains(t, l.ran(), "partx --add --nr 2 /dev/sdb")
+	assert.NotContains(t, l.ran(), "partprobe", "partprobe does not add a partition while another one of the disk is mounted")
+
+	// Without partx the old way is the fallback, and a rename never needs the kernel told of a new partition.
+	l = newPartLab(t, "gpt")
+	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "partprobe", "udevadm", "fuser"}, nil)
+	writeFile(t, l.fs.root, "proc/self/mounts", "/dev/sda2 / ext4 rw 0 0\n")
+	l.run, l.runIn = l.runFake, l.runInFake
+	_, err = applyPartition(context.Background(), l.sysEnv, l.confirmed(t, l.req()))
+	require.NoError(t, err)
+	assert.Contains(t, l.ran(), "partprobe /dev/sdb")
+	assert.NotContains(t, l.ran(), "partx")
+}
+
+func TestTheResultSaysWhenTheKernelHasADifferentPartitionWithThatNumber(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	// An earlier partx --add left a partition 2 in the kernel that a later restore of the table removed from the disk.
+	writeFile(t, l.fs.root, "sys/block/sdb/sdb2/start", "22528\n")
+	writeFile(t, l.fs.root, "sys/block/sdb/sdb2/size", "2048\n")
+	res, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, l.req()))
+	require.NoError(t, err)
+	got := strings.Join(res.Steps, ";")
+	assert.Contains(t, got, "the kernel has a different partition with this number (sdb2: start 22528, size 2048 sectors)")
+	assert.NotContains(t, got, "the kernel lists the new partition")
+}
+
+func TestARenameOrTypeChangeOnADiskInUseSaysTheKernelStillHasTheOldTable(t *testing.T) {
+	for _, r := range []*pb.PartitionRequest{
+		{Action: "label", Disk: "/dev/sdb", Number: 1, Label: "renamed"},
+		{Action: "type", Disk: "/dev/sdb", Number: 1, TypeId: "swap"},
+	} {
+		// Not in use: the kernel can be told, so nothing is said.
+		l := newPartLab(t, "gpt")
+		res, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, r))
+		require.NoError(t, err)
+		assert.NotContains(t, strings.Join(res.Steps, ";"), "the kernel still has the old table", r.Action)
+	}
+	// In use: a partition of the disk is mounted. The label change is allowed (a type change of it is refused), and
+	// the result says the kernel keeps the old table.
+	l := newPartLab(t, "gpt")
+	l.disk.Children[0].Mountpoint = "/mnt/data"
+	res, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, &pb.PartitionRequest{Action: "label", Disk: "/dev/sdb", Number: 1, Label: "renamed"}))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "the kernel still has the old table for this disk because a partition of it is in use: the new name shows")
+	// Another partition of the disk in use, and a type change of one that is not.
+	l = newPartLab(t, "gpt")
+	l.table.Table.Partitions = append(l.table.Table.Partitions, sfdiskPart{Node: "/dev/sdb2", Start: 22528, Size: 2048, Type: partTypeNames["linux"][0], Name: "second"})
+	l.disk.Children = append(l.disk.Children, fmtNode{Name: "sdb2", Path: "/dev/sdb2", Type: "part", Size: flexInt(partMiB)})
+	l.disk.Children[0].Mountpoint = "/mnt/data"
+	res, err = applyPartition(context.Background(), l.sysEnv, l.confirmed(t, &pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 2, TypeId: "swap"}))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "the new type shows")
 }
