@@ -53,5 +53,10 @@ case "$scenario" in
     # Real lvm2 on a loop device the test makes; PI_LVM_REQUIRE_DM makes a kernel without device-mapper a failure
     PI_LVM_REAL=1 PI_LVM_REQUIRE_DM=1 /agent.test -test.run 'TestRealLvm' -test.v
     ;;
+  raid)
+    apt-get install -y -qq --no-install-recommends mdadm util-linux psmisc >/dev/null
+    # Real mdadm on loop devices the test makes; PI_RAID_REQUIRE_MD makes a kernel without md a failure
+    PI_RAID_REAL=1 PI_RAID_REQUIRE_MD=1 /agent.test -test.run 'TestRealRaid' -test.v
+    ;;
   *) echo "unknown scenario $scenario" >&2; exit 2 ;;
 esac

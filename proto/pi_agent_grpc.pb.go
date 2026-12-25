@@ -54,6 +54,8 @@ const (
 	PiAgentService_ApplyPartition_FullMethodName            = "/pi_agent.PiAgentService/ApplyPartition"
 	PiAgentService_PlanLvm_FullMethodName                   = "/pi_agent.PiAgentService/PlanLvm"
 	PiAgentService_ApplyLvm_FullMethodName                  = "/pi_agent.PiAgentService/ApplyLvm"
+	PiAgentService_PlanRaid_FullMethodName                  = "/pi_agent.PiAgentService/PlanRaid"
+	PiAgentService_ApplyRaid_FullMethodName                 = "/pi_agent.PiAgentService/ApplyRaid"
 	PiAgentService_GetFirmware_FullMethodName               = "/pi_agent.PiAgentService/GetFirmware"
 	PiAgentService_GetStorageLayout_FullMethodName          = "/pi_agent.PiAgentService/GetStorageLayout"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
@@ -130,6 +132,8 @@ type PiAgentServiceClient interface {
 	ApplyPartition(ctx context.Context, in *PartitionRequest, opts ...grpc.CallOption) (*PartitionResult, error)
 	PlanLvm(ctx context.Context, in *LvmRequest, opts ...grpc.CallOption) (*LvmPlan, error)
 	ApplyLvm(ctx context.Context, in *LvmRequest, opts ...grpc.CallOption) (*LvmResult, error)
+	PlanRaid(ctx context.Context, in *RaidRequest, opts ...grpc.CallOption) (*RaidPlan, error)
+	ApplyRaid(ctx context.Context, in *RaidRequest, opts ...grpc.CallOption) (*RaidResult, error)
 	GetFirmware(ctx context.Context, in *GetFirmwareRequest, opts ...grpc.CallOption) (*GetFirmwareResponse, error)
 	GetStorageLayout(ctx context.Context, in *GetStorageLayoutRequest, opts ...grpc.CallOption) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
@@ -527,6 +531,26 @@ func (c *piAgentServiceClient) ApplyLvm(ctx context.Context, in *LvmRequest, opt
 	return out, nil
 }
 
+func (c *piAgentServiceClient) PlanRaid(ctx context.Context, in *RaidRequest, opts ...grpc.CallOption) (*RaidPlan, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RaidPlan)
+	err := c.cc.Invoke(ctx, PiAgentService_PlanRaid_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) ApplyRaid(ctx context.Context, in *RaidRequest, opts ...grpc.CallOption) (*RaidResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RaidResult)
+	err := c.cc.Invoke(ctx, PiAgentService_ApplyRaid_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) GetFirmware(ctx context.Context, in *GetFirmwareRequest, opts ...grpc.CallOption) (*GetFirmwareResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetFirmwareResponse)
@@ -853,6 +877,8 @@ type PiAgentServiceServer interface {
 	ApplyPartition(context.Context, *PartitionRequest) (*PartitionResult, error)
 	PlanLvm(context.Context, *LvmRequest) (*LvmPlan, error)
 	ApplyLvm(context.Context, *LvmRequest) (*LvmResult, error)
+	PlanRaid(context.Context, *RaidRequest) (*RaidPlan, error)
+	ApplyRaid(context.Context, *RaidRequest) (*RaidResult, error)
 	GetFirmware(context.Context, *GetFirmwareRequest) (*GetFirmwareResponse, error)
 	GetStorageLayout(context.Context, *GetStorageLayoutRequest) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
@@ -1004,6 +1030,12 @@ func (UnimplementedPiAgentServiceServer) PlanLvm(context.Context, *LvmRequest) (
 }
 func (UnimplementedPiAgentServiceServer) ApplyLvm(context.Context, *LvmRequest) (*LvmResult, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ApplyLvm not implemented")
+}
+func (UnimplementedPiAgentServiceServer) PlanRaid(context.Context, *RaidRequest) (*RaidPlan, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PlanRaid not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ApplyRaid(context.Context, *RaidRequest) (*RaidResult, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApplyRaid not implemented")
 }
 func (UnimplementedPiAgentServiceServer) GetFirmware(context.Context, *GetFirmwareRequest) (*GetFirmwareResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetFirmware not implemented")
@@ -1737,6 +1769,42 @@ func _PiAgentService_ApplyLvm_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_PlanRaid_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RaidRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).PlanRaid(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_PlanRaid_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).PlanRaid(ctx, req.(*RaidRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_ApplyRaid_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RaidRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ApplyRaid(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ApplyRaid_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ApplyRaid(ctx, req.(*RaidRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_GetFirmware_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetFirmwareRequest)
 	if err := dec(in); err != nil {
@@ -2362,6 +2430,14 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ApplyLvm",
 			Handler:    _PiAgentService_ApplyLvm_Handler,
+		},
+		{
+			MethodName: "PlanRaid",
+			Handler:    _PiAgentService_PlanRaid_Handler,
+		},
+		{
+			MethodName: "ApplyRaid",
+			Handler:    _PiAgentService_ApplyRaid_Handler,
 		},
 		{
 			MethodName: "GetFirmware",

@@ -41,6 +41,7 @@ type fakeSystemAgent struct {
 	format      *fakeFormat      // when set, the node's one data disk
 	part        *fakePartition   // when set, the node's partition changes
 	lvm         *fakeLvm         // when set, the node's LVM changes
+	raid        *fakeRaid        // when set, the node's RAID changes
 	manyBans    bool             // the fail2ban jail has more bans than the view lists
 	zeroSensors bool             // the sensors have readings of exactly zero
 }

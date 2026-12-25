@@ -606,6 +606,36 @@ func (c *Client) ApplyLvm(ctx context.Context, node *models.Node, req *pb.LvmReq
 	return resp, nil
 }
 
+// PlanRaid says what a RAID change would do and whether it is allowed; nothing is written.
+func (c *Client) PlanRaid(ctx context.Context, node *models.Node, req *pb.RaidRequest) (*pb.RaidPlan, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PlanRaid(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s raid plan: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// ApplyRaid makes one RAID change.
+func (c *Client) ApplyRaid(ctx context.Context, node *models.Node, req *pb.RaidRequest) (*pb.RaidResult, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 4*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ApplyRaid(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s raid: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ServiceAction runs one validated systemd action on the node.
 func (c *Client) ServiceAction(ctx context.Context, node *models.Node, unit, action string) (*pb.ServiceInfo, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)

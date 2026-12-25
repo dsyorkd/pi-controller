@@ -268,6 +268,48 @@ func (h *NodeSystemHandler) ApplyLvm(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// PlanRaid says what a RAID change would do and whether it is allowed. Nothing is written.
+func (h *NodeSystemHandler) PlanRaid(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.RaidRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action (create, addspare, remove or stop) and the names it needs"})
+		return
+	}
+	out, err := h.service.PlanRaid(c.Request.Context(), id, req)
+	if h.fail(c, err, "Failed to plan the RAID change") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// ApplyRaid makes one RAID change. Admin only; audited.
+func (h *NodeSystemHandler) ApplyRaid(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.RaidRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send the plan's request with the plan's digest and the confirmation"})
+		return
+	}
+	out, err := h.service.ApplyRaid(c.Request.Context(), id, req, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to change RAID") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // ServiceLogs returns the newest journal lines of a service.
 func (h *NodeSystemHandler) ServiceLogs(c *gin.Context) {
 	if h.unavailable(c) {

@@ -30,13 +30,14 @@ type lvmLab struct {
 	fstype map[string]string  // what blkid finds on a device
 	cmds   []string
 	failOn string
+	open   map[string]string // what fuser prints for a device something has open
 	pvs    map[string]string // physical volume -> group, "" for none
 	extra  map[string]int64  // how many bytes lvextend really adds, where a test wants it to differ
 }
 
 func newLvmLab(t *testing.T) *lvmLab {
 	t.Helper()
-	l := &lvmLab{vgs: map[string]*lvmGroup{}, parts: map[string]fmtNode{}, fstype: map[string]string{}, pvs: map[string]string{}, extra: map[string]int64{}}
+	l := &lvmLab{vgs: map[string]*lvmGroup{}, parts: map[string]fmtNode{}, fstype: map[string]string{}, pvs: map[string]string{}, open: map[string]string{}, extra: map[string]int64{}}
 	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "fuser", "pvcreate", "vgcreate", "vgremove", "pvremove", "vgs", "lvs", "lvcreate", "lvremove", "lvextend",
 		"mkfs.ext4", "mkfs.xfs", "resize2fs", "xfs_growfs", "fsadm"}, nil)
 	root := l.fs.root
@@ -104,6 +105,9 @@ func (l *lvmLab) fake(_ context.Context, name string, args ...string) ([]byte, e
 		}
 		return nil, errors.New("exit status 2")
 	case "fuser":
+		if out, ok := l.open[last]; ok {
+			return []byte(out), nil
+		}
 		return nil, errors.New("exit status 1")
 	case "vgs":
 		var rows []map[string]string
