@@ -40,6 +40,7 @@ cleanup() {
   nft delete table inet pi_ci 2>/dev/null
   pkill -u "${JOB_USER}" 2>/dev/null
   pkill -f "http.server 8000 --bind" 2>/dev/null
+  docker rm -f pi-ci-git >/dev/null 2>&1
   loginctl disable-linger "${JOB_USER}" 2>/dev/null
   userdel -r "${JOB_USER}" 2>/dev/null
   rm -rf "${AGENT_DIR}" /tmp/pi_ci.nft /tmp/oom-*.out /tmp/job.last
@@ -131,9 +132,21 @@ check "a job over its memory is killed"                    not grep -q survived 
 # global IPv6 address, which only the "everything that is local" and "all of IPv6" rules can refuse.
 for a in 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 198.51.100.7; do ip addr add "${a}/32" dev lo; done
 for a in fd00::5 fd7a:115c:a1e0::5 fe80::99 2001:db8:1::5; do ip -6 addr add "${a}/128" dev lo nodad; done
-for a in 127.0.0.1 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 198.51.100.7 fd00::5 fd7a:115c:a1e0::5 2001:db8:1::5; do
+for a in 127.0.0.1 10.99.0.1 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 198.51.100.7 fd00::5 fd7a:115c:a1e0::5 2001:db8:1::5; do
   (python3 -m http.server 8000 --bind "${a}" >/dev/null 2>&1 &)
 done
+# The git server is a container whose port Docker publishes on its address, as the Git server project does: the node
+# rewrites the destination of a job's connection to the container's own private address, and the rules must still let
+# it through (they judge the address the job asked for).
+docker_image=""
+for round in 1 2 3; do
+  for src in public.ecr.aws/docker/library/alpine mirror.gcr.io/library/alpine docker.io/library/alpine; do
+    if docker pull -q "${src}@${DIGEST}" >/dev/null 2>&1; then docker_image="${src}@${DIGEST}"; break 2; fi
+  done
+  sleep $((round * 20))
+done
+[[ -n "${docker_image}" ]] || { bad "could not pull the test image for Docker from any of three registries"; exit 1; }
+docker run -d --name pi-ci-git -p "${GIT_ADDR}:8000:80" "${docker_image}" sh -c 'mkdir /www && echo ok > /www/index.html && exec httpd -f -p 80 -h /www' >/dev/null || { bad "could not start the git server container"; exit 1; }
 sleep 2
 # Local addresses are given as host:port, without a scheme: curl and busybox wget then speak plain HTTP to our own
 # throwaway listeners, which is all they are.
