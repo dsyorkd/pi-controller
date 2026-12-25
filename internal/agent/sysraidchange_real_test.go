@@ -34,7 +34,7 @@ func TestRealRaidOnLoopDevices(t *testing.T) {
 		t.Skip("this kernel has no md driver, so arrays were not made")
 	}
 	var devs []string
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 4; i++ {
 		img := filepath.Join(t.TempDir(), "m.img")
 		require.NoError(t, os.WriteFile(img, nil, 0o600))
 		require.NoError(t, os.Truncate(img, 64<<20))
@@ -93,6 +93,36 @@ func TestRealRaidOnLoopDevices(t *testing.T) {
 	assert.Len(t, raidMembers(e, name), 3)
 	do(&pb.RaidRequest{Action: "remove", Array: name, Device: devs[0]})
 	assert.Len(t, raidMembers(e, name), 2)
+	// The spare takes over and rebuilds; once that is done a member is replaced by a fourth device, and the array
+	// keeps every member while the copy runs.
+	waitIdle := func() {
+		t.Helper()
+		end := time.Now().Add(2 * time.Minute)
+		for raidSysfs(e, name, "sync_action") != "idle" && time.Now().Before(end) {
+			time.Sleep(time.Second)
+		}
+		require.Equal(t, "idle", raidSysfs(e, name, "sync_action"))
+	}
+	waitIdle()
+	do(&pb.RaidRequest{Action: "replace", Array: name, Device: devs[1], NewDevice: devs[3]})
+	var listed bool
+	for _, m := range raidMembers(e, name) {
+		listed = listed || m.Device == devs[3]
+	}
+	assert.True(t, listed, "the new device is a member")
+	waitIdle()
+	// The old member is failed by the kernel once the copy is done, and is then taken out like any other.
+	do(&pb.RaidRequest{Action: "remove", Array: name, Device: devs[1]})
+	assert.Len(t, raidMembers(e, name), 2)
+
+	// Saving writes one marked line that mdadm itself accepts back.
+	do(&pb.RaidRequest{Action: "saveconf", Array: name})
+	conf, err := os.ReadFile(raidConfPath(e))
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(conf), "# pi-controller"))
+	assert.Contains(t, string(conf), "ARRAY /dev/md/pictltest")
+	t.Cleanup(func() { _ = os.Remove(raidConfPath(e)) })
+
 	do(&pb.RaidRequest{Action: "stop", Array: name})
 	_, statErr := os.Stat("/sys/block/" + name + "/md")
 	assert.True(t, os.IsNotExist(statErr), "the array is gone")

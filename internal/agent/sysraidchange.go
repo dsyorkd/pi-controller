@@ -16,7 +16,8 @@ import (
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
-// RAID (md) changes: make an array from unused partitions, add a spare, take a member out, stop an array.
+// RAID (md) changes: make an array from unused partitions, add a spare, take a member out, replace a member, save an
+// array in mdadm.conf, stop an array.
 //
 // Making an array overwrites each member's start with RAID metadata, so it is held to the same rules as a format:
 // the partitions must show nothing on them, the ids and sizes are in the plan, and the tick is bound to that plan.
@@ -94,8 +95,10 @@ func raidArrayRefusals(st *raidState) []string {
 
 func planRaid(ctx context.Context, e sysEnv, req *pb.RaidRequest) (*pb.RaidPlan, error) {
 	action := req.GetAction()
-	if action != "create" && action != "addspare" && action != "remove" && action != "stop" {
-		return nil, status.Error(codes.InvalidArgument, "the action must be create, addspare, remove or stop")
+	switch action {
+	case "create", "addspare", "remove", "replace", "saveconf", "stop":
+	default:
+		return nil, status.Error(codes.InvalidArgument, "the action must be create, addspare, remove, replace, saveconf or stop")
 	}
 	if !e.has("mdadm") {
 		return nil, status.Error(codes.FailedPrecondition, "mdadm is not installed, so RAID cannot be changed (the mdadm package)")
@@ -122,6 +125,10 @@ func planRaid(ctx context.Context, e sysEnv, req *pb.RaidRequest) (*pb.RaidPlan,
 			refusals = append(refusals, planRaidSpare(ctx, e, p, req, st)...)
 		case "remove":
 			refusals = append(refusals, planRaidRemove(p, req, st)...)
+		case "replace":
+			refusals = append(refusals, planRaidReplace(ctx, e, p, req, st)...)
+		case "saveconf":
+			refusals = append(refusals, planRaidSaveConf(ctx, e, p, st)...)
 		case "stop":
 			refusals = append(refusals, planRaidStop(p, st)...)
 		}
@@ -334,6 +341,10 @@ func applyRaid(ctx context.Context, e sysEnv, req *pb.RaidRequest) (*pb.RaidResu
 		return res, applyRaidSpare(wctx, e, req, res)
 	case "remove":
 		return res, applyRaidRemove(wctx, e, req, res)
+	case "replace":
+		return res, applyRaidReplace(wctx, e, req, res)
+	case "saveconf":
+		return res, applyRaidSaveConf(wctx, e, req, res)
 	}
 	return res, applyRaidStop(wctx, e, req, res)
 }

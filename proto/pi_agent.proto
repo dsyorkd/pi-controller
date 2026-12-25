@@ -1818,13 +1818,14 @@ message LvmResult {
 // ---- RAID (md) changes: make an array, add a spare, take a member out, stop an array ----
 
 message RaidRequest {
-  string action = 1;           // create, addspare, remove or stop
+  string action = 1;           // create, addspare, remove, replace, saveconf or stop
   string array = 2;            // create: the new array's name (shown as /dev/md/<name>); others: the array, such as md0
   string level = 3;            // create: raid1, raid5, raid6 or raid10
   repeated string devices = 4; // create: the partitions that become members
-  string device = 5;           // addspare and remove: the one device
+  string device = 5;           // addspare, remove and replace: the one device (replace: the member to be replaced)
   string plan_digest = 6;
   bool ack = 7;
+  string new_device = 8;       // replace: the device that takes its place
 }
 
 message RaidPlan {

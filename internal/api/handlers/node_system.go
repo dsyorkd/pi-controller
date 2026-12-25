@@ -279,7 +279,7 @@ func (h *NodeSystemHandler) PlanRaid(c *gin.Context) {
 	}
 	var req services.RaidRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action (create, addspare, remove or stop) and the names it needs"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action (create, addspare, remove, replace, saveconf or stop) and the names it needs"})
 		return
 	}
 	out, err := h.service.PlanRaid(c.Request.Context(), id, req)
