@@ -35,7 +35,9 @@ not() { ! "$@"; }
 
 JOB_USER=pi-ci-test
 AGENT_DIR=/var/lib/pi-agent-isolation-test
-GIT_ADDR=10.99.0.2
+# The git server sits on the node's own address, as a Git server on a node does. (A throwaway address on lo would not do:
+# Docker's rewrite of the connection to the container only works with a real interface address.)
+GIT_ADDR=$(ip -4 route get 192.0.2.1 | awk '{for (i=1;i<NF;i++) if ($i=="src") {print $(i+1); exit}}')
 cleanup() {
   nft delete table inet pi_ci 2>/dev/null
   pkill -u "${JOB_USER}" 2>/dev/null
@@ -130,7 +132,7 @@ check "a job over its memory is killed"                    not grep -q survived 
 # --- 4 -----------------------------------------------------------------------------------------------------------
 # 198.51.100.7 and 2001:db8:1::5 are in none of the listed ranges: they stand for the node's own public IPv4 address and
 # global IPv6 address, which only the "everything that is local" and "all of IPv6" rules can refuse.
-for a in 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 198.51.100.7; do ip addr add "${a}/32" dev lo; done
+for a in 10.99.0.1 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 198.51.100.7; do ip addr add "${a}/32" dev lo; done
 for a in fd00::5 fd7a:115c:a1e0::5 fe80::99 2001:db8:1::5; do ip -6 addr add "${a}/128" dev lo nodad; done
 for a in 127.0.0.1 10.99.0.1 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 198.51.100.7 fd00::5 fd7a:115c:a1e0::5 2001:db8:1::5; do
   (python3 -m http.server 8000 --bind "${a}" >/dev/null 2>&1 &)
