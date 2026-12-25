@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/shirou/gopsutil/v4/sensors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -269,4 +271,35 @@ func TestPlausibleTemperature(t *testing.T) {
 	assert.False(t, plausibleTemperature(-273.15), "absolute zero is a placeholder, not a reading")
 	assert.True(t, plausibleTemperature(-20))
 	assert.True(t, plausibleTemperature(48.5))
+}
+
+// One sensor file that cannot be read must not hide the others: gopsutil returns the readings that worked together
+// with an error that names the ones that did not.
+func TestThermalMetricsKeepReadingsWhenOneSensorCannotBeRead(t *testing.T) {
+	service := createTestMetricsService(t)
+	old := readTemperatures
+	t.Cleanup(func() { readTemperatures = old })
+
+	readTemperatures = func() ([]sensors.TemperatureStat, error) {
+		return []sensors.TemperatureStat{
+			{SensorKey: "cpu_thermal", Temperature: 48.5, High: 85},
+			{SensorKey: "gpu", Temperature: -273.15}, // a placeholder, not a reading
+			{SensorKey: "nvme", Temperature: 39},
+		}, errors.New("open /sys/class/hwmon/hwmon3/temp1_input: permission denied")
+	}
+	got, err := service.collectThermalMetrics()
+	require.NoError(t, err)
+	require.Len(t, got.Zones, 2, "the two plausible readings are kept")
+	assert.Equal(t, "cpu_thermal", got.Zones[0].Name)
+	assert.Equal(t, 48.5, got.Zones[0].TemperatureCelsius)
+	assert.Equal(t, "nvme", got.Zones[1].Name)
+
+	// Nothing readable at all is still a failure, with the reason.
+	readTemperatures = func() ([]sensors.TemperatureStat, error) {
+		return nil, errors.New("no sensors")
+	}
+	got, err = service.collectThermalMetrics()
+	require.Error(t, err)
+	assert.Nil(t, got)
+	assert.Contains(t, err.Error(), "no sensors")
 }

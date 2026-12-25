@@ -271,11 +271,19 @@ func (m *MetricsService) collectNetworkMetrics() ([]*pb.NetworkMetrics, error) {
 	return networkMetrics, nil
 }
 
+// readTemperatures reads every temperature sensor the system has. It is a variable so a test can give it readings.
+var readTemperatures = sensors.SensorsTemperatures
+
 // collectThermalMetrics gathers thermal information (especially important for Raspberry Pi)
 func (m *MetricsService) collectThermalMetrics() (*pb.ThermalMetrics, error) {
-	temps, err := sensors.SensorsTemperatures()
+	temps, err := readTemperatures()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get temperature sensors: %w", err)
+		// A sensor file that cannot be read comes back as a warning next to the readings that worked. Keep those:
+		// only a call that gave nothing at all is a failure.
+		if len(temps) == 0 {
+			return nil, fmt.Errorf("failed to get temperature sensors: %w", err)
+		}
+		m.logger.Warn("some temperature sensors could not be read", "error", err)
 	}
 
 	var zones []*pb.ThermalZone
