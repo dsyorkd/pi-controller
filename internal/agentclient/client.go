@@ -810,6 +810,21 @@ func (c *Client) Devices(ctx context.Context, node *models.Node) (*pb.GetDevices
 	return resp, nil
 }
 
+// Certificates reads the node's trusted certificate authorities added by hand.
+func (c *Client) Certificates(ctx context.Context, node *models.Node) (*pb.GetCertificatesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetCertificates(ctx, &pb.GetCertificatesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s certificates: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // Processes reads the node's running processes.
 func (c *Client) Processes(ctx context.Context, node *models.Node) (*pb.GetProcessesResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

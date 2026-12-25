@@ -48,6 +48,7 @@ const (
 	PiAgentService_GetModules_FullMethodName                = "/pi_agent.PiAgentService/GetModules"
 	PiAgentService_GetProcesses_FullMethodName              = "/pi_agent.PiAgentService/GetProcesses"
 	PiAgentService_GetDevices_FullMethodName                = "/pi_agent.PiAgentService/GetDevices"
+	PiAgentService_GetCertificates_FullMethodName           = "/pi_agent.PiAgentService/GetCertificates"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
 	PiAgentService_GetPackageJob_FullMethodName             = "/pi_agent.PiAgentService/GetPackageJob"
 	PiAgentService_PreviewPackageJob_FullMethodName         = "/pi_agent.PiAgentService/PreviewPackageJob"
@@ -113,6 +114,7 @@ type PiAgentServiceClient interface {
 	GetModules(ctx context.Context, in *GetModulesRequest, opts ...grpc.CallOption) (*GetModulesResponse, error)
 	GetProcesses(ctx context.Context, in *GetProcessesRequest, opts ...grpc.CallOption) (*GetProcessesResponse, error)
 	GetDevices(ctx context.Context, in *GetDevicesRequest, opts ...grpc.CallOption) (*GetDevicesResponse, error)
+	GetCertificates(ctx context.Context, in *GetCertificatesRequest, opts ...grpc.CallOption) (*GetCertificatesResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error)
@@ -444,6 +446,16 @@ func (c *piAgentServiceClient) GetDevices(ctx context.Context, in *GetDevicesReq
 	return out, nil
 }
 
+func (c *piAgentServiceClient) GetCertificates(ctx context.Context, in *GetCertificatesRequest, opts ...grpc.CallOption) (*GetCertificatesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetCertificatesResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetCertificates_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(StartPackageJobResponse)
@@ -714,6 +726,7 @@ type PiAgentServiceServer interface {
 	GetModules(context.Context, *GetModulesRequest) (*GetModulesResponse, error)
 	GetProcesses(context.Context, *GetProcessesRequest) (*GetProcessesResponse, error)
 	GetDevices(context.Context, *GetDevicesRequest) (*GetDevicesResponse, error)
+	GetCertificates(context.Context, *GetCertificatesRequest) (*GetCertificatesResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error)
@@ -841,6 +854,9 @@ func (UnimplementedPiAgentServiceServer) GetProcesses(context.Context, *GetProce
 }
 func (UnimplementedPiAgentServiceServer) GetDevices(context.Context, *GetDevicesRequest) (*GetDevicesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetDevices not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetCertificates(context.Context, *GetCertificatesRequest) (*GetCertificatesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetCertificates not implemented")
 }
 func (UnimplementedPiAgentServiceServer) StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartPackageJob not implemented")
@@ -1451,6 +1467,24 @@ func _PiAgentService_GetDevices_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_GetCertificates_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCertificatesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetCertificates(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetCertificates_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetCertificates(ctx, req.(*GetCertificatesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_StartPackageJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StartPackageJobRequest)
 	if err := dec(in); err != nil {
@@ -1962,6 +1996,10 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetDevices",
 			Handler:    _PiAgentService_GetDevices_Handler,
+		},
+		{
+			MethodName: "GetCertificates",
+			Handler:    _PiAgentService_GetCertificates_Handler,
 		},
 		{
 			MethodName: "StartPackageJob",

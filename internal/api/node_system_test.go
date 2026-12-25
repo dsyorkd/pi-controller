@@ -213,6 +213,11 @@ func (f *fakeSystemAgent) Modules(context.Context, *models.Node) (*pb.GetModules
 	return &pb.GetModulesResponse{Known: true, CanChange: true, Loaded: []*pb.ModuleInfo{{Name: "dummy", SizeBytes: 16384}}}, nil
 }
 
+func (f *fakeSystemAgent) Certificates(context.Context, *models.Node) (*pb.GetCertificatesResponse, error) {
+	f.calls = append(f.calls, "certificates")
+	return &pb.GetCertificatesResponse{Known: true, Tool: "update-ca-certificates", CanChange: true, Anchors: []*pb.CertAnchor{{File: "pictl-0123456789abcdef.crt", Subject: "CN=Home CA", Ours: true}}}, nil
+}
+
 func (f *fakeSystemAgent) Processes(context.Context, *models.Node) (*pb.GetProcessesResponse, error) {
 	f.calls = append(f.calls, "processes")
 	return &pb.GetProcessesResponse{Known: true, Total: 1, Processes: []*pb.ProcessInfo{{Pid: 1, User: "root", Name: "systemd", Cmdline: "/sbin/init"}}}, nil
@@ -505,6 +510,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/locale", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/modules", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/modules", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/certificates", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/certificates", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/processes", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/processes", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/devices", "viewer", http.StatusForbidden},
@@ -1200,6 +1207,21 @@ func TestTheModulesViewIsAdminOnlyAndAModuleChangeCarriesItsFields(t *testing.T)
 	require.NotNil(t, c)
 	assert.Equal(t, "load", c.ModuleAction)
 	assert.Equal(t, "dummy", c.ModuleName)
+}
+
+func TestTheCertificatesViewIsAdminOnlyAndACertificateChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/certificates", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "Home CA")
+	body := `{"kind":"certificate","cert_action":"remove","cert_fingerprint":"` + strings.Repeat("ab", 32) + `"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "remove", c.CertAction)
+	assert.Equal(t, strings.Repeat("ab", 32), c.CertFingerprint)
 }
 
 func TestTheProcessesViewIsAdminOnly(t *testing.T) {

@@ -42,6 +42,7 @@ type SystemAgent interface {
 	Locale(ctx context.Context, node *models.Node) (*pb.GetLocaleResponse, error)
 	Modules(ctx context.Context, node *models.Node) (*pb.GetModulesResponse, error)
 	Processes(ctx context.Context, node *models.Node) (*pb.GetProcessesResponse, error)
+	Certificates(ctx context.Context, node *models.Node) (*pb.GetCertificatesResponse, error)
 	Devices(ctx context.Context, node *models.Node) (*pb.GetDevicesResponse, error)
 	Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error)
 	Logs(ctx context.Context, node *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error)
@@ -297,6 +298,19 @@ func (s *NodeSystemService) Devices(ctx context.Context, nodeID uint) (*pb.GetDe
 		return nil, err
 	}
 	out, err := s.agent.Devices(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Certificates reads a node's trusted certificate authorities. It only reads, so it is not recorded.
+func (s *NodeSystemService) Certificates(ctx context.Context, nodeID uint) (*pb.GetCertificatesResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Certificates(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}

@@ -420,6 +420,22 @@ func (h *NodeSystemHandler) Devices(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Certificates returns the node's trusted certificate authorities. Admin only; read only.
+func (h *NodeSystemHandler) Certificates(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Certificates(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's trusted certificates") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Processes returns the node's running processes. Admin only (command lines can hold secrets); read only.
 func (h *NodeSystemHandler) Processes(c *gin.Context) {
 	if h.unavailable(c) {
