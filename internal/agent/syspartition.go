@@ -2,11 +2,11 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"os/exec"
 	"path"
@@ -101,8 +101,11 @@ func extendedDos(t string) bool {
 	return false
 }
 
+// partDigest is a fingerprint of everything the plan said, so that a confirmation covers exactly that plan. It only
+// has to notice that the plan changed, not to resist an attacker (who would already be root on the node), so it is
+// a 128-bit FNV hash rather than a cryptographic one.
 func partDigest(p *pb.PartitionPlan, snapshot []string) string {
-	h := sha256.New()
+	h := fnv.New128a()
 	field := func(s string) { fmt.Fprintf(h, "%d:%s\n", len(s), s) }
 	for _, s := range []string{p.Action, p.Disk, p.Name, fmt.Sprint(p.DiskSizeBytes), p.Model, p.Serial, p.Wwn, p.Transport, p.Table,
 		fmt.Sprint(p.StartBytes), fmt.Sprint(p.SizeBytes), p.Summary, p.Before, p.After} {
