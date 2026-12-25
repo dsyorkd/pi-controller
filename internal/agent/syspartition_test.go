@@ -357,7 +357,7 @@ func TestLabelAndTypeRefusals(t *testing.T) {
 		"root type":         {"gpt", &pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 1, TypeId: "4f68bce3-e8cd-4db1-96e7-fbcaf984b709"}, "boot or system partition type"},
 		"extended":          {"dos", &pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 1, TypeId: "5"}, "extended partition type"},
 		"garbage type":      {"gpt", &pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 1, TypeId: "linux; rm -rf /"}, "type on a GPT disk"},
-		"unknown action":    {"gpt", &pb.PartitionRequest{Action: "delete", Disk: "/dev/sdb", Number: 1}, "the action must be"},
+		"unknown action":    {"gpt", &pb.PartitionRequest{Action: "format", Disk: "/dev/sdb", Number: 1}, "the action must be"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
