@@ -12,9 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func statLine(pid int, name, state string, ppid, utime, stime, threads, start, rss int) string {
+type statFields struct{ ppid, utime, stime, threads, start, rss int }
+
+func statLine(pid int, name, state string, f statFields) string {
 	// pid (name) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime priority nice threads itrealvalue starttime vsize rss
-	return fmt.Sprintf("%d (%s) %s %d 1 1 0 -1 0 0 0 0 0 %d %d 0 0 20 0 %d 0 %d 1000000 %d 18446744073709551615 0 0\n", pid, name, state, ppid, utime, stime, threads, start, rss)
+	return fmt.Sprintf("%d (%s) %s %d 1 1 0 -1 0 0 0 0 0 %d %d 0 0 20 0 %d 0 %d 1000000 %d 18446744073709551615 0 0\n", pid, name, state, f.ppid, f.utime, f.stime, f.threads, f.start, f.rss)
 }
 
 func procNode(t *testing.T) sysEnv {
@@ -26,9 +28,9 @@ func procNode(t *testing.T) sysEnv {
 		writeFile(t, e.fs.root, fmt.Sprintf("proc/%d/status", pid), "Name:\tx\nUid:\t"+uid+"\t"+uid+"\t"+uid+"\t"+uid+"\n")
 		writeFile(t, e.fs.root, fmt.Sprintf("proc/%d/cmdline", pid), cmd)
 	}
-	add(1, statLine(1, "systemd", "S", 0, 10, 5, 1, 1, 2000), "0", "/sbin/init\x00splash\x00")
-	add(2, statLine(2, "a b) c", "R", 1, 100, 50, 4, 9, 9000), "1000", "mysql\x00--password\x00hunter2\x00--user=root\x00token=abc\x00DB_PASSWORD=x\x00")
-	add(3, statLine(3, "evil\nname\u202e", "S", 1, 0, 0, 1, 9, 5), "4242", "x\ny\x00\u202ez\x00"+strings.Repeat("A", 2000))
+	add(1, statLine(1, "systemd", "S", statFields{ppid: 0, utime: 10, stime: 5, threads: 1, start: 1, rss: 2000}), "0", "/sbin/init\x00splash\x00")
+	add(2, statLine(2, "a b) c", "R", statFields{ppid: 1, utime: 100, stime: 50, threads: 4, start: 9, rss: 9000}), "1000", "mysql\x00--password\x00hunter2\x00--user=root\x00token=abc\x00DB_PASSWORD=x\x00")
+	add(3, statLine(3, "evil\nname\u202e", "S", statFields{ppid: 1, utime: 0, stime: 0, threads: 1, start: 9, rss: 5}), "4242", "x\ny\x00\u202ez\x00"+strings.Repeat("A", 2000))
 	writeFile(t, e.fs.root, "proc/self/stat", "not a process")
 	writeFile(t, e.fs.root, "proc/cpuinfo", "x")
 	return e
@@ -135,7 +137,7 @@ func TestANodeWithMoreProcessesThanTheLimitSaysSoAndReadsTheLowestPidsFirst(t *t
 	writeFile(t, e.fs.root, "etc/passwd", "root:x:0:0:root:/root:/bin/bash\n")
 	n := maxProcsRead + 50
 	for pid := 1; pid <= n; pid++ {
-		writeFile(t, e.fs.root, fmt.Sprintf("proc/%d/stat", pid), statLine(pid, "p", "S", 1, 0, 0, 1, 1, 10))
+		writeFile(t, e.fs.root, fmt.Sprintf("proc/%d/stat", pid), statLine(pid, "p", "S", statFields{ppid: 1, utime: 0, stime: 0, threads: 1, start: 1, rss: 10}))
 	}
 	r := collectProcesses(context.Background(), e)
 	assert.EqualValues(t, n, r.Total)

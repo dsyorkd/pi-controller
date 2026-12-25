@@ -37,7 +37,7 @@ var (
 
 // hideSecrets hides the secrets it knows the shape of: key=value where the key says so, the word after a flag such
 // as --password, a password inside a URL, an Authorization or Bearer value, the part after the colon in -u user:pass,
-// and what is stuck to -p (mysql -pSECRET). Anything in another shape is NOT hidden, so a command line can still hold
+// and a value stuck to -p with no space. Anything in another shape is NOT hidden, so a command line can still hold
 // private data; that is why this view is for admins only.
 func hideSecrets(args []string) []string {
 	out := make([]string, len(args))
@@ -141,6 +141,42 @@ func hideInLine(joined string) string {
 	return joined
 }
 
+// procNumbers lists the numeric entries of /proc in number order. The directory lists them as text (1, 10, 100, 2...),
+// so when the node has more than the limit, the ones read are the lowest pids, and the page says so.
+func procNumbers(ents []os.DirEntry) []int64 {
+	var pids []int64
+	for _, en := range ents {
+		if pid, err := strconv.ParseInt(en.Name(), 10, 64); err == nil && pid > 0 {
+			pids = append(pids, pid)
+		}
+	}
+	sort.Slice(pids, func(i, j int) bool { return pids[i] < pids[j] })
+	return pids
+}
+
+// readProcess reads one process; false when it ended while we looked.
+func readProcess(e sysEnv, pid int64, names map[uint32]string) (*pb.ProcessInfo, bool) {
+	id := strconv.FormatInt(pid, 10)
+	b, err := os.ReadFile(e.fs.path(filepath.Join(procDir, id, "stat")))
+	if err != nil {
+		return nil, false
+	}
+	st, ok := parseProcStat(string(b))
+	if !ok {
+		return nil, false
+	}
+	user := "unknown"
+	if uid, known := procUID(e, id); known {
+		if user = names[uid]; user == "" {
+			user = strconv.FormatUint(uint64(uid), 10)
+		}
+	}
+	return &pb.ProcessInfo{
+		Pid: pid, Ppid: st.ppid, User: cleanShown(user, 0), State: cleanShown(st.state, 0), Name: cleanShown(st.name, 0),
+		Cmdline: readCmdline(e, id), RssKb: st.rssPages * int64(os.Getpagesize()) / 1024, CpuTicks: st.ticks, Threads: st.numThreads,
+	}, true
+}
+
 func collectProcesses(ctx context.Context, e sysEnv) *pb.GetProcessesResponse {
 	r := &pb.GetProcessesResponse{}
 	ents, err := os.ReadDir(e.fs.path(procDir))
@@ -149,49 +185,20 @@ func collectProcesses(ctx context.Context, e sysEnv) *pb.GetProcessesResponse {
 		return r
 	}
 	r.Known = true
-	// The directory lists pids as text (1, 10, 100, 2...), so put them in number order: when the node has more
-	// than the limit, the ones read are the lowest pids, and the page says so.
-	var pids []int64
-	for _, en := range ents {
-		if pid, err := strconv.ParseInt(en.Name(), 10, 64); err == nil && pid > 0 {
-			pids = append(pids, pid)
-		}
-	}
-	sort.Slice(pids, func(i, j int) bool { return pids[i] < pids[j] })
+	pids := procNumbers(ents)
 	r.Total = int64(len(pids))
 	names := uidNames(e)
 	var all []*pb.ProcessInfo
 	for _, pid := range pids {
-		if ctx.Err() != nil {
+		if why := scanStopped(ctx, r); why != "" {
 			r.Incomplete = true
-			r.Warnings = append(r.Warnings, "the request ended before every process was read")
+			r.Warnings = append(r.Warnings, why)
 			break
 		}
-		if r.Read >= maxProcsRead {
-			r.Incomplete = true
-			r.Warnings = append(r.Warnings, "the first "+strconv.Itoa(maxProcsRead)+" of "+strconv.FormatInt(r.Total, 10)+" processes were read (lowest pids first), so the busiest may not be listed")
-			break
+		if p, ok := readProcess(e, pid, names); ok {
+			r.Read++
+			all = append(all, p)
 		}
-		id := strconv.FormatInt(pid, 10)
-		b, err := os.ReadFile(e.fs.path(filepath.Join(procDir, id, "stat")))
-		if err != nil {
-			continue // it ended while we looked
-		}
-		st, ok := parseProcStat(string(b))
-		if !ok {
-			continue
-		}
-		r.Read++
-		user := "unknown"
-		if uid, known := procUID(e, id); known {
-			if user = names[uid]; user == "" {
-				user = strconv.FormatUint(uint64(uid), 10)
-			}
-		}
-		all = append(all, &pb.ProcessInfo{
-			Pid: pid, Ppid: st.ppid, User: cleanShown(user, 0), State: cleanShown(st.state, 0), Name: cleanShown(st.name, 0),
-			Cmdline: readCmdline(e, id), RssKb: st.rssPages * int64(os.Getpagesize()) / 1024, CpuTicks: st.ticks, Threads: st.numThreads,
-		})
 	}
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].RssKb != all[j].RssKb {
@@ -204,6 +211,17 @@ func collectProcesses(ctx context.Context, e sysEnv) *pb.GetProcessesResponse {
 	}
 	r.Processes = all
 	return r
+}
+
+// scanStopped says why the scan must stop now, or "" to go on.
+func scanStopped(ctx context.Context, r *pb.GetProcessesResponse) string {
+	if ctx.Err() != nil {
+		return "the request ended before every process was read"
+	}
+	if r.Read >= maxProcsRead {
+		return "the first " + strconv.Itoa(maxProcsRead) + " of " + strconv.FormatInt(r.Total, 10) + " processes were read (lowest pids first), so the busiest may not be listed"
+	}
+	return ""
 }
 
 func (s *AgentService) GetProcesses(ctx context.Context, _ *pb.GetProcessesRequest) (*pb.GetProcessesResponse, error) {
