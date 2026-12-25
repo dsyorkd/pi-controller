@@ -230,7 +230,8 @@ func TestRealPartitionChangesOnADiskWithAMountedPartition(t *testing.T) {
 	// What a restore does not do is recorded here: the kernel still lists the partition that was added, although the
 	// disk's table no longer has it, until it is told (partx --update) or the node restarts. The agent's own restore
 	// only happens before the kernel is told, so this is the hand restore its failure message describes.
-	_, err = os.Stat(dev + "p2")
+	// The kernel's own list (sysfs) is read, not the device node, which udev may not have made yet.
+	_, err = os.Stat("/sys/block/" + filepath.Base(dev) + "/" + filepath.Base(dev) + "p2")
 	assert.NoError(t, err, "the kernel still lists partition 2 after the table was put back with --no-reread")
 }
 
