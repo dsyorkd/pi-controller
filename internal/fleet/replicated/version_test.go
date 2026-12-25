@@ -115,28 +115,49 @@ func TestAnUnknownOutcomeIsNeverForwardedOrRetried(t *testing.T) {
 	assert.ErrorIs(t, encodeError(ErrOutcomeUnknown).err(), ErrOutcomeUnknown, "it survives the trip over the forward port")
 }
 
-// A leader that loses its majority while a write is in flight cannot say
-// whether the write committed, and says so instead of reporting not-leader.
+// A leader that loses its majority while a write is in flight cannot say whether the write committed, and says so
+// instead of reporting not-leader. The leader here waits long enough before giving up that the write is certainly sent
+// first: with the short timeouts of the other tests it could step down before the write was sent (see the next test).
 func TestALeaderThatLosesLeadershipMidWriteReportsAnUnknownOutcome(t *testing.T) {
-	a := newMember(t, "pi-03", addr(19030), true)
+	long := func(c *Config) { c.LeaseForTests = 3 * time.Second }
+	a := newMemberCfg(t, "pi-03", addr(19030), true, long)
 	waitLeader(t, a)
-	b := newMember(t, "pi-04", addr(19032), false)
-	c := newMember(t, "pi-05", addr(19034), false)
+	// The followers wait as long as the leader, or they would call elections between its slow heartbeats.
+	b := newMemberCfg(t, "pi-04", addr(19032), false, long)
+	c := newMemberCfg(t, "pi-05", addr(19034), false, long)
 	require.NoError(t, a.node.AddVoter(b.id, b.addr))
 	require.NoError(t, a.node.AddVoter(c.id, c.addr))
 
 	require.NoError(t, b.node.Close())
 	require.NoError(t, c.node.Close())
 	done := make(chan error, 1)
-	go func() { done <- a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 20*time.Second) }()
+	go func() { done <- a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 30*time.Second) }()
 	select {
 	case err := <-done:
-		// With both followers gone the leader may already have stepped down when the write is sent. Then nothing was
-		// sent and "no leader" is the right answer; only a write that was in flight has an unknown outcome.
-		if !errors.Is(err, ErrOutcomeUnknown) {
-			assert.ErrorContains(t, err, "no leader is elected")
-		}
-	case <-time.After(25 * time.Second):
+		assert.ErrorIs(t, err, ErrOutcomeUnknown)
+	case <-time.After(40 * time.Second):
 		t.Fatal("the write never returned")
 	}
+}
+
+// A leader that has already stepped down when the write arrives says "no leader", and then nothing was sent: the log
+// has not grown, so a caller may safely try again. Raft answers not-leader only for writes it never took into its log;
+// one it had taken in ends with ErrLeadershipLost, which is the unknown outcome above.
+func TestAWriteRefusedForWantOfALeaderWasNeverSent(t *testing.T) {
+	a := newMember(t, "pi-03", addr(19036), true)
+	waitLeader(t, a)
+	b := newMember(t, "pi-04", addr(19038), false)
+	c := newMember(t, "pi-05", addr(19040), false)
+	require.NoError(t, a.node.AddVoter(b.id, b.addr))
+	require.NoError(t, a.node.AddVoter(c.id, c.addr))
+	require.NoError(t, b.node.Close())
+	require.NoError(t, c.node.Close())
+	require.Eventually(t, func() bool { return a.node.r.State() != raft.Leader }, 20*time.Second, 10*time.Millisecond, "the leader steps down without a majority")
+
+	before := a.node.r.LastIndex()
+	err := a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 5*time.Second)
+	var nl ErrNotLeader
+	require.ErrorAs(t, err, &nl)
+	assert.NotErrorIs(t, err, ErrOutcomeUnknown)
+	assert.Equal(t, before, a.node.r.LastIndex(), "nothing was written to the log")
 }

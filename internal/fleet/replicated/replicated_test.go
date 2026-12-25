@@ -28,6 +28,12 @@ type member struct {
 
 func newMember(t *testing.T, id, addr string, bootstrap bool) *member {
 	t.Helper()
+	return newMemberCfg(t, id, addr, bootstrap, nil)
+}
+
+// newMemberCfg is newMember with a chance to change the node's configuration first.
+func newMemberCfg(t *testing.T, id, addr string, bootstrap bool, tune func(*Config)) *member {
+	t.Helper()
 	cfg := storage.DefaultConfig()
 	dir := t.TempDir()
 	cfg.Path = filepath.Join(dir, "pi.db")
@@ -35,7 +41,11 @@ func newMember(t *testing.T, id, addr string, bootstrap bool) *member {
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 	store := NewMultiStore(db.DB())
-	n, err := Start(Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true})
+	c := Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true}
+	if tune != nil {
+		tune(&c)
+	}
+	n, err := Start(c)
 	require.NoError(t, err)
 	m := &member{id: id, addr: addr, dir: dir, db: db, node: n, store: store}
 	t.Cleanup(func() { _ = m.node.Close() })
