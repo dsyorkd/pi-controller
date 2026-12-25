@@ -718,10 +718,17 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	if msg := packageWorkBusy(e); msg != "" {
 		return nil, status.Errorf(codes.FailedPrecondition, "%s; wait for it to finish before changing settings", msg)
 	}
+	// Checking for another change and recording this one happen together, and not while a disk is being formatted
+	// or its partition table written: those take the same lock, then look for a change in flight.
+	releaseDisk, busyDisk := diskWorkStart("a settings change")
+	if busyDisk != "" {
+		return nil, status.Errorf(codes.FailedPrecondition, "%s is running; wait for it to finish before changing settings", busyDisk)
+	}
 	c.mu.Lock()
 	for _, r := range c.load() {
 		if r.State == changeApplying || r.State == changePending || r.State == changeReverting {
 			c.mu.Unlock()
+			releaseDisk()
 			return nil, status.Errorf(codes.FailedPrecondition, "another change (%s) is still waiting to be confirmed or rolled back", r.Summary)
 		}
 	}
@@ -734,6 +741,7 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	c.prune(keepChanges - 1)
 	c.save(rec)
 	c.mu.Unlock()
+	releaseDisk()
 
 	s := &stepper{e: e, rec: rec, save: func() { c.mu.Lock(); c.save(rec); c.mu.Unlock() }}
 	if err := a.apply(ctx, e, ch, s); err != nil {

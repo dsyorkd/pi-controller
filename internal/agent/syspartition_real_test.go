@@ -125,3 +125,48 @@ func TestRealPartitionAddOnADOSLoopDisk(t *testing.T) {
 	require.Len(t, after.Table.Partitions, 2)
 	assert.Equal(t, "83", after.Table.Partitions[1].Type)
 }
+
+// TestRealPartitionChangesOnADiskHeldByAMount runs the changes with real sfdisk while the loop device is mounted, the
+// nearest a sandbox without partition devices gets to "a partition of this disk is mounted". The kernel here does
+// not refuse sfdisk on a disk in use (a real kernel says "This disk is currently in use" unless --no-reread is
+// given), so this proves that every write is accepted with --no-reread, that the restore works, and that what is
+// mounted keeps working; it does not prove the refusal itself.
+func TestRealPartitionChangesOnADiskHeldByAMount(t *testing.T) {
+	dev := realLoopDisk(t, "label: dos\nstart=2048, size=32MiB, type=83\n")
+	for _, b := range []string{"mkfs.ext4", "mount", "umount"} {
+		if _, err := exec.LookPath(b); err != nil {
+			t.Skip(b + " is not installed")
+		}
+	}
+	// A file system on the whole device leaves the first sectors alone, so the table written there stays valid.
+	require.NoError(t, exec.Command("mkfs.ext4", "-q", "-F", dev).Run())
+	cmd := exec.Command("sfdisk", "--wipe", "never", dev)
+	cmd.Stdin = strings.NewReader("label: dos\nstart=2048, size=32MiB, type=83\n")
+	if o, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sfdisk: %v: %s", err, o)
+	}
+	mnt := filepath.Join(t.TempDir(), "mnt")
+	require.NoError(t, os.MkdirAll(mnt, 0o755))
+	if o, err := exec.Command("mount", dev, mnt).CombinedOutput(); err != nil {
+		t.Skip("the device could not be mounted here: " + string(o))
+	}
+	t.Cleanup(func() { _ = exec.Command("umount", mnt).Run() })
+
+	e := realPartitionEnv(t)
+	doc, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	gaps := freeGaps(doc, 512, 256<<20/512)
+	require.NotEmpty(t, gaps)
+	res := realPartitionRun(t, e, &pb.PartitionRequest{Action: "add", Disk: dev, GapStartBytes: gaps[0].StartBytes, SizeBytes: 64 << 20})
+	realPartitionRun(t, e, &pb.PartitionRequest{Action: "type", Disk: dev, Number: 2, TypeId: "swap"})
+	after, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	require.Len(t, after.Table.Partitions, 2)
+	assert.Equal(t, "82", after.Table.Partitions[1].Type)
+	require.NoError(t, os.WriteFile(filepath.Join(mnt, "still-there"), []byte("x"), 0o600), "the mounted file system keeps working")
+
+	require.NoError(t, restoreTable(context.Background(), e, dev, filepath.Join(partitionTableDir, mustOnlySaved(t, res))))
+	back, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	require.Len(t, back.Table.Partitions, 1)
+}

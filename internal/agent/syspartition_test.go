@@ -83,6 +83,9 @@ func (l *partLab) runFake(_ context.Context, name string, args ...string) ([]byt
 }
 
 func (l *partLab) sfdisk(args []string) ([]byte, error) {
+	if args[0] == "--no-reread" { // every write goes without the kernel re-read, so that a disk in use is accepted
+		args = args[1:]
+	}
 	switch args[0] {
 	case "--json":
 		l.reads++
@@ -119,7 +122,7 @@ func (l *partLab) runInFake(_ context.Context, stdin, name string, args ...strin
 	defer l.mu.Unlock()
 	l.cmds = append(l.cmds, "IN "+name+" "+strings.Join(args, " "))
 	l.scripts = append(l.scripts, stdin)
-	if args[0] == "--no-reread" { // putting a saved table back
+	if len(args) == 2 && args[0] == "--no-reread" { // putting a saved table back
 		var saved sfdiskDoc
 		if err := json.Unmarshal([]byte(stdin), &saved); err != nil {
 			return nil, err
@@ -140,7 +143,7 @@ func (l *partLab) runInFake(_ context.Context, stdin, name string, args ...strin
 		size += 2048
 	}
 	n := len(l.table.Table.Partitions) + 1
-	l.table.Table.Partitions = append(l.table.Table.Partitions, sfdiskPart{Node: partitionNode(args[1], int32(n)), Start: start, Size: size, Type: m[3], Name: m[4]})
+	l.table.Table.Partitions = append(l.table.Table.Partitions, sfdiskPart{Node: partitionNode(args[len(args)-1], int32(n)), Start: start, Size: size, Type: m[3], Name: m[4]})
 	return nil, nil
 }
 
@@ -171,7 +174,7 @@ func (l *partLab) confirmed(t *testing.T, r *pb.PartitionRequest) *pb.PartitionR
 func (l *partLab) writes() []string {
 	var w []string
 	for _, c := range strings.Split(l.ran(), "\n") {
-		if strings.HasPrefix(c, "IN ") || strings.HasPrefix(c, "sfdisk --part-") {
+		if strings.HasPrefix(c, "IN ") || strings.HasPrefix(c, "sfdisk --no-reread --part-") {
 			w = append(w, c)
 		}
 	}
@@ -194,7 +197,7 @@ func TestAddingAPartitionWritesOneAlignedEntryAndSavesTheTableFirst(t *testing.T
 	assert.Contains(t, string(saved), "table-1")
 	st, _ := os.Stat(filepath.Join(l.fs.root, res.SavedTable))
 	assert.Equal(t, os.FileMode(0o600), st.Mode().Perm())
-	assert.Less(t, strings.Index(l.ran(), "sfdisk --dump"), strings.Index(l.ran(), "IN sfdisk --append"), "saved before written")
+	assert.Less(t, strings.Index(l.ran(), "sfdisk --dump"), strings.Index(l.ran(), "IN sfdisk --no-reread --append"), "saved before written")
 }
 
 func TestAddingWithNoSizeTakesTheRestOfTheGapRoundedDownToAMiB(t *testing.T) {
@@ -255,7 +258,7 @@ func TestSettingANameAndAType(t *testing.T) {
 	_, err := applyPartition(context.Background(), l.sysEnv, r)
 	require.NoError(t, err)
 	assert.Equal(t, "photos", l.table.Table.Partitions[0].Name)
-	assert.Equal(t, []string{"sfdisk --part-label /dev/sdb 1 photos"}, l.writes())
+	assert.Equal(t, []string{"sfdisk --no-reread --part-label /dev/sdb 1 photos"}, l.writes())
 
 	l = newPartLab(t, "gpt")
 	r = l.confirmed(t, &pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 1, TypeId: "swap"})
@@ -453,11 +456,12 @@ func TestADiskWithNoPartitionTableIsRefusedAndOnlyOneChangeRunsAtATime(t *testin
 
 	l = newPartLab(t, "gpt")
 	r := l.confirmed(t, l.req())
-	require.True(t, partitionMu.TryLock())
+	release, busy := diskWorkStart("a partition change on /dev/sdc")
+	require.Empty(t, busy)
 	_, err = applyPartition(context.Background(), l.sysEnv, r)
-	partitionMu.Unlock()
+	release()
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "another partition change")
+	assert.Contains(t, err.Error(), "a partition change on /dev/sdc is running")
 }
 
 func TestAFourKiloByteDiskUsesItsOwnSectorCount(t *testing.T) {
@@ -501,4 +505,142 @@ func TestTheDigestChangesWithAnythingTheAskChanges(t *testing.T) {
 	assert.NotEqual(t, add, digest(l.req(func(r *pb.PartitionRequest) { r.Label = "b" })))
 	assert.NotEqual(t, add, digest(l.req(func(r *pb.PartitionRequest) { r.Label = "a"; r.TypeId = "swap" })))
 	assert.NotEqual(t, add, digest(l.req(func(r *pb.PartitionRequest) { r.Label = "a"; r.SizeBytes = 30 * partMiB })))
+}
+
+func TestTheDigestIsASHA256Fingerprint(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	p, err := planPartition(context.Background(), l.sysEnv, l.req())
+	require.NoError(t, err)
+	assert.Len(t, p.Digest, 64, "SHA-256 in hex")
+}
+
+func TestEveryWriteGoesWithoutTheKernelReReadSoADiskInUseIsAccepted(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	l.disk.Children[0].Mountpoint = "/mnt/data"
+	p, err := planPartition(context.Background(), l.sysEnv, l.req())
+	require.NoError(t, err)
+	require.Empty(t, p.Refusals)
+	assert.Contains(t, strings.Join(p.Warnings, ";"), "sdb1 on this disk is mounted")
+	_, err = applyPartition(context.Background(), l.sysEnv, l.confirmed(t, l.req()))
+	require.NoError(t, err)
+	_, err = applyPartition(context.Background(), l.sysEnv, l.confirmed(t, l.req(func(r *pb.PartitionRequest) { r.Action, r.Number, r.Label = "label", 1, "renamed" })))
+	require.NoError(t, err)
+	for _, w := range l.writes() {
+		assert.Contains(t, w, "--no-reread", w)
+	}
+	assert.GreaterOrEqual(t, len(l.writes()), 2)
+}
+
+func TestAPartitionInUseKeepsItsTypeAndAnyUseIsSaidOnRename(t *testing.T) {
+	uses := map[string]func(n *fmtNode){
+		"swap":    func(n *fmtNode) { n.Fstype, n.Mountpoint = "swap", "[SWAP]" },
+		"mounted": func(n *fmtNode) { n.Mountpoint = "/mnt/data" },
+		"raid":    func(n *fmtNode) { n.Fstype = "linux_raid_member" },
+		"lvm":     func(n *fmtNode) { n.Fstype = "LVM2_member" },
+		"luks":    func(n *fmtNode) { n.Fstype = "crypto_LUKS" },
+		"holder":  func(n *fmtNode) { n.Children = []fmtNode{{Name: "md0", Path: "/dev/md0", Type: "raid1"}} },
+	}
+	for name, use := range uses {
+		l := newPartLab(t, "gpt")
+		use(&l.disk.Children[0])
+		p, err := planPartition(context.Background(), l.sysEnv, l.req(func(r *pb.PartitionRequest) { r.Action, r.Number, r.TypeId = "type", 1, "data" }))
+		require.NoError(t, err, name)
+		assert.Contains(t, strings.Join(p.Refusals, ";"), "is not changed while", name)
+		before := len(l.writes())
+		r := l.req(func(r *pb.PartitionRequest) { r.Action, r.Number, r.TypeId = "type", 1, "data" })
+		r.Serial, r.Ack, r.PlanDigest = p.Serial, true, p.Digest
+		_, err = applyPartition(context.Background(), l.sysEnv, r)
+		require.Error(t, err, name)
+		assert.Len(t, l.writes(), before, name+": nothing written")
+
+		p, err = planPartition(context.Background(), l.sysEnv, l.req(func(r *pb.PartitionRequest) { r.Action, r.Number, r.Label = "label", 1, "x" }))
+		require.NoError(t, err, name)
+		assert.Empty(t, p.Refusals, name)
+		assert.Contains(t, strings.Join(p.Warnings, ";"), "is in use", name)
+	}
+}
+
+func TestOnlyTheNewestSavedTablesOfADiskAreKept(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	dir := l.fs.path(partitionTableDir)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	for i := 0; i < 25; i++ {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("sdb-%019d-0.sfdisk", 1000+i)), []byte("x"), 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sdc-0000000000000000001-0.sfdisk"), []byte("x"), 0o600))
+	res, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, l.req()))
+	require.NoError(t, err)
+	names, _ := filepath.Glob(filepath.Join(dir, "sdb-*.sfdisk"))
+	assert.Len(t, names, keepSavedTables)
+	_, err = os.Stat(filepath.Join(dir, "sdb-0000000000000001000-0.sfdisk"))
+	assert.True(t, os.IsNotExist(err), "the oldest is gone")
+	_, err = os.Stat(l.fs.path(res.SavedTable))
+	assert.NoError(t, err, "the new one is kept")
+	_, err = os.Stat(filepath.Join(dir, "sdc-0000000000000000001-0.sfdisk"))
+	assert.NoError(t, err, "another disk's tables are left alone")
+	assert.Contains(t, strings.Join(res.Steps, ";"), "newest 20 saved tables")
+}
+
+func TestAFormatAndAPartitionChangeNeverRunTogether(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	r := l.confirmed(t, l.req())
+
+	// A format running: the partition change is refused before anything is written.
+	release, busy := diskWorkStart("formatting /dev/sdb")
+	require.Empty(t, busy)
+	_, err := applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "formatting /dev/sdb is running")
+	assert.Empty(t, l.writes())
+
+	// A partition change running: a format is refused as well, and so is a settings change.
+	release()
+	release, busy = diskWorkStart("a partition change on /dev/sdb")
+	require.Empty(t, busy)
+	defer release()
+	_, busy2 := diskWorkStart("formatting /dev/sdc")
+	assert.Equal(t, "a partition change on /dev/sdb", busy2)
+}
+
+func TestNoDiskChangeStartsWhileASettingsChangeWaitsOrRollsBack(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	old := changeInFlight
+	changeInFlight = func() string {
+		return "a settings change (set the hostname) is still waiting to be confirmed or rolled back"
+	}
+	t.Cleanup(func() { changeInFlight = old })
+
+	p, err := planPartition(context.Background(), l.sysEnv, l.req())
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "still waiting to be confirmed or rolled back")
+
+	// Even with a tick made before the settings change began, the write does not start.
+	changeInFlight = func() string { return "" }
+	r := l.confirmed(t, l.req())
+	changeInFlight = func() string {
+		return "a settings change (set the hostname) is still waiting to be confirmed or rolled back"
+	}
+	_, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.Empty(t, l.writes())
+}
+
+func TestAFailedWriteDoesNotOverwriteATableSomethingElseMadeInBetween(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	r := l.confirmed(t, l.req())
+	l.failOn = "--append"
+	// While the change fails, another tool makes a new table (a new id) on the disk.
+	l.onSfdisk = func(reads int) {
+		if reads >= 5 {
+			l.table.Table.ID = "table-2-from-a-format"
+		}
+	}
+	res, err := applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.False(t, res.Restored)
+	assert.Contains(t, err.Error(), "was not put back")
+	assert.Equal(t, "table-2-from-a-format", l.table.Table.ID, "the newer table is left alone")
+	for _, c := range strings.Split(l.ran(), "\n") {
+		assert.NotEqual(t, "IN sfdisk --no-reread /dev/sdb", c, "no restore was run")
+	}
 }

@@ -2,11 +2,11 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"os"
 	"os/exec"
 	"path"
@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -48,6 +47,9 @@ func runWithInput(ctx context.Context, stdin string, name string, args ...string
 }
 
 // partitionTableDir is where the table is saved before a change; a variable for tests, read under the test's root.
+// keepSavedTables is how many saved tables are kept for each disk.
+const keepSavedTables = 20
+
 var partitionTableDir = "/var/lib/pi-agent/partition-tables"
 
 const (
@@ -67,9 +69,6 @@ var partTypeNames = map[string][2]string{
 	"swap":  {"0657fd6d-a4ab-43c4-84e5-0933c84b4f4f", "82"},
 	"data":  {"ebd0a0a2-b9e5-4433-87c0-68b6b72699c7", "07"},
 }
-
-// partitionMu allows one partition change at a time, and none while a disk is being formatted.
-var partitionMu sync.Mutex
 
 // partTypeID turns what the request asked for into the id sfdisk takes for this kind of table, or says why not.
 func partTypeID(table, want string) (string, error) {
@@ -101,11 +100,11 @@ func extendedDos(t string) bool {
 	return false
 }
 
-// partDigest is a fingerprint of everything the plan said, so that a confirmation covers exactly that plan. It only
-// has to notice that the plan changed, not to resist an attacker (who would already be root on the node), so it is
-// a 128-bit FNV hash rather than a cryptographic one.
+// partDigest is a fingerprint of everything the plan said, so that a confirmation covers exactly that plan. What
+// it covers includes names and types read from the disk, which whoever prepared the disk controls, so it is
+// SHA-256 and not a short hash. It is a fingerprint of a plan, not a password: nothing here is secret.
 func partDigest(p *pb.PartitionPlan, snapshot []string) string {
-	h := fnv.New128a()
+	h := sha256.New()
 	field := func(s string) { fmt.Fprintf(h, "%d:%s\n", len(s), s) }
 	for _, s := range []string{p.Action, p.Disk, p.Name, fmt.Sprint(p.DiskSizeBytes), p.Model, p.Serial, p.Wwn, p.Transport, p.Table,
 		fmt.Sprint(p.StartBytes), fmt.Sprint(p.SizeBytes), p.Summary, p.Before, p.After} {
@@ -233,6 +232,9 @@ func partitionRefusals(ctx context.Context, e sysEnv, d *fmtNode, self string) [
 	if pending := restartPending(); pending != "" {
 		add("a " + pending + " of this node is about to start")
 	}
+	if msg := settingsChangeBusy(); msg != "" {
+		add(msg)
+	}
 	return dedupe(r)
 }
 
@@ -285,9 +287,18 @@ func planPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*pb
 	case "add":
 		refusals = append(refusals, planAdd(p, req, doc, sector)...)
 	case "label":
-		refusals = append(refusals, planLabel(p, req, doc, sector)...)
+		refusals = append(refusals, planLabel(p, req, doc, sector, d)...)
 	case "type":
-		refusals = append(refusals, planType(p, req, doc, sector)...)
+		refusals = append(refusals, planType(p, req, doc, sector, d)...)
+	}
+	inUse := ""
+	walkFmt(d, func(n *fmtNode) {
+		if n.Type == "part" && n.Mountpoint != "" && inUse == "" {
+			inUse = n.Name
+		}
+	})
+	if inUse != "" {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("%s on this disk is mounted: the table is written without asking the kernel to read it again, and the kernel is told of the change afterwards; what is mounted keeps working", inUse))
 	}
 	return finishPartitionPlan(p, req, refusals, snapshot), nil
 }
@@ -351,7 +362,7 @@ func planAdd(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, secto
 	p.After = fmt.Sprintf("%d partitions; a new %s partition at %s, with no filesystem", len(doc.Table.Partitions)+1, fmtSize(size), fmtSize(start))
 	p.Steps = []string{
 		"save the partition table",
-		fmt.Sprintf("sfdisk --append %s: start=%d, size=%d, type=%s%s", p.Disk, start/sector, size/sector, typeID, nameClause(req.GetLabel())),
+		fmt.Sprintf("sfdisk --no-reread --append %s: start=%d, size=%d, type=%s%s", p.Disk, start/sector, size/sector, typeID, nameClause(req.GetLabel())),
 		"read the table back and check the new partition",
 	}
 	return r
@@ -371,7 +382,33 @@ func orDefault(a, b string) string {
 	return b
 }
 
-func planLabel(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sector int64) []string {
+// partitionUse says what a partition is doing now (mounted, swap, a member of RAID, LVM or encryption, or holding
+// another device), or "". The lsblk tree of the disk is what the storage view reads too.
+func partitionUse(d *fmtNode, node string) string {
+	use := ""
+	walkFmt(d, func(n *fmtNode) {
+		if n.Path != node && "/dev/"+n.Name != node || use != "" {
+			return
+		}
+		switch {
+		case n.Mountpoint == "[SWAP]" || n.Fstype == "swap":
+			use = "it is used as swap"
+		case n.Mountpoint != "":
+			use = "it is mounted at " + n.Mountpoint
+		case n.Fstype == "linux_raid_member":
+			use = "it is a member of a RAID array"
+		case n.Fstype == "LVM2_member":
+			use = "it is a physical volume of LVM"
+		case n.Fstype == "crypto_LUKS":
+			use = "it is encrypted (LUKS)"
+		case len(n.Children) > 0:
+			use = "another device (" + n.Children[0].Name + ") is built on it"
+		}
+	})
+	return use
+}
+
+func planLabel(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sector int64, d *fmtNode) []string {
 	if doc.Table.Label != "gpt" {
 		return []string{"only a GPT disk has partition names"}
 	}
@@ -387,11 +424,14 @@ func planLabel(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sec
 	p.Before = fmt.Sprintf("named %q", part.Name)
 	p.After = fmt.Sprintf("named %q", req.GetLabel())
 	p.Warnings = append(p.Warnings, "an /etc/fstab line that finds this partition by its name (PARTLABEL=) stops matching after the rename")
-	p.Steps = []string{"save the partition table", fmt.Sprintf("sfdisk --part-label %s %d %q", p.Disk, req.GetNumber(), req.GetLabel()), "read the table back and check the name"}
+	if use := partitionUse(d, part.Node); use != "" {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("%s is in use (%s); only its name in the table changes, and the kernel is told afterwards", part.Node, use))
+	}
+	p.Steps = []string{"save the partition table", fmt.Sprintf("sfdisk --no-reread --part-label %s %d %q", p.Disk, req.GetNumber(), req.GetLabel()), "read the table back and check the name"}
 	return nil
 }
 
-func planType(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sector int64) []string {
+func planType(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sector int64, d *fmtNode) []string {
 	part := doc.find(p.Disk, req.GetNumber())
 	if part == nil {
 		return []string{fmt.Sprintf("the disk has no partition %d", req.GetNumber())}
@@ -406,12 +446,15 @@ func planType(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sect
 	if doc.Table.Label == "dos" && (extendedDos(typeID) || extendedDos(part.Type)) {
 		return []string{"an extended partition type is not set or removed from here"}
 	}
+	if use := partitionUse(d, part.Node); use != "" {
+		return []string{fmt.Sprintf("the type of %s is not changed while %s; stop using it or remove it from that first", part.Node, use)}
+	}
 	p.StartBytes, p.SizeBytes = part.Start*sector, part.Size*sector
 	p.Summary = fmt.Sprintf("Set the type of %s", part.Node)
 	p.Before = "type " + part.Type
 	p.After = "type " + typeID
 	p.Warnings = append(p.Warnings, "the type is only a mark in the table; the data on the partition is not changed, but tools and the boot process may treat the partition differently")
-	p.Steps = []string{"save the partition table", fmt.Sprintf("sfdisk --part-type %s %d %s", p.Disk, req.GetNumber(), typeID), "read the table back and check the type"}
+	p.Steps = []string{"save the partition table", fmt.Sprintf("sfdisk --no-reread --part-type %s %d %s", p.Disk, req.GetNumber(), typeID), "read the table back and check the type"}
 	return nil
 }
 
@@ -460,6 +503,34 @@ func restoreTable(ctx context.Context, e sysEnv, disk, file string) error {
 	return err
 }
 
+// restoreRefusal reads the table again before the saved one is put back, so that a restore never overwrites a newer
+// table. It answers "" when the table on the disk is still the one that was saved or one this change made from it
+// (same table kind and the same table id), and says why not otherwise: a disk that was formatted or partitioned
+// in between has a new id.
+func restoreRefusal(ctx context.Context, e sysEnv, disk string, before sfdiskDoc) string {
+	now, err := readSfdisk(ctx, e, disk)
+	if err != nil {
+		return "the table on the disk could not be read again, so it is not known whether it is still the one that was changed"
+	}
+	if now.Table.Label != before.Table.Label || now.Table.ID != before.Table.ID {
+		return "the table on the disk is no longer the one that was changed (it has another kind or id), so something else changed the disk in between"
+	}
+	return ""
+}
+
+// keepNewestTables removes the oldest saved tables of a disk and keeps the newest keepSavedTables.
+func keepNewestTables(e sysEnv, disk string) {
+	dir := e.fs.path(partitionTableDir)
+	names, err := filepath.Glob(filepath.Join(dir, path.Base(disk)+"-*.sfdisk"))
+	if err != nil || len(names) <= keepSavedTables {
+		return
+	}
+	sort.Strings(names)
+	for _, n := range names[:len(names)-keepSavedTables] {
+		_ = os.Remove(n)
+	}
+}
+
 // verifyPartition checks that the table now says what the plan said it would.
 func verifyPartition(doc sfdiskDoc, p *pb.PartitionPlan, req *pb.PartitionRequest, before sfdiskDoc, sector int64) error {
 	switch p.Action {
@@ -506,10 +577,13 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 	if e.runIn == nil && p.Action == "add" {
 		return nil, status.Error(codes.FailedPrecondition, "this agent cannot give sfdisk a script")
 	}
-	if !partitionMu.TryLock() {
-		return nil, status.Error(codes.FailedPrecondition, "another partition change is running")
+	// The same lock as a format and a settings change: while this holds it, neither starts, and a change that
+	// was already running has recorded itself, which the plan below sees.
+	releaseDisk, busyDisk := diskWorkStart("a partition change on " + p.Disk)
+	if busyDisk != "" {
+		return nil, status.Error(codes.FailedPrecondition, busyDisk+" is running right now; wait for it to finish")
 	}
-	defer partitionMu.Unlock()
+	defer releaseDisk()
 
 	// Right before the write: the same disk, the same table, and still nothing that refuses it.
 	again, err := planPartition(ctx, e, req)
@@ -534,6 +608,8 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 	}
 	res.SavedTable = strings.TrimPrefix(saved, strings.TrimSuffix(e.fs.root, "/"))
 	res.Steps = append(res.Steps, "saved the partition table to "+res.SavedTable)
+	keepNewestTables(e, p.Disk)
+	res.Steps = append(res.Steps, fmt.Sprintf("the newest %d saved tables of this disk are kept in %s", keepSavedTables, partitionTableDir))
 
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -546,6 +622,10 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 	}
 	if werr != nil {
 		res.Steps = append(res.Steps, "the change failed: "+werr.Error())
+		if why := restoreRefusal(wctx, e, p.Disk, before); why != "" {
+			res.Steps = append(res.Steps, "the saved table was not put back: "+why)
+			return res, status.Errorf(codes.Internal, "the change failed (%v); the saved table was not put back because %s. It is in %s", werr, why, res.SavedTable)
+		}
 		if rerr := restoreTable(wctx, e, p.Disk, saved); rerr != nil {
 			return res, status.Errorf(codes.Internal, "the change failed (%v) and the saved table could not be put back (%v); it is in %s: put it back with sfdisk %s < that file", werr, rerr, res.SavedTable, p.Disk)
 		}
@@ -572,13 +652,13 @@ func writePartition(ctx context.Context, e sysEnv, p *pb.PartitionPlan, req *pb.
 			return err
 		}
 		script := fmt.Sprintf("start=%d, size=%d, type=%s%s\n", p.StartBytes/sector, p.SizeBytes/sector, typeID, nameClause(req.GetLabel()))
-		res.Steps = append(res.Steps, "sfdisk --append "+p.Disk)
-		if out, err := e.runIn(ctx, script, "sfdisk", "--append", p.Disk); err != nil {
+		res.Steps = append(res.Steps, "sfdisk --no-reread --append "+p.Disk)
+		if out, err := e.runIn(ctx, script, "sfdisk", "--no-reread", "--append", p.Disk); err != nil {
 			return fmt.Errorf("sfdisk failed: %v: %s", err, strings.TrimSpace(firstLine(string(out), nil)))
 		}
 	case "label":
-		res.Steps = append(res.Steps, "sfdisk --part-label")
-		if out, err := e.run(ctx, "sfdisk", "--part-label", p.Disk, fmt.Sprint(req.GetNumber()), req.GetLabel()); err != nil {
+		res.Steps = append(res.Steps, "sfdisk --no-reread --part-label")
+		if out, err := e.run(ctx, "sfdisk", "--no-reread", "--part-label", p.Disk, fmt.Sprint(req.GetNumber()), req.GetLabel()); err != nil {
 			return fmt.Errorf("sfdisk failed: %v: %s", err, strings.TrimSpace(firstLine(string(out), nil)))
 		}
 	case "type":
@@ -586,8 +666,8 @@ func writePartition(ctx context.Context, e sysEnv, p *pb.PartitionPlan, req *pb.
 		if err != nil {
 			return err
 		}
-		res.Steps = append(res.Steps, "sfdisk --part-type")
-		if out, err := e.run(ctx, "sfdisk", "--part-type", p.Disk, fmt.Sprint(req.GetNumber()), typeID); err != nil {
+		res.Steps = append(res.Steps, "sfdisk --no-reread --part-type")
+		if out, err := e.run(ctx, "sfdisk", "--no-reread", "--part-type", p.Disk, fmt.Sprint(req.GetNumber()), typeID); err != nil {
 			return fmt.Errorf("sfdisk failed: %v: %s", err, strings.TrimSpace(firstLine(string(out), nil)))
 		}
 	}
