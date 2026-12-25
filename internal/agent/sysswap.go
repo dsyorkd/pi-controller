@@ -35,7 +35,7 @@ type swapItem struct {
 	kind      string
 	sizeKB    int64
 	usedKB    int64
-	priority  int64
+	priority  int32
 	zram      bool
 	nameClean string
 }
@@ -53,8 +53,8 @@ func readSwaps(e sysEnv) []swapItem {
 		}
 		size, _ := strconv.ParseInt(f[2], 10, 64)
 		used, _ := strconv.ParseInt(f[3], 10, 64)
-		prio, _ := strconv.ParseInt(f[4], 10, 64)
-		out = append(out, swapItem{name: f[0], kind: f[1], sizeKB: size, usedKB: used, priority: prio, zram: strings.Contains(f[0], "zram")})
+		prio, _ := strconv.ParseInt(f[4], 10, 32)
+		out = append(out, swapItem{name: f[0], kind: f[1], sizeKB: size, usedKB: used, priority: int32(prio), zram: strings.Contains(f[0], "zram")})
 	}
 	return out
 }
@@ -145,7 +145,7 @@ func swapFS(e sysEnv) (fstype string, free int64) {
 func collectSwap(_ context.Context, e sysEnv) *pb.GetSwapResponse {
 	r := &pb.GetSwapResponse{MemoryKb: meminfoKB(e, "MemTotal"), AvailableKb: meminfoKB(e, "MemAvailable")}
 	for _, s := range readSwaps(e) {
-		r.Devices = append(r.Devices, &pb.SwapDevice{Name: clip(s.name, 255), Kind: clip(s.kind, 20), SizeKb: s.sizeKB, UsedKb: s.usedKB, Priority: int32(s.priority), Zram: s.zram, Ours: s.name == swapFile})
+		r.Devices = append(r.Devices, &pb.SwapDevice{Name: clip(s.name, 255), Kind: clip(s.kind, 20), SizeKb: s.sizeKB, UsedKb: s.usedKB, Priority: s.priority, Zram: s.zram, Ours: s.name == swapFile})
 	}
 	lines, ok, problem := readFstab(e)
 	if !ok {
