@@ -1,0 +1,50 @@
+package services
+
+import (
+	"encoding/json"
+	"os"
+	"regexp"
+	"strconv"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The client libraries must follow the K3s a new cluster gets, so a dependency update cannot move them four versions
+// ahead of the servers they talk to. Renovate is told the same limit in renovate.json.
+func TestKubernetesClientMatchesDefaultK3s(t *testing.T) {
+	k3s := regexp.MustCompile(`^v1\.(\d+)\.`).FindStringSubmatch(DefaultK3sVersion)
+	require.NotNil(t, k3s, "DefaultK3sVersion %q", DefaultK3sVersion)
+	minor, err := strconv.Atoi(k3s[1])
+	require.NoError(t, err)
+
+	mod, err := os.ReadFile("../../go.mod")
+	require.NoError(t, err)
+	for _, lib := range []string{"k8s.io/api", "k8s.io/apimachinery", "k8s.io/client-go"} {
+		m := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(lib) + ` v0\.(\d+)\.`).FindSubmatch(mod)
+		require.NotNil(t, m, "go.mod has no %s", lib)
+		assert.Equal(t, k3s[1], string(m[1]), "%s must be 0.%d.x to match the default K3s %s", lib, minor, DefaultK3sVersion)
+	}
+
+	raw, err := os.ReadFile("../../renovate.json")
+	require.NoError(t, err)
+	var cfg struct {
+		PackageRules []struct {
+			MatchPackageNames []string `json:"matchPackageNames"`
+			AllowedVersions   string   `json:"allowedVersions"`
+		} `json:"packageRules"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &cfg))
+	want := "<0." + strconv.Itoa(minor+1) + ".0"
+	found := false
+	for _, r := range cfg.PackageRules {
+		for _, n := range r.MatchPackageNames {
+			if n == "k8s.io/client-go" {
+				found = true
+				assert.Equal(t, want, r.AllowedVersions, "renovate.json keeps client-go on 0.%d.x", minor)
+			}
+		}
+	}
+	assert.True(t, found, "renovate.json has no rule for k8s.io/client-go")
+}
