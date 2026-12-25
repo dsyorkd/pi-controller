@@ -81,7 +81,7 @@ func TestRealCIJob(t *testing.T) {
 	m.setupPoll = 2 * time.Second
 	pass := "Real-job-pass-12345"
 	web := "13030"
-	require.NoError(t, m.Deploy(&pb.DeployAppRequest{App: "gitea", Settings: map[string]string{"web_port": web, "ssh_port": "12222", "admin_password": pass, "actions": "true", "site_url": "http://" + node + ":" + web + "/"}}))
+	require.NoError(t, m.Deploy(&pb.DeployAppRequest{App: "gitea", Settings: map[string]string{"web_port": web, "ssh_port": "12222", "bind_address": node, "admin_password": pass, "actions": "true", "site_url": "http://" + node + ":" + web + "/"}}))
 	m.Wait()
 	st, err := m.Status(ctx, "gitea")
 	require.NoError(t, err)
