@@ -535,6 +535,8 @@ func applyCreateVg(ctx context.Context, e sysEnv, req *pb.LvmRequest, res *pb.Lv
 	sort.Strings(devs)
 	fail := func(err error) error {
 		res.Steps = append(res.Steps, "the change failed: "+err.Error())
+		ctx, cancel := cleanUpContext(ctx, lvmWait)
+		defer cancel()
 		undoCreateVg(ctx, e, req.GetVg(), devs, res)
 		return status.Errorf(codes.Internal, "the volume group was not made (%v); what had been made here was taken away again", err)
 	}
@@ -625,6 +627,8 @@ func applyCreateLv(ctx context.Context, e sysEnv, req *pb.LvmRequest, p *pb.LvmP
 	fail := func(err error) error {
 		res.Steps = append(res.Steps, "the change failed: "+err.Error())
 		// lvcreate may fail after it made the volume, so look before taking anything away.
+		ctx, cancel := cleanUpContext(ctx, lvmWait)
+		defer cancel()
 		lvs, lerr := lvmVolumes(ctx, e)
 		if lerr != nil || findVolume(lvs, req.GetVg(), req.GetLv()) != nil {
 			if rerr := lvmRun(ctx, e, res, "lvremove", "--yes", req.GetVg()+"/"+req.GetLv()); rerr != nil {
@@ -704,4 +708,10 @@ func (s *AgentService) PlanLvm(ctx context.Context, req *pb.LvmRequest) (*pb.Lvm
 // ApplyLvm makes one LVM change after the plan was confirmed.
 func (s *AgentService) ApplyLvm(ctx context.Context, req *pb.LvmRequest) (*pb.LvmResult, error) {
 	return applyLvm(ctx, realSysEnv(), req)
+}
+
+// cleanUpContext gives the clean-up after a failed change its own time. The change may have failed because the time
+// for it ran out, and a command given a context that has run out does not run, so the clean-up would do nothing.
+func cleanUpContext(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
 }

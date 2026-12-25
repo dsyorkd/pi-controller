@@ -1348,3 +1348,29 @@ func TestThePlanDoesNotSayEmptyWhenNoFileSystemWasRecognised(t *testing.T) {
 	assert.Contains(t, p.Before, "no file system was recognised (it may still hold data)")
 	assert.NotContains(t, strings.ToLower(p.Before+p.After+strings.Join(p.Warnings, ";")), "empty")
 }
+
+func TestTheSavedTableIsPutBackEvenWhenTheTimeForTheChangeRanOut(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	before, _ := json.Marshal(l.table)
+	r := l.confirmed(t, l.req())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	orig := l.runIn
+	l.runIn = func(c context.Context, stdin, name string, args ...string) ([]byte, error) {
+		if err := c.Err(); err != nil {
+			return nil, err // a command given a context that has run out does not run
+		}
+		out, err := orig(c, stdin, name, args...)
+		if strings.Contains(strings.Join(args, " "), "--append") {
+			cancel() // the time for the change runs out while sfdisk is writing
+			return out, errors.New("signal: killed")
+		}
+		return out, err
+	}
+	res, err := applyPartition(ctx, l.sysEnv, r)
+	require.Error(t, err)
+	require.NotNil(t, res)
+	assert.True(t, res.Restored, "%v", res.Steps)
+	after, _ := json.Marshal(l.table)
+	assert.JSONEq(t, string(before), string(after))
+}

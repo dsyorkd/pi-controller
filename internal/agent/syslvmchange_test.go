@@ -478,3 +478,50 @@ func TestTheToolsHaveToBeInstalled(t *testing.T) {
 	_, err = planLvm(context.Background(), l.sysEnv, &pb.LvmRequest{Action: "removevg", Vg: "datavg"})
 	require.ErrorContains(t, err, "the action must be")
 }
+
+func TestTheCleanUpOfAFailedGroupStillRunsWhenTheTimeForTheChangeRanOut(t *testing.T) {
+	l := newLvmLab(t)
+	req := l.confirmed(t, &pb.LvmRequest{Action: "createvg", Vg: "newvg", Devices: []string{"/dev/sdb1", "/dev/sdb2"}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	orig := l.run
+	l.run = func(c context.Context, name string, args ...string) ([]byte, error) {
+		if err := c.Err(); err != nil {
+			return nil, err // a command given a context that has run out does not run
+		}
+		if name == "vgcreate" {
+			cancel()
+			return nil, errors.New("signal: killed")
+		}
+		return orig(c, name, args...)
+	}
+	l.runLong = l.run
+	res, err := applyLvm(ctx, l.sysEnv, req)
+	require.Error(t, err)
+	require.True(t, res.Undone, "%v", res.Steps)
+	require.Empty(t, l.pvs)
+}
+
+func TestTheCleanUpOfAFailedVolumeStillRunsWhenTheTimeForTheChangeRanOut(t *testing.T) {
+	l := newLvmLab(t)
+	req := l.confirmed(t, &pb.LvmRequest{Action: "createlv", Vg: "datavg", Lv: "data", SizeBytes: 4 * mib})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	orig := l.run
+	l.run = func(c context.Context, name string, args ...string) ([]byte, error) {
+		if err := c.Err(); err != nil {
+			return nil, err
+		}
+		out, err := orig(c, name, args...)
+		if name == "lvcreate" {
+			cancel() // the volume was made, then the time ran out
+			return out, errors.New("signal: killed")
+		}
+		return out, err
+	}
+	l.runLong = l.run
+	res, err := applyLvm(ctx, l.sysEnv, req)
+	require.Error(t, err)
+	require.True(t, res.Undone, "%v", res.Steps)
+	require.Contains(t, l.ran(), "lvremove --yes datavg/data")
+}
