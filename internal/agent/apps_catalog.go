@@ -341,6 +341,14 @@ var webPortSetting = func(def string) setting {
 	}}
 }
 
+// wordPressAddressFromRequest is added to wp-config.php of a new site. Without it WordPress writes the address the
+// setup was done through (here 127.0.0.1 or a service name) into its settings, and every page then points visitors
+// at a name their browser cannot reach. The address is taken from each request instead, so the site works through
+// the node's own address, a name or a load balancer. The host is checked for plain host characters first.
+const wordPressAddressFromRequest = "if (!empty($_SERVER['HTTP_HOST']) && preg_match('/^[A-Za-z0-9.:\\[\\]-]{1,255}$/', $_SERVER['HTTP_HOST'])) { " +
+	"$pi_scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http'; " +
+	"define('WP_HOME', $pi_scheme . '://' . $_SERVER['HTTP_HOST']); define('WP_SITEURL', WP_HOME); }"
+
 var appCatalog = map[string]*appSpec{
 	"pihole": {
 		name: "pihole", container: "pihole", image: "pihole/pihole:latest@sha256:dfc42061ef48df869b8ac128ff7a5d4af021d113419ac1458995f100f870d026", port: "web_port",
@@ -513,6 +521,7 @@ var appCatalog = map[string]*appSpec{
 				"-e", "WORDPRESS_DB_HOST=" + v["db_host"] + ":" + v["db_port"],
 				"-e", "WORDPRESS_DB_NAME=" + v["db_name"],
 				"-e", "WORDPRESS_DB_USER=" + v["db_user"],
+				"-e", "WORDPRESS_CONFIG_EXTRA=" + wordPressAddressFromRequest,
 				"-v", filepath.Join(dir, "html") + ":/var/www/html",
 			}
 		},
