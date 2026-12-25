@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/dsyorkd/pi-controller/internal/agent/cirules"
 )
@@ -35,6 +37,10 @@ const (
 	ciPodmanUnit    = "pi-ci-podman.service"
 	ciStateFile     = "runner.json"
 	ciDefaultLabel  = "pi-ci:docker://public.ecr.aws/docker/library/debian:bookworm-slim"
+
+	// ciRunnerMaxSize is the most the agent will read of the file the job user copied out of the image: the runner is
+	// about 22 MB, and a larger file left there must not exhaust the agent.
+	ciRunnerMaxSize = 100 << 20
 )
 
 // ciRunnerSums are the sha256 sums of the binary inside the image for each CPU it is built for. The agent checks the
@@ -69,6 +75,7 @@ type CIRunnerStatus struct {
 	NameServers string   // the name servers jobs may ask (port 53 only), fixed when jobs were turned on
 	GuardError  string   // why the check fails now; empty when it holds
 	Problems    []string // what stops jobs from being turned on here, when they are off
+	Warnings    []string // things that work but that a person should know, such as a Git server over plain http
 }
 
 // ciInputError marks a refusal that comes from what the person gave, as opposed to what the node is like.
@@ -215,6 +222,9 @@ func (c *CIRunner) Status(ctx context.Context) CIRunnerStatus {
 	if b, err := os.ReadFile(filepath.Join(c.g.p.dir, ciServersFile)); err == nil {
 		out.NameServers = strings.TrimSpace(string(b))
 	}
+	if strings.HasPrefix(st.GitURL, "http://") {
+		out.Warnings = append(out.Warnings, "The Git server is reached over plain http: the registration token, and what the runner sends the Git server later, cross your network unencrypted. Put the Git server behind https, then turn build jobs off and on again with its https address.")
+	}
 	if err := c.g.Check(ctx); err != nil {
 		out.GuardError = err.Error()
 	}
@@ -258,7 +268,7 @@ func (c *CIRunner) Enable(ctx context.Context, in CIRunnerParams) (err error) {
 	if err = c.installBinary(ctx, uid); err != nil {
 		return err
 	}
-	if err = c.writeConfig(uid, p); err != nil {
+	if err = c.writeConfig(p); err != nil {
 		return err
 	}
 	if err = c.register(ctx, uid, p); err != nil {
@@ -288,11 +298,18 @@ func (c *CIRunner) installBinary(ctx context.Context, uid int) error {
 	if err := os.MkdirAll(c.p.workdir, 0o755); err != nil {
 		return err
 	}
-	if err := os.Chown(c.p.workdir, uid, uid); err != nil && !os.IsPermission(err) {
+	if fi, err := os.Lstat(c.p.workdir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("%s must be a plain folder", c.p.workdir)
+	}
+	if err := os.Lchown(c.p.workdir, uid, uid); err != nil && !os.IsPermission(err) {
 		return err
 	}
 	staged := filepath.Join(c.p.workdir, "act_runner.staged")
-	_ = os.Remove(staged)
+	// The job user owns this folder, so whatever is at the path is theirs to plant. Remove it (a link goes, not its
+	// target) before the copy, and read what is there afterwards without following links.
+	if err := removeIfThere(staged); err != nil {
+		return err
+	}
 	if out, err := c.asJob(ctx, uid, "podman", "pull", "-q", c.image); err != nil {
 		return fmt.Errorf("could not pull the runner image: %s", oneLine([]byte(out)))
 	}
@@ -305,9 +322,9 @@ func (c *CIRunner) installBinary(ctx context.Context, uid int) error {
 		return fmt.Errorf("could not copy the runner out of its image: %s", oneLine([]byte(out)))
 	}
 	defer func() { _ = os.Remove(staged) }()
-	b, err := os.ReadFile(staged)
+	b, err := readPlainFile(staged, ciRunnerMaxSize)
 	if err != nil {
-		return fmt.Errorf("cannot read the copied runner: %w", err)
+		return fmt.Errorf("the copied runner cannot be used: %w", err)
 	}
 	sum := sha256.Sum256(b)
 	if got := hex.EncodeToString(sum[:]); got != c.sums[c.arch] {
@@ -316,9 +333,66 @@ func (c *CIRunner) installBinary(ctx context.Context, uid int) error {
 	return atomicWrite(c.p.binary, b, 0o755)
 }
 
+// removeIfThere removes a file, a link (not its target) or an empty folder, and does not mind that there was none.
+func removeIfThere(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("cannot clear %s: %w", path, err)
+	}
+	return nil
+}
+
+// readPlainFile reads a regular file of at most max bytes without following a link at the path. A pipe, a device, a
+// link or a file that is too large is refused: they are what a job could leave where root is about to read.
+func readPlainFile(path string, max int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a plain file", path)
+	}
+	if fi.Size() > max {
+		return nil, fmt.Errorf("%s is larger than the %d bytes a runner can be", path, max)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("%s is larger than the %d bytes a runner can be", path, max)
+	}
+	return b, nil
+}
+
+// writeSecretFile makes a new file that only its owner can read, never following a link or reusing a file that is
+// there: what is at the path is removed first, and the file is made with O_EXCL and O_NOFOLLOW. The owner is changed
+// through the open file, not by path, so a link planted in between cannot redirect it.
+func writeSecretFile(path string, data []byte, uid int) error {
+	if err := removeIfThere(path); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := f.Chown(uid, uid); err != nil && !os.IsPermission(err) {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	return f.Close()
+}
+
 // configText is the runner's settings. Jobs get no privileges, no capabilities, a read-only root and fixed limits, no
 // cache server (it would listen on the node, which jobs may not reach), and one job at a time.
-func (c *CIRunner) configText(uid int, labels []string) string {
+func (c *CIRunner) configText(labels []string) string {
 	var b strings.Builder
 	b.WriteString("log:\n  level: info\nrunner:\n  file: " + filepath.Join(c.p.workdir, ".runner") + "\n  capacity: 1\n  timeout: 1h\n  insecure: false\n  labels:\n")
 	for _, l := range labels {
@@ -326,26 +400,26 @@ func (c *CIRunner) configText(uid int, labels []string) string {
 	}
 	b.WriteString("cache:\n  enabled: false\ncontainer:\n  network: \"\"\n  privileged: false\n")
 	b.WriteString("  options: \"--cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp --memory 2g --pids-limit 512 --cpus 2\"\n")
-	b.WriteString("  docker_host: " + strconv.Quote("unix:///run/user/"+strconv.Itoa(uid)+"/podman/podman.sock") + "\n  force_pull: false\n  valid_volumes: []\n")
+	// "-" finds the host by itself but mounts no socket into job containers: a job that had the socket could start
+	// containers without any of the options above and read the runner's own files. The runner process gets the socket
+	// through DOCKER_HOST in its unit instead.
+	b.WriteString("  docker_host: \"-\"\n  force_pull: false\n  valid_volumes: []\n")
 	b.WriteString("host:\n  workdir_parent: " + filepath.Join(c.p.workdir, "work") + "\n")
 	return b.String()
 }
 
-func (c *CIRunner) writeConfig(uid int, p CIRunnerParams) error {
-	return atomicWrite(c.p.config, []byte(c.configText(uid, p.Labels)), 0o644)
+func (c *CIRunner) writeConfig(p CIRunnerParams) error {
+	return atomicWrite(c.p.config, []byte(c.configText(p.Labels)), 0o644)
 }
 
 // register signs the runner in with the registration token. The token goes into a file only the job user can read and
 // from there into the environment of the register command alone; the file is removed afterwards, success or not.
 func (c *CIRunner) register(ctx context.Context, uid int, p CIRunnerParams) error {
 	tokenFile := filepath.Join(c.p.workdir, ".register-token")
-	if err := os.WriteFile(tokenFile, []byte(p.Token), 0o600); err != nil {
-		return err
+	if err := writeSecretFile(tokenFile, []byte(p.Token), uid); err != nil {
+		return fmt.Errorf("cannot keep the token safely for the one sign-in: %w", err)
 	}
 	defer func() { _ = os.Remove(tokenFile) }()
-	if err := os.Chown(tokenFile, uid, uid); err != nil && !os.IsPermission(err) {
-		return err
-	}
 	script := `GITEA_RUNNER_REGISTRATION_TOKEN=$(cat "$1") && export GITEA_RUNNER_REGISTRATION_TOKEN && cd "$2" && exec "$3" register --no-interactive -c "$4" --instance "$5" --name "$6" --labels "$7"`
 	out, err := c.asJob(ctx, uid, "sh", "-c", script, "sh", tokenFile, c.p.workdir, c.p.binary, c.p.config, p.GitURL, p.Name, strings.Join(p.Labels, ","))
 	if err != nil {
@@ -364,8 +438,8 @@ func (c *CIRunner) writeUnits(ctx context.Context, uid int) error {
 	u := strconv.Itoa(uid)
 	sock := "/run/user/" + u + "/podman/podman.sock"
 	units := map[string]string{
-		ciPodmanUnit: "[Unit]\nDescription=Pi Controller: Podman socket for build jobs\nRequires=user@" + u + ".service\nAfter=user@" + u + ".service " + ciRulesUnit + "\nPartOf=" + ciRunnerUnit + "\n\n[Service]\nUser=" + ciUser + "\nEnvironment=XDG_RUNTIME_DIR=/run/user/" + u + "\nExecStart=/usr/bin/podman system service --time=0 unix://" + sock + "\nRestart=on-failure\n",
-		ciRunnerUnit: "[Unit]\nDescription=Pi Controller: build job runner\nRequires=" + ciRulesUnit + " " + ciPodmanUnit + "\nAfter=" + ciRulesUnit + " " + ciPodmanUnit + " network-online.target\nWants=network-online.target\n\n[Service]\nUser=" + ciUser + "\nWorkingDirectory=" + c.p.workdir + "\nEnvironment=XDG_RUNTIME_DIR=/run/user/" + u + "\nEnvironment=HOME=" + c.p.home + "\nExecStartPre=+" + c.g.exe + " ci-check\nExecStart=" + c.p.binary + " daemon --once -c " + c.p.config + "\nRestart=always\nRestartSec=5\nPrivateTmp=yes\n\n[Install]\nWantedBy=multi-user.target\n",
+		ciPodmanUnit: "[Unit]\nDescription=Pi Controller: Podman socket for build jobs\nRequires=user@" + u + ".service " + ciRulesUnit + "\nAfter=user@" + u + ".service " + ciRulesUnit + "\nPartOf=" + ciRunnerUnit + "\n\n[Service]\nUser=" + ciUser + "\nEnvironment=XDG_RUNTIME_DIR=/run/user/" + u + "\nExecStart=/usr/bin/podman system service --time=0 unix://" + sock + "\nRestart=on-failure\n",
+		ciRunnerUnit: "[Unit]\nDescription=Pi Controller: build job runner\nRequires=" + ciRulesUnit + " " + ciPodmanUnit + "\nAfter=" + ciRulesUnit + " " + ciPodmanUnit + " network-online.target\nWants=network-online.target\n\n[Service]\nUser=" + ciUser + "\nWorkingDirectory=" + c.p.workdir + "\nEnvironment=XDG_RUNTIME_DIR=/run/user/" + u + "\nEnvironment=DOCKER_HOST=unix://" + sock + "\nEnvironment=HOME=" + c.p.home + "\nExecStartPre=+" + c.g.exe + " ci-check\nExecStart=" + c.p.binary + " daemon --once -c " + c.p.config + "\nRestart=always\nRestartSec=5\nPrivateTmp=yes\n\n[Install]\nWantedBy=multi-user.target\n",
 	}
 	for name, text := range units {
 		if err := atomicWrite(filepath.Join(c.g.p.systemd, name), []byte(text), 0o644); err != nil {

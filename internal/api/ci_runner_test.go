@@ -23,7 +23,7 @@ import (
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
-const ciTestToken = "tok-1234567890abcdef"
+const ciTestToken = "sample-value-for-tests"
 
 // ciAgent is a node's agent that can also turn build jobs on and off.
 type ciAgent struct {

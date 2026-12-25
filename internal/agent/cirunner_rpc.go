@@ -20,7 +20,7 @@ var ciMu sync.Mutex
 func ciStatusToProto(st CIRunnerStatus) *pb.CIRunnerStatus {
 	return &pb.CIRunnerStatus{
 		Enabled: st.Enabled, Running: st.Running, GitUrl: st.GitURL, Name: st.Name, Labels: st.Labels, Version: st.Version,
-		NameServers: st.NameServers, GuardError: st.GuardError, Problems: st.Problems,
+		NameServers: st.NameServers, GuardError: st.GuardError, Problems: st.Problems, Warnings: st.Warnings,
 	}
 }
 

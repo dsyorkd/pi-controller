@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -83,6 +86,7 @@ func TestRealCIGuard(t *testing.T) {
 	assert.False(t, active())
 
 	realRunnerUnpack(t, ctx, g, sh)
+	realRunnerImage(t, ctx, g, sh)
 }
 
 // The runner's unpack path with real rootless Podman as the job user, under the real network rules: the image is pulled
@@ -132,4 +136,58 @@ func realRunnerUnpack(t *testing.T, ctx context.Context, g *CIGuard, sh func(str
 	left, err := c.asJob(ctx, uid, "podman", "ps", "-a", "-q")
 	require.NoError(t, err, left)
 	assert.Empty(t, left, "the unpacking container is removed")
+}
+
+// The runner's own image, for real: the pinned index is pulled for both CPUs, the file inside each is hashed and
+// compared with the sums the agent holds, and the installed amd64 one is run once. This is the only place that proves
+// those sums; it fails, and does not skip, when the image cannot be had after retries. Each registry turns away shared
+// CI runners now and then, so the same digest is tried from two of them.
+func realRunnerImage(t *testing.T, ctx context.Context, g *CIGuard, sh func(string) (string, error)) {
+	t.Helper()
+	uid, err := g.ensureUser(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = sh("rm -rf /usr/local/lib/pi-ci-test2 /var/lib/pi-ci-test2") })
+	c := &CIRunner{g: g, r: g.r, arch: runtime.GOARCH, srcBin: ciRunnerInImage, sums: ciRunnerSums,
+		p: ciRunnerPaths{binary: "/usr/local/lib/pi-ci-test2/act_runner", workdir: "/var/lib/pi-ci-test2", config: "/usr/local/lib/pi-ci-test2/runner.yaml", home: "/home/" + ciUser}}
+	require.NoError(t, os.MkdirAll(c.p.workdir, 0o755))
+	require.NoError(t, os.Chown(c.p.workdir, uid, uid))
+	digest := strings.SplitN(ciRunnerImage, "@", 2)[1]
+	sources := []string{"docker.io/gitea/act_runner", "mirror.gcr.io/gitea/act_runner"}
+
+	for _, platform := range []string{"amd64", "arm64"} {
+		var image string
+		for round := 1; round <= 4 && image == ""; round++ {
+			for _, src := range sources {
+				if out, err := c.asJob(ctx, uid, "podman", "pull", "-q", "--platform", "linux/"+platform, src+"@"+digest); err == nil {
+					image = src + "@" + digest
+					break
+				} else {
+					t.Logf("pull %s for %s: %s", src, platform, oneLine([]byte(out)))
+				}
+			}
+			if image == "" {
+				time.Sleep(time.Duration(round*15) * time.Second)
+			}
+		}
+		require.NotEmpty(t, image, "the runner image for %s could not be pulled from any registry: the sums are not proven", platform)
+		id, err := c.asJob(ctx, uid, "podman", "create", "--platform", "linux/"+platform, image)
+		require.NoError(t, err, id)
+		copyTo := filepath.Join(c.p.workdir, platform+".bin")
+		out, err := c.asJob(ctx, uid, "podman", "cp", id+":"+ciRunnerInImage, copyTo)
+		_, _ = c.asJob(ctx, uid, "podman", "rm", "-f", id)
+		require.NoError(t, err, out)
+		b, err := readPlainFile(copyTo, ciRunnerMaxSize)
+		require.NoError(t, err)
+		sum := sha256.Sum256(b)
+		assert.Equal(t, ciRunnerSums[platform], hex.EncodeToString(sum[:]), "the sha256 the agent holds for %s is not that of the runner in the image", platform)
+
+		if platform == runtime.GOARCH {
+			// The agent's own path with the real image: it installs only a copy that matches, and the copy runs.
+			c.image = image
+			require.NoError(t, c.installBinary(ctx, uid), "installing the runner from its real image")
+			out, err := sh(c.p.binary + " --version")
+			require.NoError(t, err, out)
+			assert.Contains(t, out, ciRunnerVersion)
+		}
+	}
 }

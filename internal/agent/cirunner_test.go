@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -22,7 +24,7 @@ import (
 
 const (
 	testRunnerBytes = "pretend this is the runner"
-	testToken       = "tok-1234567890abcdef"
+	testToken       = "sample-value-for-tests"
 )
 
 // runnerNode is a node that can also unpack the runner image and register the runner.
@@ -31,8 +33,9 @@ type runnerNode struct {
 	content     string // what the runner file inside the image holds
 	failCreate  bool
 	failSignIn  bool
-	active      string // what `systemctl is-active` answers for the runner
-	tokenInArgs bool   // set when any command line carried the token
+	active      string                  // what `systemctl is-active` answers for the runner
+	tokenInArgs bool                    // set when any command line carried the token
+	plant       func(dest string) error // when set, what `podman cp` leaves at the destination instead of the runner
 }
 
 func (n *runnerNode) Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
@@ -49,6 +52,9 @@ func (n *runnerNode) Run(ctx context.Context, env []string, name string, args ..
 		return []byte("c0ffee\n"), nil
 	case name == "setpriv" && strings.Contains(line, " podman cp "):
 		_, _ = n.ciNode.Run(ctx, env, name, args...)
+		if n.plant != nil {
+			return nil, n.plant(args[len(args)-1])
+		}
 		return nil, os.WriteFile(args[len(args)-1], []byte(n.content), 0o644)
 	case name == "setpriv" && strings.Contains(line, " register "):
 		_, _ = n.ciNode.Run(ctx, env, name, args...)
@@ -104,9 +110,11 @@ func TestCIRunnerEnableInstallsRegistersAndStartsItBehindTheGuard(t *testing.T) 
 
 	cfg, err := os.ReadFile(c.p.config)
 	require.NoError(t, err)
-	for _, want := range []string{"capacity: 1", "enabled: false", "privileged: false", "--cap-drop ALL", "--read-only", "--memory 2g", "unix:///run/user/1500/podman/podman.sock", ciDefaultLabel} {
+	for _, want := range []string{"capacity: 1", "enabled: false", "privileged: false", "--cap-drop ALL", "--read-only", "--memory 2g", ciDefaultLabel} {
 		assert.Contains(t, string(cfg), want)
 	}
+	assert.Contains(t, string(cfg), `docker_host: "-"`, "the runner finds the host itself, and mounts no socket into jobs")
+	assert.NotContains(t, string(cfg), "podman.sock", "no job container is handed the Podman socket")
 
 	assert.False(t, n.tokenInArgs, "the token is never on a command line")
 	_, err = os.Stat(filepath.Join(c.p.workdir, ".register-token"))
@@ -114,9 +122,12 @@ func TestCIRunnerEnableInstallsRegistersAndStartsItBehindTheGuard(t *testing.T) 
 
 	unit, err := os.ReadFile(filepath.Join(c.g.p.systemd, ciRunnerUnit))
 	require.NoError(t, err)
-	for _, want := range []string{"ExecStartPre=+/usr/local/bin/pi-agent ci-check\n", "Requires=" + ciRulesUnit, "After=" + ciRulesUnit, "User=pi-ci", "daemon --once"} {
+	for _, want := range []string{"ExecStartPre=+/usr/local/bin/pi-agent ci-check\n", "Requires=" + ciRulesUnit, "After=" + ciRulesUnit, "User=pi-ci", "daemon --once", "Environment=DOCKER_HOST=unix:///run/user/1500/podman/podman.sock\n"} {
 		assert.Contains(t, string(unit), want)
 	}
+	podman, err := os.ReadFile(filepath.Join(c.g.p.systemd, ciPodmanUnit))
+	require.NoError(t, err)
+	assert.Contains(t, string(podman), "Requires=user@1500.service "+ciRulesUnit, "the socket never exists without the rules")
 	assert.True(t, n.ran("systemctl enable --now "+ciRunnerUnit))
 
 	status := c.Status(context.Background())
@@ -286,4 +297,103 @@ func TestCIRunnerRPCsAnswerWhatIsWrongWithTheRequestApartFromTheNode(t *testing.
 	off, err := s.DisableCIRunner(ctx, &pb.DisableCIRunnerRequest{})
 	require.NoError(t, err)
 	assert.False(t, off.Enabled)
+}
+
+func TestCIRunnerWarnsWhenTheGitServerIsPlainHttp(t *testing.T) {
+	c, _ := newTestRunner(t)
+	require.NoError(t, c.Enable(context.Background(), goodParams()))
+	st := c.Status(context.Background())
+	require.Len(t, st.Warnings, 1)
+	assert.Contains(t, st.Warnings[0], "plain http")
+	assert.Contains(t, st.Warnings[0], "unencrypted")
+
+	c2, _ := newTestRunner(t)
+	p := goodParams()
+	p.GitURL = "https://192.168.1.5:3030"
+	require.NoError(t, c2.Enable(context.Background(), p))
+	assert.Empty(t, c2.Status(context.Background()).Warnings)
+	assert.Equal(t, st.Warnings, ciStatusToProto(st).Warnings)
+}
+
+// A job can leave anything it likes in the job user's folder. Root must neither write through it nor read from it.
+func TestCIRunnerIgnoresLinksAndPipesLeftWhereItWrites(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "outside")
+	require.NoError(t, os.WriteFile(outside, []byte("not yours"), 0o644))
+	for name, plant := range map[string]func(path string) error{
+		"symlink": func(path string) error { return os.Symlink(outside, path) },
+		"fifo":    func(path string) error { return syscall.Mkfifo(path, 0o600) },
+	} {
+		t.Run("token file "+name, func(t *testing.T) {
+			c, _ := newTestRunner(t)
+			require.NoError(t, os.MkdirAll(c.p.workdir, 0o755))
+			require.NoError(t, plant(filepath.Join(c.p.workdir, ".register-token")))
+			require.NoError(t, c.Enable(context.Background(), goodParams()), "what was planted is removed, not followed")
+			got, err := os.ReadFile(outside)
+			require.NoError(t, err)
+			assert.Equal(t, "not yours", string(got), "nothing outside was written")
+			_, err = os.Lstat(filepath.Join(c.p.workdir, ".register-token"))
+			assert.True(t, os.IsNotExist(err))
+		})
+		t.Run("copied runner "+name, func(t *testing.T) {
+			c, n := newTestRunner(t)
+			n.plant = func(dest string) error { _ = os.Remove(dest); return plant(dest) }
+			err := c.Enable(context.Background(), goodParams())
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "the copied runner cannot be used")
+			got, rerr := os.ReadFile(outside)
+			require.NoError(t, rerr)
+			assert.Equal(t, "not yours", string(got))
+			assertNothingLeft(t, c, n)
+		})
+	}
+	t.Run("copied runner too large", func(t *testing.T) {
+		c, n := newTestRunner(t)
+		n.plant = func(dest string) error {
+			f, err := os.Create(dest)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			return f.Truncate(ciRunnerMaxSize + 1)
+		}
+		err := c.Enable(context.Background(), goodParams())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "larger than")
+		assertNothingLeft(t, c, n)
+	})
+}
+
+func TestCIRunnerTwoTurnOnsAtOnceGiveOneSuccessAndOneAlreadyOn(t *testing.T) {
+	c, _ := newTestRunner(t)
+	old := ciRunnerFor
+	ciRunnerFor = func() *CIRunner { return c }
+	t.Cleanup(func() { ciRunnerFor = old })
+	s := &AgentService{}
+	req := &pb.EnableCIRunnerRequest{GitUrl: "http://192.168.1.5:3030", Token: testToken}
+
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := s.EnableCIRunner(context.Background(), req)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	var ok, refused int
+	for err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case status.Code(err) == codes.FailedPrecondition && strings.Contains(err.Error(), "already on"):
+			refused++
+		default:
+			t.Errorf("unexpected: %v", err)
+		}
+	}
+	assert.Equal(t, 1, ok)
+	assert.Equal(t, 1, refused)
 }

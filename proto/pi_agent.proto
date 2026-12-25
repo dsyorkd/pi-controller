@@ -1796,4 +1796,6 @@ message CIRunnerStatus {
   string guard_error = 8;
   // What stops jobs from being turned on here, while they are off.
   repeated string problems = 9;
+  // Things that work but that a person should know, such as a Git server reached over plain http.
+  repeated string warnings = 10;
 }
