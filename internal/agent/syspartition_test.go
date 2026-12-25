@@ -484,3 +484,21 @@ func TestTwoChangesInTheSameSecondKeepTheirOwnSavedTables(t *testing.T) {
 	assert.Contains(t, string(a), `"first"`)
 	assert.Contains(t, string(b), `"one"`)
 }
+
+func TestTheDigestChangesWithAnythingTheAskChanges(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	digest := func(r *pb.PartitionRequest) string {
+		p, err := planPartition(context.Background(), l.sysEnv, r)
+		require.NoError(t, err)
+		return p.Digest
+	}
+	base := digest(&pb.PartitionRequest{Action: "label", Disk: "/dev/sdb", Number: 1, Label: "one"})
+	assert.Equal(t, base, digest(&pb.PartitionRequest{Action: "label", Disk: "/dev/sdb", Number: 1, Label: "one"}))
+	assert.NotEqual(t, base, digest(&pb.PartitionRequest{Action: "label", Disk: "/dev/sdb", Number: 1, Label: "two"}))
+	typ := digest(&pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 1, TypeId: "swap"})
+	assert.NotEqual(t, typ, digest(&pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 1, TypeId: "data"}))
+	add := digest(l.req(func(r *pb.PartitionRequest) { r.Label = "a" }))
+	assert.NotEqual(t, add, digest(l.req(func(r *pb.PartitionRequest) { r.Label = "b" })))
+	assert.NotEqual(t, add, digest(l.req(func(r *pb.PartitionRequest) { r.Label = "a"; r.TypeId = "swap" })))
+	assert.NotEqual(t, add, digest(l.req(func(r *pb.PartitionRequest) { r.Label = "a"; r.SizeBytes = 30 * partMiB })))
+}

@@ -101,11 +101,11 @@ func extendedDos(t string) bool {
 	return false
 }
 
-func partDigest(p *pb.PartitionPlan, req *pb.PartitionRequest, snapshot []string) string {
+func partDigest(p *pb.PartitionPlan, snapshot []string) string {
 	h := sha256.New()
 	field := func(s string) { fmt.Fprintf(h, "%d:%s\n", len(s), s) }
 	for _, s := range []string{p.Action, p.Disk, p.Name, fmt.Sprint(p.DiskSizeBytes), p.Model, p.Serial, p.Wwn, p.Transport, p.Table,
-		fmt.Sprint(p.StartBytes), fmt.Sprint(p.SizeBytes), req.GetLabel(), req.GetTypeId(), fmt.Sprint(req.GetNumber())} {
+		fmt.Sprint(p.StartBytes), fmt.Sprint(p.SizeBytes), p.Summary, p.Before, p.After} {
 		field(s)
 	}
 	for _, s := range snapshot {
@@ -292,7 +292,7 @@ func planPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*pb
 func finishPartitionPlan(p *pb.PartitionPlan, req *pb.PartitionRequest, refusals, snapshot []string) *pb.PartitionPlan {
 	sort.Strings(refusals)
 	p.Refusals = dedupe(refusals)
-	p.Digest = partDigest(p, req, snapshot)
+	p.Digest = partDigest(p, snapshot)
 	return p
 }
 
