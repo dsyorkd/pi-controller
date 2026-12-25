@@ -158,7 +158,7 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	delete(m.failure, spec.name)
 	m.done = make(chan struct{})
 	started = true
-	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done, endInstaller, spec.finisher(settings))
+	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done, endInstaller, spec.beforeRun(settings, appDir), spec.finisher(settings))
 	return nil
 }
 
@@ -192,16 +192,16 @@ func (m *AppManager) exists(spec *appSpec) (bool, error) {
 	if err == nil {
 		return true, nil
 	}
-	if errors.Is(err, exec.ErrNotFound) || strings.Contains(string(out), "No such") {
+	if errors.Is(err, exec.ErrNotFound) || strings.Contains(strings.ToLower(string(out)), "no such") {
 		return false, nil
 	}
 	return false, fmt.Errorf("could not check whether %s is deployed: %w", spec.name, err)
 }
 
-func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}, endInstaller func(), finish func(context.Context, *AppManager, int) error) {
+func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}, endInstaller func(), before func() error, finish func(context.Context, *AppManager, int) error) {
 	defer close(done)
 	defer endInstaller()
-	err := m.deploy(spec, appDir, args, env, cmd, web)
+	err := m.deploy(spec, appDir, args, env, cmd, web, before)
 	if err == nil && finish != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 		if ferr := finish(ctx, m, web); ferr != nil {
@@ -225,7 +225,7 @@ func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []st
 	m.logger.WithField("app", spec.name).Info("App deployed")
 }
 
-func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []string, web int) error {
+func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []string, web int, before func() error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 	defer cancel()
 
@@ -234,6 +234,11 @@ func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []strin
 	}
 	if err := os.MkdirAll(appDir, 0o750); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
+	}
+	if before != nil {
+		if err := before(); err != nil {
+			return fmt.Errorf("prepare folders: %w", err)
+		}
 	}
 	if spec.uid != 0 {
 		// The container runs as an ordinary user, so it owns its data directory.
@@ -337,7 +342,7 @@ func (m *AppManager) Remove(req *pb.RemoveAppRequest) error {
 }
 
 func (m *AppManager) remove(ctx context.Context, spec *appSpec, deleteData bool) error {
-	if out, err := m.runner.Run(ctx, nil, "docker", "rm", "-f", spec.container); err != nil && !strings.Contains(string(out), "No such container") {
+	if out, err := m.runner.Run(ctx, nil, "docker", "rm", "-f", spec.container); err != nil && !strings.Contains(strings.ToLower(string(out)), "no such container") {
 		return fmt.Errorf("docker rm failed: %w: %s", err, tail(string(out)))
 	}
 	if deleteData {
