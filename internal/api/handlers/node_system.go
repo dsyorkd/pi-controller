@@ -420,6 +420,38 @@ func (h *NodeSystemHandler) Devices(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// StorageLayout returns the node's partition tables, LVM volumes and RAID arrays. Admin only; read only.
+func (h *NodeSystemHandler) StorageLayout(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.StorageLayout(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's storage layout") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Firmware returns the node's firmware versions and updates on offer. Admin only; read only.
+func (h *NodeSystemHandler) Firmware(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Firmware(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's firmware") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // AccessControl returns the node's SELinux and AppArmor state. Admin only; read only.
 func (h *NodeSystemHandler) AccessControl(c *gin.Context) {
 	if h.unavailable(c) {

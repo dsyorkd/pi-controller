@@ -117,7 +117,7 @@ func TestAnAuditLogIsOnlyTrustedWhileAuditdIsRunning(t *testing.T) {
 	assert.False(t, collectSelinux(context.Background(), e).DenialsKnown)
 }
 
-func TestWhenTheTimeRunsOutNothingMoreIsStartedAndTheViewSaysSo(t *testing.T) {
+func TestAccessControlViewStopsStartingToolsWhenTheTimeRunsOut(t *testing.T) {
 	old := viewDeadline
 	viewDeadline = 50 * time.Millisecond
 	defer func() { viewDeadline = old }()
