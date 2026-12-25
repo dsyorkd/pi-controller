@@ -46,5 +46,12 @@ case "$scenario" in
     # Real sfdisk on loop devices; one partition is mounted, which sfdisk only accepts with --no-reread
     PI_PARTITION_REAL=1 /agent.test -test.run 'TestRealPartition' -test.v
     ;;
+  lvm)
+    apt-get install -y -qq --no-install-recommends lvm2 e2fsprogs util-linux psmisc >/dev/null
+    # No udev in a container: LVM must make the device nodes itself and not wait for udev to answer
+    printf 'activation {\n  udev_sync = 0\n  udev_rules = 0\n}\n' >> /etc/lvm/lvm.conf
+    # Real lvm2 on a loop device the test makes; PI_LVM_REQUIRE_DM makes a kernel without device-mapper a failure
+    PI_LVM_REAL=1 PI_LVM_REQUIRE_DM=1 /agent.test -test.run 'TestRealLvm' -test.v
+    ;;
   *) echo "unknown scenario $scenario" >&2; exit 2 ;;
 esac

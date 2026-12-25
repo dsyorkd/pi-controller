@@ -74,6 +74,9 @@ func TestRealLvmOnALoopDevice(t *testing.T) {
 	assert.Contains(t, strings.Join(p.Refusals, "\n"), "LVM2_member")
 
 	if misc, _ := os.ReadFile("/proc/misc"); !strings.Contains(string(misc), "device-mapper") {
+		if os.Getenv("PI_LVM_REQUIRE_DM") == "1" {
+			t.Fatal("this kernel has no device-mapper, so volumes were not made")
+		}
 		t.Skip("this kernel has no device-mapper, so volumes were not made")
 	}
 	for _, b := range []string{"lvcreate", "lvextend", "lvremove", "mkfs.ext4", "resize2fs", "fsadm"} {
