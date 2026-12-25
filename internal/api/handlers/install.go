@@ -90,7 +90,15 @@ func (h *InstallHandler) Binary(c *gin.Context) {
 		})
 		return
 	}
-	sum, err := h.digest(path)
+	// One open file gives both the digest and the bytes sent, so they cannot come from two different files
+	f, err := os.Open(path)
+	if err != nil {
+		h.logger.WithError(err).Error("Could not read the node binary")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal Server Error", "message": "could not read " + name})
+		return
+	}
+	defer f.Close()
+	sum, info, err := h.digest(path, f)
 	if err != nil {
 		h.logger.WithError(err).Error("Could not read the node binary")
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal Server Error", "message": "could not read " + name})
@@ -109,29 +117,29 @@ func (h *InstallHandler) Binary(c *gin.Context) {
 	if err := http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(downloadTimeout)); err != nil {
 		h.logger.WithError(err).Debug("Could not extend the download deadline")
 	}
-	c.FileAttachment(path, name)
+	c.Header("Content-Disposition", `attachment; filename="`+name+`"`)
+	http.ServeContent(c.Writer, c.Request, name, info.ModTime(), f)
 }
 
-// digest returns the SHA-256 of a file in hex, reading it again only when it changed.
-func (h *InstallHandler) digest(path string) (string, error) {
-	info, err := os.Stat(path)
+// digest returns the SHA-256 of the open file in hex and its info, reading the file again only when it changed.
+// The file is left at its start.
+func (h *InstallHandler) digest(path string, f *os.File) (string, os.FileInfo, error) {
+	info, err := f.Stat()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	h.mu.Lock()
 	cached, ok := h.digests[path]
 	h.mu.Unlock()
 	if ok && cached.size == info.Size() && cached.modTime.Equal(info.ModTime()) {
-		return cached.sum, nil
+		return cached.sum, info, nil
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
 	hash := sha256.New()
 	if _, err := io.Copy(hash, f); err != nil {
-		return "", err
+		return "", nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", nil, err
 	}
 	sum := hex.EncodeToString(hash.Sum(nil))
 	h.mu.Lock()
@@ -140,7 +148,7 @@ func (h *InstallHandler) digest(path string) (string, error) {
 	}
 	h.digests[path] = cachedDigest{size: info.Size(), modTime: info.ModTime(), sum: sum}
 	h.mu.Unlock()
-	return sum, nil
+	return sum, info, nil
 }
 
 // checkSums compares a binary from binary_dir with the SHA256SUMS file beside it.

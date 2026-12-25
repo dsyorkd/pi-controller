@@ -71,7 +71,8 @@ func runInstaller(t *testing.T, root, joinExit string, args ...string) (string, 
 }
 
 // runInstallerWithDigest also sets what the stand-in control plane says about the binary's checksum: "good" (the
-// real one), "none" (an older control plane that has no .sha256 to give) or a made-up value.
+// real one), "none" (an older control plane that answers 404 for the .sha256), "error" (it answers 500),
+// "unreachable" (the request fails) or a made-up value.
 func runInstallerWithDigest(t *testing.T, root, joinExit, digest string, args ...string) (string, error) {
 	t.Helper()
 	if _, err := exec.LookPath("sh"); err != nil {
@@ -90,9 +91,11 @@ while [ "$1" != -o ]; do shift; done
 case "$url" in
 *.sha256)
 	case "$DIGEST" in
-	none) exit 22 ;;
-	good) echo "$(sha256sum "$PI_INSTALL_ROOT/usr/local/bin/pi.new" | cut -d' ' -f1)  pi" >"$2" ;;
-	*) echo "$DIGEST  pi" >"$2" ;;
+	none) printf 404 ;;
+	error) printf 500 ;;
+	unreachable) exit 7 ;;
+	good) echo "$(sha256sum "$PI_INSTALL_ROOT/usr/local/bin/pi.new" | cut -d' ' -f1)  pi" >"$2"; printf 200 ;;
+	*) echo "$DIGEST  pi" >"$2"; printf 200 ;;
 	esac ;;
 *) printf '#!/bin/sh\n[ "$1" = version ] && exit 0\necho "pi $* token=$PI_JOIN_TOKEN" >>"$CALLS"\nexit %s\n' "$JOIN_EXIT" >"$2" ;;
 esac`,
@@ -190,4 +193,17 @@ func TestInstallScriptStillWorksWithAnOlderControlPlaneThatHasNoChecksum(t *test
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Warning: the control plane gave no checksum")
 	assert.FileExists(t, filepath.Join(root, "usr/local/bin/pi"))
+}
+
+func TestInstallScriptOnlyANotFoundMeansAnOlderControlPlane(t *testing.T) {
+	for _, digest := range []string{"error", "unreachable"} {
+		root := t.TempDir()
+		out, err := runInstallerWithDigest(t, root, "0", digest, "--server", "https://cp.lan:8080", "--token", "pij_1")
+		require.Error(t, err, digest)
+		assert.NotContains(t, out, "no checksum", digest)
+		assert.NotContains(t, out, "token=pij_1", digest+": it never got as far as joining")
+		for _, path := range []string{"usr/local/bin/pi", "usr/local/bin/pi.new", "usr/local/bin/pi.new.sha256", "etc/pi/pi.yaml"} {
+			assert.NoFileExists(t, filepath.Join(root, path), digest)
+		}
+	}
 }

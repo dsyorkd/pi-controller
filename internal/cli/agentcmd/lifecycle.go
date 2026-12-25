@@ -101,9 +101,16 @@ func downloadBinary(api *controllerAPI, dest string) (verified bool, err error) 
 	if err := f.Close(); err != nil {
 		return false, err
 	}
-	want := strings.ToLower(strings.TrimSpace(resp.Header.Get(digestHeader)))
-	if want == "" {
+	// No header at all is an older control plane. A header that is there but empty, repeated or not a SHA-256
+	// is a control plane that is broken or tampered with, and is not treated as "no checksum".
+	values := resp.Header.Values(digestHeader)
+	if len(values) == 0 {
 		return false, nil
+	}
+	want := strings.ToLower(strings.TrimSpace(values[0]))
+	if _, err := hex.DecodeString(want); len(values) != 1 || len(want) != sha256.Size*2 || err != nil {
+		_ = os.Remove(dest)
+		return false, fmt.Errorf("download the new binary: the control plane's %s header is not a SHA-256, so nothing was replaced", digestHeader)
 	}
 	if got := hex.EncodeToString(hash.Sum(nil)); got != want {
 		_ = os.Remove(dest)

@@ -28,7 +28,8 @@ type stubController struct {
 	badAuth   bool
 	srv       *httptest.Server
 	newBinary string
-	digest    string // sent as the X-Pi-Sha256 header when not empty
+	digest    string  // sent as the X-Pi-Sha256 header when not empty
+	badDigest *string // when set, sent as the header whatever it holds, even if empty
 }
 
 func newStubController(t *testing.T) *stubController {
@@ -56,6 +57,9 @@ func newStubController(t *testing.T) *stubController {
 		case strings.HasPrefix(r.URL.Path, "/download/"):
 			if f.digest != "" {
 				w.Header().Set(digestHeader, f.digest)
+			}
+			if f.badDigest != nil {
+				w.Header().Set(digestHeader, *f.badDigest)
 			}
 			_, _ = io.WriteString(w, f.newBinary)
 			return
@@ -198,6 +202,26 @@ func TestUpgrade_DamagedDownloadReplacesNothing(t *testing.T) {
 	assert.Equal(t, "OLD BINARY", string(got))
 	assert.NoFileExists(t, n.exe+".new")
 	assert.False(t, n.ranCall("systemctl restart"))
+}
+
+func TestUpgrade_AnEmptyOrMalformedDigestIsRefusedNotTreatedAsNone(t *testing.T) {
+	for name, header := range map[string]string{"empty": "", "short": "abc123", "not hex": strings.Repeat("z", 64)} {
+		t.Run(name, func(t *testing.T) {
+			cp := newStubController(t)
+			cp.badDigest = &header
+			n := newTestNode(t, cp)
+			var out strings.Builder
+			n.sys.stdout = &out
+
+			err := runUpgrade(n.sys, n.api(t), 20*time.Minute, "", false)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "is not a SHA-256")
+			got, _ := os.ReadFile(n.exe)
+			assert.Equal(t, "OLD BINARY", string(got))
+			assert.NoFileExists(t, n.exe+".new")
+			assert.NotContains(t, out.String(), "no checksum", "it is not the older-controller case")
+		})
+	}
 }
 
 func TestUpgrade_OlderControlPlaneWithoutADigestStillUpgradesWithAWarning(t *testing.T) {
