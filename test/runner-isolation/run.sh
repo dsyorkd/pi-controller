@@ -42,7 +42,8 @@ cleanup() {
   nft delete table inet pi_ci 2>/dev/null
   pkill -u "${JOB_USER}" 2>/dev/null
   pkill -f "http.server 8000 --bind" 2>/dev/null
-  docker rm -f pi-ci-git >/dev/null 2>&1
+  docker rm -f pi-ci-git pi-ci-git2 pi-ci-other >/dev/null 2>&1
+  pkill -f "SOCK_DGRAM" 2>/dev/null
   loginctl disable-linger "${JOB_USER}" 2>/dev/null
   userdel -r "${JOB_USER}" 2>/dev/null
   rm -rf "${AGENT_DIR}" /tmp/pi_ci.nft /tmp/oom-*.out /tmp/job.last
@@ -148,10 +149,31 @@ for round in 1 2 3; do
   sleep $((round * 20))
 done
 [[ -n "${docker_image}" ]] || { bad "could not pull the test image for Docker from any of three registries"; exit 1; }
-docker run -d --name pi-ci-git -p "${GIT_ADDR}:8000:80" "${docker_image}" sh -c 'mkdir /www && echo ok > /www/index.html && exec httpd -f -p 80 -h /www' >/dev/null || { bad "could not start the git server container"; exit 1; }
+# Alpine has no web server, so each container answers every connection with a short HTTP reply through nc.
+SERVE='while true; do printf "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n" | nc -l -p 80 >/dev/null; done'
+start_container() {
+  local name=$1
+  shift
+  docker run -d --name "${name}" "$@" "${docker_image}" sh -c "${SERVE}" >/dev/null || { bad "could not start the container ${name}"; exit 1; }
+}
+start_container pi-ci-git -p "${GIT_ADDR}:8000:80"
+# Lookalikes that the rules must keep refused: the same address on another port, and a second container.
+start_container pi-ci-git2 -p "${GIT_ADDR}:8001:80"
+start_container pi-ci-other
+# UDP to the git server's own address and port, which only a listener of ours answers.
+(python3 -c "
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(('${GIT_ADDR}', 8000))
+while True:
+    d, p = s.recvfrom(100)
+    s.sendto(b'pong', p)" >/dev/null 2>&1 &)
 sleep 2
-echo "git server container: $(docker ps -a --filter name=pi-ci-git --format '{{.Status}} {{.Ports}}')"
-docker logs pi-ci-git 2>&1 | tail -5 | sed 's/^/        container said: /'
+ctr_addr() { docker inspect -f '{{.NetworkSettings.IPAddress}}' "$1"; }
+GIT_CONTAINER="$(ctr_addr pi-ci-git):80/"
+OTHER_CONTAINER="$(ctr_addr pi-ci-other):80/"
+SECOND_PORT="${GIT_ADDR}:8001/"
+echo "git server containers: $(docker ps --filter name=pi-ci- --format '{{.Names}} {{.Status}} {{.Ports}}' | tr '\n' ';')"
 check "the git server container answers the node itself (control)" test "$(curl -s -m 4 -o /dev/null -w '%{http_code}' "${GIT_ADDR}:8000/")" = 200
 # Local addresses are given as host:port, without a scheme: curl and busybox wget then speak plain HTTP to our own
 # throwaway listeners, which is all they are.
@@ -194,6 +216,23 @@ for iu in 0:0 1000:1000; do
     check "before the rules a host-network job as ${iu} reaches ${u} (control)" hostjob "${iu}" "${u}"
   done
 done
+
+# What a job must still be refused although the git server's address and port are open: another port on the same
+# address, the container's own private address, another container's, and UDP to the same address and port.
+LOOKALIKES=("${SECOND_PORT}" "${GIT_CONTAINER}" "${OTHER_CONTAINER}")
+udp_answers() { # the output of a command that sent "ping" to ${GIT_ADDR} port 8000 over UDP
+  grep -q pong <<<"$1"
+}
+udp_host() { udp_answers "$("$@" sh -c 'printf ping | nc -u -w 2 "$1" 8000' sh "${GIT_ADDR}" 2>/dev/null)"; }
+udp_job() { udp_answers "$(asjob podman run --rm "${SAFE[@]}" "${IMAGE}" sh -c 'printf ping | nc -u -w 2 "$1" 8000' sh "${GIT_ADDR}" 2>/dev/null)"; }
+for u in "${LOOKALIKES[@]}"; do
+  check "before the rules root reaches ${u} (control)"          test "$(curl -s -m 4 -o /dev/null -w '%{http_code}' "${u}")" = 200
+  check "before the rules the job user reaches ${u} (control)"  test "$(reach "${u}")" = 200
+  check "before the rules a job with a network reaches ${u} (control)" job "${u}"
+done
+check "before the rules root reaches the git address over UDP (control)"     udp_host env
+check "before the rules the job user reaches the git address over UDP (control)" udp_host asjob
+check "before the rules a job with a network reaches the git address over UDP (control)" udp_job
 
 # The rules are the agent's own file, filled in the same way (internal/agent/cirules renders it too).
 RULES_TEMPLATE="${SCRIPT_DIR}/../../internal/agent/cirules/pi_ci.nft"
@@ -247,6 +286,20 @@ for iu in 0:0 1000:1000; do
     check "a host-network job as ${iu} is refused ${u}" not hostjob "${iu}" "${u}"
   done
 done
+
+# The Docker-run git server's neighbours stay refused: the rule that lets the rewritten connection through names the
+# one address, the one port and TCP, so none of these gets in. Root (not the job user) still reaches them all.
+for u in "${LOOKALIKES[@]}"; do
+  check "root still reaches ${u} with the rules loaded"              test "$(curl -s -m 4 -o /dev/null -w '%{http_code}' "${u}")" = 200
+  check "the job user is refused ${u}"                               test "$(reach "${u}")" != 200
+  check "a job with a network is refused ${u}"                       not job "${u}"
+  for iu in 0:0 1000:1000; do
+    check "a host-network job as ${iu} is refused ${u}"              not hostjob "${iu}" "${u}"
+  done
+done
+check "root still reaches the git address over UDP with the rules loaded" udp_host env
+check "the job user is refused the git address over UDP"             not udp_host asjob
+check "a job with a network is refused the git address over UDP"     not udp_job
 
 # --- 5 -----------------------------------------------------------------------------------------------------------
 rules_ok() {
