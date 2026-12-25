@@ -46,7 +46,8 @@ type statfsFunc func(path string) (total, used, avail int64, err error)
 type sysEnv struct {
 	fs       netFS
 	run      runFunc
-	runLong  runFunc // for commands that take minutes and whose own messages matter; nil means run
+	runLong  runFunc   // for commands that take minutes and whose own messages matter; nil means run
+	runIn    runInFunc // runs a command that reads a script from its standard input; nil means none can
 	has      func(binary string) bool
 	statfs   statfsFunc
 	statWait time.Duration
@@ -59,6 +60,7 @@ func realSysEnv() sysEnv {
 		fs:      netFS{root: "/"},
 		run:     runCommand,
 		runLong: runLongCommand,
+		runIn:   runWithInput,
 		has:     func(b string) bool { _, err := exec.LookPath(b); return err == nil },
 		statfs: func(path string) (int64, int64, int64, error) {
 			var st syscall.Statfs_t

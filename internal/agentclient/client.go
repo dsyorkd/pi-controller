@@ -546,6 +546,36 @@ func (c *Client) ApplyFormat(ctx context.Context, node *models.Node, req *pb.For
 	return resp, nil
 }
 
+// PlanPartition says what a partition change would do and whether it is allowed; nothing is written.
+func (c *Client) PlanPartition(ctx context.Context, node *models.Node, req *pb.PartitionRequest) (*pb.PartitionPlan, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PlanPartition(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s plan partition: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// ApplyPartition makes one partition change, with the table saved first.
+func (c *Client) ApplyPartition(ctx context.Context, node *models.Node, req *pb.PartitionRequest) (*pb.PartitionResult, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 3*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ApplyPartition(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s partition: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ServiceAction runs one validated systemd action on the node.
 func (c *Client) ServiceAction(ctx context.Context, node *models.Node, unit, action string) (*pb.ServiceInfo, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)

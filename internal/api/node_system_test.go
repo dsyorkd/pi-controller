@@ -39,6 +39,7 @@ type fakeSystemAgent struct {
 	lastChange  *pb.SystemChange // the change the node was last asked to plan or apply
 	power       *fakePower       // when set, what the node says about a restart
 	format      *fakeFormat      // when set, the node's one data disk
+	part        *fakePartition   // when set, the node's partition changes
 	manyBans    bool             // the fail2ban jail has more bans than the view lists
 	zeroSensors bool             // the sensors have readings of exactly zero
 }
@@ -551,6 +552,10 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/storage-layout", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/access-control", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/access-control", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/disks/partition/plan", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/disks/partition/plan", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/disks/partition", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/disks/partition", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/jobs", "operator", http.StatusForbidden},

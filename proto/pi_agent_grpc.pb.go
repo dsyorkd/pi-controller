@@ -50,6 +50,8 @@ const (
 	PiAgentService_GetDevices_FullMethodName                = "/pi_agent.PiAgentService/GetDevices"
 	PiAgentService_GetCertificates_FullMethodName           = "/pi_agent.PiAgentService/GetCertificates"
 	PiAgentService_GetAccessControl_FullMethodName          = "/pi_agent.PiAgentService/GetAccessControl"
+	PiAgentService_PlanPartition_FullMethodName             = "/pi_agent.PiAgentService/PlanPartition"
+	PiAgentService_ApplyPartition_FullMethodName            = "/pi_agent.PiAgentService/ApplyPartition"
 	PiAgentService_GetFirmware_FullMethodName               = "/pi_agent.PiAgentService/GetFirmware"
 	PiAgentService_GetStorageLayout_FullMethodName          = "/pi_agent.PiAgentService/GetStorageLayout"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
@@ -119,6 +121,8 @@ type PiAgentServiceClient interface {
 	GetDevices(ctx context.Context, in *GetDevicesRequest, opts ...grpc.CallOption) (*GetDevicesResponse, error)
 	GetCertificates(ctx context.Context, in *GetCertificatesRequest, opts ...grpc.CallOption) (*GetCertificatesResponse, error)
 	GetAccessControl(ctx context.Context, in *GetAccessControlRequest, opts ...grpc.CallOption) (*GetAccessControlResponse, error)
+	PlanPartition(ctx context.Context, in *PartitionRequest, opts ...grpc.CallOption) (*PartitionPlan, error)
+	ApplyPartition(ctx context.Context, in *PartitionRequest, opts ...grpc.CallOption) (*PartitionResult, error)
 	GetFirmware(ctx context.Context, in *GetFirmwareRequest, opts ...grpc.CallOption) (*GetFirmwareResponse, error)
 	GetStorageLayout(ctx context.Context, in *GetStorageLayoutRequest, opts ...grpc.CallOption) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
@@ -472,6 +476,26 @@ func (c *piAgentServiceClient) GetAccessControl(ctx context.Context, in *GetAcce
 	return out, nil
 }
 
+func (c *piAgentServiceClient) PlanPartition(ctx context.Context, in *PartitionRequest, opts ...grpc.CallOption) (*PartitionPlan, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PartitionPlan)
+	err := c.cc.Invoke(ctx, PiAgentService_PlanPartition_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) ApplyPartition(ctx context.Context, in *PartitionRequest, opts ...grpc.CallOption) (*PartitionResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PartitionResult)
+	err := c.cc.Invoke(ctx, PiAgentService_ApplyPartition_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) GetFirmware(ctx context.Context, in *GetFirmwareRequest, opts ...grpc.CallOption) (*GetFirmwareResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetFirmwareResponse)
@@ -764,6 +788,8 @@ type PiAgentServiceServer interface {
 	GetDevices(context.Context, *GetDevicesRequest) (*GetDevicesResponse, error)
 	GetCertificates(context.Context, *GetCertificatesRequest) (*GetCertificatesResponse, error)
 	GetAccessControl(context.Context, *GetAccessControlRequest) (*GetAccessControlResponse, error)
+	PlanPartition(context.Context, *PartitionRequest) (*PartitionPlan, error)
+	ApplyPartition(context.Context, *PartitionRequest) (*PartitionResult, error)
 	GetFirmware(context.Context, *GetFirmwareRequest) (*GetFirmwareResponse, error)
 	GetStorageLayout(context.Context, *GetStorageLayoutRequest) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
@@ -899,6 +925,12 @@ func (UnimplementedPiAgentServiceServer) GetCertificates(context.Context, *GetCe
 }
 func (UnimplementedPiAgentServiceServer) GetAccessControl(context.Context, *GetAccessControlRequest) (*GetAccessControlResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetAccessControl not implemented")
+}
+func (UnimplementedPiAgentServiceServer) PlanPartition(context.Context, *PartitionRequest) (*PartitionPlan, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PlanPartition not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ApplyPartition(context.Context, *PartitionRequest) (*PartitionResult, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApplyPartition not implemented")
 }
 func (UnimplementedPiAgentServiceServer) GetFirmware(context.Context, *GetFirmwareRequest) (*GetFirmwareResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetFirmware not implemented")
@@ -1551,6 +1583,42 @@ func _PiAgentService_GetAccessControl_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_PlanPartition_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PartitionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).PlanPartition(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_PlanPartition_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).PlanPartition(ctx, req.(*PartitionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_ApplyPartition_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PartitionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ApplyPartition(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ApplyPartition_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ApplyPartition(ctx, req.(*PartitionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_GetFirmware_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetFirmwareRequest)
 	if err := dec(in); err != nil {
@@ -2106,6 +2174,14 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetAccessControl",
 			Handler:    _PiAgentService_GetAccessControl_Handler,
+		},
+		{
+			MethodName: "PlanPartition",
+			Handler:    _PiAgentService_PlanPartition_Handler,
+		},
+		{
+			MethodName: "ApplyPartition",
+			Handler:    _PiAgentService_ApplyPartition_Handler,
 		},
 		{
 			MethodName: "GetFirmware",

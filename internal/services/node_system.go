@@ -63,6 +63,8 @@ type SystemAgent interface {
 	SystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error)
 	PlanFormat(ctx context.Context, node *models.Node, req *pb.FormatRequest) (*pb.FormatPlan, error)
 	ApplyFormat(ctx context.Context, node *models.Node, req *pb.FormatRequest) (*pb.FormatResult, error)
+	PlanPartition(ctx context.Context, node *models.Node, req *pb.PartitionRequest) (*pb.PartitionPlan, error)
+	ApplyPartition(ctx context.Context, node *models.Node, req *pb.PartitionRequest) (*pb.PartitionResult, error)
 }
 
 // NodeSystemInventory is a node's operating system inventory as the API

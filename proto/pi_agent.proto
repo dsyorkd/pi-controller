@@ -49,6 +49,8 @@ service PiAgentService {
   rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
   rpc GetCertificates(GetCertificatesRequest) returns (GetCertificatesResponse);
   rpc GetAccessControl(GetAccessControlRequest) returns (GetAccessControlResponse);
+  rpc PlanPartition(PartitionRequest) returns (PartitionPlan);
+  rpc ApplyPartition(PartitionRequest) returns (PartitionResult);
   rpc GetFirmware(GetFirmwareRequest) returns (GetFirmwareResponse);
   rpc GetStorageLayout(GetStorageLayoutRequest) returns (GetStorageLayoutResponse);
 
@@ -1714,4 +1716,52 @@ message GetAccessControlResponse {
   SelinuxState selinux = 4;
   AppArmorState apparmor = 5;
   repeated string warnings = 6;
+}
+
+// ---- Partition changes that can be put back: add a partition in free space, rename one, set its type ----
+
+message PartitionRequest {
+  string action = 1;           // add, label or type
+  string disk = 2;             // the whole disk, for example /dev/sdb
+  int32 number = 3;            // label and type: the partition's number
+  int64 gap_start_bytes = 4;   // add: where the free gap that was chosen starts, as the layout showed it
+  int64 size_bytes = 5;        // add: how big; 0 means the rest of the gap
+  string label = 6;            // add (GPT) and label: the partition's name
+  string type_id = 7;          // add and type: a GPT type GUID, a DOS type byte, or linux, swap, efi
+  string serial = 8;           // the serial number the plan showed, checked again before writing
+  string wwn = 9;
+  string plan_digest = 10;     // the digest of the plan that was read
+  bool ack = 11;               // the person confirmed this plan for this disk
+}
+
+message PartitionPlan {
+  string action = 1;
+  string disk = 2;
+  string name = 3;
+  int64 disk_size_bytes = 4;
+  string model = 5;
+  string serial = 6;
+  string wwn = 7;
+  string transport = 8;
+  string table = 9;            // gpt or dos
+  string summary = 10;
+  string before = 11;
+  string after = 12;
+  repeated string steps = 13;
+  repeated string warnings = 14;
+  repeated string refusals = 15;
+  repeated string ids = 16;    // the table, partition and filesystem ids, so a person can compare them
+  string digest = 17;
+  string identity_note = 18;
+  int64 start_bytes = 19;      // add: where the new partition would start
+  int64 size_bytes = 20;       // add: how big it would be
+}
+
+message PartitionResult {
+  string disk = 1;
+  string action = 2;
+  string summary = 3;
+  repeated string steps = 4;
+  string saved_table = 5;      // the partition table as it was, saved before anything was written
+  bool restored = 6;           // the write failed and the saved table was put back
 }
