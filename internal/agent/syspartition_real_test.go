@@ -306,5 +306,9 @@ func TestRealPartitionMoveTheBackupTableAfterTheDiskGrew(t *testing.T) {
 	assert.Equal(t, before.Table.Partitions[0].Start, after.Table.Partitions[0].Start)
 	assert.Equal(t, before.Table.Partitions[0].Size, after.Table.Partitions[0].Size)
 	assert.Equal(t, "data", after.Table.Partitions[0].Name)
+	assert.NotEmpty(t, before.Table.ID)
+	assert.Equal(t, before.Table.ID, after.Table.ID, "the disk's own id is the same")
+	assert.NotEmpty(t, before.Table.Partitions[0].UUID)
+	assert.Equal(t, before.Table.Partitions[0].UUID, after.Table.Partitions[0].UUID, "the partition's GUID is the same")
 	mustOnlySaved(t, res)
 }

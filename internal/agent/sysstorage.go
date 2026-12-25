@@ -45,6 +45,7 @@ type sfdiskPart struct {
 	Size     int64  `json:"size"`
 	Type     string `json:"type"`
 	Name     string `json:"name"`
+	UUID     string `json:"uuid"` // a GPT partition's own GUID, which boot lines and fstab entries can name (PARTUUID)
 	Bootable bool   `json:"bootable"`
 }
 

@@ -36,7 +36,8 @@ func planMoveBackup(ctx context.Context, p *pb.PartitionPlan, doc sfdiskDoc, sec
 	p.Before = fmt.Sprintf("the table covers sectors up to %d of %d, so %s at the end of the disk is not available", doc.Table.LastLBA, sectors, fmtSize((sectors-doc.Table.LastLBA-34)*sector))
 	p.After = fmt.Sprintf("the table covers up to sector %d, the backup copy is on the last sectors of the disk", newLast)
 	p.Warnings = append(p.Warnings,
-		"No partition is moved, resized or changed, and nothing in a partition is touched; only the table's own header and its backup copy are rewritten. The partition table is saved first and put back if the change does not work.",
+		"No partition is moved, resized or changed, and nothing in a partition is touched; only the table's own header and its backup copy are rewritten. The disk's own id and every partition's id stay the same, and this is checked after the write. The partition table is saved first and put back if the change does not work.",
+		"The disk the node runs from (the one holding / or /boot, such as the node's own card) is refused here, as for every partition change.",
 		"This makes the free space after the last partition available. Growing a partition into it is a separate change with its own confirmation.")
 	p.Steps = []string{"save the partition table", "sfdisk --no-reread --relocate gpt-bak-std " + p.Disk, "read the table back and check the partitions are the same and the table reaches the end"}
 	return nil
@@ -47,8 +48,15 @@ func verifyMoveBackup(doc, before sfdiskDoc, p *pb.PartitionPlan, sector int64) 
 	if len(doc.Table.Partitions) != len(before.Table.Partitions) {
 		return fmt.Errorf("the table has %d partitions, expected %d", len(doc.Table.Partitions), len(before.Table.Partitions))
 	}
+	// The disk's own id and every partition's GUID must be the same: a boot line or an fstab entry may name them.
+	if doc.Table.ID != before.Table.ID {
+		return fmt.Errorf("the disk's own id changed from %s to %s", before.Table.ID, doc.Table.ID)
+	}
 	for i, q := range doc.Table.Partitions {
 		o := before.Table.Partitions[i]
+		if q.UUID != o.UUID {
+			return fmt.Errorf("the id (GUID) of partition %s changed from %s to %s", q.Node, o.UUID, q.UUID)
+		}
 		if q.Start != o.Start || q.Size != o.Size || q.Type != o.Type || q.Name != o.Name {
 			return fmt.Errorf("partition %s is not as it was", q.Node)
 		}

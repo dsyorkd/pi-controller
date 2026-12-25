@@ -25,19 +25,21 @@ import (
 // sfdisk, so the tests see exactly what would be written.
 type partLab struct {
 	sysEnv
-	mu         sync.Mutex
-	disk       fmtNode
-	table      sfdiskDoc
-	cmds       []string
-	scripts    []string
-	failOn     string      // an sfdisk argument whose write fails
-	argv       [][]string  // every command with its arguments as they were passed
-	extState   string      // what dumpe2fs says about the file system ("" is clean)
-	extFeat    string      // the features dumpe2fs lists
-	noRelocate bool        // an sfdisk without --relocate
-	skewWrite  bool        // a write that "works" but leaves a different table
-	onSfdisk   func(n int) // runs before the nth sfdisk --json answer
-	reads      int
+	mu          sync.Mutex
+	disk        fmtNode
+	table       sfdiskDoc
+	cmds        []string
+	scripts     []string
+	failOn      string     // an sfdisk argument whose write fails
+	argv        [][]string // every command with its arguments as they were passed
+	extState    string     // what dumpe2fs says about the file system ("" is clean)
+	extFeat     string     // the features dumpe2fs lists
+	keepTableID bool
+	changeIDs   bool        // a relocate that also changes the disk id and a partition GUID
+	noRelocate  bool        // an sfdisk without --relocate
+	skewWrite   bool        // a write that "works" but leaves a different table
+	onSfdisk    func(n int) // runs before the nth sfdisk --json answer
+	reads       int
 }
 
 const (
@@ -121,6 +123,14 @@ func (l *partLab) sfdisk(args []string) ([]byte, error) {
 	case "--relocate":
 		if l.failOn == "--relocate" {
 			return []byte("sfdisk: boom"), errors.New("exit status 1")
+		}
+		if l.changeIDs {
+			if !l.keepTableID {
+				l.table.Table.ID = "CHANGED-DISK-ID"
+			}
+			if len(l.table.Table.Partitions) > 0 {
+				l.table.Table.Partitions[0].UUID = "changed-guid"
+			}
 		}
 		if !l.skewWrite {
 			l.table.Table.LastLBA = int64(l.disk.Size)/512 - 34
@@ -1095,4 +1105,45 @@ func TestTheGrowRefusalForAMisplacedBackupTableNamesTheMoveAsTheWayOut(t *testin
 	p, err := planPartition(context.Background(), l.sysEnv, growReq())
 	require.NoError(t, err)
 	assert.Contains(t, strings.Join(p.Refusals, ";"), "move the backup partition table")
+}
+
+func TestAMoveThatChangesTheDiskIdOrAPartitionGUIDFailsAndNamesWhatChanged(t *testing.T) {
+	// A changed GUID with the table id as it was: the saved table is put back.
+	l := cloneLab(t)
+	l.table.Table.ID = "DISK-ID"
+	l.table.Table.Partitions[0].UUID = "guid-one"
+	r := l.confirmed(t, moveReq())
+	l.changeIDs = true
+	l.keepTableID = true
+	res, err := applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.True(t, res.Restored)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "the id (GUID) of partition /dev/sdb1 changed from guid-one to changed-guid")
+	assert.Equal(t, "guid-one", l.table.Table.Partitions[0].UUID)
+
+	// A changed disk id: the table is no longer the one that was saved, so it is not overwritten, and the error says so.
+	l = cloneLab(t)
+	l.table.Table.ID = "DISK-ID"
+	l.table.Table.Partitions[0].UUID = "guid-one"
+	r = l.confirmed(t, moveReq())
+	l.changeIDs = true
+	_, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the disk's own id changed from DISK-ID to CHANGED-DISK-ID")
+	assert.Contains(t, err.Error(), "the saved table was not put back")
+}
+
+func TestMovingTheBackupTableOnTheDiskHoldingTheSystemIsRefusedAndNothingIsWritten(t *testing.T) {
+	l := cloneLab(t)
+	l.disk.Children[0].Mountpoint = "/"
+	p, err := planPartition(context.Background(), l.sysEnv, moveReq())
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "holds the node's system")
+	assert.Contains(t, strings.Join(p.Warnings, ";"), "the node's own card")
+	r := moveReq()
+	r.Serial, r.PlanDigest, r.Ack = p.Serial, p.Digest, true
+	_, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.NotContains(t, l.ran(), "--relocate")
+	assert.NotContains(t, l.ran(), "sfdisk --dump")
 }
