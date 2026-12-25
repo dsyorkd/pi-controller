@@ -2,6 +2,8 @@ package agentcmd
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -26,6 +28,8 @@ type stubController struct {
 	badAuth   bool
 	srv       *httptest.Server
 	newBinary string
+	digest    string  // sent as the X-Pi-Sha256 header when not empty
+	badDigest *string // when set, sent as the header whatever it holds, even if empty
 }
 
 func newStubController(t *testing.T) *stubController {
@@ -51,6 +55,12 @@ func newStubController(t *testing.T) *stubController {
 			_, _ = io.WriteString(w, `{"message":"node is a server of an active cluster"}`)
 			return
 		case strings.HasPrefix(r.URL.Path, "/download/"):
+			if f.digest != "" {
+				w.Header().Set(digestHeader, f.digest)
+			}
+			if f.badDigest != nil {
+				w.Header().Set(digestHeader, *f.badDigest)
+			}
 			_, _ = io.WriteString(w, f.newBinary)
 			return
 		}
@@ -160,6 +170,70 @@ func TestUpgrade_ReplacesBinaryInsideUpgradeMode(t *testing.T) {
 	assert.Equal(t, "POST /api/v1/agent/maintenance", cp.calls[0])
 	assert.Equal(t, "DELETE /api/v1/agent/maintenance", cp.calls[len(cp.calls)-1])
 	assert.True(t, n.ranCall("systemctl restart "+serviceName))
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func TestUpgrade_ChecksTheDigestTheControlPlaneGives(t *testing.T) {
+	cp := newStubController(t)
+	cp.digest = sha256Hex("NEW BINARY")
+	n := newTestNode(t, cp)
+	var out strings.Builder
+	n.sys.stdout = &out
+
+	require.NoError(t, runUpgrade(n.sys, n.api(t), 20*time.Minute, "", false))
+	got, _ := os.ReadFile(n.exe)
+	assert.Equal(t, "NEW BINARY", string(got))
+	assert.NotContains(t, out.String(), "no checksum")
+}
+
+func TestUpgrade_DamagedDownloadReplacesNothing(t *testing.T) {
+	cp := newStubController(t)
+	cp.digest = sha256Hex("THE BINARY THE CONTROL PLANE MEANT TO SEND")
+	n := newTestNode(t, cp)
+
+	err := runUpgrade(n.sys, n.api(t), 20*time.Minute, "", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not match the checksum")
+	got, _ := os.ReadFile(n.exe)
+	assert.Equal(t, "OLD BINARY", string(got))
+	assert.NoFileExists(t, n.exe+".new")
+	assert.False(t, n.ranCall("systemctl restart"))
+}
+
+func TestUpgrade_AnEmptyOrMalformedDigestIsRefusedNotTreatedAsNone(t *testing.T) {
+	for name, header := range map[string]string{"empty": "", "short": "abc123", "not hex": strings.Repeat("z", 64)} {
+		t.Run(name, func(t *testing.T) {
+			cp := newStubController(t)
+			cp.badDigest = &header
+			n := newTestNode(t, cp)
+			var out strings.Builder
+			n.sys.stdout = &out
+
+			err := runUpgrade(n.sys, n.api(t), 20*time.Minute, "", false)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "is not a SHA-256")
+			got, _ := os.ReadFile(n.exe)
+			assert.Equal(t, "OLD BINARY", string(got))
+			assert.NoFileExists(t, n.exe+".new")
+			assert.NotContains(t, out.String(), "no checksum", "it is not the older-controller case")
+		})
+	}
+}
+
+func TestUpgrade_OlderControlPlaneWithoutADigestStillUpgradesWithAWarning(t *testing.T) {
+	cp := newStubController(t) // sends no checksum, like a control plane from before this change
+	n := newTestNode(t, cp)
+	var out strings.Builder
+	n.sys.stdout = &out
+
+	require.NoError(t, runUpgrade(n.sys, n.api(t), 20*time.Minute, "", false))
+	got, _ := os.ReadFile(n.exe)
+	assert.Equal(t, "NEW BINARY", string(got))
+	assert.Contains(t, out.String(), "no checksum")
 }
 
 func TestUpgrade_FromLocalFile(t *testing.T) {

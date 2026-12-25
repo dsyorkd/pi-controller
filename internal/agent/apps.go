@@ -47,6 +47,10 @@ type AppManager struct {
 	failure map[string]string
 	keptAt  map[string]string // where the last deploy moved an app's earlier data, so a status can say where it is
 	done    chan struct{}
+
+	// siteURL and setupPoll let tests point the first-time setup step at a fake site.
+	siteURL   func(port int) string
+	setupPoll time.Duration
 }
 
 // NewAppManager creates a manager that uses the real shell and filesystem.
@@ -61,6 +65,7 @@ func NewAppManager(log logger.Interface) *AppManager {
 		k3sBinary: DefaultK3sPaths().Binary,
 		busy:      map[string]pb.AppPhase{},
 		failure:   map[string]string{},
+		setupPoll: setupPoll,
 		keptAt:    map[string]string{},
 	}
 }
@@ -153,7 +158,7 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	delete(m.failure, spec.name)
 	m.done = make(chan struct{})
 	started = true
-	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done, endInstaller)
+	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done, endInstaller, spec.finisher(settings))
 	return nil
 }
 
@@ -193,10 +198,21 @@ func (m *AppManager) exists(spec *appSpec) (bool, error) {
 	return false, fmt.Errorf("could not check whether %s is deployed: %w", spec.name, err)
 }
 
-func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}, endInstaller func()) {
+func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}, endInstaller func(), finish func(context.Context, *AppManager, int) error) {
 	defer close(done)
 	defer endInstaller()
 	err := m.deploy(spec, appDir, args, env, cmd, web)
+	if err == nil && finish != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
+		if ferr := finish(ctx, m, web); ferr != nil {
+			// The container runs, so the phase stays running; the message says what is left to do.
+			err = nil
+			m.mu.Lock()
+			m.failure[spec.name] = "The app is running but its first-time setup was not finished by Pi Controller: " + ferr.Error() + ". Finish it yourself right away."
+			m.mu.Unlock()
+		}
+		cancel()
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -274,7 +290,7 @@ func (m *AppManager) ensureDocker(ctx context.Context) error {
 	}
 	// The Docker installer runs package managers: see withStopGrace.
 	if out, err := m.units.run(ctx, m.runner, "docker", nil, []string{f.Name()}); err != nil {
-		return fmt.Errorf("Docker install failed: %w: %s", err, tail(string(out)))
+		return fmt.Errorf("install Docker: %w: %s", err, tail(string(out)))
 	}
 	return nil
 }
