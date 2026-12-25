@@ -795,6 +795,21 @@ func (c *Client) Modules(ctx context.Context, node *models.Node) (*pb.GetModules
 	return resp, nil
 }
 
+// Processes reads the node's running processes.
+func (c *Client) Processes(ctx context.Context, node *models.Node) (*pb.GetProcessesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetProcesses(ctx, &pb.GetProcessesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s processes: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // Accounts reads the node's users and groups.
 func (c *Client) Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

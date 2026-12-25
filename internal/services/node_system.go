@@ -41,6 +41,7 @@ type SystemAgent interface {
 	Swap(ctx context.Context, node *models.Node) (*pb.GetSwapResponse, error)
 	Locale(ctx context.Context, node *models.Node) (*pb.GetLocaleResponse, error)
 	Modules(ctx context.Context, node *models.Node) (*pb.GetModulesResponse, error)
+	Processes(ctx context.Context, node *models.Node) (*pb.GetProcessesResponse, error)
 	Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error)
 	Logs(ctx context.Context, node *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error)
 	Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error)
@@ -282,6 +283,19 @@ func (s *NodeSystemService) Modules(ctx context.Context, nodeID uint) (*pb.GetMo
 		return nil, err
 	}
 	out, err := s.agent.Modules(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Processes reads a node's running processes. It only reads, so it is not recorded.
+func (s *NodeSystemService) Processes(ctx context.Context, nodeID uint) (*pb.GetProcessesResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Processes(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}

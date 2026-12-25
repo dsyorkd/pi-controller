@@ -1,0 +1,98 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"unicode"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func statLine(pid int, name, state string, ppid, utime, stime, threads, start, rss int) string {
+	// pid (name) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime priority nice threads itrealvalue starttime vsize rss
+	return fmt.Sprintf("%d (%s) %s %d 1 1 0 -1 0 0 0 0 0 %d %d 0 0 20 0 %d 0 %d 1000000 %d 18446744073709551615 0 0\n", pid, name, state, ppid, utime, stime, threads, start, rss)
+}
+
+func procNode(t *testing.T) sysEnv {
+	t.Helper()
+	e := fakeEnv(t, nil, nil)
+	writeFile(t, e.fs.root, "etc/passwd", "root:x:0:0:root:/root:/bin/bash\npi:x:1000:1000:Pi:/home/pi:/bin/bash\n")
+	add := func(pid int, stat, uid, cmd string) {
+		writeFile(t, e.fs.root, fmt.Sprintf("proc/%d/stat", pid), stat)
+		writeFile(t, e.fs.root, fmt.Sprintf("proc/%d/status", pid), "Name:\tx\nUid:\t"+uid+"\t"+uid+"\t"+uid+"\t"+uid+"\n")
+		writeFile(t, e.fs.root, fmt.Sprintf("proc/%d/cmdline", pid), cmd)
+	}
+	add(1, statLine(1, "systemd", "S", 0, 10, 5, 1, 1, 2000), "0", "/sbin/init\x00splash\x00")
+	add(2, statLine(2, "a b) c", "R", 1, 100, 50, 4, 9, 9000), "1000", "mysql\x00--password\x00hunter2\x00--user=root\x00token=abc\x00DB_PASSWORD=x\x00")
+	add(3, statLine(3, "evil\nname\u202e", "S", 1, 0, 0, 1, 9, 5), "4242", "x\ny\x00\u202ez\x00"+strings.Repeat("A", 2000))
+	writeFile(t, e.fs.root, "proc/self/stat", "not a process")
+	writeFile(t, e.fs.root, "proc/cpuinfo", "x")
+	return e
+}
+
+func TestProcessesAreListedBusiestFirstWithTheirOwnersAndTimes(t *testing.T) {
+	r := collectProcesses(context.Background(), procNode(t))
+	require.True(t, r.Known)
+	assert.EqualValues(t, 3, r.Total)
+	require.Len(t, r.Processes, 3)
+	p := r.Processes[0]
+	assert.EqualValues(t, 2, p.Pid, "most memory first")
+	assert.Equal(t, "pi", p.User)
+	assert.Equal(t, "a b) c", p.Name, "a name with spaces and a parenthesis is read whole")
+	assert.EqualValues(t, 150, p.CpuTicks)
+	assert.EqualValues(t, 4, p.Threads)
+	assert.Equal(t, "R", p.State)
+	assert.Equal(t, "root", r.Processes[1].User)
+	assert.Equal(t, "4242", r.Processes[2].User, "an owner with no name shows its number")
+}
+
+func TestSecretsOnACommandLineAreHidden(t *testing.T) {
+	r := collectProcesses(context.Background(), procNode(t))
+	c := r.Processes[0].Cmdline
+	assert.NotContains(t, c, "hunter2")
+	assert.NotContains(t, c, "abc")
+	assert.NotContains(t, c, "DB_PASSWORD=x")
+	assert.Contains(t, c, "--password ***")
+	assert.Contains(t, c, "--user=root", "an argument that is not a secret is kept")
+	assert.Equal(t, []string{"a", "--token", "***", "b"}, hideSecrets([]string{"a", "--token", "xyz", "b"}))
+	assert.Equal(t, []string{"a", "--keep", "b"}, hideSecrets([]string{"a", "--keep", "b"}))
+}
+
+func TestHostileNamesAndCommandLinesAreCleanedAndClipped(t *testing.T) {
+	r := collectProcesses(context.Background(), procNode(t))
+	var evil string
+	var cmd string
+	for _, p := range r.Processes {
+		if p.Pid == 3 {
+			evil, cmd = p.Name, p.Cmdline
+		}
+	}
+	assert.Equal(t, "evil name", evil)
+	assert.LessOrEqual(t, len([]rune(cmd)), 256)
+	assert.True(t, strings.HasPrefix(cmd, "x y z"), cmd)
+	for _, c := range cmd + evil {
+		assert.False(t, unicode.IsControl(c) || unicode.Is(unicode.Cf, c), "%q", c)
+	}
+}
+
+func TestANodeWithoutProcCannotBeListed(t *testing.T) {
+	r := collectProcesses(context.Background(), fakeEnv(t, nil, nil))
+	assert.False(t, r.Known)
+	assert.NotEmpty(t, r.Warnings)
+}
+
+func TestTheRealProcIsReadable(t *testing.T) {
+	if !pathExists(procDir) {
+		t.Skip("no /proc")
+	}
+	r := collectProcesses(context.Background(), realSysEnv())
+	require.True(t, r.Known)
+	require.NotEmpty(t, r.Processes)
+	for _, p := range r.Processes {
+		assert.Positive(t, p.Pid)
+		assert.NotEmpty(t, p.Name, "pid %d", p.Pid)
+	}
+}
