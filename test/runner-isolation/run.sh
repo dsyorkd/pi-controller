@@ -73,10 +73,25 @@ asjob() {
     XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}" XDG_CONFIG_HOME="${JOB_HOME}/.config" XDG_DATA_HOME="${JOB_HOME}/.local/share" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus" "$@"
 }
-# Pinned by digest (the index of alpine 3.20), so the check does not change under us. Pulled from the AWS mirror of the
-# same image: Docker Hub turns away the shared addresses of CI runners.
-IMAGE=public.ecr.aws/docker/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
-asjob podman pull -q "${IMAGE}" >/dev/null || { bad "could not pull ${IMAGE}"; exit 1; }
+# Pinned by digest (the index of alpine 3.20), so the check does not change under us. The same image is tried from three
+# registries: each one rate-limits the shared addresses of CI runners now and then, and a digest names the same content
+# wherever it is pulled from, so any one of them will do.
+DIGEST=sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+IMAGE=""
+pull_image() {
+  local round src
+  for round in 1 2 3; do
+    for src in public.ecr.aws/docker/library/alpine mirror.gcr.io/library/alpine docker.io/library/alpine; do
+      if asjob podman pull -q "${src}@${DIGEST}" >/dev/null 2>&1; then
+        IMAGE="${src}@${DIGEST}"
+        return 0
+      fi
+    done
+    sleep $((round * 20))
+  done
+  return 1
+}
+pull_image || { bad "could not pull the test image from any of three registries"; exit 1; }
 SAFE=(--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges)
 
 # --- 2 -----------------------------------------------------------------------------------------------------------
