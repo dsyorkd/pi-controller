@@ -243,6 +243,16 @@ For `gitea`: `admin_password` (the first administrator's password; the controlle
 
 **Who can reach the monitoring apps.** `nodeexporter`, `prometheus` and `grafana` take a `bind_address` setting: `auto` (the default) listens on the node's own address only, not on every interface such as a VPN or a second network card; `all` listens everywhere, as these apps did before; or give an IP address, such as `127.0.0.1` to keep an app on the node. Node-exporter and Prometheus have no login, so anyone on a network the chosen address reaches can read their metrics; Grafana asks for its `admin` password. Prometheus and Grafana now run as ordinary users (`nobody` and `grafana`) and the agent hands them their data directory. Apps deployed by an earlier build keep running as they were, listening on every interface: to narrow one, remove it (keeping its data is fine) and deploy it again. The app's status says which address it listens on. An app published on one address does not start after a reboot if that address is not up yet or has changed (a lease that moved): start it again once the node has its address, or deploy it with `bind_address` `all`. With no route to any network at deploy time, `auto` falls back to `127.0.0.1`, which is safe but leaves the app unreachable from the network until it is deployed again.
 
+## Build jobs on a node
+
+A node can run build jobs for the Git server (Gitea Actions). Build jobs are code somebody pushed, so they are **off until an admin turns them on**, and every call below needs the admin role. Turning them on has not been tried on real nodes, on Raspberry Pi OS or on a 64-bit ARM node yet; it runs in CI on a GitHub runner only.
+
+- `GET /api/v1/nodes/{id}/ci-runner` says whether they are on, whether the runner is running, why the safety check fails now (`guard_error`), and, while they are off, what stops them from being turned on (`problems`).
+- `POST /api/v1/nodes/{id}/ci-runner` turns them on. Body: `git_url` (for example `http://192.168.1.20:3030`; a name must have exactly one IPv4 address), `token` (the registration token from the Git server's runner page), `name` and `labels` (optional, `name:docker://image`). The token goes to the node, which uses it once; no answer, record or log holds it.
+- `DELETE /api/v1/nodes/{id}/ci-runner` turns them off, removes the runner, its registration and the network rules, and keeps the job user's home. The runner stays listed on the Git server until someone removes it there.
+
+Jobs run as an unprivileged user in rootless containers, one at a time, with no capabilities, a read-only root and fixed limits. That user is kept off everything private on the node by network rules, and the runner starts only if a check of those rules and of cgroups v2 passes, before every start and every few seconds while it runs. The one exception to the rules is that jobs can look up names on the home network: port 53 of the node's own name servers (at most three), fixed when jobs are turned on; if the node's name servers change later, the check refuses until jobs are turned off and on again. There is no build runner for 32-bit nodes.
+
 ## GPIO Resources
 
 Endpoints for interacting with GPIO resources. These are abstractions over the `GPIOPin` Kubernetes CRDs.

@@ -89,6 +89,11 @@ service PiAgentService {
   // change: the plan names what is on the disk, and the request must repeat its name and serial.
   rpc PlanFormat(FormatRequest) returns (FormatPlan);
   rpc ApplyFormat(FormatRequest) returns (FormatResult);
+
+  // The runner for build jobs. Off until someone turns it on; every call is for the node's admin only.
+  rpc GetCIRunner(GetCIRunnerRequest) returns (CIRunnerStatus);
+  rpc EnableCIRunner(EnableCIRunnerRequest) returns (CIRunnerStatus);
+  rpc DisableCIRunner(DisableCIRunnerRequest) returns (CIRunnerStatus);
 }
 
 // GPIO pin configuration request
@@ -1764,4 +1769,31 @@ message PartitionResult {
   repeated string steps = 4;
   string saved_table = 5;      // the partition table as it was, saved before anything was written
   bool restored = 6;           // the write failed and the saved table was put back
+}
+
+message GetCIRunnerRequest {}
+message DisableCIRunnerRequest {}
+
+// EnableCIRunnerRequest turns build jobs on. The token is the Git server's registration token: a secret that the node
+// uses once and never keeps, and that no status ever holds.
+message EnableCIRunnerRequest {
+  string git_url = 1;
+  string token = 2;
+  string name = 3;
+  repeated string labels = 4;
+}
+
+message CIRunnerStatus {
+  bool enabled = 1;
+  bool running = 2;
+  string git_url = 3;
+  string name = 4;
+  repeated string labels = 5;
+  string version = 6;
+  // The name servers jobs may ask, on port 53 only, fixed when jobs were turned on.
+  string name_servers = 7;
+  // Why the safety check fails now. Empty when it holds.
+  string guard_error = 8;
+  // What stops jobs from being turned on here, while they are off.
+  repeated string problems = 9;
 }

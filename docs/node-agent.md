@@ -92,3 +92,8 @@ the ports. If Docker is missing, deploy installs it with `https://get.docker.com
 first. Secrets such as the Pi-hole password reach `docker run` through the
 environment, never the command line. App data lives in
 `/var/lib/pi-agent/apps/<app>`; `RemoveApp` keeps it unless `delete_data` is set.
+
+## Build jobs
+
+`GetCIRunner`, `EnableCIRunner` and `DisableCIRunner` turn the build runner on and off. It is act_runner 0.6.1, taken out of its image (pinned by digest) by the unprivileged job user `pi-ci` with rootless Podman and installed as a root-owned file only if its sha256 matches the build the agent knows (64-bit Intel/AMD and 64-bit ARM). The runner's settings are root-owned so jobs cannot loosen them. Its units (`pi-ci-podman.service`, `pi-ci-runner.service`) start after the network rules and run `pi-agent ci-check` first; the guard timer stops the runner when the check stops passing. See `internal/agent/ciguard.go` and `internal/agent/cirunner.go`. The registration token is read from a file only the job user can open, goes into the environment of the one `register` command and is never on a command line or in a status.
+

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -80,4 +81,55 @@ func TestRealCIGuard(t *testing.T) {
 	assert.Error(t, err, out)
 	assert.Contains(t, out, "rules are missing")
 	assert.False(t, active())
+
+	realRunnerUnpack(t, ctx, g, sh)
+}
+
+// The runner's unpack path with real rootless Podman as the job user, under the real network rules: the image is pulled
+// and unpacked by the job user, the copy is checked against a sum, and only a copy that matches is installed, owned by
+// root. A small public image stands in for the runner's, because the real one is on a registry that turns away shared
+// CI runners now and then; what is checked is the path, not the runner.
+func realRunnerUnpack(t *testing.T, ctx context.Context, g *CIGuard, sh func(string) (string, error)) {
+	t.Helper()
+	_, err := sh("systemctl restart pi-ci-rules.service")
+	require.NoError(t, err)
+	require.NoError(t, g.Check(ctx), "the rules are back")
+	uid, err := g.ensureUser(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = sh("rm -rf /usr/local/lib/pi-ci-test /var/lib/pi-ci-test") })
+	c := &CIRunner{g: g, r: g.r, arch: runtime.GOARCH, srcBin: "/bin/busybox",
+		p: ciRunnerPaths{binary: "/usr/local/lib/pi-ci-test/act_runner", workdir: "/var/lib/pi-ci-test", config: "/usr/local/lib/pi-ci-test/runner.yaml", home: "/home/" + ciUser}}
+	require.NoError(t, os.MkdirAll(c.p.workdir, 0o755))
+	require.NoError(t, os.Chown(c.p.workdir, uid, uid))
+
+	const digest = "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
+	for _, src := range []string{"public.ecr.aws/docker/library/alpine", "mirror.gcr.io/library/alpine", "docker.io/library/alpine"} {
+		if _, err := c.asJob(ctx, uid, "podman", "pull", "-q", src+"@"+digest); err == nil {
+			c.image = src + "@" + digest
+			break
+		}
+	}
+	require.NotEmpty(t, c.image, "the test image could not be pulled from any registry")
+	out, err := c.asJob(ctx, uid, "podman", "run", "--rm", "--network", "none", c.image, "sha256sum", "/bin/busybox")
+	require.NoError(t, err, out)
+	sum := strings.Fields(out)[0]
+
+	c.sums = map[string]string{runtime.GOARCH: "0000000000000000000000000000000000000000000000000000000000000000"}
+	err = c.installBinary(ctx, uid)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not the build this agent knows")
+	_, statErr := os.Stat(c.p.binary)
+	assert.True(t, os.IsNotExist(statErr), "a copy that does not match is not installed")
+
+	c.sums = map[string]string{runtime.GOARCH: sum}
+	require.NoError(t, c.installBinary(ctx, uid))
+	out, err = sh("stat -c '%U %a' " + c.p.binary + " && sha256sum " + c.p.binary)
+	require.NoError(t, err, out)
+	assert.True(t, strings.HasPrefix(out, "root 755"), out)
+	assert.Contains(t, out, sum)
+	_, statErr = os.Stat(c.p.workdir + "/act_runner.staged")
+	assert.True(t, os.IsNotExist(statErr), "the staged copy is removed")
+	left, err := c.asJob(ctx, uid, "podman", "ps", "-a", "-q")
+	require.NoError(t, err, left)
+	assert.Empty(t, left, "the unpacking container is removed")
 }
