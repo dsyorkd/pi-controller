@@ -277,3 +277,28 @@ func TestRealPartitionGrowTheLastPartitionAndItsFileSystem(t *testing.T) {
 	assert.Equal(t, "kept", string(got))
 	mustOnlySaved(t, res)
 }
+
+// TestRealPartitionRemoveAPartitionKeepsTheOthersAndTheIds removes the second of two partitions with real sfdisk and
+// checks the first one, the disk's id and the partition GUIDs are untouched, and that putting the saved table back
+// restores the removed partition.
+func TestRealPartitionRemoveAPartitionKeepsTheOthersAndTheIds(t *testing.T) {
+	dev := realLoopDisk(t, "label: gpt\nsize=32MiB, type=L, name=\"keep\"\nsize=32MiB, type=L, name=\"remove\"\n")
+	e := realPartitionEnv(t)
+	before, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	require.Len(t, before.Table.Partitions, 2)
+
+	res := realPartitionRun(t, e, &pb.PartitionRequest{Action: "delete", Disk: dev, Number: 2})
+	t.Logf("%v", res.Steps)
+	after, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	require.Len(t, after.Table.Partitions, 1)
+	assert.Equal(t, before.Table.Partitions[0], after.Table.Partitions[0], "the first partition is exactly as it was, GUID included")
+	assert.Equal(t, before.Table.ID, after.Table.ID)
+
+	require.NoError(t, restoreTable(context.Background(), e, dev, filepath.Join(partitionTableDir, mustOnlySaved(t, res))))
+	back, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	require.Len(t, back.Table.Partitions, 2)
+	assert.Equal(t, before.Table.Partitions[1], back.Table.Partitions[1], "the removed partition is back as it was, GUID included")
+}
