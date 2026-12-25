@@ -111,6 +111,12 @@ func (p *AgentPins) Forget(nodeID uint) error {
 	return deleteSettings(p.db.DB(), p.repl, p.pinKey(nodeID))
 }
 
+// ForgetMAC drops the pin and had-pin marker kept under a MAC address, for a node whose machine now has another one.
+func (p *AgentPins) ForgetMAC(mac string) error {
+	m := models.CanonicalMAC(mac)
+	return deleteSettings(p.db.DB(), p.repl, hadPinPrefix+m, pinPrefix+m)
+}
+
 // MigrateKeys renames pins and had-pin markers that are keyed by a node's local
 // ID to the MAC address of that node, keeping every one. It is meant for the
 // local database alone: those old keys are only meaningful on the node that
