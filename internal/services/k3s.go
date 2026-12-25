@@ -87,6 +87,13 @@ func (s *K3sService) Wait() { s.wg.Wait() }
 // inside the Kubernetes range cert-manager's pinned chart supports (1.34 to
 // 1.38), and its server was started and reached Ready on a test machine. A
 // release newer than this is chosen with the cluster's version setting.
+//
+// The Kubernetes client libraries (k8s.io/client-go, api, apimachinery in go.mod)
+// stay on the same minor version as this default: K3s 1.34 goes with 0.34.x. A
+// client works with a server one minor either side of it, so the two move
+// together. When this changes, change go.mod and the "allowedVersions" limit in
+// renovate.json in the same pull request; TestKubernetesClientMatchesDefaultK3s
+// checks all three agree.
 const DefaultK3sVersion = "v1.34.13+k3s1"
 
 // Bootstrap installs a K3s server on the node and makes it the cluster's

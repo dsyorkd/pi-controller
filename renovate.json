@@ -2,5 +2,17 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "description": "The Kubernetes client libraries stay on the minor version of the K3s a new cluster gets (DefaultK3sVersion in internal/services/k3s.go): v1.34 uses 0.34.x. A client may be one minor version either side of the server, so it moves with that default, never ahead of it. Raise this limit in the same change that raises DefaultK3sVersion.",
+      "matchPackageNames": [
+        "k8s.io/api",
+        "k8s.io/apimachinery",
+        "k8s.io/client-go"
+      ],
+      "groupName": "kubernetes client libraries",
+      "allowedVersions": "<0.35.0"
+    }
   ]
 }
