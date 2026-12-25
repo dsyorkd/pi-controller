@@ -229,3 +229,46 @@ func (f *racedWordPress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.fakeWordPress.ServeHTTP(w, r)
 }
+
+// brokenSetup is a site whose setup form always fails, as when the database refuses the new tables.
+type brokenSetup struct {
+	mu    sync.Mutex
+	posts int
+	gets  int
+}
+
+func (f *brokenSetup) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case r.URL.Path == "/wp-login.php" && r.Method == http.MethodGet:
+		f.gets++
+		http.Redirect(w, r, "/wp-admin/install.php", http.StatusFound)
+	case r.URL.Path == "/wp-admin/install.php" && r.Method == http.MethodPost:
+		f.posts++
+		http.Error(w, "database error", http.StatusInternalServerError)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func TestAFailingSetupFormIsRetriedWithAWaitAndStopsWhenTheTimeIsUp(t *testing.T) {
+	site := &brokenSetup{}
+	m, _ := newFinishApps(t, site)
+	m.setupPoll = 50 * time.Millisecond
+	m.timeout = 500 * time.Millisecond
+	start := time.Now()
+	require.NoError(t, m.Deploy(wpRequest(map[string]string{"admin_password": "AdminPassw0rd"})))
+	m.Wait()
+	took := time.Since(start)
+
+	site.mu.Lock()
+	defer site.mu.Unlock()
+	assert.GreaterOrEqual(t, site.posts, 2, "it keeps trying")
+	assert.LessOrEqual(t, site.posts, 12, "but waits between tries: 500ms at one try per 50ms is about ten")
+	assert.LessOrEqual(t, site.gets, 24)
+	assert.Less(t, took, 3*time.Second, "and gives up when the time is up")
+	st, err := m.Status(context.Background(), "wordpress")
+	require.NoError(t, err)
+	assert.Contains(t, st.Message, "Finish it yourself right away")
+}

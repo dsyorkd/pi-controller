@@ -101,9 +101,13 @@ func finishWordPress(ctx context.Context, m *AppManager, v map[string]string, we
 			} else {
 				last = perr
 			}
-			continue // the next round asks whether the site is set up and whose it is, without waiting
+			// Ask at once whether the form took, and whose site it is; if it did not, wait before the next try.
+			if done, cerr := wordPressInstalled(ctx, client, base); cerr == nil && done {
+				continue
+			}
+		} else {
+			last = err
 		}
-		last = err
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("could not finish the WordPress setup before the time ran out: %v", last)
