@@ -35,6 +35,7 @@ type runnerNode struct {
 	failSignIn  bool
 	active      string                  // what `systemctl is-active` answers for the runner
 	tokenInArgs bool                    // set when any command line carried the token
+	tokenFile   string                  // what the file the sign-in reads its token line from held
 	plant       func(dest string) error // when set, what `podman cp` leaves at the destination instead of the runner
 }
 
@@ -58,6 +59,8 @@ func (n *runnerNode) Run(ctx context.Context, env []string, name string, args ..
 		return nil, os.WriteFile(args[len(args)-1], []byte(n.content), 0o644)
 	case name == "setpriv" && strings.Contains(line, " register "):
 		_, _ = n.ciNode.Run(ctx, env, name, args...)
+		b, _ := os.ReadFile(args[len(args)-1])
+		n.tokenFile = string(b)
 		if n.failSignIn {
 			return []byte("Error: invalid token " + testToken), errors.New("exit status 1")
 		}
@@ -118,6 +121,7 @@ func TestCIRunnerEnableInstallsRegistersAndStartsItBehindTheGuard(t *testing.T) 
 
 	assert.True(t, n.ran(`setpriv --reuid pi-ci --regid pi-ci --init-groups env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/pi-ci USER=pi-ci XDG_RUNTIME_DIR=/run/user/1500 sh -c cd "$HOME" && exec "$@" sh podman pull`), "commands run from the job user's home, in a clean environment")
 	assert.False(t, n.tokenInArgs, "the token is never on a command line")
+	assert.Equal(t, testToken+"\n", n.tokenFile, "the sign-in reads the token as one line from its input, because act_runner takes it nowhere else")
 	_, err = os.Stat(filepath.Join(c.p.workdir, ".register-token"))
 	assert.True(t, os.IsNotExist(err), "the token file is removed")
 

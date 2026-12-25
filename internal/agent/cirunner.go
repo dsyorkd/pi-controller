@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/dsyorkd/pi-controller/internal/agent/cirules"
 )
@@ -418,12 +419,17 @@ func (c *CIRunner) writeConfig(p CIRunnerParams) error {
 // from there into the environment of the register command alone; the file is removed afterwards, success or not.
 func (c *CIRunner) register(ctx context.Context, uid int, p CIRunnerParams) error {
 	tokenFile := filepath.Join(c.p.workdir, ".register-token")
-	if err := writeSecretFile(tokenFile, []byte(p.Token), uid); err != nil {
+	if err := writeSecretFile(tokenFile, []byte(p.Token+"\n"), uid); err != nil {
 		return fmt.Errorf("cannot keep the token safely for the one sign-in: %w", err)
 	}
 	defer func() { _ = os.Remove(tokenFile) }()
-	script := `GITEA_RUNNER_REGISTRATION_TOKEN=$(cat "$1") && export GITEA_RUNNER_REGISTRATION_TOKEN && cd "$2" && exec "$3" register --no-interactive -c "$4" --instance "$5" --name "$6" --labels "$7"`
-	out, err := c.asJob(ctx, uid, "sh", "-c", script, "sh", tokenFile, c.p.workdir, c.p.binary, c.p.config, p.GitURL, p.Name, strings.Join(p.Labels, ","))
+	// act_runner has no setting for the token except its command line (which any local user could read) and its
+	// prompt, so the one token line is read from the file by the prompt. Every other answer is given as a flag.
+	// The runner keeps asking an unreachable server until it is stopped, so the sign-in gets a time limit.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	script := `cd "$1" && exec "$2" register -c "$3" --instance "$4" --name "$5" --labels "$6" < "$7"`
+	out, err := c.asJob(ctx, uid, "sh", "-c", script, "sh", c.p.workdir, c.p.binary, c.p.config, p.GitURL, p.Name, strings.Join(p.Labels, ","), tokenFile)
 	if err != nil {
 		return fmt.Errorf("the Git server did not accept the runner: %s", oneLine(redact([]byte(out), p.Token)))
 	}
