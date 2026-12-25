@@ -36,6 +36,7 @@ service PiAgentService {
   rpc GetPiConfig(GetPiConfigRequest) returns (PiConfigView);
   rpc PiConfigAction(PiConfigRequest) returns (PiConfigView);
   rpc GetSensors(GetSensorsRequest) returns (GetSensorsResponse);
+  rpc GetWifi(GetWifiRequest) returns (WifiView);
   rpc GetSysctl(GetSysctlRequest) returns (GetSysctlResponse);
   rpc GetJobs(GetJobsRequest) returns (GetJobsResponse);
   rpc GetLogs(GetLogsRequest) returns (GetLogsResponse);
@@ -488,6 +489,12 @@ message SystemChange {
   string sysctl_key = 34;        // kind "sysctl": one of the keys the page offers
   string sysctl_value = 35;      // kind "sysctl", set: a whole number
   bool ack_risk = 36;            // the person read the warning that came with the plan
+  string wifi_action = 39;       // kind "wifi": connect (a new network) or use_saved (a profile the node already has)
+  string wifi_ssid = 40;         // connect: the network name
+  string wifi_passphrase = 41;   // connect: the passphrase; never logged, audited, journaled or shown
+  string wifi_security = 42;     // connect: open, wpa-psk or sae; empty means wpa-psk with a passphrase, else open
+  bool wifi_hidden = 43;         // connect: the network does not announce its name
+  string wifi_profile = 44;      // use_saved: the saved profile's uuid
   string account_action = 45;    // kind "account": create_user, delete_user, lock_user, unlock_user, set_shell, add_to_group, remove_from_group, set_sudo, create_group or delete_group
   string account_name = 46;      // the user, or for create_group and delete_group the group
   string account_group = 47;     // add_to_group and remove_from_group: the group
@@ -1159,6 +1166,48 @@ message GetSensorsResponse {
   repeated string warnings = 5;      // what is hot, throttled or short of power right now
   bool pi = 6;                       // a Raspberry Pi: the firmware's throttle flags apply
   bool truncated = 7;
+}
+
+// ---- Wi-Fi: devices, saved networks and what is in range (read only; no passphrase is ever sent) ----
+
+message GetWifiRequest {}
+
+message WifiDevice {
+  string name = 1;
+  string state = 2;        // connected, disconnected, unavailable, ...
+  string connection = 3;   // the profile it is on
+  string ssid = 4;         // the network it is on
+}
+
+message WifiProfile {
+  string name = 1;
+  string uuid = 2;
+  string ssid = 3;
+  string security = 4;     // open, wpa-psk, sae, wpa-eap, ...
+  bool autoconnect = 5;
+  string device = 6;       // the device it is tied to, empty for any
+  bool active = 7;
+  bool ours = 8;           // made from this page
+}
+
+message WifiNetwork {
+  string ssid = 1;
+  int32 signal = 2;        // percent
+  string security = 3;     // as NetworkManager prints it, for example WPA2, WPA3 or empty for open
+  string channel = 4;
+  bool in_use = 5;
+  bool saved = 6;
+}
+
+message WifiView {
+  bool supported = 1;
+  string unsupported = 2;          // why nothing is offered
+  bool radio_enabled = 3;
+  repeated WifiDevice devices = 4;
+  repeated WifiProfile profiles = 5;
+  repeated WifiNetwork networks = 6;
+  repeated string warnings = 7;
+  bool networks_truncated = 8;
 }
 
 // Users and groups. A view of /etc/passwd, /etc/group and /etc/shadow with no password hash in it.

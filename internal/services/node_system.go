@@ -31,6 +31,7 @@ type SystemAgent interface {
 	SSH(ctx context.Context, node *models.Node) (*pb.GetSSHResponse, error)
 	Security(ctx context.Context, node *models.Node) (*pb.GetSecurityResponse, error)
 	Sensors(ctx context.Context, node *models.Node) (*pb.GetSensorsResponse, error)
+	GetWifi(ctx context.Context, node *models.Node) (*pb.WifiView, error)
 	GetBootLine(ctx context.Context, node *models.Node) (*pb.BootLineView, error)
 	BootLineAction(ctx context.Context, node *models.Node, req *pb.BootLineRequest) (*pb.BootLineView, error)
 	GetPiConfig(ctx context.Context, node *models.Node) (*pb.PiConfigView, error)
@@ -504,4 +505,18 @@ func (s *NodeSystemService) PackageJob(ctx context.Context, nodeID uint, jobID s
 			Updates(map[string]any{"result": result, "detail": detail}).Error
 	}
 	return v, nil
+}
+
+// Wifi reads a node's Wi-Fi devices, saved networks and the networks in range. It never reads or shows a secret, and
+// it only reads, so it is not recorded.
+func (s *NodeSystemService) Wifi(ctx context.Context, nodeID uint) (*pb.WifiView, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.GetWifi(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
 }

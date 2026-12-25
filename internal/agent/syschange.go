@@ -274,6 +274,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return securityChange{}, nil
 	case changeKindSysctl:
 		return sysctlChange{}, nil
+	case changeKindWifi:
+		return wifiChange{}, nil
 	case changeKindAccount:
 		return accountChange{}, nil
 	case changeKindHosts:
@@ -469,6 +471,14 @@ func alreadyUndone(argv []string, out string) bool {
 		return strings.Contains(out, "already mounted")
 	case "rmdir", "rm":
 		return strings.Contains(out, "no such file or directory")
+	case "nmcli":
+		// Taking a profile away or a device down twice is not a failure; anything else NetworkManager refuses is.
+		if len(argv) >= 3 && argv[1] == "connection" && argv[2] == "delete" {
+			return strings.Contains(out, "unknown connection")
+		}
+		if len(argv) >= 3 && argv[1] == "device" && argv[2] == "disconnect" {
+			return strings.Contains(out, "not active") || strings.Contains(out, "not an active")
+		}
 	case "userdel", "groupdel":
 		return strings.Contains(out, "does not exist")
 	case "useradd", "groupadd":
@@ -522,7 +532,7 @@ const revertGiveUp = 10 * time.Minute
 // firewall's lock being held or the tool reloading, and giving up would leave the
 // node on rules that were never confirmed.
 func retryRevert(kind string) bool {
-	return kind == changeKindNetwork || kind == changeKindDNS || kind == changeKindFirewall || kind == changeKindSSH || kind == changeKindAccount
+	return kind == changeKindNetwork || kind == changeKindWifi || kind == changeKindDNS || kind == changeKindFirewall || kind == changeKindSSH || kind == changeKindAccount
 }
 
 // settleRevert rolls a change back and records how that went. c.mu must not be held.
@@ -849,6 +859,9 @@ func overlaps(a, b *changeRecord) bool {
 	if a.Kind == b.Kind && a.Scope == b.Scope {
 		return true
 	}
+	if d := netDevice(a); d != "" && d == netDevice(b) {
+		return true // a Wi-Fi join and an address change are both about the same device
+	}
 	pa, pb := undoPaths(a), undoPaths(b)
 	for p := range pa {
 		if pb[p] {
@@ -856,6 +869,17 @@ func overlaps(a, b *changeRecord) bool {
 		}
 	}
 	return a.Kind == changeKindMount && pb[fstabPath] || b.Kind == changeKindMount && pa[fstabPath]
+}
+
+// netDevice is the interface a network or Wi-Fi change is about, or empty for any other change.
+func netDevice(r *changeRecord) string {
+	switch r.Kind {
+	case changeKindNetwork:
+		return r.Scope
+	case changeKindWifi:
+		return strings.TrimPrefix(r.Scope, changeKindWifi+":")
+	}
+	return ""
 }
 
 func undoPaths(r *changeRecord) map[string]bool {
@@ -930,6 +954,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindSecurity
 	case changeKindSysctl:
 		return changeKindSysctl + ":" + ch.GetSysctlKey()
+	case changeKindWifi:
+		return changeKindWifi + ":" + ch.GetInterface()
 	case changeKindAccount:
 		return changeKindAccount + ":" + ch.GetAccountName()
 	case changeKindHosts:
