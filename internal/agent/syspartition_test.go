@@ -25,18 +25,21 @@ import (
 // sfdisk, so the tests see exactly what would be written.
 type partLab struct {
 	sysEnv
-	mu        sync.Mutex
-	disk      fmtNode
-	table     sfdiskDoc
-	cmds      []string
-	scripts   []string
-	failOn    string      // an sfdisk argument whose write fails
-	argv      [][]string  // every command with its arguments as they were passed
-	extState  string      // what dumpe2fs says about the file system ("" is clean)
-	extFeat   string      // the features dumpe2fs lists
-	skewWrite bool        // a write that "works" but leaves a different table
-	onSfdisk  func(n int) // runs before the nth sfdisk --json answer
-	reads     int
+	mu          sync.Mutex
+	disk        fmtNode
+	table       sfdiskDoc
+	cmds        []string
+	scripts     []string
+	failOn      string     // an sfdisk argument whose write fails
+	argv        [][]string // every command with its arguments as they were passed
+	extState    string     // what dumpe2fs says about the file system ("" is clean)
+	extFeat     string     // the features dumpe2fs lists
+	keepTableID bool
+	changeIDs   bool        // a relocate that also changes the disk id and a partition GUID
+	noRelocate  bool        // an sfdisk without --relocate
+	skewWrite   bool        // a write that "works" but leaves a different table
+	onSfdisk    func(n int) // runs before the nth sfdisk --json answer
+	reads       int
 }
 
 const (
@@ -127,6 +130,27 @@ func (l *partLab) sfdisk(args []string) ([]byte, error) {
 			}
 		}
 		l.table.Table.Partitions = keep
+		return nil, nil
+	case "--help":
+		if l.noRelocate {
+			return []byte("Usage: sfdisk [options] <dev>\n"), nil
+		}
+		return []byte(" --relocate <oper> <dev>           move partition header\n"), nil
+	case "--relocate":
+		if l.failOn == "--relocate" {
+			return []byte("sfdisk: boom"), errors.New("exit status 1")
+		}
+		if l.changeIDs {
+			if !l.keepTableID {
+				l.table.Table.ID = "CHANGED-DISK-ID"
+			}
+			if len(l.table.Table.Partitions) > 0 {
+				l.table.Table.Partitions[0].UUID = "changed-guid"
+			}
+		}
+		if !l.skewWrite {
+			l.table.Table.LastLBA = int64(l.disk.Size)/512 - 34
+		}
 		return nil, nil
 	case "--part-label", "--part-type":
 		if l.failOn != "" && args[0] == l.failOn {
@@ -1141,4 +1165,125 @@ func TestARemovedPartitionIsDroppedFromTheKernelAloneEvenWithAnotherOneMounted(t
 	assert.Contains(t, l.ran(), "partx --delete --nr 2 /dev/sdb")
 	assert.NotContains(t, l.ran(), "partprobe")
 	assert.NotContains(t, strings.Join(res.Steps, ";"), "the kernel still has the old table")
+}
+
+// cloneLab is a disk whose GPT was made for a smaller disk: the usable area ends well before the end.
+func cloneLab(t *testing.T) *partLab {
+	l := newPartLab(t, "gpt")
+	l.table.Table.LastLBA = 100000
+	return l
+}
+
+func moveReq() *pb.PartitionRequest {
+	return &pb.PartitionRequest{Action: "movebackup", Disk: "/dev/sdb"}
+}
+
+func TestMovingTheBackupTableSavesTheTableFirstChangesNothingElseAndNeedsTheTick(t *testing.T) {
+	l := cloneLab(t)
+	p, err := planPartition(context.Background(), l.sysEnv, moveReq())
+	require.NoError(t, err)
+	require.Empty(t, p.Refusals)
+	assert.Contains(t, p.Summary, "Move the backup copy of the partition table of /dev/sdb to the end of the disk")
+	assert.Contains(t, strings.Join(p.Warnings, ";"), "No partition is moved, resized or changed")
+
+	r := moveReq()
+	r.Serial, r.PlanDigest = p.Serial, p.Digest
+	_, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err, "no tick, no write")
+	assert.NotContains(t, l.ran(), "--relocate")
+
+	res, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, moveReq()))
+	require.NoError(t, err)
+	ran := l.ran()
+	assert.Contains(t, ran, "sfdisk --no-reread --relocate gpt-bak-std /dev/sdb")
+	assert.Less(t, strings.Index(ran, "sfdisk --dump"), strings.Index(ran, "--relocate gpt-bak-std"))
+	assert.EqualValues(t, int64(l.disk.Size)/512-34, l.table.Table.LastLBA)
+	assert.Len(t, l.table.Table.Partitions, 1)
+	assert.NotContains(t, ran, "partprobe")
+	assert.NotContains(t, ran, "partx")
+	assert.False(t, res.Restored)
+}
+
+func TestMovingTheBackupTableRefusals(t *testing.T) {
+	l := newPartLab(t, "gpt") // already at the end
+	p, err := planPartition(context.Background(), l.sysEnv, moveReq())
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "already at the end of the disk")
+
+	l = newPartLab(t, "dos")
+	p, err = planPartition(context.Background(), l.sysEnv, moveReq())
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "only a GPT has a backup copy")
+
+	l = cloneLab(t)
+	l.noRelocate = true
+	p, err = planPartition(context.Background(), l.sysEnv, moveReq())
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "--relocate needs util-linux 2.36")
+}
+
+func TestAMoveOfTheBackupTableThatFailsOrDoesNotReadBackPutsTheSavedTableBack(t *testing.T) {
+	l := cloneLab(t)
+	r := l.confirmed(t, moveReq())
+	l.failOn = "--relocate"
+	res, err := applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.True(t, res.Restored)
+
+	l = cloneLab(t)
+	r = l.confirmed(t, moveReq())
+	l.skewWrite = true // sfdisk "works" but the table still stops short
+	res, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.True(t, res.Restored)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "still not at the end of the disk")
+}
+
+func TestTheGrowRefusalForAMisplacedBackupTableNamesTheMoveAsTheWayOut(t *testing.T) {
+	l := growLab(t, "gpt")
+	l.table.Table.LastLBA = 100000
+	p, err := planPartition(context.Background(), l.sysEnv, growReq())
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "move the backup partition table")
+}
+
+func TestAMoveThatChangesTheDiskIdOrAPartitionGUIDFailsAndNamesWhatChanged(t *testing.T) {
+	// A changed GUID with the table id as it was: the saved table is put back.
+	l := cloneLab(t)
+	l.table.Table.ID = "DISK-ID"
+	l.table.Table.Partitions[0].UUID = "guid-one"
+	r := l.confirmed(t, moveReq())
+	l.changeIDs = true
+	l.keepTableID = true
+	res, err := applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.True(t, res.Restored)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "the id (GUID) of partition /dev/sdb1 changed from guid-one to changed-guid")
+	assert.Equal(t, "guid-one", l.table.Table.Partitions[0].UUID)
+
+	// A changed disk id: the table is no longer the one that was saved, so it is not overwritten, and the error says so.
+	l = cloneLab(t)
+	l.table.Table.ID = "DISK-ID"
+	l.table.Table.Partitions[0].UUID = "guid-one"
+	r = l.confirmed(t, moveReq())
+	l.changeIDs = true
+	_, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the disk's own id changed from DISK-ID to CHANGED-DISK-ID")
+	assert.Contains(t, err.Error(), "the saved table was not put back")
+}
+
+func TestMovingTheBackupTableOnTheDiskHoldingTheSystemIsRefusedAndNothingIsWritten(t *testing.T) {
+	l := cloneLab(t)
+	l.disk.Children[0].Mountpoint = "/"
+	p, err := planPartition(context.Background(), l.sysEnv, moveReq())
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "holds the node's system")
+	assert.Contains(t, strings.Join(p.Warnings, ";"), "the node's own card")
+	r := moveReq()
+	r.Serial, r.PlanDigest, r.Ack = p.Serial, p.Digest, true
+	_, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.NotContains(t, l.ran(), "--relocate")
+	assert.NotContains(t, l.ran(), "sfdisk --dump")
 }

@@ -243,8 +243,8 @@ func planPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*pb
 		return nil, status.Error(codes.InvalidArgument, "the disk must be a name such as /dev/sdb")
 	}
 	action := req.GetAction()
-	if action != "add" && action != "label" && action != "type" && action != "grow" && action != "delete" {
-		return nil, status.Error(codes.InvalidArgument, "the action must be add, label, type, grow or delete")
+	if action != "add" && action != "label" && action != "type" && action != "grow" && action != "movebackup" && action != "delete" {
+		return nil, status.Error(codes.InvalidArgument, "the action must be add, label, type, grow, movebackup or delete")
 	}
 	for _, b := range []string{"lsblk", "blkid", "sfdisk"} {
 		if !e.has(b) {
@@ -291,6 +291,8 @@ func planPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*pb
 		refusals = append(refusals, planType(p, req, doc, sector, d)...)
 	case "delete":
 		refusals = append(refusals, planDelete(p, req, doc, sector, d, e)...)
+	case "movebackup":
+		refusals = append(refusals, planMoveBackup(ctx, p, doc, sector, e)...)
 	case "grow":
 		refusals = append(refusals, planGrow(ctx, p, req, doc, sector, d, e)...)
 	}
@@ -554,6 +556,8 @@ func verifyPartition(doc sfdiskDoc, p *pb.PartitionPlan, req *pb.PartitionReques
 		}
 	case "delete":
 		return verifyDelete(doc, before, p, req)
+	case "movebackup":
+		return verifyMoveBackup(doc, before, p, sector)
 	case "grow":
 		q := doc.find(p.Disk, req.GetNumber())
 		old := before.find(p.Disk, req.GetNumber())
@@ -667,7 +671,7 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 		res.Steps = append(res.Steps, fsNote)
 		return res, status.Errorf(codes.Internal, "the partition was made larger, but %s. The table as it was is saved in %s", fsNote, res.SavedTable)
 	}
-	if p.Action != "grow" { // a grow already told the kernel with partx --update
+	if p.Action != "grow" && p.Action != "movebackup" { // a grow already told the kernel; a moved backup table is not in the kernel
 		tellKernel(wctx, e, p, req.GetNumber(), after, sector)
 	}
 	if e.has("udevadm") {
@@ -767,6 +771,11 @@ func writePartition(ctx context.Context, e sysEnv, p *pb.PartitionPlan, req *pb.
 	case "delete":
 		res.Steps = append(res.Steps, fmt.Sprintf("sfdisk --no-reread --delete %s %d", p.Disk, req.GetNumber()))
 		if out, err := e.run(ctx, "sfdisk", "--no-reread", "--delete", p.Disk, fmt.Sprint(req.GetNumber())); err != nil {
+			return fmt.Errorf("sfdisk failed: %v: %s", err, strings.TrimSpace(firstLine(string(out), nil)))
+		}
+	case "movebackup":
+		res.Steps = append(res.Steps, "sfdisk --no-reread --relocate gpt-bak-std "+p.Disk)
+		if out, err := e.run(ctx, "sfdisk", "--no-reread", "--relocate", "gpt-bak-std", p.Disk); err != nil {
 			return fmt.Errorf("sfdisk failed: %v: %s", err, strings.TrimSpace(firstLine(string(out), nil)))
 		}
 	case "grow":

@@ -54,8 +54,8 @@ func planGrow(ctx context.Context, p *pb.PartitionPlan, req *pb.PartitionRequest
 			return []string{fmt.Sprintf("%s is not the last partition on the disk; only the last one is grown, and nothing is moved", part.Node)}
 		}
 	}
-	if doc.Table.Label == "gpt" && p.DiskSizeBytes/sector > doc.Table.LastLBA+1+33 {
-		return []string{"the backup copy of this disk's partition table is not at the end of the disk, which is what is left after the disk or card was cloned onto a larger one; the space after the table's end cannot be used until the backup table is moved to the end (sgdisk -e), which is not done from here yet"}
+	if gptBackupMisplaced(doc, p.DiskSizeBytes/sector) {
+		return []string{"the backup copy of this disk's partition table is not at the end of the disk, which is what is left after the disk or card was cloned onto a larger one; the space after the table's end cannot be used until the backup table is moved to the end, which is its own change on this page (move the backup partition table)"}
 	}
 	gapEnd := int64(0)
 	for _, g := range freeGaps(doc, sector, p.DiskSizeBytes/sector) {
