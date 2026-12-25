@@ -260,6 +260,7 @@ func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecuri
 	}
 	banned := []string{"203.0.113.7"}
 	var truncated bool
+	banSeconds := int64(600)
 	if f.manyBans { // a jail with more bans than the view lists: the first 100 only
 		truncated = true
 		banned = nil
@@ -277,10 +278,14 @@ func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecuri
 			if !f.manyBans {
 				banned = nil
 			}
+		case "fail2ban_set":
+			if n, err := strconv.ParseInt(c.JailValue, 10, 64); err == nil && c.JailSetting == "bantime" {
+				banSeconds = n
+			}
 		}
 	}
 	return &pb.GetSecurityResponse{AutoUpdates: &pb.SecurityAutoUpdates{Tool: "unattended-upgrades", Installed: true, Enabled: true, Known: true},
-		Fail2Ban: &pb.SecurityFail2Ban{Installed: true, Active: true, Known: true, Jails: []*pb.SecurityJail{{Name: "sshd", BannedIps: banned, BannedTruncated: truncated}}},
+		Fail2Ban: &pb.SecurityFail2Ban{Installed: true, Active: true, Known: true, Jails: []*pb.SecurityJail{{Name: "sshd", BannedIps: banned, BannedTruncated: truncated, BanSeconds: banSeconds, FindSeconds: 600, MaxRetry: 5, SettingsKnown: true}}},
 		Accounts: []*pb.SecurityAccount{{Name: "pi", Uid: 1000, CanLogin: true, State: "ok", NeverExpires: true}}, AccountsKnown: true,
 		Warnings: []string{"the account test has an empty password"}}, nil
 }
@@ -1025,6 +1030,21 @@ func TestAutomaticUpdatesCanBePlannedAndABadValueIsRefused(t *testing.T) {
 	addNode(t, db)
 	assert.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"security","security_action":"auto_updates","security_enabled":"yes"}`).Code)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"security","security_action":"auto_updates","security_enabled":"`+strings.Repeat("y", 300)+`"}`).Code)
+}
+
+func TestJailSettingsCarryTheNumberAreVerifiedAndRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"security","security_action":"fail2ban_set","security_jail":"sshd","jail_setting":"bantime","jail_value":"86400"}`
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+	require.NotNil(t, agent.lastChange)
+	assert.Equal(t, "bantime", agent.lastChange.JailSetting)
+	assert.Equal(t, "86400", agent.lastChange.JailValue)
+	var act models.NodeAction
+	require.NoError(t, db.DB().Order("id desc").First(&act).Error)
+	assert.Equal(t, "set bantime in sshd to 86400", act.Target)
 }
 
 func TestBanningAndLettingBackInAnAddressCarriesTheJailAndIsRecorded(t *testing.T) {

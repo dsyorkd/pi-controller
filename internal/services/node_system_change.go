@@ -58,6 +58,8 @@ type SystemChangeRequest struct {
 	SecurityEnabled string `json:"security_enabled,omitempty"` // yes or no
 	SecurityJail    string `json:"security_jail,omitempty"`    // fail2ban_ban and fail2ban_unban: the jail
 	SecurityIP      string `json:"security_ip,omitempty"`      // and the one address
+	JailSetting     string `json:"jail_setting,omitempty"`     // fail2ban_set and fail2ban_reset: bantime, findtime or maxretry
+	JailValue       string `json:"jail_value,omitempty"`       // fail2ban_set: the number
 	// kernel settings
 	SysctlAction string `json:"sysctl_action,omitempty"` // set or remove
 	SysctlKey    string `json:"sysctl_key,omitempty"`
@@ -151,7 +153,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		}
 	}
 	// Every value is limited in length and may not hold a line break.
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP, r.WifiAction, r.WifiSSID, r.WifiSecurity, r.WifiProfile, r.AccountAction, r.AccountName, r.AccountGroup, r.AccountShell, r.AccountComment, r.AccountSudo, r.HostsAction, r.HostsIP, r.SwapAction, r.LocaleAction, r.LocaleName, r.ModuleAction, r.ModuleName, r.CertAction, r.CertFingerprint}, r.AccountGroups, r.HostsNames} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP, r.JailSetting, r.JailValue, r.WifiAction, r.WifiSSID, r.WifiSecurity, r.WifiProfile, r.AccountAction, r.AccountName, r.AccountGroup, r.AccountShell, r.AccountComment, r.AccountSudo, r.HostsAction, r.HostsIP, r.SwapAction, r.LocaleAction, r.LocaleName, r.ModuleAction, r.ModuleName, r.CertAction, r.CertFingerprint}, r.AccountGroups, r.HostsNames} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
@@ -173,7 +175,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly, AllowShared: r.AllowShared,
 		FirewallAction: r.FirewallAction, FirewallPort: r.FirewallPort, FirewallProtocol: r.FirewallProtocol, FirewallSource: r.FirewallSource, FirewallBackend: r.FirewallBackend,
 		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint, SecurityAction: r.SecurityAction, SecurityEnabled: r.SecurityEnabled,
-		SysctlAction: r.SysctlAction, SysctlKey: r.SysctlKey, SysctlValue: r.SysctlValue, AckRisk: r.AckRisk, SecurityJail: r.SecurityJail, SecurityIp: r.SecurityIP,
+		SysctlAction: r.SysctlAction, SysctlKey: r.SysctlKey, SysctlValue: r.SysctlValue, AckRisk: r.AckRisk, SecurityJail: r.SecurityJail, SecurityIp: r.SecurityIP, JailSetting: r.JailSetting, JailValue: r.JailValue,
 		WifiAction: r.WifiAction, WifiSsid: r.WifiSSID, WifiPassphrase: r.WifiPassphrase, WifiSecurity: r.WifiSecurity, WifiHidden: r.WifiHidden, WifiProfile: r.WifiProfile,
 		AccountAction: r.AccountAction, AccountName: r.AccountName, AccountGroup: r.AccountGroup, AccountShell: r.AccountShell, AccountComment: r.AccountComment, AccountGroups: r.AccountGroups, AccountSudo: r.AccountSudo, HostsAction: r.HostsAction, HostsIp: r.HostsIP, HostsNames: r.HostsNames, SwapAction: r.SwapAction, SwapMb: r.SwapMB, LocaleAction: r.LocaleAction, LocaleName: r.LocaleName, ModuleAction: r.ModuleAction, ModuleName: r.ModuleName, CertAction: r.CertAction, CertPem: r.CertPEM, CertFingerprint: r.CertFingerprint}, nil
 }
@@ -239,6 +241,10 @@ func (r SystemChangeRequest) target() string {
 			return "ban " + r.SecurityIP + " in " + r.SecurityJail
 		case "fail2ban_unban":
 			return "let " + r.SecurityIP + " back in to " + r.SecurityJail
+		case "fail2ban_set":
+			return "set " + r.JailSetting + " in " + r.SecurityJail + " to " + r.JailValue
+		case "fail2ban_reset":
+			return "stop setting " + r.JailSetting + " in " + r.SecurityJail + " from here"
 		}
 		if r.SecurityEnabled == "yes" {
 			return "turn on automatic security updates"
@@ -663,6 +669,9 @@ func (s *NodeSystemService) verifySecurity(ctx context.Context, node *models.Nod
 		}
 		return fmt.Errorf("the node does not list the jail %s", req.SecurityJail)
 	}
+	if req.SecurityAction == "fail2ban_set" || req.SecurityAction == "fail2ban_reset" {
+		return verifyJailSetting(r, req)
+	}
 	au := r.GetAutoUpdates()
 	if !au.GetKnown() {
 		return fmt.Errorf("the node could not say whether automatic updates are on")
@@ -671,6 +680,40 @@ func (s *NodeSystemService) verifySecurity(ctx context.Context, node *models.Nod
 		return fmt.Errorf("the node reports automatic updates %s", map[bool]string{true: "on", false: "off"}[au.GetEnabled()])
 	}
 	return nil
+}
+
+// verifyJailSetting checks the jail's number as the node reports it. A reset has no number to compare: the node
+// has already checked that its own line is gone, and what the jail falls back to is up to fail2ban's other files.
+func verifyJailSetting(r *pb.GetSecurityResponse, req SystemChangeRequest) error {
+	for _, j := range r.GetFail2Ban().GetJails() {
+		if j.GetName() != req.SecurityJail {
+			continue
+		}
+		if !j.GetSettingsKnown() {
+			return fmt.Errorf("the node could not say what %s has now", req.SecurityJail)
+		}
+		if req.SecurityAction == "fail2ban_reset" {
+			return nil
+		}
+		want, err := strconv.ParseInt(strings.TrimSpace(req.JailValue), 10, 64)
+		if err != nil {
+			return fmt.Errorf("the value %q is not a number", req.JailValue)
+		}
+		var got int64
+		switch req.JailSetting {
+		case "bantime":
+			got = j.GetBanSeconds()
+		case "findtime":
+			got = j.GetFindSeconds()
+		default:
+			got = int64(j.GetMaxRetry())
+		}
+		if got != want {
+			return fmt.Errorf("the node reports %s in %s as %d, not %d", req.JailSetting, req.SecurityJail, got, want)
+		}
+		return nil
+	}
+	return fmt.Errorf("the node does not list the jail %s", req.SecurityJail)
 }
 
 // verifySysctl reads the kernel settings again and checks that the one that was changed is as asked.
