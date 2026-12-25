@@ -261,6 +261,17 @@ func lvmDeviceUnused(ctx context.Context, e sysEnv, p *pb.LvmPlan, dev string) (
 	if d.Size <= 0 {
 		r = append(r, dev+" reports no size")
 	}
+	// Boot and system partitions carry no signature, so they would pass every other check.
+	pt := strings.ToLower(d.PartType)
+	switch {
+	case d.Type == "loop" && formatAllowLoop:
+	case pt == "":
+		r = append(r, dev+": its partition type could not be read, so it is not known not to be a boot or system partition")
+	case systemPartTypes[pt] != "":
+		r = append(r, fmt.Sprintf("%s is %s; it is not used for LVM", dev, systemPartTypes[pt]))
+	case pt == "0xef" || pt == "ef":
+		r = append(r, dev+" is an EFI system partition; it is not used for LVM")
+	}
 	if d.RO {
 		r = append(r, dev+" is read-only")
 	}
@@ -516,27 +527,16 @@ func lvmRun(ctx context.Context, e sysEnv, res *pb.LvmResult, name string, args 
 func applyCreateVg(ctx context.Context, e sysEnv, req *pb.LvmRequest, res *pb.LvmResult) error {
 	devs := append([]string{}, req.GetDevices()...)
 	sort.Strings(devs)
-	var made []string
-	vgMade := false
 	fail := func(err error) error {
 		res.Steps = append(res.Steps, "the change failed: "+err.Error())
-		// Only what was made here is taken away, and each command is safe to run twice.
-		if vgMade {
-			_ = lvmRun(ctx, e, res, "vgremove", "--yes", req.GetVg())
-		}
-		for _, d := range made {
-			_ = lvmRun(ctx, e, res, "pvremove", "--yes", d)
-		}
-		res.Undone = true
-		return status.Errorf(codes.Internal, "the volume group was not made (%v); what had been made was taken away again", err)
+		undoCreateVg(ctx, e, req.GetVg(), devs, res)
+		return status.Errorf(codes.Internal, "the volume group was not made (%v); what had been made here was taken away again", err)
 	}
 	for _, d := range devs {
-		made = append(made, d) // pvcreate may fail after it has written, so it is undone too
 		if err := lvmRun(ctx, e, res, "pvcreate", d); err != nil {
 			return fail(err)
 		}
 	}
-	vgMade = true // vgcreate may fail after it wrote; vgremove of a group that is not there does no harm
 	if err := lvmRun(ctx, e, res, "vgcreate", append([]string{req.GetVg()}, devs...)...); err != nil {
 		return fail(err)
 	}
@@ -549,6 +549,70 @@ func applyCreateVg(ctx context.Context, e sysEnv, req *pb.LvmRequest, res *pb.Lv
 	}
 	res.Steps = append(res.Steps, "read the group back: it exists")
 	return nil
+}
+
+// lvmPhysical is one physical volume as pvs shows it: the group it belongs to, "" when it has none.
+func lvmPhysical(ctx context.Context, e sysEnv) (map[string]string, error) {
+	rows, ok := lvmRows(ctx, e, "pvs", "pv_name,vg_name", func(x lvmReport) []map[string]string { return x.Report[0].PV })
+	if !ok {
+		return nil, fmt.Errorf("the LVM tools did not answer")
+	}
+	out := map[string]string{}
+	for _, r := range rows {
+		out[r["pv_name"]] = r["vg_name"]
+	}
+	return out, nil
+}
+
+// undoCreateVg takes away what a failed createvg made, and only that: the group is removed only when it is
+// provably the one made here (its physical volumes are exactly these devices) and has no volumes, so a group that
+// someone else made under the same name in the meantime is never touched; a device is cleared only when it is a
+// physical volume that belongs to no group. What could not be proved is left, and a step says so.
+func undoCreateVg(ctx context.Context, e sysEnv, vg string, devs []string, res *pb.LvmResult) {
+	groups, gerr := lvmGroups(ctx, e)
+	pvs, perr := lvmPhysical(ctx, e)
+	lvs, lerr := lvmVolumes(ctx, e)
+	if gerr != nil || perr != nil || lerr != nil {
+		res.Steps = append(res.Steps, "could not read LVM to see what was made, so nothing was taken away; check "+vg+" and the devices by hand")
+		return
+	}
+	if findGroup(groups, vg) != nil {
+		ours := true
+		for pv, g := range pvs {
+			if g == vg && !contains(devs, pv) {
+				ours = false
+			}
+		}
+		for _, d := range devs {
+			if pvs[d] != vg {
+				ours = false
+			}
+		}
+		for _, l := range lvs {
+			if l.vg == vg {
+				ours = false
+			}
+		}
+		if !ours {
+			res.Steps = append(res.Steps, "the group "+vg+" is not exactly the one made here, so it was left alone")
+			return
+		}
+		if err := lvmRun(ctx, e, res, "vgremove", "--yes", vg); err != nil {
+			res.Steps = append(res.Steps, "the group could not be removed again: "+err.Error())
+			return
+		}
+		pvs, perr = lvmPhysical(ctx, e)
+		if perr != nil {
+			res.Steps = append(res.Steps, "could not read LVM again, so the devices were left as they are")
+			return
+		}
+	}
+	for _, d := range devs {
+		if g, isPv := pvs[d]; isPv && g == "" {
+			_ = lvmRun(ctx, e, res, "pvremove", "--yes", d)
+		}
+	}
+	res.Undone = true
 }
 
 func applyCreateLv(ctx context.Context, e sysEnv, req *pb.LvmRequest, p *pb.LvmPlan, res *pb.LvmResult) error {

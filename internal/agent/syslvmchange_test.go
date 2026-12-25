@@ -18,6 +18,8 @@ import (
 
 const mib = int64(1) << 20
 
+const linuxData = "0fc63daf-8483-4772-8e79-3d69d8477de4"
+
 // lvmLab is a node with LVM tools whose state the fake commands keep: groups, volumes and the commands that ran.
 type lvmLab struct {
 	sysEnv
@@ -28,12 +30,13 @@ type lvmLab struct {
 	fstype map[string]string  // what blkid finds on a device
 	cmds   []string
 	failOn string
-	extra  map[string]int64 // how many bytes lvextend really adds, where a test wants it to differ
+	pvs    map[string]string // physical volume -> group, "" for none
+	extra  map[string]int64  // how many bytes lvextend really adds, where a test wants it to differ
 }
 
 func newLvmLab(t *testing.T) *lvmLab {
 	t.Helper()
-	l := &lvmLab{vgs: map[string]*lvmGroup{}, parts: map[string]fmtNode{}, fstype: map[string]string{}, extra: map[string]int64{}}
+	l := &lvmLab{vgs: map[string]*lvmGroup{}, parts: map[string]fmtNode{}, fstype: map[string]string{}, pvs: map[string]string{}, extra: map[string]int64{}}
 	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "fuser", "pvcreate", "vgcreate", "vgremove", "pvremove", "vgs", "lvs", "lvcreate", "lvremove", "lvextend",
 		"mkfs.ext4", "mkfs.xfs", "resize2fs", "xfs_growfs", "fsadm"}, nil)
 	root := l.fs.root
@@ -58,9 +61,9 @@ func newLvmLab(t *testing.T) *lvmLab {
 	l.lvs = append(l.lvs, lvmVolume{name: "photos", vg: "datavg", size: 4 * 1024 * mib, attr: "-wi-a-----", segtype: "linear"},
 		lvmVolume{name: "snap", vg: "datavg", size: 1 * mib, attr: "swi-a-s---", segtype: "linear"})
 	l.parts["/dev/sdb"] = fmtNode{Name: "sdb", Path: "/dev/sdb", Type: "disk", Size: flexInt(4000 * 1024 * mib), Model: "WD Blue", Serial: "WD-9", Tran: "sata"}
-	l.parts["/dev/sdb1"] = fmtNode{Name: "sdb1", Path: "/dev/sdb1", Type: "part", Size: flexInt(1000 * 1024 * mib), PartUUID: "pu-1"}
-	l.parts["/dev/sdb2"] = fmtNode{Name: "sdb2", Path: "/dev/sdb2", Type: "part", Size: flexInt(500 * 1024 * mib), PartUUID: "pu-2"}
-	l.parts["/dev/sdc1"] = fmtNode{Name: "sdc1", Path: "/dev/sdc1", Type: "part", Size: flexInt(500 * 1024 * mib), Fstype: "ext4"}
+	l.parts["/dev/sdb1"] = fmtNode{Name: "sdb1", Path: "/dev/sdb1", Type: "part", PartType: linuxData, Size: flexInt(1000 * 1024 * mib), PartUUID: "pu-1"}
+	l.parts["/dev/sdb2"] = fmtNode{Name: "sdb2", Path: "/dev/sdb2", Type: "part", PartType: linuxData, Size: flexInt(500 * 1024 * mib), PartUUID: "pu-2"}
+	l.parts["/dev/sdc1"] = fmtNode{Name: "sdc1", Path: "/dev/sdc1", Type: "part", PartType: linuxData, Size: flexInt(500 * 1024 * mib), Fstype: "ext4"}
 	l.parts["/dev/sdc"] = fmtNode{Name: "sdc", Path: "/dev/sdc", Type: "disk", Size: flexInt(1000 * 1024 * mib), Serial: "SC-1"}
 	l.run = l.fake
 	l.runLong = l.fake
@@ -76,7 +79,7 @@ func (l *lvmLab) fake(_ context.Context, name string, args ...string) ([]byte, e
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	key := strings.TrimSpace(name + " " + strings.Join(args, " "))
-	read := name == "vgs" || name == "lvs" || name == "lsblk" || name == "blkid" || name == "fuser"
+	read := name == "vgs" || name == "lvs" || name == "pvs" || name == "lsblk" || name == "blkid" || name == "fuser"
 	if !read {
 		l.cmds = append(l.cmds, key)
 	}
@@ -114,12 +117,28 @@ func (l *lvmLab) fake(_ context.Context, name string, args ...string) ([]byte, e
 			rows = append(rows, map[string]string{"lv_name": v.name, "vg_name": v.vg, "lv_size": fmt.Sprint(v.size), "lv_attr": v.attr, "segtype": v.segtype})
 		}
 		return l.report("lv", rows), nil
-	case "pvcreate", "pvremove":
-		return nil, nil
+	case "pvs":
+		var rows []map[string]string
+		for pv, g := range l.pvs {
+			rows = append(rows, map[string]string{"pv_name": pv, "vg_name": g})
+		}
+		return l.report("pv", rows), nil
+	case "pvcreate":
+		l.pvs[last] = ""
+	case "pvremove":
+		delete(l.pvs, last)
 	case "vgcreate":
+		for _, d := range args[1:] {
+			l.pvs[d] = args[0]
+		}
 		l.vgs[args[0]] = &lvmGroup{name: args[0], size: 1500 * 1024 * mib, free: 1500 * 1024 * mib, extent: 4 * mib, attr: "wz--n-"}
 	case "vgremove":
-		delete(l.vgs, args[len(args)-1])
+		delete(l.vgs, last)
+		for pv, g := range l.pvs {
+			if g == last {
+				l.pvs[pv] = ""
+			}
+		}
 	case "lvcreate":
 		var size int64
 		fmt.Sscanf(args[argIndex(args, "-L")+1], "%db", &size)
@@ -209,7 +228,7 @@ func TestCreateAGroupNeedsTheTickAndTheDigestOfThePlanThatWasRead(t *testing.T) 
 
 func TestAPartitionThatIsInUseOrNotAPartitionIsRefused(t *testing.T) {
 	l := newLvmLab(t)
-	l.parts["/dev/sdb1"] = fmtNode{Name: "sdb1", Path: "/dev/sdb1", Type: "part", Size: flexInt(100 * mib), Fstype: "ext4", Mountpoint: "/mnt/x"}
+	l.parts["/dev/sdb1"] = fmtNode{Name: "sdb1", Path: "/dev/sdb1", Type: "part", PartType: linuxData, Size: flexInt(100 * mib), Fstype: "ext4", Mountpoint: "/mnt/x"}
 	for _, c := range []struct {
 		devs []string
 		want string
@@ -230,7 +249,7 @@ func TestAPartitionThatIsInUseOrNotAPartitionIsRefused(t *testing.T) {
 
 func TestAPartitionOnTheDiskThatHoldsTheSystemOrAPartitionInFstabIsRefused(t *testing.T) {
 	l := newLvmLab(t)
-	l.parts["/dev/sda3"] = fmtNode{Name: "sda3", Path: "/dev/sda3", Type: "part", Size: flexInt(100 * mib)}
+	l.parts["/dev/sda3"] = fmtNode{Name: "sda3", Path: "/dev/sda3", Type: "part", PartType: linuxData, Size: flexInt(100 * mib)}
 	l.parts["/dev/sda"] = fmtNode{Name: "sda", Path: "/dev/sda", Type: "disk", Size: flexInt(200 * mib), Serial: "SYS"}
 	require.NoError(t, os.MkdirAll(filepath.Join(l.fs.root, "sys/class/block/sda3/holders"), 0o755))
 	p, err := planLvm(context.Background(), l.sysEnv, &pb.LvmRequest{Action: "createvg", Vg: "newvg", Devices: []string{"/dev/sda3"}})
@@ -259,7 +278,50 @@ func TestAFailedGroupTakesAwayOnlyWhatWasMade(t *testing.T) {
 	res, err := applyLvm(context.Background(), l.sysEnv, req)
 	require.ErrorContains(t, err, "taken away again")
 	require.True(t, res.Undone)
-	require.Equal(t, "pvcreate /dev/sdb1\npvcreate /dev/sdb2\nvgcreate newvg /dev/sdb1 /dev/sdb2\nvgremove --yes newvg\npvremove --yes /dev/sdb1\npvremove --yes /dev/sdb2", l.ran())
+	require.Equal(t, "pvcreate /dev/sdb1\npvcreate /dev/sdb2\nvgcreate newvg /dev/sdb1 /dev/sdb2\npvremove --yes /dev/sdb1\npvremove --yes /dev/sdb2", l.ran(),
+		"the group was never made, so it is not removed; the physical volumes made here are")
+	require.Empty(t, l.pvs)
+}
+
+func TestAGroupThatSomeoneElseMadeUnderTheNameIsNeverRemoved(t *testing.T) {
+	l := newLvmLab(t)
+	req := l.confirmed(t, &pb.LvmRequest{Action: "createvg", Vg: "newvg", Devices: []string{"/dev/sdb1"}})
+	// Someone makes newvg with a volume on other disks after the plan was read; our vgcreate then fails.
+	orig := l.run
+	l.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "vgcreate" {
+			l.mu.Lock()
+			l.vgs["newvg"] = &lvmGroup{name: "newvg", size: 8 * mib, free: 4 * mib, extent: 4 * mib, attr: "wz--n-"}
+			l.lvs = append(l.lvs, lvmVolume{name: "theirs", vg: "newvg", size: 4 * mib, attr: "-wi-a-----", segtype: "linear"})
+			l.pvs["/dev/sdd1"] = "newvg"
+			l.mu.Unlock()
+			return []byte("already exists"), errors.New("exit status 5")
+		}
+		return orig(ctx, name, args...)
+	}
+	l.runLong = l.run
+	_, err := applyLvm(context.Background(), l.sysEnv, req)
+	require.Error(t, err)
+	require.NotContains(t, l.ran(), "vgremove", "a group that is not the one made here is left alone")
+	require.NotNil(t, l.vgs["newvg"])
+	require.NotNil(t, findVolume(l.lvs, "newvg", "theirs"))
+}
+
+func TestABootOrSystemPartitionIsNeverAPhysicalVolume(t *testing.T) {
+	l := newLvmLab(t)
+	for _, c := range []struct{ typ, want string }{
+		{"21686148-6449-6E6F-744E-656564454649", "a BIOS boot partition"},
+		{"C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "an EFI system partition"},
+		{"ef", "an EFI system partition"},
+		{"", "partition type could not be read"},
+	} {
+		n := l.parts["/dev/sdb1"]
+		n.PartType = c.typ
+		l.parts["/dev/sdb1"] = n
+		p, err := planLvm(context.Background(), l.sysEnv, &pb.LvmRequest{Action: "createvg", Vg: "newvg", Devices: []string{"/dev/sdb1"}})
+		require.NoError(t, err)
+		require.Contains(t, strings.Join(p.Refusals, "\n"), c.want, c.typ)
+	}
 }
 
 func TestCreateAVolumeRoundsToWholeExtentsAndMakesTheFileSystem(t *testing.T) {

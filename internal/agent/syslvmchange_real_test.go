@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -79,7 +80,7 @@ func TestRealLvmOnALoopDevice(t *testing.T) {
 		}
 		t.Skip("this kernel has no device-mapper, so volumes were not made")
 	}
-	for _, b := range []string{"lvcreate", "lvextend", "lvremove", "mkfs.ext4", "resize2fs", "fsadm"} {
+	for _, b := range []string{"lvcreate", "lvextend", "lvremove", "mkfs.ext4", "resize2fs", "fsadm", "dumpe2fs"} {
 		if _, err := exec.LookPath(b); err != nil {
 			t.Skip(b + " is not installed")
 		}
@@ -91,6 +92,8 @@ func TestRealLvmOnALoopDevice(t *testing.T) {
 	req.PlanDigest, req.Ack = p.Digest, true
 	res, err = applyLvm(ctx, e, req)
 	require.NoError(t, err, "%v", res)
+
+	assert.Equal(t, int64(64<<20), ext4Bytes(t, "/dev/mapper/"+vg+"-data"), "the new file system fills the new volume")
 
 	req = &pb.LvmRequest{Action: "extendlv", Vg: vg, Lv: "data", SizeBytes: 32 << 20, GrowFs: true}
 	p, err = planLvm(ctx, e, req)
@@ -104,4 +107,28 @@ func TestRealLvmOnALoopDevice(t *testing.T) {
 	l := findVolume(lvs, vg, "data")
 	require.NotNil(t, l)
 	assert.Equal(t, int64(96<<20), l.size)
+	// A silently skipped -r would leave the volume larger and the file system as it was.
+	assert.Equal(t, int64(96<<20), ext4Bytes(t, "/dev/mapper/"+vg+"-data"), "the file system was grown with the volume")
+}
+
+// ext4Bytes is the size of the file system on a device as dumpe2fs reads it from the superblock.
+func ext4Bytes(t *testing.T, dev string) int64 {
+	t.Helper()
+	out, err := exec.Command("dumpe2fs", "-h", dev).Output()
+	require.NoError(t, err)
+	var blocks, size int64
+	for _, l := range strings.Split(string(out), "\n") {
+		k, v, ok := strings.Cut(l, ":")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case "Block count":
+			blocks, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		case "Block size":
+			size, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		}
+	}
+	require.Positive(t, blocks)
+	return blocks * size
 }
