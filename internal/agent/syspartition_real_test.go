@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -169,4 +170,58 @@ func TestRealPartitionChangesOnADiskHeldByAMount(t *testing.T) {
 	back, err := readSfdisk(context.Background(), e, dev)
 	require.NoError(t, err)
 	require.Len(t, back.Table.Partitions, 1)
+}
+
+// TestRealPartitionChangesOnADiskWithAMountedPartition is the case sfdisk refuses without --no-reread: a partition of
+// the disk is mounted. Add, rename (of the mounted one too) and the restore must work, a type change of the mounted
+// partition is refused, and what is mounted keeps working. It needs a kernel that makes partition devices for a
+// loop device (a hosted CI runner does; some sandboxes do not, and then this fails rather than passes quietly).
+func TestRealPartitionChangesOnADiskWithAMountedPartition(t *testing.T) {
+	dev := realLoopDisk(t, "label: gpt\nsize=32MiB, type=L, name=\"first\"\n")
+	for _, b := range []string{"mkfs.ext4", "mount", "umount"} {
+		if _, err := exec.LookPath(b); err != nil {
+			t.Skip(b + " is not installed")
+		}
+	}
+	part := dev + "p1"
+	require.Eventually(t, func() bool { _, err := os.Stat(part); return err == nil }, 10*time.Second, 100*time.Millisecond, "the kernel made no device for the first partition")
+	require.NoError(t, exec.Command("mkfs.ext4", "-q", "-F", part).Run())
+	mnt := filepath.Join(t.TempDir(), "mnt")
+	require.NoError(t, os.MkdirAll(mnt, 0o755))
+	require.NoError(t, exec.Command("mount", part, mnt).Run())
+	t.Cleanup(func() { _ = exec.Command("umount", mnt).Run() })
+
+	// What sfdisk itself does here is only logged: its answer for a disk in use differs between versions.
+	o, err := exec.Command("sfdisk", "--part-label", dev, "1", "plain").CombinedOutput()
+	t.Logf("plain sfdisk on a disk in use: %v: %s", err, strings.TrimSpace(string(o)))
+	_ = exec.Command("sfdisk", "--no-reread", "--part-label", dev, "1", "first").Run()
+
+	e := realPartitionEnv(t)
+	doc, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	gaps := freeGaps(doc, 512, 256<<20/512)
+	require.NotEmpty(t, gaps)
+
+	res := realPartitionRun(t, e, &pb.PartitionRequest{Action: "add", Disk: dev, GapStartBytes: gaps[0].StartBytes, SizeBytes: 64 << 20, Label: "second"})
+	t.Logf("%v", res.Steps)
+	realPartitionRun(t, e, &pb.PartitionRequest{Action: "label", Disk: dev, Number: 2, Label: "renamed"})
+	realPartitionRun(t, e, &pb.PartitionRequest{Action: "label", Disk: dev, Number: 1, Label: "mounted-one"})
+	after, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	require.Len(t, after.Table.Partitions, 2)
+	assert.Equal(t, "mounted-one", after.Table.Partitions[0].Name)
+	assert.Equal(t, "renamed", after.Table.Partitions[1].Name)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "the kernel lists the new partition", "partprobe told the kernel about the new partition")
+
+	p, err := planPartition(context.Background(), e, &pb.PartitionRequest{Action: "type", Disk: dev, Number: 1, TypeId: "swap"})
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "is not changed while it is mounted at "+mnt)
+
+	require.NoError(t, os.WriteFile(filepath.Join(mnt, "still-there"), []byte("x"), 0o600), "the mounted file system keeps working")
+
+	require.NoError(t, restoreTable(context.Background(), e, dev, filepath.Join(partitionTableDir, mustOnlySaved(t, res))))
+	back, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	require.Len(t, back.Table.Partitions, 1)
+	assert.Equal(t, "first", back.Table.Partitions[0].Name)
 }
