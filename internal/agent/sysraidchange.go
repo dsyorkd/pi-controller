@@ -42,7 +42,7 @@ var raidWait = 2 * time.Minute
 type raidState struct {
 	name        string // md0
 	level       string
-	disks       int
+	disks       int64
 	syncAction  string
 	arrayState  string
 	members     []*pb.RaidMember
@@ -62,7 +62,7 @@ func readRaidState(ctx context.Context, e sysEnv, name string) (*raidState, erro
 	if disks < 0 || disks > 4096 {
 		disks = 0
 	}
-	st := &raidState{name: name, level: raidSysfs(e, name, "level"), disks: int(disks),
+	st := &raidState{name: name, level: raidSysfs(e, name, "level"), disks: disks,
 		syncAction: raidSysfs(e, name, "sync_action"), arrayState: raidSysfs(e, name, "array_state"), members: raidMembers(e, name),
 		mounts: sc.mounts["/dev/"+name], holders: holderNames(e, name), holdsRoot: sc.root[name]}
 	if d, err := readFormatDisk(ctx, e, "/dev/"+name); err == nil {
@@ -252,7 +252,7 @@ func planRaidRemove(p *pb.RaidPlan, req *pb.RaidRequest, st *raidState) []string
 		r = append(r, fmt.Sprintf("%s is busy (%s); wait for that to finish before taking a member out", st.name, st.syncAction))
 	}
 	active := raidActive(st, m.Device)
-	if need := st.disks - lv.tolerates; strings.Contains(m.State, "in_sync") && active < need {
+	if need := st.disks - int64(lv.tolerates); strings.Contains(m.State, "in_sync") && int64(active) < need {
 		r = append(r, fmt.Sprintf("taking %s out would leave %d working members of %d; %s needs at least %d, or the array is lost", m.Device, active, st.disks, st.level, need))
 	}
 	p.Ids = append(p.Ids, fmt.Sprintf("%s is a member of %s in state %s, slot %d", m.Device, st.name, m.State, m.Slot))
