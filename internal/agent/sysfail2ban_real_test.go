@@ -91,10 +91,14 @@ func TestRealFail2banJailSettings(t *testing.T) {
 	}
 	require.Equal(t, "600", sh("fail2ban-client", "get", "lab", "bantime"))
 
+	sh("fail2ban-client", "set", "lab", "banip", "203.0.113.60")
+	require.Contains(t, sh("fail2ban-client", "status", "lab"), "203.0.113.60")
+
 	c := newChanges(t)
 	st, err := c.apply(ctx, e, set(secF2BSet, "bantime", "7200"), 5)
 	require.NoError(t, err)
 	assert.Equal(t, "7200", sh("fail2ban-client", "get", "lab", "bantime"))
+	assert.Contains(t, sh("fail2ban-client", "status", "lab"), "203.0.113.60", "a ban in force survives the reload")
 	var lab *pb.SecurityJail
 	for _, j := range securityFail2ban(ctx, e).Jails {
 		if j.Name == "lab" {
@@ -106,6 +110,7 @@ func TestRealFail2banJailSettings(t *testing.T) {
 	assert.Equal(t, []string{"bantime"}, lab.SettingsOurs)
 	require.Eventually(t, func() bool { g, _ := c.get(e, st.ChangeId); return g != nil && g.State == changeReverted }, 30*time.Second, 100*time.Millisecond)
 	assert.Equal(t, "600", sh("fail2ban-client", "get", "lab", "bantime"), "not confirmed: back to what it was, and read again")
+	assert.Contains(t, sh("fail2ban-client", "status", "lab"), "203.0.113.60", "a ban in force survives the rollback's reload too")
 
 	// A file the real fail2ban refuses is never left in place.
 	require.NoError(t, os.WriteFile("/etc/fail2ban/jail.d/zz-bad.local", []byte("[lab]\nfilter = no-such-filter\n"), 0o644))

@@ -210,7 +210,12 @@ func f2bJailCurrent(j *pb.SecurityJail, setting string) int64 {
 	return int64(j.GetMaxRetry())
 }
 
-func f2bNeedsAck(w f2bJailWanted) bool { return !w.reset && w.setting == "maxretry" && w.value <= 2 }
+// f2bLongBan is the longest ban time that needs no tick: above a day, a few mistyped passwords lock someone out for days.
+const f2bLongBan = 86400
+
+func f2bNeedsAck(w f2bJailWanted) bool {
+	return !w.reset && ((w.setting == "maxretry" && w.value <= 2) || (w.setting == "bantime" && w.value > f2bLongBan))
+}
 
 func f2bJailPlan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemChangePlan, error) {
 	w, err := cleanF2BJail(c)
@@ -250,7 +255,11 @@ func f2bJailPlan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemC
 			p.Warnings = append(p.Warnings, w.setting+" is also set for "+w.jail+" in "+strings.Join(also, ", ")+". The file fail2ban reads last wins; if it is not this one, the change is checked afterwards and put back.")
 		}
 		if f2bNeedsAck(w) {
-			p.Warnings = append(p.Warnings, "A limit of one or two failures can ban the person who mistypes a password, including you. The controller's own address is never banned from here, but yours may be.")
+			if w.setting == "bantime" {
+				p.Warnings = append(p.Warnings, "A ban of more than a day can lock out someone who mistypes a few passwords, including you, for that long. The controller's own address is never banned from here, but yours may be.")
+			} else {
+				p.Warnings = append(p.Warnings, "A limit of one or two failures can ban the person who mistypes a password, including you. The controller's own address is never banned from here, but yours may be.")
+			}
 			if p.Refused == "" && !c.GetAckRisk() {
 				p.Warnings = append(p.Warnings, "Read the warning above and tick the box to go on.")
 			}

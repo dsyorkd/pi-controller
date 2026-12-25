@@ -93,6 +93,24 @@ func TestSettingTheBanTimeWritesOurFileAndRollsBackWhenNotConfirmed(t *testing.T
 	assert.True(t, os.IsNotExist(err))
 }
 
+func TestALongBanTimeNeedsTheBoxTickedButADayDoesNot(t *testing.T) {
+	n := newJailNode(t)
+	p, err := securityChange{}.plan(context.Background(), n.sysEnv, jailReq(secF2BSet, "bantime", "86400"))
+	require.NoError(t, err)
+	assert.NotContains(t, strings.Join(p.Warnings, " "), "tick the box")
+	p, err = securityChange{}.plan(context.Background(), n.sysEnv, jailReq(secF2BSet, "bantime", "86401"))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Warnings, " "), "tick the box")
+	_, err = newChanges(t).apply(context.Background(), n.sysEnv, jailReq(secF2BSet, "bantime", "2592000"), 1)
+	require.Error(t, err, "a month without the tick is refused")
+	assert.EqualValues(t, 600, n.vals["bantime"])
+	r := jailReq(secF2BSet, "bantime", "2592000")
+	r.AckRisk = true
+	_, err = newChanges(t).apply(context.Background(), n.sysEnv, r, 1)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2592000, n.vals["bantime"])
+}
+
 func TestAFileTheConfigTestRefusesIsPutBack(t *testing.T) {
 	n := newJailNode(t)
 	n.testBad = true
