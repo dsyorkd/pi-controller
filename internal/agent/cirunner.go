@@ -286,9 +286,11 @@ func (c *CIRunner) jobEnv(uid int) []string {
 	return []string{"env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=" + c.p.home, "USER=" + ciUser, "XDG_RUNTIME_DIR=/run/user/" + strconv.Itoa(uid)}
 }
 
-// asJob runs a command as the job user with a clean environment.
+// asJob runs a command as the job user with a clean environment, from the job user's own home: the folder the agent
+// was started in may be one the job user cannot enter (a real CI run showed exactly that).
 func (c *CIRunner) asJob(ctx context.Context, uid int, cmd ...string) (string, error) {
 	args := append([]string{"--reuid", ciUser, "--regid", ciUser, "--init-groups"}, c.jobEnv(uid)...)
+	args = append(args, "sh", "-c", `cd "$HOME" && exec "$@"`, "sh")
 	return c.g.out(ctx, "setpriv", append(args, cmd...)...)
 }
 

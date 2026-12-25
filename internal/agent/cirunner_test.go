@@ -116,6 +116,7 @@ func TestCIRunnerEnableInstallsRegistersAndStartsItBehindTheGuard(t *testing.T) 
 	assert.Contains(t, string(cfg), `docker_host: "-"`, "the runner finds the host itself, and mounts no socket into jobs")
 	assert.NotContains(t, string(cfg), "podman.sock", "no job container is handed the Podman socket")
 
+	assert.True(t, n.ran(`setpriv --reuid pi-ci --regid pi-ci --init-groups env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/pi-ci USER=pi-ci XDG_RUNTIME_DIR=/run/user/1500 sh -c cd "$HOME" && exec "$@" sh podman pull`), "commands run from the job user's home, in a clean environment")
 	assert.False(t, n.tokenInArgs, "the token is never on a command line")
 	_, err = os.Stat(filepath.Join(c.p.workdir, ".register-token"))
 	assert.True(t, os.IsNotExist(err), "the token file is removed")
