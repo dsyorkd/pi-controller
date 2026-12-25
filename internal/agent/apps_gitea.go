@@ -1,0 +1,195 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+// Gitea is a small Git server with a web page, for the Git project. What this app promises:
+//   - The site address is set from the start, so the clone links and the sign-in page point at an address people can
+//     reach (the WordPress lesson). The caller may give one; otherwise it is the node's own address and the web port.
+//   - The first account is made here, an administrator with the password the caller gives (the page makes it and
+//     shows it once). Gitea's install page is locked, so nobody can claim the server by opening it first.
+//   - Open registration is off, and nothing can be seen without signing in (repositories are private to the server).
+//   - Gitea Actions is off. There is no runner yet, and a job would otherwise wait for one forever.
+//   - Git over SSH has its own port (2222 by default), never the node's own SSH port.
+//   - Removing the app keeps the repositories; only a removal that asks to delete data removes them.
+//
+// It runs Gitea's rootless image as the user "git" (1000), with every capability dropped.
+const (
+	giteaImage = "gitea/gitea:28.5.0-rootless@sha256:90653821ae0010ec43d8cc186521dc4a967f24c48b28cece3200468e5409da06"
+	giteaUID   = 1000
+)
+
+var (
+	giteaUserCheck = checkPattern(regexp.MustCompile(`^[a-z][a-z0-9_-]{2,30}$`), "must be 3 to 31 lowercase letters, digits, - and _, starting with a letter")
+	// giteaReservedUsers are names Gitea keeps for its own pages; it would refuse them.
+	giteaReservedUsers = map[string]bool{"admin": true, "api": true, "assets": true, "attachments": true, "avatars": true, "explore": true, "issues": true, "login": true, "metrics": true, "notifications": true, "org": true, "pulls": true, "repo": true, "robots": true, "user": true, "devtest": true}
+)
+
+func checkGiteaUser(v string) error {
+	if err := giteaUserCheck(v); err != nil {
+		return err
+	}
+	if giteaReservedUsers[v] {
+		return fmt.Errorf("%q is a name Gitea keeps for itself: pick another (owner works)", v)
+	}
+	return nil
+}
+
+// checkSiteURL accepts an empty value (the node's own address) or an http or https address with a host and no
+// account, path, query or fragment.
+func checkSiteURL(v string) error {
+	if v == "" {
+		return nil
+	}
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || !hostPattern.MatchString(u.Hostname()) {
+		return fmt.Errorf("must be an address such as http://git.lan:3030/ , with no account, path or query")
+	}
+	return nil
+}
+
+// hostPattern allows a DNS name or an IP address.
+var hostPattern = regexp.MustCompile(`^[A-Za-z0-9.:\[\]-]{1,253}$`)
+
+// checkNotNodeSSH keeps Git's SSH off port 22: the node's own SSH lives there.
+func checkGitSSHPort(v string) error {
+	if err := checkPort(v); err != nil {
+		return err
+	}
+	if n, _ := strconv.Atoi(v); n == 22 {
+		return fmt.Errorf("22 is the node's own SSH port: use another, such as 2222")
+	}
+	return nil
+}
+
+// giteaSiteURL is the address people use: the caller's, or http://<node address>:<web port>/.
+func giteaSiteURL(v map[string]string) string {
+	if v["site_url"] != "" {
+		return strings.TrimSuffix(v["site_url"], "/") + "/"
+	}
+	host := bindIP(v)
+	if host == "" {
+		host = primaryAddress()
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return "http://" + host + ":" + v["web_port"] + "/"
+}
+
+func giteaEnv(v map[string]string) []string {
+	site := giteaSiteURL(v)
+	u, _ := url.Parse(site)
+	return []string{
+		"-e", "GITEA__server__ROOT_URL=" + site,
+		"-e", "GITEA__server__DOMAIN=" + u.Hostname(),
+		"-e", "GITEA__server__SSH_DOMAIN=" + u.Hostname(),
+		"-e", "GITEA__server__SSH_PORT=" + v["ssh_port"],
+		"-e", "GITEA__server__SSH_LISTEN_PORT=2222",
+		"-e", "GITEA__server__START_SSH_SERVER=true",
+		"-e", "GITEA__security__INSTALL_LOCK=true",
+		"-e", "GITEA__service__DISABLE_REGISTRATION=true",
+		"-e", "GITEA__service__REQUIRE_SIGNIN_VIEW=true",
+		"-e", "GITEA__actions__ENABLED=false",
+		"-e", "GITEA__log__MODE=console",
+	}
+}
+
+func prepareGitea(v map[string]string, appDir string) error {
+	for _, d := range []string{"config"} {
+		if err := ensureOwned(filepath.Join(appDir, d), giteaUID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// finishGitea makes the first administrator, or sets the password of the one that is there (a person who removed the
+// app and deployed it again over kept repositories gets a new password this way). The password goes to the container
+// as an environment value of the one command, never in the arguments of docker.
+func finishGitea(ctx context.Context, m *AppManager, v map[string]string, _ int) error {
+	var last error
+	for {
+		if _, err := m.runner.Run(ctx, nil, "docker", "exec", "gitea", "wget", "-q", "-O", "-", "http://127.0.0.1:3000/api/healthz"); err == nil {
+			break
+		} else {
+			last = err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("Gitea did not start in time: %v", last)
+		case <-time.After(m.setupPoll):
+		}
+	}
+	env := []string{"GITEA_ADMIN_PASSWORD=" + v["admin_password"]}
+	exec := func(script string) ([]byte, error) {
+		return m.runner.Run(ctx, env, "docker", "exec", "-e", "GITEA_ADMIN_PASSWORD", "gitea", "sh", "-c", script, "gitea", v["admin_user"], v["admin_email"])
+	}
+	out, err := exec(`exec gitea admin user create --admin --username "$1" --email "$2" --password "$GITEA_ADMIN_PASSWORD" --must-change-password=false`)
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(strings.ToLower(string(out)), "already exists") || strings.Contains(strings.ToLower(string(out)), "already used") {
+		if out2, err2 := exec(`exec gitea admin user change-password --username "$1" --password "$GITEA_ADMIN_PASSWORD" --must-change-password=false`); err2 != nil {
+			return fmt.Errorf("could not set the password of %s: %s", v["admin_user"], oneLine(out2))
+		}
+		return nil
+	}
+	return fmt.Errorf("could not make the administrator: %s", oneLine(out))
+}
+
+// oneLine shortens command output for a status message, and never carries more than the first lines.
+func oneLine(b []byte) string {
+	s := strings.Join(strings.Fields(string(b)), " ")
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return s
+}
+
+func giteaSpec() *appSpec {
+	return &appSpec{
+		name: "gitea", container: "gitea", image: giteaImage, port: "web_port", uid: giteaUID,
+		settings: []setting{
+			webPortSetting("3030"),
+			{name: "ssh_port", def: "2222", check: checkGitSSHPort},
+			{name: "admin_user", def: "owner", check: checkGiteaUser},
+			{name: "admin_password", required: true, check: passwordCheck},
+			{name: "admin_email", def: "owner@example.com", check: emailCheck},
+			{name: "site_url", def: "", check: checkSiteURL},
+			bindSetting(),
+		},
+		prepareData: prepareGitea,
+		finish:      finishGitea,
+		run: func(v map[string]string, dir string) []string {
+			args := append(bindLabelArgs(v), "--label", extraPortLabel+"="+v["ssh_port"],
+				"-p", publish(v, v["web_port"], "3000/tcp"),
+				"-p", publish(v, v["ssh_port"], "2222/tcp"),
+				"-v", filepath.Join(dir, "data")+":/var/lib/gitea",
+				"-v", filepath.Join(dir, "config")+":/etc/gitea",
+				"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+			)
+			return append(args, giteaEnv(v)...)
+		},
+		endpoints: func(web int) []*pb.AppEndpoint {
+			return []*pb.AppEndpoint{{Name: "web", Port: int32(web), Protocol: "tcp"}}
+		},
+		endpointsExtra: func(web, ssh int) []*pb.AppEndpoint {
+			out := []*pb.AppEndpoint{{Name: "web", Port: int32(web), Protocol: "tcp"}}
+			if ssh > 0 {
+				out = append(out, &pb.AppEndpoint{Name: "ssh", Port: int32(ssh), Protocol: "tcp"})
+			}
+			return out
+		},
+	}
+}

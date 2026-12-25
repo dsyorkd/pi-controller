@@ -24,6 +24,8 @@ const (
 	portLabel = "pi-controller.web-port"
 	// bindLabel records the address a monitoring app listens on ("all" for every interface).
 	bindLabel = "pi-controller.bind"
+	// extraPortLabel records a second port (Gitea's SSH port) for the apps that have one.
+	extraPortLabel = "pi-controller.extra-port"
 )
 
 // AppManager deploys and removes catalog apps as Docker containers. Deploy and
@@ -402,6 +404,13 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 		web, _ = strconv.Atoi(fields[1])
 	}
 	resp.Endpoints = spec.endpoints(web)
+	if spec.endpointsExtra != nil {
+		extra := 0
+		if o, err := m.runner.Run(ctx, nil, "docker", "inspect", "-f", `{{index .Config.Labels "`+extraPortLabel+`"}}`, spec.container); err == nil {
+			extra, _ = strconv.Atoi(strings.TrimSpace(string(o)))
+		}
+		resp.Endpoints = spec.endpointsExtra(web, extra)
+	}
 	// An app deployed before the bind setting has no label and listens everywhere.
 	if len(fields) > 2 && resp.Phase == pb.AppPhase_APP_PHASE_RUNNING && resp.Message == "" {
 		if fields[2] == "all" {
