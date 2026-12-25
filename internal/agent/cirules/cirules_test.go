@@ -32,6 +32,7 @@ func TestRenderFillsEveryPlaceholder(t *testing.T) {
 	assert.NotContains(t, out, "@")
 	assert.Contains(t, out, "meta skuid != { 1234, 165536-231071, 300000-300009 } accept", "the user's own id and its whole sub-id range are judged")
 	assert.Contains(t, out, "ip daddr 192.168.1.5 tcp dport 3030 accept")
+	assert.Contains(t, out, "ct original protocol tcp ct original ip daddr 192.168.1.5 ct original proto-dst 3030 accept", "a port Docker publishes is judged by the address the job asked for, not the container's own")
 }
 
 // Every range a job must be kept out of is in the rules; this list is the contract, and the CI check has a listener in
@@ -54,6 +55,7 @@ func TestTheNodeItselfAndAllOfIPv6AreRefused(t *testing.T) {
 	require.NotEqual(t, -1, v6, "all of IPv6")
 	// The exceptions come first, so the git server and the stub resolver stay reachable.
 	assert.Less(t, line(lines, "tcp dport 80 accept"), local)
+	assert.Less(t, line(lines, "ct original protocol tcp ct original ip daddr 10.0.0.2"), line(lines, "172.16.0.0/12"), "the rewritten destination (a container's private address) is let through before the private ranges are refused")
 	assert.Less(t, line(lines, "th dport 53 accept"), local)
 }
 

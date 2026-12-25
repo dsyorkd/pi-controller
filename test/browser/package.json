@@ -1,0 +1,9 @@
+{
+  "name": "pi-controller-browser-test",
+  "private": true,
+  "description": "Drives the web UI in a real browser against a real controller and agent. See run.sh.",
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "1.63.0"
+  }
+}
