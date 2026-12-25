@@ -223,6 +223,14 @@ func (f *fakeSystemAgent) Processes(context.Context, *models.Node) (*pb.GetProce
 	return &pb.GetProcessesResponse{Known: true, Total: 1, Processes: []*pb.ProcessInfo{{Pid: 1, User: "root", Name: "systemd", Cmdline: "/sbin/init"}}}, nil
 }
 
+func (f *fakeSystemAgent) AccessControl(context.Context, *models.Node) (*pb.GetAccessControlResponse, error) {
+	f.calls = append(f.calls, "access-control")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetAccessControlResponse{Active: "apparmor", LsmKnown: true, Lsms: []string{"apparmor"}, Apparmor: &pb.AppArmorState{Present: true, Known: true}}, nil
+}
+
 func (f *fakeSystemAgent) Devices(context.Context, *models.Node) (*pb.GetDevicesResponse, error) {
 	f.calls = append(f.calls, "devices")
 	return &pb.GetDevicesResponse{UsbKnown: true, PciKnown: true, Usb: []*pb.UsbDevice{{Path: "1-1", VendorId: "0bda", ProductId: "8153", Product: "USB Ethernet"}}}, nil
@@ -521,6 +529,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/processes", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/devices", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/devices", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/access-control", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/access-control", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/jobs", "operator", http.StatusForbidden},
@@ -1250,6 +1260,14 @@ func TestTheProcessesViewIsAdminOnly(t *testing.T) {
 	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/processes", "", "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "systemd")
+}
+
+func TestTheAccessControlViewIsAdminOnly(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/access-control", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "apparmor")
 }
 
 func TestTheDevicesViewIsAdminOnly(t *testing.T) {

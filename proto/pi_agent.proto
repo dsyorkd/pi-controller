@@ -48,6 +48,7 @@ service PiAgentService {
   rpc GetProcesses(GetProcessesRequest) returns (GetProcessesResponse);
   rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
   rpc GetCertificates(GetCertificatesRequest) returns (GetCertificatesResponse);
+  rpc GetAccessControl(GetAccessControlRequest) returns (GetAccessControlResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -1514,4 +1515,57 @@ message GetCertificatesResponse {
   bool truncated = 6;
   bool can_change = 7;
   repeated string warnings = 8;
+}
+
+// Mandatory access control: SELinux and AppArmor. Read only; no mode, boolean or profile is changed from here.
+message GetAccessControlRequest {}
+
+message SeBoolean {
+  string name = 1;
+  bool on = 2;
+}
+
+message SePortLabel {
+  string label = 1;               // ssh_port_t
+  string protocol = 2;            // tcp, udp
+  string ports = 3;               // 2222 or 8000-8010
+}
+
+message SelinuxState {
+  bool present = 1;               // the kernel has SELinux (selinuxfs is there)
+  string mode = 2;                // enforcing, permissive or disabled
+  string config_mode = 3;         // what /etc/selinux/config sets for the next boot
+  string policy_type = 4;         // targeted, mls ...
+  bool booleans_known = 5;
+  repeated SeBoolean booleans = 6;
+  bool denials_known = 7;
+  int32 denial_count = 8;         // access denials found in the audit log since boot
+  repeated string recent_denials = 9;
+  bool ports_known = 10;
+  repeated SePortLabel local_ports = 11; // port labels added on this node (semanage port -l -C)
+  bool truncated = 12;
+}
+
+message AppArmorProfile {
+  string name = 1;
+  string mode = 2;                // enforce, complain, kill, unconfined ...
+}
+
+message AppArmorState {
+  bool present = 1;               // the kernel has AppArmor enabled
+  bool known = 2;                 // the profile list could be read
+  repeated AppArmorProfile profiles = 3;
+  int32 enforce_count = 4;
+  int32 complain_count = 5;
+  int32 other_count = 6;
+  bool truncated = 7;
+}
+
+message GetAccessControlResponse {
+  repeated string lsms = 1;       // the security modules the kernel runs, in order
+  bool lsm_known = 2;
+  string active = 3;              // selinux, apparmor or none
+  SelinuxState selinux = 4;
+  AppArmorState apparmor = 5;
+  repeated string warnings = 6;
 }

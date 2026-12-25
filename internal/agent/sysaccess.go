@@ -1,0 +1,209 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+// SELinux and AppArmor, read only. State comes from the kernel's own files where there are any (selinuxfs,
+// securityfs), and from the tools only for what has no file: booleans, local port labels and the audit log.
+
+const (
+	maxBooleans    = 600
+	maxProfiles    = 400
+	maxDenialLines = 10
+	denialShown    = 240
+)
+
+var (
+	reBoolean = regexp.MustCompile(`^([A-Za-z0-9_.-]{1,100})\s+-->\s+(on|off)\s*$`)
+	reDenial  = regexp.MustCompile(`avc:\s+denied\s+\{[^}]*\}.*`)
+	reAAMode  = regexp.MustCompile(`^(.+?) \(([a-z_ ]+)\)\s*$`)
+)
+
+func configValue(e sysEnv, path, key string) string {
+	f, err := os.Open(e.fs.path(path))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		l := strings.TrimSpace(sc.Text())
+		if k, v, ok := strings.Cut(l, "="); ok && strings.TrimSpace(k) == key && !strings.HasPrefix(l, "#") {
+			return cleanShown(strings.Trim(strings.TrimSpace(v), `"`), 0)
+		}
+	}
+	return ""
+}
+
+func collectLSMs(e sysEnv, r *pb.GetAccessControlResponse) {
+	b, err := os.ReadFile(e.fs.path("/sys/kernel/security/lsm"))
+	if err != nil {
+		return
+	}
+	r.LsmKnown = true
+	for _, m := range strings.Split(strings.TrimSpace(string(b)), ",") {
+		if m = cleanShown(m, 0); m != "" {
+			r.Lsms = append(r.Lsms, m)
+		}
+	}
+}
+
+func collectSelinux(ctx context.Context, e sysEnv) *pb.SelinuxState {
+	s := &pb.SelinuxState{Mode: "disabled"}
+	s.Present = pathExists(e.fs.path("/sys/fs/selinux")) && pathExists(e.fs.path("/sys/fs/selinux/enforce"))
+	s.ConfigMode = strings.ToLower(configValue(e, "/etc/selinux/config", "SELINUX"))
+	s.PolicyType = configValue(e, "/etc/selinux/config", "SELINUXTYPE")
+	if !s.Present {
+		return s
+	}
+	switch strings.TrimSpace(sysfsString(e, "/sys/fs/selinux", "enforce")) {
+	case "1":
+		s.Mode = "enforcing"
+	case "0":
+		s.Mode = "permissive"
+	default:
+		s.Mode = "unknown"
+	}
+	selinuxBooleans(ctx, e, s)
+	selinuxDenials(ctx, e, s)
+	selinuxPorts(ctx, e, s)
+	return s
+}
+
+func selinuxBooleans(ctx context.Context, e sysEnv, s *pb.SelinuxState) {
+	if !e.has("getsebool") {
+		return
+	}
+	out, err := e.run(ctx, "getsebool", "-a")
+	if err != nil && len(out) == 0 {
+		return
+	}
+	s.BooleansKnown = true
+	for _, l := range strings.Split(string(out), "\n") {
+		m := reBoolean.FindStringSubmatch(strings.TrimSpace(l))
+		if m == nil {
+			continue
+		}
+		if len(s.Booleans) >= maxBooleans {
+			s.Truncated = true
+			break
+		}
+		s.Booleans = append(s.Booleans, &pb.SeBoolean{Name: m[1], On: m[2] == "on"})
+	}
+	sort.Slice(s.Booleans, func(i, j int) bool { return s.Booleans[i].Name < s.Booleans[j].Name })
+}
+
+// selinuxDenials counts the access denials in the audit log since boot and keeps the last few. ausearch exits 1
+// when nothing matches, which is an answer; any other failure (no auditd, no permission) is "could not tell".
+func selinuxDenials(ctx context.Context, e sysEnv, s *pb.SelinuxState) {
+	// ausearch exits 1 both for "no matches" and for "could not open the audit log" (its message goes to stderr, which
+	// is not read), so the log has to be there before an empty answer can mean "no denials".
+	if !e.has("ausearch") || !pathExists(e.fs.path("/var/log/audit/audit.log")) {
+		return
+	}
+	out, err := e.run(ctx, "ausearch", "-m", "AVC,USER_AVC", "-ts", "boot", "--raw")
+	if err != nil && exitCode(err) != 1 {
+		return
+	}
+	s.DenialsKnown = true
+	var all []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if d := reDenial.FindString(l); d != "" {
+			all = append(all, cleanShown(d, denialShown))
+		}
+	}
+	s.DenialCount = toInt32(len(all))
+	if len(all) > maxDenialLines {
+		all = all[len(all)-maxDenialLines:]
+	}
+	s.RecentDenials = all
+}
+
+// selinuxPorts lists the port labels added on this node, such as the one a changed SSH port needs.
+func selinuxPorts(ctx context.Context, e sysEnv, s *pb.SelinuxState) {
+	if !e.has("semanage") {
+		return
+	}
+	out, err := e.run(ctx, "semanage", "port", "-l", "-C")
+	if err != nil {
+		return
+	}
+	s.PortsKnown = true
+	for _, l := range strings.Split(string(out), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 3 || strings.HasSuffix(f[0], ":") || f[0] == "SELinux" {
+			continue
+		}
+		s.LocalPorts = append(s.LocalPorts, &pb.SePortLabel{Label: cleanShown(f[0], 0), Protocol: cleanShown(f[1], 0), Ports: cleanShown(strings.Join(f[2:], " "), 0)})
+	}
+}
+
+func collectAppArmor(e sysEnv) *pb.AppArmorState {
+	a := &pb.AppArmorState{}
+	a.Present = strings.HasPrefix(strings.ToUpper(sysfsString(e, "/sys/module/apparmor/parameters", "enabled")), "Y")
+	if !a.Present {
+		return a
+	}
+	b, err := os.ReadFile(e.fs.path("/sys/kernel/security/apparmor/profiles"))
+	if err != nil {
+		return a
+	}
+	a.Known = true
+	for _, l := range strings.Split(string(b), "\n") {
+		m := reAAMode.FindStringSubmatch(strings.TrimSpace(l))
+		if m == nil {
+			continue
+		}
+		switch m[2] {
+		case "enforce":
+			a.EnforceCount++
+		case "complain":
+			a.ComplainCount++
+		default:
+			a.OtherCount++
+		}
+		if len(a.Profiles) >= maxProfiles {
+			a.Truncated = true
+			continue
+		}
+		a.Profiles = append(a.Profiles, &pb.AppArmorProfile{Name: cleanShown(m[1], 0), Mode: cleanShown(m[2], 0)})
+	}
+	sort.Slice(a.Profiles, func(i, j int) bool { return a.Profiles[i].Name < a.Profiles[j].Name })
+	return a
+}
+
+func collectAccessControl(ctx context.Context, e sysEnv) *pb.GetAccessControlResponse {
+	r := &pb.GetAccessControlResponse{Active: "none"}
+	collectLSMs(e, r)
+	r.Selinux = collectSelinux(ctx, e)
+	r.Apparmor = collectAppArmor(e)
+	switch {
+	case r.Selinux.Present && r.Apparmor.Present:
+		r.Active = "selinux"
+		r.Warnings = append(r.Warnings, "the kernel shows both SELinux and AppArmor; both are listed")
+	case r.Selinux.Present:
+		r.Active = "selinux"
+	case r.Apparmor.Present:
+		r.Active = "apparmor"
+	}
+	if r.Selinux.Present && r.Selinux.ConfigMode != "" && r.Selinux.ConfigMode != r.Selinux.Mode && r.Selinux.Mode != "unknown" {
+		r.Warnings = append(r.Warnings, "SELinux is "+r.Selinux.Mode+" now but /etc/selinux/config sets "+r.Selinux.ConfigMode+" for the next boot")
+	}
+	if r.Active == "apparmor" && !r.Apparmor.Known {
+		r.Warnings = append(r.Warnings, "the AppArmor profile list could not be read (it needs root)")
+	}
+	return r
+}
+
+// GetAccessControl reads the node's SELinux and AppArmor state.
+func (s *AgentService) GetAccessControl(ctx context.Context, _ *pb.GetAccessControlRequest) (*pb.GetAccessControlResponse, error) {
+	return collectAccessControl(ctx, realSysEnv()), nil
+}
