@@ -1,0 +1,19 @@
+# Secret scan settings (see .github/workflows/security.yml). The default rules stay on; the entries below are
+# the only things allowed, and each is a value that is not a secret.
+title = "pi-controller secret scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up tokens and keys that tests use as sample input"
+paths = [
+  '''internal/bootcfg/bootcfg_test\.go''',
+  '''internal/api/middleware/auth_test\.go''',
+  '''pkg/discovery/dnssd_test\.go''',
+]
+
+[[allowlists]]
+description = "A setting name built from a constant, not a key"
+paths = ['''internal/services/ca_holder\.go''']
+regexes = ['''caRootNodePrefix\+peerID''']
