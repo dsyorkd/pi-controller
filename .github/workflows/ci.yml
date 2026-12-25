@@ -117,7 +117,8 @@ jobs:
 
       - name: Start K3s
         run: |
-          docker run -d --name k3s --privileged --network host rancher/k3s:v1.31.4-k3s1 server --disable=metrics-server
+          # Keep this tag equal to DefaultK3sVersion (internal/services/k3s.go); a unit test checks it
+          docker run -d --name k3s --privileged --network host rancher/k3s:v1.34.13-k3s1 server --disable=metrics-server
           for i in $(seq 1 60); do
             docker exec k3s kubectl get nodes 2>/dev/null | grep -q ' Ready' && break
             sleep 3
