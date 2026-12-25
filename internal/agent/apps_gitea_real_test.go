@@ -30,7 +30,7 @@ func TestRealGiteaServer(t *testing.T) {
 	m.setupPoll = 2 * time.Second
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "gitea").Run() })
 	web, ssh := "13030", "12222"
-	pass := "Tr0ub4dor-and-more"
+	pass := `Tr0ub4dor-"and"\more$HOME`
 	deploy := func(password string, extra map[string]string) {
 		settings := map[string]string{"web_port": web, "ssh_port": ssh, "bind_address": "127.0.0.1", "admin_password": password}
 		for k, v := range extra {
@@ -111,10 +111,10 @@ func TestRealGiteaServer(t *testing.T) {
 	// Remove, keeping the data: the repositories stay. Deploy again over them with a new password.
 	require.NoError(t, m.Remove(&pb.RemoveAppRequest{App: "gitea"}))
 	m.Wait()
-	deploy("N3w-password-for-owner", map[string]string{SettingExistingData: "reuse"})
+	deploy(`N3w-pass\"word`, map[string]string{SettingExistingData: "reuse"})
 	code, _, _ = call("GET", "/api/v1/user", "owner", pass, "")
 	assert.Equal(t, 401, code, "the old password no longer works")
-	code, _, _ = call("GET", "/api/v1/repos/owner/keepme", "owner", "N3w-password-for-owner", "")
+	code, _, _ = call("GET", "/api/v1/repos/owner/keepme", "owner", `N3w-pass\"word`, "")
 	assert.Equal(t, 200, code, "the repository is still there")
 
 	// Only a removal that asks for it deletes them.

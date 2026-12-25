@@ -131,22 +131,42 @@ func finishGitea(ctx context.Context, m *AppManager, v map[string]string, _ int)
 		case <-time.After(m.setupPoll):
 		}
 	}
+	// The program that makes the account is given one throwaway password in its arguments (Gitea's command takes
+	// the password nowhere else), which any local user on the node could read from /proc while it runs. So that
+	// password is random, lives for a moment, and is replaced through Gitea's API by the real one, which only ever
+	// travels in the environment and in files only the container's user can read.
 	env := []string{"GITEA_ADMIN_PASSWORD=" + v["admin_password"]}
-	exec := func(script string) ([]byte, error) {
-		return m.runner.Run(ctx, env, "docker", "exec", "-e", "GITEA_ADMIN_PASSWORD", "gitea", "sh", "-c", script, "gitea", v["admin_user"], v["admin_email"])
+	out, err := m.runner.Run(ctx, env, "docker", "exec", "-e", "GITEA_ADMIN_PASSWORD", "gitea", "sh", "-c", giteaAdminScript, "gitea", v["admin_user"], v["admin_email"])
+	if err != nil {
+		return fmt.Errorf("could not make the administrator: %s", oneLine(out))
 	}
-	out, err := exec(`exec gitea admin user create --admin --username "$1" --email "$2" --password "$GITEA_ADMIN_PASSWORD" --must-change-password=false`)
-	if err == nil {
-		return nil
-	}
-	if strings.Contains(strings.ToLower(string(out)), "already exists") || strings.Contains(strings.ToLower(string(out)), "already used") {
-		if out2, err2 := exec(`exec gitea admin user change-password --username "$1" --password "$GITEA_ADMIN_PASSWORD" --must-change-password=false`); err2 != nil {
-			return fmt.Errorf("could not set the password of %s: %s", v["admin_user"], oneLine(out2))
-		}
-		return nil
-	}
-	return fmt.Errorf("could not make the administrator: %s", oneLine(out))
+	return nil
 }
+
+// giteaAdminScript makes the administrator (or takes over the existing account of that name), sets the real password
+// through the API, and checks that it signs in. It runs inside the container as the Gitea user, with the real
+// password in GITEA_ADMIN_PASSWORD. Nothing secret is on a command line except the one-time password, which is gone
+// a moment later. The temporary files are private to that user and removed on exit.
+const giteaAdminScript = `set -eu
+umask 077
+user=$1; email=$2
+d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+tmp=$(head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
+[ "${#tmp}" -ge 20 ] || { echo "could not make a one-time password"; exit 11; }
+if ! out=$(gitea admin user create --admin --username "$user" --email "$email" --password "$tmp" --must-change-password=false 2>&1); then
+  case "$out" in
+    *"already exists"*|*"already used"*)
+      gitea admin user change-password --username "$user" --password "$tmp" --must-change-password=false >/dev/null 2>&1 || { echo "could not take over the account $user"; exit 12; } ;;
+    *) echo "$out"; exit 13 ;;
+  esac
+fi
+esc=$(printf %s "$GITEA_ADMIN_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf '{"login_name":"%s","source_id":0,"password":"%s","must_change_password":false}' "$user" "$esc" > "$d/body"
+printf 'user = "%s:%s"\nrequest = "PATCH"\nheader = "Content-Type: application/json"\ndata-binary = "@%s/body"\nurl = "http://127.0.0.1:3000/api/v1/admin/users/%s"\nsilent\nfail\noutput = "/dev/null"\n' "$user" "$tmp" "$d" "$user" > "$d/set"
+curl -K "$d/set" || { echo "could not set the password"; exit 14; }
+printf 'user = "%s:%s"\nurl = "http://127.0.0.1:3000/api/v1/user"\nsilent\nfail\noutput = "/dev/null"\n' "$user" "$esc" > "$d/check"
+curl -K "$d/check" || { echo "the new password does not sign in"; exit 15; }
+`
 
 // oneLine shortens command output for a status message, and never carries more than the first lines.
 func oneLine(b []byte) string {

@@ -98,21 +98,26 @@ func TestGiteaAdministratorIsMadeWithThePasswordInTheEnvironmentOnly(t *testing.
 	c := g.execs[0]
 	assert.Contains(t, c.env, "GITEA_ADMIN_PASSWORD=Passw0rd-for-owner")
 	assert.Equal(t, []string{"spencer", "s@example.com"}, c.args[len(c.args)-2:])
-	assert.Contains(t, c.args[len(c.args)-4], "user create --admin")
-	assert.Contains(t, c.args[len(c.args)-4], "--must-change-password=false")
-	assert.NotContains(t, strings.Join(c.args, " "), "Passw0rd", "the password is passed by name")
+	assert.NotContains(t, strings.Join(c.args, " "), "Passw0rd", "the real password is passed by name only")
 	st, err := m.Status(context.Background(), "gitea")
 	require.NoError(t, err)
 	assert.NotContains(t, st.Message, "not finished")
 }
 
-func TestGiteaAnExistingAdministratorGetsTheNewPassword(t *testing.T) {
-	g := &giteaDocker{existing: true}
-	m := newGiteaApps(t, g)
-	require.NoError(t, m.Deploy(giteaRequest(map[string]string{SettingExistingData: "reuse"})))
-	m.Wait()
-	require.Len(t, g.execs, 2)
-	assert.Contains(t, g.execs[1].args[len(g.execs[1].args)-4], "change-password")
+// Gitea's own command takes a password only as an argument, which any local user can read from /proc. The script
+// gives it a one-time random one and sets the real password through the API from files only the container user reads.
+func TestGiteaAdminScriptKeepsTheRealPasswordOutOfArguments(t *testing.T) {
+	assert.NotContains(t, giteaAdminScript, "--password \"$GITEA_ADMIN_PASSWORD\"", "the real password is never an argument")
+	assert.Contains(t, giteaAdminScript, "--password \"$tmp\"", "the account is made with a one-time password")
+	assert.Contains(t, giteaAdminScript, "change-password", "an existing account of that name is taken over the same way")
+	assert.Contains(t, giteaAdminScript, "/api/v1/admin/users/", "the real password is set through the API")
+	assert.Contains(t, giteaAdminScript, "umask 077")
+	assert.Contains(t, giteaAdminScript, "rm -rf", "the temporary files are removed")
+	for _, line := range strings.Split(giteaAdminScript, "\n") {
+		if strings.Contains(line, "curl ") {
+			assert.NotContains(t, line, "GITEA_ADMIN_PASSWORD", "curl is given a file, not the password")
+		}
+	}
 }
 
 func TestGiteaAFailedAdministratorIsSaidPlainly(t *testing.T) {
