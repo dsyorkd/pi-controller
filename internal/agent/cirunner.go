@@ -446,7 +446,7 @@ func (c *CIRunner) writeUnits(ctx context.Context, uid int) error {
 	u := strconv.Itoa(uid)
 	sock := "/run/user/" + u + "/podman/podman.sock"
 	units := map[string]string{
-		ciPodmanUnit: "[Unit]\nDescription=Pi Controller: Podman socket for build jobs\nRequires=user@" + u + ".service " + ciRulesUnit + "\nAfter=user@" + u + ".service " + ciRulesUnit + "\nPartOf=" + ciRunnerUnit + "\n\n[Service]\nUser=" + ciUser + "\nEnvironment=XDG_RUNTIME_DIR=/run/user/" + u + "\nExecStart=/usr/bin/podman system service --time=0 unix://" + sock + "\nRestart=on-failure\n",
+		ciPodmanUnit: "[Unit]\nDescription=Pi Controller: Podman socket for build jobs\nRequires=user@" + u + ".service " + ciRulesUnit + "\nAfter=user@" + u + ".service " + ciRulesUnit + "\nPartOf=" + ciRunnerUnit + "\n\n[Service]\nUser=" + ciUser + "\nEnvironment=XDG_RUNTIME_DIR=/run/user/" + u + "\nExecStartPre=/bin/mkdir -p " + filepath.Dir(sock) + "\nExecStart=/usr/bin/podman system service --time=0 unix://" + sock + "\nRestart=on-failure\n",
 		ciRunnerUnit: "[Unit]\nDescription=Pi Controller: build job runner\nRequires=" + ciRulesUnit + " " + ciPodmanUnit + "\nAfter=" + ciRulesUnit + " " + ciPodmanUnit + " network-online.target\nWants=network-online.target\n\n[Service]\nUser=" + ciUser + "\nWorkingDirectory=" + c.p.workdir + "\nEnvironment=XDG_RUNTIME_DIR=/run/user/" + u + "\nEnvironment=DOCKER_HOST=unix://" + sock + "\nEnvironment=HOME=" + c.p.home + "\nExecStartPre=+" + c.g.exe + " ci-check\nExecStart=" + c.p.binary + " daemon --once -c " + c.p.config + "\nRestart=always\nRestartSec=5\nPrivateTmp=yes\n\n[Install]\nWantedBy=multi-user.target\n",
 	}
 	for name, text := range units {
