@@ -149,6 +149,12 @@ job() {
   : > /tmp/job.last
   asjob podman run --rm "${SAFE[@]}" --memory 128m --pids-limit 50 "${IMAGE}" sh -c 'cat /etc/resolv.conf; wget -T 4 -O /dev/null "$1"' sh "${target}" > /tmp/job.last 2>&1
 }
+# True when the other end answered at all. A public site may turn away a shared runner address with an HTTP error (it
+# did, with 403, for api.github.com); that answer still proves the job got out, which is all this asks.
+job_gets_an_answer() {
+  job "$1" && return 0
+  grep -q 'server returned error: HTTP/' /tmp/job.last
+}
 # Positive controls: before any rule exists, the job user and a job with a network reach every one of these, so a
 # "refused" below can only come from the rules and not from a listener that was never there.
 for u in "${PRIVATE[@]}" "${GIT_URL}"; do
@@ -210,7 +216,7 @@ check "the job user reaches the internet" test "$(reach https://api.github.com/)
 
 # the same from inside a job with Podman's own networking on
 check "a job with a network reaches the git server address" job "${GIT_URL}"
-check "a job with a network reaches the internet"           job https://api.github.com/
+check "a job with a network reaches the internet"           job_gets_an_answer https://api.github.com/
 for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 100.64.1.1:8000/; do
   check "a job with a network is refused ${u}" not job "${u}"
 done
