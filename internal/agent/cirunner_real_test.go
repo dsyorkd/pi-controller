@@ -165,9 +165,20 @@ func TestRealCIJob(t *testing.T) {
 	require.True(t, status.Enabled, "%+v", status)
 	require.Empty(t, status.GuardError)
 	t.Logf("status: %+v", status)
+	if out, _ := sh("systemctl is-active pi-ci-podman.service"); !strings.Contains(out, "active") || strings.Contains(out, "inactive") {
+		by, _ := sh("id -u pi-ci")
+		hand, _ := sh("timeout 10 setpriv --reuid pi-ci --regid pi-ci --init-groups env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/lib/pi-ci XDG_RUNTIME_DIR=/run/user/" + by + " /usr/bin/podman system service --time=2 unix:///run/user/" + by + "/podman/by-hand.sock 2>&1")
+		t.Logf("the Podman socket unit is not active; by hand it says:\n%s", hand)
+	}
 	dump := func() {
-		out, _ := sh("journalctl -u pi-ci-runner.service -u pi-ci-podman.service --no-pager -n 80")
-		t.Logf("runner log:\n%s", out)
+		// The runner restarts in a loop while the Podman socket is missing, so the first words of each unit say more than
+		// the last lines do.
+		out, _ := sh("journalctl -u pi-ci-podman.service -o cat --no-pager | grep -v -e '^Started' -e '^Stopped' -e '^pi-ci-podman.service' | sort | uniq -c | sort -rn | head -15")
+		t.Logf("what the Podman socket unit said:\n%s", out)
+		out, _ = sh("journalctl -u pi-ci-runner.service -o cat --no-pager | grep -v -e '^Started' -e '^Stopped' -e '^Starting' -e '^pi-ci-runner.service' | sort | uniq -c | sort -rn | head -15")
+		t.Logf("what the runner said:\n%s", out)
+		out, _ = sh("systemctl show pi-ci-podman.service -p ExecMainStatus -p Result -p NRestarts; ls -la /run/user/$(id -u pi-ci) 2>&1 | head; loginctl list-users 2>&1")
+		t.Logf("socket unit state:\n%s", out)
 	}
 
 	// A repository with the workflow in it. The push that adds it starts the jobs.
