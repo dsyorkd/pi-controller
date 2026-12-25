@@ -511,3 +511,15 @@ func TestSavingAnArrayMakesTheFileWhenThereIsNone(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, strings.Count(l.conf(t), "# pi-controller"))
 }
+
+func TestSavingUsesTheNameInDevMdWhenMdadmPrintsTheKernelName(t *testing.T) {
+	l := newRaidLab(t)
+	l.briefLine = "ARRAY /dev/md0 metadata=1.2 UUID=1a2b3c4d:5e6f7a8b:9c0d1e2f:3a4b5c6d"
+	require.NoError(t, os.MkdirAll(filepath.Join(l.fs.root, "dev/md"), 0o755))
+	require.NoError(t, os.Symlink("../md0", filepath.Join(l.fs.root, "dev/md/data")))
+	require.NoError(t, os.MkdirAll(filepath.Join(l.fs.root, "etc/mdadm"), 0o755))
+	req := l.confirmed(t, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	_, err := applyRaid(context.Background(), l.sysEnv, req)
+	require.NoError(t, err)
+	require.Contains(t, l.conf(t), "ARRAY /dev/md/data metadata=1.2 UUID=")
+}

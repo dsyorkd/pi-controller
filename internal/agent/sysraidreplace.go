@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -140,7 +141,30 @@ func raidConfLine(ctx context.Context, e sysEnv, name string) (line, uuid string
 	if m == nil {
 		return "", "", fmt.Errorf("mdadm gave no UUID for %s", name)
 	}
+	// mdadm prints /dev/mdN when the array's name belongs to another host; the name it was made with is the stable
+	// one, and it is the link in /dev/md that points here.
+	if f := strings.Fields(line); f[1] == "/dev/"+name {
+		if stable := raidStableName(e, name); stable != "" {
+			f[1] = "/dev/md/" + stable
+			line = strings.Join(f, " ")
+		}
+	}
 	return line, strings.ToLower(strings.ReplaceAll(m[1], ":", "")), nil
+}
+
+// raidStableName is the name in /dev/md that points to this array, if there is exactly one.
+func raidStableName(e sysEnv, name string) string {
+	ents, _ := os.ReadDir(e.fs.path("/dev/md"))
+	found := ""
+	for _, en := range ents {
+		if t, err := os.Readlink(e.fs.path("/dev/md/" + en.Name())); err == nil && filepath.Base(t) == name && reRaidName.MatchString(en.Name()) {
+			if found != "" {
+				return ""
+			}
+			found = en.Name()
+		}
+	}
+	return found
 }
 
 // raidConfNew works out the file as it would be: our line for this array added or replaced. It says why not when the
