@@ -199,7 +199,7 @@ func (localeChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb
 	case have == n.keymap:
 		p.Refused = "the console keyboard layout is already " + n.keymap
 	}
-	p.Steps = []string{"localectl set-keymap " + name}
+	p.Steps = []string{"localectl --no-convert set-keymap " + name}
 	p.Warnings = []string{"This changes the layout of the node's own screen and keyboard (the text console). It does not change how keys are read over SSH, and it needs a restart of the console to show everywhere."}
 	return p, nil
 }
@@ -234,9 +234,10 @@ func (localeChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *
 	s.snapshot("/etc/vconsole.conf")
 	var undo []string
 	if n.keymap != "" {
-		undo = []string{localectl, "set-keymap", n.keymap}
+		undo = []string{localectl, "--no-convert", "set-keymap", n.keymap}
 	}
-	err = s.run(ctx, undo, localectl, "set-keymap", name)
+	// --no-convert: without it localectl also writes an X11 layout file that is not saved here, so a rollback would leave it changed.
+	err = s.run(ctx, undo, localectl, "--no-convert", "set-keymap", name)
 	s.markWritten("/etc/vconsole.conf")
 	return err
 }

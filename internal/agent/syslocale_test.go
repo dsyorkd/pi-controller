@@ -15,6 +15,9 @@ import (
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
+// keymapCalls records the set-keymap commands the fake saw; a command without --no-convert is not faked and fails.
+var keymapCalls []string
+
 // localeNode fakes localectl with its state kept in the files it would write (/etc/locale.conf, /etc/vconsole.conf),
 // so putting a file back also puts the node back.
 func localeNode(t *testing.T, lang, keymap string) (sysEnv, *struct{ lang, keymap string }) {
@@ -36,6 +39,7 @@ func localeNode(t *testing.T, lang, keymap string) (sysEnv, *struct{ lang, keyma
 	}
 	require.NoError(t, os.MkdirAll(filepath.Join(e.fs.root, "etc"), 0o755))
 	st := &struct{ lang, keymap string }{}
+	keymapCalls = nil
 	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		switch strings.Join(append([]string{name}, args...), " ") {
 		case "localectl status":
@@ -60,8 +64,9 @@ func localeNode(t *testing.T, lang, keymap string) (sysEnv, *struct{ lang, keyma
 			}
 			return nil, os.WriteFile(filepath.Join(e.fs.root, "etc/locale.conf"), []byte("LANG="+v+"\n"), 0o644)
 		}
-		if len(args) == 2 && name == "localectl" && args[0] == "set-keymap" {
-			return nil, os.WriteFile(filepath.Join(e.fs.root, "etc/vconsole.conf"), []byte("KEYMAP="+args[1]+"\n"), 0o644)
+		if len(args) == 3 && name == "localectl" && args[0] == "--no-convert" && args[1] == "set-keymap" {
+			keymapCalls = append(keymapCalls, strings.Join(args, " "))
+			return nil, os.WriteFile(filepath.Join(e.fs.root, "etc/vconsole.conf"), []byte("KEYMAP="+args[2]+"\n"), 0o644)
 		}
 		return nil, errors.New("not faked: " + name + " " + strings.Join(args, " "))
 	}
@@ -135,6 +140,7 @@ func TestAKeyboardLayoutIsSetAndPutBackUnlessConfirmed(t *testing.T) {
 	require.NoError(t, localeChange{}.verify(context.Background(), e, req))
 	require.Eventually(t, func() bool { g, _ := c.get(e, ch.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
 	assert.Equal(t, "uk", readLocale(context.Background(), e).keymap)
+	assert.Equal(t, []string{"--no-convert set-keymap de", "--no-convert set-keymap uk"}, keymapCalls, "the change and its undo both keep localectl from writing the X11 layout")
 }
 
 func TestAnUnsetLanguageIsPutBackAsUnset(t *testing.T) {
