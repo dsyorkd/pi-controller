@@ -166,8 +166,14 @@ DNS_ADDRS="127.0.0.53"
 others=0
 for f in /run/systemd/resolve/resolv.conf /etc/resolv.conf; do
   while read -r ns; do
-    case " ${DNS_ADDRS//,/} " in *" ${ns} "*) continue ;; esac
-    case "${ns}" in 127.*|0.*|169.254.*|22[4-9].*|23[0-9].*) continue ;; esac
+    case " ${DNS_ADDRS//,/} " in
+      *" ${ns} "*) continue ;;
+      *) ;;
+    esac
+    case "${ns}" in
+      127.*|0.*|169.254.*|22[4-9].*|23[0-9].*) continue ;;
+      *) ;;
+    esac
     if grep -qxF "${ns}" <<<"${OWN_ADDRS}"; then continue; fi
     if [[ "${others}" -ge 3 ]]; then continue; fi
     others=$((others + 1))

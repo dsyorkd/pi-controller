@@ -57,18 +57,9 @@ const maxID int64 = 4294967294
 
 // Render fills the placeholders. It refuses values that could change what the rules say.
 func Render(p Params) (string, error) {
-	if p.JobUID < 1 {
-		return "", fmt.Errorf("the job user's id must be above 0, not %d", p.JobUID)
-	}
-	if len(p.SubIDs) == 0 {
-		return "", fmt.Errorf("the job user has no sub-id range: processes under another user inside a container would not be judged")
-	}
-	ids := []string{strconv.Itoa(p.JobUID)}
-	for _, r := range p.SubIDs {
-		if r.Start < 1 || r.Count < 1 || int64(r.Start)+int64(r.Count)-1 > maxID {
-			return "", fmt.Errorf("the sub-id range %d+%d is not a usable range", r.Start, r.Count)
-		}
-		ids = append(ids, fmt.Sprintf("%d-%d", r.Start, int64(r.Start)+int64(r.Count)-1))
+	ids, err := idSet(p)
+	if err != nil {
+		return "", err
 	}
 	a, err := netip.ParseAddr(p.GitAddr)
 	if err != nil || !a.Is4() {
@@ -77,24 +68,53 @@ func Render(p Params) (string, error) {
 	if p.GitPort < 1 || p.GitPort > 65535 {
 		return "", fmt.Errorf("the git server port %d is not a port", p.GitPort)
 	}
-	dns := []string{StubResolver}
-	for _, d := range p.DNS {
-		da, err := netip.ParseAddr(d)
-		if err != nil || !da.Is4() {
-			return "", fmt.Errorf("the name server %q must be an IPv4 address", d)
-		}
-		if why := UnusableNameServer(da); why != "" && da.String() != StubResolver {
-			return "", fmt.Errorf("the name server %s cannot be allowed to jobs: it is %s", da, why)
-		}
-		if da.String() != StubResolver && !contains(dns, da.String()) {
-			dns = append(dns, da.String())
-		}
-	}
-	if len(dns) > MaxNameServers+1 {
-		return "", fmt.Errorf("at most %d name servers can be allowed to jobs, not %d", MaxNameServers, len(dns)-1)
+	dns, err := nameServerSet(p.DNS)
+	if err != nil {
+		return "", err
 	}
 	r := strings.NewReplacer("@DNS_ADDRS@", "{ "+strings.Join(dns, ", ")+" }", "@JOB_UIDS@", "{ "+strings.Join(ids, ", ")+" }", "@GIT_ADDR@", a.String(), "@GIT_PORT@", strconv.Itoa(p.GitPort))
 	return r.Replace(template), nil
+}
+
+// idSet lists the job user's own id and its sub-id ranges, as nftables writes them.
+func idSet(p Params) ([]string, error) {
+	if p.JobUID < 1 {
+		return nil, fmt.Errorf("the job user's id must be above 0, not %d", p.JobUID)
+	}
+	if len(p.SubIDs) == 0 {
+		return nil, fmt.Errorf("the job user has no sub-id range: processes under another user inside a container would not be judged")
+	}
+	ids := []string{strconv.Itoa(p.JobUID)}
+	for _, r := range p.SubIDs {
+		if r.Start < 1 || r.Count < 1 || int64(r.Start)+int64(r.Count)-1 > maxID {
+			return nil, fmt.Errorf("the sub-id range %d+%d is not a usable range", r.Start, r.Count)
+		}
+		ids = append(ids, fmt.Sprintf("%d-%d", r.Start, int64(r.Start)+int64(r.Count)-1))
+	}
+	return ids, nil
+}
+
+// nameServerSet is the stub resolver followed by the given servers, each once. It refuses a server that is not an IPv4
+// address, one that must never be opened to jobs, and more than MaxNameServers of them.
+func nameServerSet(servers []string) ([]string, error) {
+	dns := []string{StubResolver}
+	for _, d := range servers {
+		da, err := netip.ParseAddr(d)
+		if err != nil || !da.Is4() {
+			return nil, fmt.Errorf("the name server %q must be an IPv4 address", d)
+		}
+		if da.String() == StubResolver || contains(dns, da.String()) {
+			continue
+		}
+		if why := UnusableNameServer(da); why != "" {
+			return nil, fmt.Errorf("the name server %s cannot be allowed to jobs: it is %s", da, why)
+		}
+		dns = append(dns, da.String())
+	}
+	if len(dns) > MaxNameServers+1 {
+		return nil, fmt.Errorf("at most %d name servers can be allowed to jobs, not %d", MaxNameServers, len(dns)-1)
+	}
+	return dns, nil
 }
 
 // Template is the file as written, with its placeholders. The CI check reads this same file.
