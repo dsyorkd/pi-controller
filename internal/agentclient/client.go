@@ -1146,3 +1146,49 @@ func (c *Client) GetWifi(ctx context.Context, node *models.Node) (*pb.WifiView, 
 	}
 	return resp, nil
 }
+
+// GetCIRunner reads the state of build jobs on a node.
+func (c *Client) GetCIRunner(ctx context.Context, node *models.Node) (*pb.CIRunnerStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetCIRunner(ctx, &pb.GetCIRunnerRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s build jobs: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// EnableCIRunner turns build jobs on. Making the user, loading the rules and unpacking the runner can take minutes on a
+// small node, so it has a long wait. The registration token is passed on and kept nowhere.
+func (c *Client) EnableCIRunner(ctx context.Context, node *models.Node, req *pb.EnableCIRunnerRequest) (*pb.CIRunnerStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 10*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.EnableCIRunner(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s turning build jobs on: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// DisableCIRunner turns build jobs off.
+func (c *Client) DisableCIRunner(ctx context.Context, node *models.Node) (*pb.CIRunnerStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.DisableCIRunner(ctx, &pb.DisableCIRunnerRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s turning build jobs off: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}

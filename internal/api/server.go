@@ -581,6 +581,10 @@ func (s *Server) setupRoutes() {
 			nodes.GET("/:id/system/wifi", s.requireRole("admin"), sysHandler.Wifi)
 			nodes.GET("/:id/system/bootline", s.requireRole("admin"), sysHandler.BootLine)
 			nodes.POST("/:id/system/bootline", s.requireRole("admin"), sysHandler.BootLineAction)
+			// Build jobs: off until an admin turns them on.
+			nodes.GET("/:id/ci-runner", s.requireRole("admin"), sysHandler.CIRunner)
+			nodes.POST("/:id/ci-runner", s.requireRole("admin"), sysHandler.EnableCIRunner)
+			nodes.DELETE("/:id/ci-runner", s.requireRole("admin"), sysHandler.DisableCIRunner)
 			nodes.GET("/:id/system/piconfig", s.requireRole("admin"), sysHandler.PiConfig)
 			nodes.POST("/:id/system/piconfig", s.requireRole("admin"), sysHandler.PiConfigAction)
 			nodes.POST("/:id/system/power/plan", s.requireRole("admin"), sysHandler.PlanPower)

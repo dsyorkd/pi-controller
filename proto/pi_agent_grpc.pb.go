@@ -76,6 +76,9 @@ const (
 	PiAgentService_GetAppStatus_FullMethodName              = "/pi_agent.PiAgentService/GetAppStatus"
 	PiAgentService_PlanFormat_FullMethodName                = "/pi_agent.PiAgentService/PlanFormat"
 	PiAgentService_ApplyFormat_FullMethodName               = "/pi_agent.PiAgentService/ApplyFormat"
+	PiAgentService_GetCIRunner_FullMethodName               = "/pi_agent.PiAgentService/GetCIRunner"
+	PiAgentService_EnableCIRunner_FullMethodName            = "/pi_agent.PiAgentService/EnableCIRunner"
+	PiAgentService_DisableCIRunner_FullMethodName           = "/pi_agent.PiAgentService/DisableCIRunner"
 )
 
 // PiAgentServiceClient is the client API for PiAgentService service.
@@ -156,6 +159,10 @@ type PiAgentServiceClient interface {
 	// change: the plan names what is on the disk, and the request must repeat its name and serial.
 	PlanFormat(ctx context.Context, in *FormatRequest, opts ...grpc.CallOption) (*FormatPlan, error)
 	ApplyFormat(ctx context.Context, in *FormatRequest, opts ...grpc.CallOption) (*FormatResult, error)
+	// The runner for build jobs. Off until someone turns it on; every call is for the node's admin only.
+	GetCIRunner(ctx context.Context, in *GetCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error)
+	EnableCIRunner(ctx context.Context, in *EnableCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error)
+	DisableCIRunner(ctx context.Context, in *DisableCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error)
 }
 
 type piAgentServiceClient struct {
@@ -745,6 +752,36 @@ func (c *piAgentServiceClient) ApplyFormat(ctx context.Context, in *FormatReques
 	return out, nil
 }
 
+func (c *piAgentServiceClient) GetCIRunner(ctx context.Context, in *GetCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CIRunnerStatus)
+	err := c.cc.Invoke(ctx, PiAgentService_GetCIRunner_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) EnableCIRunner(ctx context.Context, in *EnableCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CIRunnerStatus)
+	err := c.cc.Invoke(ctx, PiAgentService_EnableCIRunner_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) DisableCIRunner(ctx context.Context, in *DisableCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CIRunnerStatus)
+	err := c.cc.Invoke(ctx, PiAgentService_DisableCIRunner_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PiAgentServiceServer is the server API for PiAgentService service.
 // All implementations must embed UnimplementedPiAgentServiceServer
 // for forward compatibility.
@@ -823,6 +860,10 @@ type PiAgentServiceServer interface {
 	// change: the plan names what is on the disk, and the request must repeat its name and serial.
 	PlanFormat(context.Context, *FormatRequest) (*FormatPlan, error)
 	ApplyFormat(context.Context, *FormatRequest) (*FormatResult, error)
+	// The runner for build jobs. Off until someone turns it on; every call is for the node's admin only.
+	GetCIRunner(context.Context, *GetCIRunnerRequest) (*CIRunnerStatus, error)
+	EnableCIRunner(context.Context, *EnableCIRunnerRequest) (*CIRunnerStatus, error)
+	DisableCIRunner(context.Context, *DisableCIRunnerRequest) (*CIRunnerStatus, error)
 	mustEmbedUnimplementedPiAgentServiceServer()
 }
 
@@ -1003,6 +1044,15 @@ func (UnimplementedPiAgentServiceServer) PlanFormat(context.Context, *FormatRequ
 }
 func (UnimplementedPiAgentServiceServer) ApplyFormat(context.Context, *FormatRequest) (*FormatResult, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ApplyFormat not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetCIRunner(context.Context, *GetCIRunnerRequest) (*CIRunnerStatus, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetCIRunner not implemented")
+}
+func (UnimplementedPiAgentServiceServer) EnableCIRunner(context.Context, *EnableCIRunnerRequest) (*CIRunnerStatus, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EnableCIRunner not implemented")
+}
+func (UnimplementedPiAgentServiceServer) DisableCIRunner(context.Context, *DisableCIRunnerRequest) (*CIRunnerStatus, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DisableCIRunner not implemented")
 }
 func (UnimplementedPiAgentServiceServer) mustEmbedUnimplementedPiAgentServiceServer() {}
 func (UnimplementedPiAgentServiceServer) testEmbeddedByValue()                        {}
@@ -2044,6 +2094,60 @@ func _PiAgentService_ApplyFormat_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_GetCIRunner_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCIRunnerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetCIRunner(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetCIRunner_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetCIRunner(ctx, req.(*GetCIRunnerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_EnableCIRunner_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EnableCIRunnerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).EnableCIRunner(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_EnableCIRunner_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).EnableCIRunner(ctx, req.(*EnableCIRunnerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_DisableCIRunner_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DisableCIRunnerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).DisableCIRunner(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_DisableCIRunner_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).DisableCIRunner(ctx, req.(*DisableCIRunnerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PiAgentService_ServiceDesc is the grpc.ServiceDesc for PiAgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -2274,6 +2378,18 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ApplyFormat",
 			Handler:    _PiAgentService_ApplyFormat_Handler,
+		},
+		{
+			MethodName: "GetCIRunner",
+			Handler:    _PiAgentService_GetCIRunner_Handler,
+		},
+		{
+			MethodName: "EnableCIRunner",
+			Handler:    _PiAgentService_EnableCIRunner_Handler,
+		},
+		{
+			MethodName: "DisableCIRunner",
+			Handler:    _PiAgentService_DisableCIRunner_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
