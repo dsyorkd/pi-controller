@@ -65,6 +65,7 @@ const (
 	changeKindHosts      = "hosts"
 	changeKindSwap       = "swap"
 	changeKindLocale     = "locale"
+	changeKindModule     = "module"
 	netbootRefusedReason = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
@@ -286,6 +287,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return swapChange{}, nil
 	case changeKindLocale:
 		return localeChange{}, nil
+	case changeKindModule:
+		return moduleChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -437,7 +440,7 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 				}
 			}
 		case "cmd":
-			if swapUndoSkippable(e, u.Argv) {
+			if swapUndoSkippable(e, u.Argv) || moduleUndoSkippable(e, u.Argv) {
 				break
 			}
 			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil && !alreadyUndone(u.Argv, string(out)) && !undoneByExit(u.Argv, err) {
@@ -973,6 +976,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindSwap
 	case changeKindLocale:
 		return changeKindLocale
+	case changeKindModule:
+		return changeKindModule + ":" + moduleKey(ch.GetModuleName())
 	}
 	return ""
 }
