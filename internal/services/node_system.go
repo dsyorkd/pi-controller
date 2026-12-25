@@ -39,6 +39,7 @@ type SystemAgent interface {
 	Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlResponse, error)
 	Hosts(ctx context.Context, node *models.Node) (*pb.GetHostsResponse, error)
 	Swap(ctx context.Context, node *models.Node) (*pb.GetSwapResponse, error)
+	Locale(ctx context.Context, node *models.Node) (*pb.GetLocaleResponse, error)
 	Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error)
 	Logs(ctx context.Context, node *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error)
 	Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error)
@@ -254,6 +255,19 @@ func (s *NodeSystemService) Swap(ctx context.Context, nodeID uint) (*pb.GetSwapR
 		return nil, err
 	}
 	out, err := s.agent.Swap(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Locale reads a node's language and console keyboard layout. It only reads, so it is not recorded.
+func (s *NodeSystemService) Locale(ctx context.Context, nodeID uint) (*pb.GetLocaleResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Locale(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
