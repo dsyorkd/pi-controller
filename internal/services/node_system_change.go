@@ -78,6 +78,10 @@ type SystemChangeRequest struct {
 	AccountComment string   `json:"account_comment,omitempty"`
 	AccountGroups  []string `json:"account_groups,omitempty"`
 	AccountSudo    string   `json:"account_sudo,omitempty"` // yes or no
+	// the hosts file
+	HostsAction string   `json:"hosts_action,omitempty"` // add or remove
+	HostsIP     string   `json:"hosts_ip,omitempty"`
+	HostsNames  []string `json:"hosts_names,omitempty"`
 }
 
 // String is what a log line or an error shows for a request: never the passphrase.
@@ -119,7 +123,7 @@ const (
 	changeConfirm  = 120  // seconds the node waits for a confirmation before rolling back
 )
 
-var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true, "sysctl": true, "wifi": true, "account": true}
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true, "sysctl": true, "wifi": true, "account": true, "hosts": true}
 
 // toPB checks a request's shape (the node checks its meaning) so the audit
 // trail and the agent only ever see short, plain values.
@@ -127,13 +131,13 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 	if !changeKinds[r.Kind] {
 		return nil, fmt.Errorf("%w: unknown change %q", ErrInvalidInput, r.Kind)
 	}
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, r.AccountGroups} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, r.AccountGroups, r.HostsNames} {
 		if len(list) > maxChangeList {
 			return nil, fmt.Errorf("%w: too many values", ErrInvalidInput)
 		}
 	}
 	// Every value is limited in length and may not hold a line break.
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP, r.WifiAction, r.WifiSSID, r.WifiSecurity, r.WifiProfile, r.AccountAction, r.AccountName, r.AccountGroup, r.AccountShell, r.AccountComment, r.AccountSudo}, r.AccountGroups} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP, r.WifiAction, r.WifiSSID, r.WifiSecurity, r.WifiProfile, r.AccountAction, r.AccountName, r.AccountGroup, r.AccountShell, r.AccountComment, r.AccountSudo, r.HostsAction, r.HostsIP}, r.AccountGroups, r.HostsNames} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
@@ -154,7 +158,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint, SecurityAction: r.SecurityAction, SecurityEnabled: r.SecurityEnabled,
 		SysctlAction: r.SysctlAction, SysctlKey: r.SysctlKey, SysctlValue: r.SysctlValue, AckRisk: r.AckRisk, SecurityJail: r.SecurityJail, SecurityIp: r.SecurityIP,
 		WifiAction: r.WifiAction, WifiSsid: r.WifiSSID, WifiPassphrase: r.WifiPassphrase, WifiSecurity: r.WifiSecurity, WifiHidden: r.WifiHidden, WifiProfile: r.WifiProfile,
-		AccountAction: r.AccountAction, AccountName: r.AccountName, AccountGroup: r.AccountGroup, AccountShell: r.AccountShell, AccountComment: r.AccountComment, AccountGroups: r.AccountGroups, AccountSudo: r.AccountSudo}, nil
+		AccountAction: r.AccountAction, AccountName: r.AccountName, AccountGroup: r.AccountGroup, AccountShell: r.AccountShell, AccountComment: r.AccountComment, AccountGroups: r.AccountGroups, AccountSudo: r.AccountSudo, HostsAction: r.HostsAction, HostsIp: r.HostsIP, HostsNames: r.HostsNames}, nil
 }
 
 // target is a short description for the audit trail.
@@ -180,6 +184,8 @@ func (r SystemChangeRequest) target() string {
 			t += " from " + r.FirewallSource
 		}
 		return t
+	case "hosts":
+		return r.HostsAction + " " + r.HostsIP + " " + strings.Join(r.HostsNames, " ")
 	case "account":
 		t := r.AccountAction + " " + r.AccountName
 		if r.AccountGroup != "" {
@@ -383,6 +389,8 @@ func (s *NodeSystemService) verifyChange(ctx context.Context, node *models.Node,
 		return s.verifySecurity(ctx, node, req)
 	case "sysctl":
 		return s.verifySysctl(ctx, node, req)
+	case "hosts":
+		return s.verifyHosts(ctx, node, req)
 	case "dns":
 		// systemd-resolved lists its local stub here, so only a plain resolv.conf can be compared.
 		if inv.GetDns().GetResolver() == "static" {
@@ -596,4 +604,37 @@ func (s *NodeSystemService) verifySysctl(ctx context.Context, node *models.Node,
 		return nil
 	}
 	return fmt.Errorf("the node does not list %s", req.SysctlKey)
+}
+
+// verifyHosts reads the hosts file again and checks that the line is there, or gone.
+func (s *NodeSystemService) verifyHosts(ctx context.Context, node *models.Node, req SystemChangeRequest) error {
+	r, err := s.agent.Hosts(ctx, node)
+	if err != nil {
+		return fmt.Errorf("the node's hosts file could not be read: %w", err)
+	}
+	want := map[string]bool{}
+	for _, n := range req.HostsNames {
+		want[strings.ToLower(strings.TrimSpace(n))] = true
+	}
+	for _, e := range r.GetEntries() {
+		if !e.GetOurs() || len(e.GetNames()) != len(want) {
+			continue
+		}
+		same := true
+		for _, n := range e.GetNames() {
+			if !want[strings.ToLower(n)] {
+				same = false
+			}
+		}
+		if same && net.ParseIP(e.GetIp()) != nil && net.ParseIP(e.GetIp()).Equal(net.ParseIP(strings.TrimSpace(req.HostsIP))) {
+			if req.HostsAction == "remove" {
+				return fmt.Errorf("the node still has that line in its hosts file")
+			}
+			return nil
+		}
+	}
+	if req.HostsAction == "remove" {
+		return nil
+	}
+	return fmt.Errorf("the node's hosts file does not hold the new line")
 }

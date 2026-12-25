@@ -41,6 +41,7 @@ service PiAgentService {
   rpc GetJobs(GetJobsRequest) returns (GetJobsResponse);
   rpc GetLogs(GetLogsRequest) returns (GetLogsResponse);
   rpc GetAccounts(GetAccountsRequest) returns (GetAccountsResponse);
+  rpc GetHosts(GetHostsRequest) returns (GetHostsResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -501,6 +502,9 @@ message SystemChange {
   string account_comment = 49;   // create_user: the full name or note
   repeated string account_groups = 50; // create_user: other groups to join
   string account_sudo = 51;      // create_user and set_sudo: yes or no
+  string hosts_action = 52;      // kind "hosts": add or remove
+  string hosts_ip = 53;          // the address the names stand for
+  repeated string hosts_names = 54; // one or more host names
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -1304,4 +1308,26 @@ message GetLogsResponse {
   repeated LogEntry entries = 1;   // oldest first
   bool truncated = 2;              // more matched than were returned, or the journal read was cut short
   int32 scanned = 3;               // how many journal entries were looked at
+}
+
+// The hosts file: which names the node resolves without asking DNS. Entries Pi Controller added are marked and
+// can be taken away from here; the others are shown and left alone.
+message GetHostsRequest {}
+
+message HostsEntry {
+  string ip = 1;
+  repeated string names = 2;
+  string comment = 3;
+  int32 line = 4;
+  bool ours = 5;                  // added from here (carries the Pi Controller marker): can be removed from here
+  bool locked = 6;                // localhost or the node's own name: never changed from here
+}
+
+message GetHostsResponse {
+  bool known = 1;                 // the file could be read
+  bool can_change = 2;            // it is a plain file this agent may replace
+  string hostname = 3;
+  repeated HostsEntry entries = 4;
+  repeated string warnings = 5;
+  bool truncated = 6;
 }

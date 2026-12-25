@@ -37,6 +37,7 @@ type SystemAgent interface {
 	GetPiConfig(ctx context.Context, node *models.Node) (*pb.PiConfigView, error)
 	PiConfigAction(ctx context.Context, node *models.Node, req *pb.PiConfigRequest) (*pb.PiConfigView, error)
 	Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlResponse, error)
+	Hosts(ctx context.Context, node *models.Node) (*pb.GetHostsResponse, error)
 	Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error)
 	Logs(ctx context.Context, node *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error)
 	Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error)
@@ -226,6 +227,19 @@ func (s *NodeSystemService) Sysctl(ctx context.Context, nodeID uint) (*pb.GetSys
 		return nil, err
 	}
 	out, err := s.agent.Sysctl(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Hosts reads a node's hosts file. It only reads, so it is not recorded.
+func (s *NodeSystemService) Hosts(ctx context.Context, nodeID uint) (*pb.GetHostsResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Hosts(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}

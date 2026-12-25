@@ -62,6 +62,7 @@ const (
 	changeKindNTP        = "ntp"
 	changeKindDNS        = "dns"
 	changeKindAccount    = "account"
+	changeKindHosts      = "hosts"
 	netbootRefusedReason = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
@@ -277,6 +278,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return wifiChange{}, nil
 	case changeKindAccount:
 		return accountChange{}, nil
+	case changeKindHosts:
+		return hostsChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -955,6 +958,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindWifi + ":" + ch.GetInterface()
 	case changeKindAccount:
 		return changeKindAccount + ":" + ch.GetAccountName()
+	case changeKindHosts:
+		return changeKindHosts
 	}
 	return ""
 }
