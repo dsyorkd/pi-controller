@@ -795,6 +795,21 @@ func (c *Client) Modules(ctx context.Context, node *models.Node) (*pb.GetModules
 	return resp, nil
 }
 
+// Devices reads the node's USB and PCI devices.
+func (c *Client) Devices(ctx context.Context, node *models.Node) (*pb.GetDevicesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetDevices(ctx, &pb.GetDevicesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s devices: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // Processes reads the node's running processes.
 func (c *Client) Processes(ctx context.Context, node *models.Node) (*pb.GetProcessesResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

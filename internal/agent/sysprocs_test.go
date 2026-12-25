@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"unicode"
@@ -95,4 +96,63 @@ func TestTheRealProcIsReadable(t *testing.T) {
 		assert.Positive(t, p.Pid)
 		assert.NotEmpty(t, p.Name, "pid %d", p.Pid)
 	}
+}
+
+func TestMoreSecretShapesAreHiddenAndAnUnknownShapePassesThrough(t *testing.T) {
+	cases := map[string]string{
+		"curl https://bob:hunter2@example.org/x":    "hunter2",
+		"curl -H Authorization: Bearer abc123def":   "abc123def",
+		"curl -H Authorization: Basic dXNlcjpwdw==": "dXNlcjpwdw==",
+		"tool --auth-header=x Bearer topsecret":     "topsecret",
+		"curl -u admin:s3cret https://example.org":  "s3cret",
+		"mysql -uroot -pSECRETPW db":                "SECRETPW",
+		"psql postgres://app:pa55@db/app":           "pa55",
+	}
+	for cmd, secret := range cases {
+		args := strings.Split(cmd, " ")
+		got := cleanedCmd(args)
+		assert.NotContains(t, got, secret, cmd)
+	}
+	// Not every shape is known: a secret in a form the rules do not know is shown. This test documents that the
+	// hiding is only for common shapes, so nobody takes it for a guarantee.
+	assert.Contains(t, cleanedCmd([]string{"app", "--connect", "user/plainpw@db"}), "plainpw")
+	assert.Contains(t, cleanedCmd([]string{"mysql", "-uroot", "-h", "db"}), "-uroot", "-u with the name stuck to it is not a secret")
+}
+
+func TestAProcessWhoseOwnerCannotBeReadIsNotShownAsRoot(t *testing.T) {
+	e := procNode(t)
+	require.NoError(t, os.Remove(e.fs.path("proc/2/status")))
+	r := collectProcesses(context.Background(), e)
+	for _, p := range r.Processes {
+		if p.Pid == 2 {
+			assert.Equal(t, "unknown", p.User)
+		}
+	}
+}
+
+func TestANodeWithMoreProcessesThanTheLimitSaysSoAndReadsTheLowestPidsFirst(t *testing.T) {
+	e := fakeEnv(t, nil, nil)
+	writeFile(t, e.fs.root, "etc/passwd", "root:x:0:0:root:/root:/bin/bash\n")
+	n := maxProcsRead + 50
+	for pid := 1; pid <= n; pid++ {
+		writeFile(t, e.fs.root, fmt.Sprintf("proc/%d/stat", pid), statLine(pid, "p", "S", 1, 0, 0, 1, 1, 10))
+	}
+	r := collectProcesses(context.Background(), e)
+	assert.EqualValues(t, n, r.Total)
+	assert.EqualValues(t, maxProcsRead, r.Read)
+	assert.True(t, r.Incomplete)
+	assert.True(t, r.Truncated)
+	assert.Len(t, r.Processes, maxProcsShown)
+	assert.Contains(t, strings.Join(r.Warnings, " "), "lowest pids first")
+	for _, p := range r.Processes {
+		assert.LessOrEqual(t, p.Pid, int64(maxProcsRead), "pid 4001 and up were not read")
+	}
+}
+
+func TestAnEndedRequestStopsTheScan(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := collectProcesses(ctx, procNode(t))
+	assert.True(t, r.Incomplete)
+	assert.Empty(t, r.Processes)
 }

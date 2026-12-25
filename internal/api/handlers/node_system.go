@@ -404,6 +404,22 @@ func (h *NodeSystemHandler) Modules(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Devices returns the node's USB and PCI devices. Admin only; read only.
+func (h *NodeSystemHandler) Devices(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Devices(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's devices") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Processes returns the node's running processes. Admin only (command lines can hold secrets); read only.
 func (h *NodeSystemHandler) Processes(c *gin.Context) {
 	if h.unavailable(c) {

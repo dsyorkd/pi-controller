@@ -42,6 +42,7 @@ type SystemAgent interface {
 	Locale(ctx context.Context, node *models.Node) (*pb.GetLocaleResponse, error)
 	Modules(ctx context.Context, node *models.Node) (*pb.GetModulesResponse, error)
 	Processes(ctx context.Context, node *models.Node) (*pb.GetProcessesResponse, error)
+	Devices(ctx context.Context, node *models.Node) (*pb.GetDevicesResponse, error)
 	Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error)
 	Logs(ctx context.Context, node *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error)
 	Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error)
@@ -283,6 +284,19 @@ func (s *NodeSystemService) Modules(ctx context.Context, nodeID uint) (*pb.GetMo
 		return nil, err
 	}
 	out, err := s.agent.Modules(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Devices reads a node's USB and PCI devices. It only reads, so it is not recorded.
+func (s *NodeSystemService) Devices(ctx context.Context, nodeID uint) (*pb.GetDevicesResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Devices(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
