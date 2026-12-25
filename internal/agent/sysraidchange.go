@@ -49,6 +49,9 @@ type raidState struct {
 	mounts      []string
 	holders     []string
 	holdsRoot   bool
+	swap        bool
+	openBy      []string
+	openNote    string
 	listedFstab string
 }
 
@@ -64,7 +67,8 @@ func readRaidState(ctx context.Context, e sysEnv, name string) (*raidState, erro
 	}
 	st := &raidState{name: name, level: raidSysfs(e, name, "level"), disks: disks,
 		syncAction: raidSysfs(e, name, "sync_action"), arrayState: raidSysfs(e, name, "array_state"), members: raidMembers(e, name),
-		mounts: sc.mounts["/dev/"+name], holders: holderNames(e, name), holdsRoot: sc.root[name]}
+		mounts: sc.mounts["/dev/"+name], holders: holderNames(e, name), holdsRoot: sc.root[name], swap: sc.swaps["/dev/"+name]}
+	st.openBy, st.openNote = openOnDevice(ctx, e, "/dev/"+name)
 	if d, err := readFormatDisk(ctx, e, "/dev/"+name); err == nil {
 		st.listedFstab = partitionFstabRefusal(e, d, "/dev/"+name)
 	} else {
@@ -78,6 +82,9 @@ func raidArrayRefusals(st *raidState) []string {
 	var r []string
 	if st.holdsRoot {
 		r = append(r, fmt.Sprintf("%s holds the root file system, so it is not changed from here", st.name))
+	}
+	if st.disks <= 0 {
+		r = append(r, fmt.Sprintf("the number of devices %s should have could not be read, so what taking a member out would leave cannot be worked out", st.name))
 	}
 	if st.arrayState == "inactive" || st.arrayState == "" {
 		r = append(r, fmt.Sprintf("%s is not running (state %q)", st.name, st.arrayState))
@@ -275,6 +282,14 @@ func planRaidStop(p *pb.RaidPlan, st *raidState) []string {
 	if st.listedFstab != "" {
 		r = append(r, st.listedFstab)
 	}
+	if st.swap {
+		r = append(r, fmt.Sprintf("%s is used as swap; turn the swap off first", st.name))
+	}
+	if len(st.openBy) > 0 {
+		r = append(r, fmt.Sprintf("%s is open by %s", st.name, strings.Join(st.openBy, ", ")))
+	} else if st.openNote != "" {
+		r = append(r, st.openNote)
+	}
 	p.Summary = fmt.Sprintf("Stop the array %s", st.name)
 	p.Before = fmt.Sprintf("%s (%s) is running with %d members", st.name, st.level, len(st.members))
 	p.After = fmt.Sprintf("%s is stopped; its members keep their data and RAID metadata", st.name)
@@ -357,7 +372,10 @@ func applyRaidCreate(ctx context.Context, e sysEnv, req *pb.RaidRequest, res *pb
 	path := "/dev/md/" + req.GetArray()
 	fail := func(err error) error {
 		res.Steps = append(res.Steps, "the change failed: "+err.Error())
-		undoRaidCreate(ctx, e, req.GetArray(), devs, res)
+		// The clean-up has its own time: the change may have failed because the time for it ran out.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), raidWait)
+		defer cancel()
+		undoRaidCreate(cctx, e, req.GetArray(), devs, res)
 		return status.Errorf(codes.Internal, "the array was not made (%v)", err)
 	}
 	args := append([]string{"--create", path, "--run", "--metadata=1.2", "--level=" + strings.TrimPrefix(req.GetLevel(), "raid"),
@@ -379,28 +397,54 @@ func applyRaidCreate(ctx context.Context, e sysEnv, req *pb.RaidRequest, res *pb
 	return nil
 }
 
-// undoRaidCreate stops a failed array and erases its members' metadata, but only when the array is provably the one
-// made here: it carries the name, and its members are exactly these devices. Otherwise it is left alone.
+// undoRaidCreate takes away what a failed create made, and only that. An array is stopped only when it is provably
+// the one made here: it carries the name and its members are exactly these devices. A device's RAID metadata is
+// erased only when it shows a RAID signature now, which the plan saw it did not have, and it is not a member of any
+// running array. Anything else is left alone and a step says so.
 func undoRaidCreate(ctx context.Context, e sysEnv, array string, devs []string, res *pb.RaidResult) {
-	name := raidKernelName(e, array)
-	if name == "" {
-		res.Steps = append(res.Steps, "no array "+array+" exists, so there is nothing to stop")
-		return
+	if name := raidKernelName(e, array); name != "" {
+		got := memberSet(raidMembers(e, name))
+		if strings.Join(got, ",") != strings.Join(devs, ",") {
+			res.Steps = append(res.Steps, "the array "+array+" is not exactly the one made here, so it was left alone")
+			return
+		}
+		if err := raidRun(ctx, e, res, "--stop", "/dev/"+name); err != nil {
+			res.Steps = append(res.Steps, "the array could not be stopped again: "+err.Error())
+			return
+		}
 	}
-	got := memberSet(raidMembers(e, name))
-	if strings.Join(got, ",") != strings.Join(devs, ",") {
-		res.Steps = append(res.Steps, "the array "+array+" is not exactly the one made here, so it was left alone")
-		return
+	cleared := true
+	for _, d := range devs {
+		switch {
+		case raidMemberOfRunning(e, d):
+			res.Steps = append(res.Steps, d+" is a member of a running array, so its metadata was left alone")
+			cleared = false
+		case fsType(ctx, e, d) != "linux_raid_member":
+			// nothing was written there
+		default:
+			if err := raidRun(ctx, e, res, "--zero-superblock", d); err != nil {
+				res.Steps = append(res.Steps, "the metadata of "+d+" could not be erased: "+err.Error())
+				cleared = false
+			}
+		}
 	}
-	if err := raidRun(ctx, e, res, "--stop", "/dev/"+name); err != nil {
-		res.Steps = append(res.Steps, "the array could not be stopped again: "+err.Error())
-		return
+	res.Undone = cleared
+}
+
+// raidMemberOfRunning says whether a device is a member of any array that is running now.
+func raidMemberOfRunning(e sysEnv, dev string) bool {
+	ents, _ := os.ReadDir(e.fs.path(sysBlockDir))
+	for _, en := range ents {
+		if !strings.HasPrefix(en.Name(), "md") || !pathExists(e.fs.path(filepath.Join(sysBlockDir, en.Name(), "md"))) {
+			continue
+		}
+		for _, m := range raidMembers(e, en.Name()) {
+			if m.Device == dev {
+				return true
+			}
+		}
 	}
-	if err := raidRun(ctx, e, res, append([]string{"--zero-superblock"}, devs...)...); err != nil {
-		res.Steps = append(res.Steps, "the metadata could not be erased: "+err.Error())
-		return
-	}
-	res.Undone = true
+	return false
 }
 
 func applyRaidSpare(ctx context.Context, e sysEnv, req *pb.RaidRequest, res *pb.RaidResult) error {

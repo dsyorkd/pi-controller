@@ -50,6 +50,9 @@ func newRaidLab(t *testing.T) *raidLab {
 		if name != "mdadm" {
 			return inner(ctx, name, args...)
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err // a command given a context that has run out does not run
+		}
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		key := "mdadm " + strings.Join(args, " ")
@@ -69,10 +72,13 @@ func newRaidLab(t *testing.T) *raidLab {
 			for _, d := range args {
 				if strings.HasPrefix(d, "/dev/sd") {
 					l.addMember("md127", strings.TrimPrefix(d, "/dev/"), "in_sync", 0)
+					l.fstype[d] = "linux_raid_member"
 				}
 			}
 			require.NoError(l.t, os.MkdirAll(filepath.Join(l.fs.root, "dev/md"), 0o755))
 			require.NoError(l.t, os.Symlink("../md127", filepath.Join(l.fs.root, "dev/md", array)))
+		case args[0] == "--zero-superblock":
+			delete(l.fstype, args[1])
 		case args[0] == "--stop":
 			require.NoError(l.t, os.RemoveAll(l.sysfs(strings.TrimPrefix(args[1], "/dev/")+"/md")))
 		case len(args) == 3 && args[1] == "--add":
@@ -172,7 +178,7 @@ func TestAFailedArrayThatIsProvablyOursIsStoppedAndWipedOtherwiseLeftAlone(t *te
 	res, err := applyRaid(context.Background(), l.sysEnv, req)
 	require.Error(t, err)
 	require.True(t, res.Undone)
-	require.Contains(t, l.ran(), "mdadm --stop /dev/md127\nmdadm --zero-superblock /dev/sdb1 /dev/sdb2")
+	require.Contains(t, l.ran(), "mdadm --stop /dev/md127\nmdadm --zero-superblock /dev/sdb1\nmdadm --zero-superblock /dev/sdb2")
 
 	// Another array under the same name, with other members, is not touched.
 	l2 := newRaidLab(t)
@@ -283,4 +289,103 @@ func TestTheArrayThatHoldsTheRootFileSystemIsNeverChanged(t *testing.T) {
 	l.has = func(b string) bool { return false }
 	_, err := planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "stop", Array: "md0"})
 	require.ErrorContains(t, err, "mdadm is not installed")
+}
+
+func TestAStopIsRefusedForSwapAndForAnArraySomethingHasOpen(t *testing.T) {
+	l := newRaidLab(t)
+	stop := &pb.RaidRequest{Action: "stop", Array: "md0"}
+	writeFile(t, l.fs.root, "proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n/dev/md0 partition 1000 0 -2\n")
+	p, _ := planRaid(context.Background(), l.sysEnv, stop)
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "is used as swap")
+	writeFile(t, l.fs.root, "proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n")
+	writeFile(t, l.fs.root, "proc/4321/comm", "postgres\n")
+	l.open["/dev/md0"] = "/dev/md0: 4321m"
+	p, _ = planRaid(context.Background(), l.sysEnv, stop)
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "is open by postgres (pid 4321)")
+	delete(l.open, "/dev/md0")
+	l.has = func(b string) bool { return b != "fuser" && (b == "mdadm" || b == "lsblk" || b == "blkid") }
+	p, _ = planRaid(context.Background(), l.sysEnv, stop)
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "fuser (the psmisc package) is not installed")
+	require.Empty(t, l.ran())
+}
+
+func TestTheCleanUpAfterAFailedMakeStillRunsWhenTheTimeForTheChangeRanOut(t *testing.T) {
+	l := newRaidLab(t)
+	req := l.confirmed(t, createReq("raid1", "/dev/sdb1", "/dev/sdb2"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	orig := l.run
+	l.run = func(c context.Context, name string, args ...string) ([]byte, error) {
+		out, err := orig(c, name, args...)
+		if name == "mdadm" && args[0] == "--create" {
+			cancel() // the time for the change runs out right after mdadm made the array
+			return out, errors.New("signal: killed")
+		}
+		return out, err
+	}
+	l.runLong = l.run
+	res, err := applyRaid(ctx, l.sysEnv, req)
+	require.Error(t, err)
+	require.True(t, res.Undone, "%v", res.Steps)
+	require.Contains(t, l.ran(), "mdadm --stop /dev/md127")
+	require.Contains(t, l.ran(), "mdadm --zero-superblock /dev/sdb1")
+}
+
+func TestARaidSignatureLeftByAFailedMakeIsErasedOnlyWhereItIsOurs(t *testing.T) {
+	l := newRaidLab(t)
+	req := l.confirmed(t, createReq("raid1", "/dev/sdb1", "/dev/sdb2"))
+	orig := l.run
+	l.run = func(c context.Context, name string, args ...string) ([]byte, error) {
+		if name == "mdadm" && args[0] == "--create" {
+			// mdadm wrote its metadata to sdb1 and then gave up before there was an array; sdb2 was never touched
+			l.mu.Lock()
+			l.fstype["/dev/sdb1"] = "linux_raid_member"
+			l.cmds = append(l.cmds, "mdadm "+strings.Join(args, " "))
+			l.mu.Unlock()
+			return []byte("mdadm: failed"), errors.New("exit status 1")
+		}
+		return orig(c, name, args...)
+	}
+	l.runLong = l.run
+	res, err := applyRaid(context.Background(), l.sysEnv, req)
+	require.Error(t, err)
+	require.True(t, res.Undone)
+	require.Contains(t, l.ran(), "mdadm --zero-superblock /dev/sdb1")
+	require.NotContains(t, l.ran(), "--zero-superblock /dev/sdb2")
+	require.NotContains(t, l.ran(), "--stop")
+
+	// A device that is a member of a running array is not touched, whatever blkid says.
+	l2 := newRaidLab(t)
+	req = l2.confirmed(t, createReq("raid1", "/dev/sdb1", "/dev/sdb2"))
+	orig = l2.run
+	l2.run = func(c context.Context, name string, args ...string) ([]byte, error) {
+		if name == "mdadm" && args[0] == "--create" {
+			l2.mu.Lock()
+			l2.fstype["/dev/sdb1"] = "linux_raid_member"
+			l2.addMember("md0", "sdb1", "in_sync", 2)
+			l2.mu.Unlock()
+			return []byte("mdadm: failed"), errors.New("exit status 1")
+		}
+		return orig(c, name, args...)
+	}
+	l2.runLong = l2.run
+	res, err = applyRaid(context.Background(), l2.sysEnv, req)
+	require.Error(t, err)
+	require.False(t, res.Undone)
+	require.NotContains(t, l2.ran(), "--zero-superblock")
+	require.Contains(t, strings.Join(res.Steps, "\n"), "member of a running array")
+}
+
+func TestACountOfDevicesThatCannotBeReadRefusesInsteadOfSwitchingTheCheckOff(t *testing.T) {
+	l := newRaidLab(t)
+	require.NoError(t, os.Remove(filepath.Join(l.fs.root, "sys/block/md0/md/raid_disks")))
+	p, err := planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "remove", Array: "md0", Device: "/dev/sdd1"})
+	require.NoError(t, err)
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "could not be read")
+	writeFile(t, l.fs.root, "sys/block/md0/md/raid_disks", "999999\n")
+	p, _ = planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "remove", Array: "md0", Device: "/dev/sdd1"})
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "could not be read")
+	writeFile(t, l.fs.root, "sys/block/md0/md/raid_disks", "2\n")
+	p, _ = planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "remove", Array: "md0", Device: "/dev/sdd1"})
+	require.Empty(t, p.Refusals)
 }
