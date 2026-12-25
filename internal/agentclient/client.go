@@ -825,6 +825,21 @@ func (c *Client) StorageLayout(ctx context.Context, node *models.Node) (*pb.GetS
 	return resp, nil
 }
 
+// Firmware reads the node's BIOS, UEFI or bootloader version and the updates on offer.
+func (c *Client) Firmware(ctx context.Context, node *models.Node) (*pb.GetFirmwareResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetFirmware(ctx, &pb.GetFirmwareRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s firmware: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // Certificates reads the node's trusted certificate authorities added by hand.
 func (c *Client) Certificates(ctx context.Context, node *models.Node) (*pb.GetCertificatesResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
