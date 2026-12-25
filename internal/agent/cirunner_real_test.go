@@ -146,6 +146,18 @@ func TestRealCIJob(t *testing.T) {
 		t.Logf("turning jobs on, try %d: %v", try, enableErr)
 		time.Sleep(time.Duration(try*20) * time.Second)
 	}
+	if enableErr != nil {
+		// Say what the job user itself sees, since the sign-in error is cut short.
+		for _, cmd := range []string{
+			"nft list table inet pi_ci",
+			"setpriv --reuid pi-ci --regid pi-ci --init-groups curl -sS -m 5 -o /dev/null -w 'job user to Git server: %{http_code}' " + gitURL + "/api/v1/version",
+			"setpriv --reuid pi-ci --regid pi-ci --init-groups curl -sS -m 5 -o /dev/null -w 'job user to node address, other port: %{http_code}' http://" + node + ":22/",
+			"ip -4 addr",
+		} {
+			diag, derr := sh(cmd + " 2>&1")
+			t.Logf("$ %s\n%s (%v)", cmd, diag, derr)
+		}
+	}
 	require.NoError(t, enableErr)
 	status := c.Status(ctx)
 	require.True(t, status.Enabled, "%+v", status)
