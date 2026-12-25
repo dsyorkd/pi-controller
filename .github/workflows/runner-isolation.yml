@@ -1,0 +1,31 @@
+name: Runner isolation
+
+# Shows on a real machine what keeps a CI job apart from the node it runs on (see test/runner-isolation/run.sh).
+on:
+  pull_request:
+    paths:
+      - "test/runner-isolation/**"
+      - ".github/workflows/runner-isolation.yml"
+      - "internal/agent/ci*.go"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolation:
+    name: Job isolation on a real runner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install what the check needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q podman uidmap nftables
+          podman --version
+          stat -fc %T /sys/fs/cgroup
+
+      - name: Run the isolation checks
+        run: sudo bash test/runner-isolation/run.sh
