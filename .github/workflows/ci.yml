@@ -227,3 +227,20 @@ jobs:
       - name: Show BIND log on failure
         if: failure()
         run: docker logs bind --tail 50 || true
+
+  real-tools:
+    name: Node changes on the real firewall and SSH tools
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # ufw, nftables and sshd each run in a throw-away ubuntu:24.04 container; see test/real/run.sh
+      - name: Run the real-tool tests
+        run: test/real/run.sh
