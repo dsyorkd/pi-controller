@@ -38,6 +38,8 @@ service PiAgentService {
   rpc GetSensors(GetSensorsRequest) returns (GetSensorsResponse);
   rpc GetWifi(GetWifiRequest) returns (WifiView);
   rpc GetSysctl(GetSysctlRequest) returns (GetSysctlResponse);
+  rpc GetJobs(GetJobsRequest) returns (GetJobsResponse);
+  rpc GetLogs(GetLogsRequest) returns (GetLogsResponse);
   rpc GetAccounts(GetAccountsRequest) returns (GetAccountsResponse);
 
   // Package management with the node's own package manager, as one job at a
@@ -1241,4 +1243,65 @@ message GetAccountsResponse {
   repeated AccountGroup groups = 6;
   repeated string warnings = 7;
   bool truncated = 8;
+}
+
+// Scheduled jobs: systemd timers, cron files, user crontabs and the run-parts folders. Read only.
+message GetJobsRequest {}
+
+message JobTimer {
+  string unit = 1;          // backup.timer
+  string activates = 2;     // backup.service
+  string description = 3;
+  string enabled = 4;       // the unit file state: enabled, disabled, static, masked...
+  string active = 5;        // active or inactive
+  int64 next_unix = 6;      // seconds since 1970, 0 when it will not run again by itself
+  int64 last_unix = 7;      // 0 when it never ran
+}
+
+message JobCron {
+  string schedule = 1;      // 0 3 * * 1, or @reboot, @daily...
+  string user = 2;
+  string command = 3;       // clipped
+  string file = 4;          // /etc/crontab, /etc/cron.d/x or a user's crontab
+  int32 line = 5;
+  bool user_crontab = 6;
+}
+
+message JobPeriodic {
+  string folder = 1;        // hourly, daily, weekly or monthly
+  repeated string scripts = 2;
+}
+
+message GetJobsResponse {
+  bool timers_known = 1;
+  bool cron_known = 2;      // at least one cron file or folder could be read
+  repeated JobTimer timers = 3;
+  repeated JobCron cron = 4;
+  repeated JobPeriodic periodic = 5;
+  repeated string warnings = 6;
+  bool truncated = 7;
+}
+
+// The journal, with filters. Read only.
+message GetLogsRequest {
+  string unit = 1;          // one unit, for example ssh.service; empty for all
+  int32 priority = 2;       // 0 (emergency) to 7 (debug): this and anything more serious; -1 or 7 for all
+  string since = 3;         // 15m, 1h, 6h, 1d or 7d
+  string boot = 4;          // current, previous or all
+  bool kernel = 5;          // kernel messages only
+  string text = 6;          // keep entries whose message holds this text, ignoring case
+  int32 lines = 7;          // 1 to 1000, newest
+}
+
+message LogEntry {
+  int64 time_ms = 1;
+  int32 priority = 2;
+  string source = 3;        // the unit, or the program's name
+  string message = 4;       // clipped
+}
+
+message GetLogsResponse {
+  repeated LogEntry entries = 1;   // oldest first
+  bool truncated = 2;              // more matched than were returned, or the journal read was cut short
+  int32 scanned = 3;               // how many journal entries were looked at
 }
