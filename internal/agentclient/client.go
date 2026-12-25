@@ -735,6 +735,21 @@ func (c *Client) Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlRe
 	return resp, nil
 }
 
+// Hosts reads the node's hosts file.
+func (c *Client) Hosts(ctx context.Context, node *models.Node) (*pb.GetHostsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetHosts(ctx, &pb.GetHostsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s hosts: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // Swap reads the node's swap areas.
 func (c *Client) Swap(ctx context.Context, node *models.Node) (*pb.GetSwapResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

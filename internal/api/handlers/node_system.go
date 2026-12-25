@@ -340,6 +340,22 @@ func (h *NodeSystemHandler) Sysctl(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Hosts returns the node's hosts file. Admin only; read only.
+func (h *NodeSystemHandler) Hosts(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Hosts(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's hosts file") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Swap returns the node's swap areas. Admin only; read only.
 func (h *NodeSystemHandler) Swap(c *gin.Context) {
 	if h.unavailable(c) {
