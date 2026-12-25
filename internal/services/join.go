@@ -58,6 +58,10 @@ type JoinRequest struct {
 	AgentCertFingerprint string
 	// Replace confirms that a node with the same MAC address should be taken over.
 	Replace bool
+	// ReplaceByName lets a replacement with a new MAC address take over the live node that has this name. Only an
+	// admin approving a join request sets it, after seeing which node it is (the MAC address stays the proof for
+	// tokens, so a token can never take over a node by name).
+	ReplaceByName bool
 	// self marks the controller registering its own machine.
 	self bool
 }
@@ -199,33 +203,51 @@ func (s *JoinService) finishJoin(result *JoinResult, isNew bool, fingerprint str
 // upsertNode registers the node, or re-registers it when its MAC address is
 // already known, and stores its new agent token.
 func upsertNode(tx *gorm.DB, req JoinRequest, agentToken string) (*models.Node, bool, error) {
+	node, isNew, _, err := upsertNodeWas(tx, req, agentToken)
+	return node, isNew, err
+}
+
+// upsertNodeWas is upsertNode that also says which MAC address a taken-over node had, when the takeover was by name.
+func upsertNodeWas(tx *gorm.DB, req JoinRequest, agentToken string) (*models.Node, bool, string, error) {
 	// Removing a node only marks its row deleted, and the row still holds
 	// the unique name and MAC address. Purge it so the machine, or a
 	// replacement with the same name, can join again.
 	if err := tx.Unscoped().
 		Where("deleted_at IS NOT NULL AND (mac_address = ? OR name = ?)", req.MACAddress, req.Name).
 		Delete(&models.Node{}).Error; err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
 
 	existing, err := registeredNode(tx, req.MACAddress)
 	if err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
 	if err := checkReplace(existing, req.Replace, req.self); err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
 
 	var node models.Node
 	isNew := false
+	oldMAC := ""
+	named, err := takeoverByName(tx, req, existing)
+	if err != nil {
+		return nil, false, "", err
+	}
 	lookup := tx.Where("mac_address = ?", req.MACAddress).First(&node)
 	switch {
+	case named != nil:
+		// The same node with another network card: keep its record (and with it its cluster and role), change its MAC.
+		node, oldMAC = *named, named.MACAddress
+		node.MACAddress = req.MACAddress
 	case lookup.Error == nil:
 	case errors.Is(lookup.Error, gorm.ErrRecordNotFound):
+		if err := checkNameFree(tx, req.Name); err != nil {
+			return nil, false, "", err
+		}
 		node = models.Node{MACAddress: req.MACAddress, Status: models.NodeStatusDiscovered, Role: models.NodeRoleWorker}
 		isNew = true
 	default:
-		return nil, false, lookup.Error
+		return nil, false, "", lookup.Error
 	}
 	node.Name = req.Name
 	node.IPAddress = req.IPAddress
@@ -247,11 +269,11 @@ func upsertNode(tx *gorm.DB, req JoinRequest, agentToken string) (*models.Node, 
 	node.LastSeen = time.Now()
 	if err := tx.Save(&node).Error; err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
-			return nil, false, errors.Wrap(ErrAlreadyExists, "a node with that name already exists")
+			return nil, false, "", errors.Wrap(ErrAlreadyExists, "a node with that name already exists")
 		}
-		return nil, false, err
+		return nil, false, "", err
 	}
-	return &node, isNew, nil
+	return &node, isNew, oldMAC, nil
 }
 
 // RegisterLocal registers the machine running the API as a node, without a

@@ -75,6 +75,47 @@ func registeredNode(tx *gorm.DB, mac string) (*models.Node, error) {
 	return &n, nil
 }
 
+// registeredByName returns the live node with this name, or nil.
+func registeredByName(tx *gorm.DB, name string) (*models.Node, error) {
+	var n models.Node
+	res := tx.Where("name = ?", name).Limit(1).Find(&n)
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, nil
+	}
+	return &n, nil
+}
+
+// checkNameFree refuses a new machine whose name belongs to another node, and says what to do about it.
+func checkNameFree(tx *gorm.DB, name string) error {
+	other, err := registeredByName(tx, name)
+	if err != nil {
+		return err
+	}
+	if other == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: a node named %q is already registered with another MAC address. If this is the same machine with a new network card, or a clone, an admin approves its join request with Replace ticked; if it is another machine, give it another name", ErrAlreadyExists, name)
+}
+
+// takeoverByName finds the node a replacement with a new MAC address takes over, when an admin approved that by name.
+// It is nil unless the request asks for it, no node has the MAC address, and a live node has the name.
+func takeoverByName(tx *gorm.DB, req JoinRequest, existing *models.Node) (*models.Node, error) {
+	if !req.ReplaceByName || !req.Replace || req.self || existing != nil {
+		return nil, nil
+	}
+	named, err := registeredByName(tx, req.Name)
+	if err != nil || named == nil {
+		return nil, err
+	}
+	if err := checkReplace(named, true, false); err != nil {
+		return nil, err
+	}
+	return named, nil
+}
+
 // checkReplace decides whether a join may take over an existing node.
 func checkReplace(existing *models.Node, replace, self bool) error {
 	if existing == nil || self {
@@ -90,12 +131,23 @@ func checkReplace(existing *models.Node, replace, self bool) error {
 }
 
 // replacesNode describes the node a request would take over, for the admin.
-func (s *JoinService) replacesNode(db *gorm.DB, mac, offered string) *models.ReplacedNode {
+func (s *JoinService) replacesNode(db *gorm.DB, mac, name, offered string) *models.ReplacedNode {
 	n, err := registeredNode(db, mac)
-	if err != nil || n == nil {
+	if err != nil {
 		return nil
 	}
+	byName := false
+	if n == nil {
+		// Another machine with this name: approving with Replace would take that node over by name.
+		if n, err = registeredByName(db, name); err != nil || n == nil {
+			return nil
+		}
+		byName = true
+	}
 	out := &models.ReplacedNode{ID: n.ID, Name: n.Name, Role: string(n.Role), ClusterID: n.ClusterID}
+	if byName {
+		out.ByName, out.MACAddress = true, n.MACAddress
+	}
 	if s.pins != nil {
 		if pinned, ok := s.pins.Pin(n.ID); ok && pinned != offered {
 			out.FingerprintChanged = true

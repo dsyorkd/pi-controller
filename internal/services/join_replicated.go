@@ -149,12 +149,30 @@ func (s *JoinService) approveReplicated(id uint, replace bool) (*Approval, error
 	if err := checkReplace(existing, req.Replace, false); err != nil {
 		return nil, err
 	}
-	isNew := existing == nil
+	// A replacement with a new MAC address that the admin approved to take over the node of the same name.
+	req.ReplaceByName = replace
+	named, err := takeoverByName(s.db.DB(), req, existing)
+	if err != nil {
+		return nil, err
+	}
+	if named == nil && existing == nil {
+		if err := checkNameFree(s.db.DB(), req.Name); err != nil {
+			return nil, err
+		}
+	}
+	isNew := existing == nil && named == nil
 	// The node is stored and the request approved in one step in the log: a
 	// request denied in the meantime, or a node that cannot be stored, leaves
 	// nothing behind, and two admins approving at once cannot store one token
 	// and hand out another.
-	ident := identityFor(req, agentToken, existing, replace)
+	took := existing
+	if named != nil {
+		took = named
+	}
+	ident := identityFor(req, agentToken, took, replace)
+	if named != nil {
+		ident.ReplaceMAC = named.MACAddress
+	}
 	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdRequestApprove, Node: &ident, Request: &replicated.RequestRecord{
 		PollHash: jr.PollHash, AgentToken: agentToken, NodeMAC: jr.MACAddress,
 	}})
@@ -163,12 +181,19 @@ func (s *JoinService) approveReplicated(id uint, replace bool) (*Approval, error
 		return nil, errors.Wrap(ErrConflict, "that join request is no longer waiting")
 	case err != nil && strings.Contains(err.Error(), replicated.ErrKnownNode.Error()):
 		return nil, fmt.Errorf("%w: this machine is already registered. Ask an admin to confirm the replacement", ErrConflict)
+	case err != nil && strings.Contains(err.Error(), replicated.ErrReplaceTargetChanged.Error()):
+		return nil, fmt.Errorf("%w: %s", ErrConflict, replicated.ErrReplaceTargetChanged.Error())
 	case err != nil:
 		return nil, uniqueToExists(err)
 	}
 	var node models.Node
 	if err := s.db.DB().Where("mac_address = ?", models.CanonicalMAC(req.MACAddress)).First(&node).Error; err != nil {
 		return nil, err
+	}
+	if named != nil && s.pins != nil {
+		if err := s.pins.ForgetMAC(named.MACAddress); err != nil {
+			return nil, err
+		}
 	}
 	cleared, err := s.recordPin(node.ID, jr.AgentCertFingerprint, !isNew)
 	if err != nil {

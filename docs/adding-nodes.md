@@ -134,6 +134,12 @@ Nodes are matched by MAC address, and anyone on the network can read a MAC addre
 
 A node that is a server of a cluster cannot be replaced; remove it from the cluster first. When a node offers its agent certificate fingerprint (`pi join` does), the controller pins it at join time.
 
+## A node whose MAC address changed
+
+A new network card, or a cloned virtual machine, gives a registered node a different MAC address. When it asks to join under its old name it is refused ("a node named ... is already registered with another MAC address"), because a name alone proves nothing. A join token cannot take a node over by its name either.
+
+Ask to join with a request instead. The request list shows `replaces_node` with `by_name: true` and the node's current `mac_address`, so the admin sees exactly which node it would take over. Approve with `{"replace": true}`: the node keeps its record (cluster and role), takes the new MAC address, is reached over TLS only, gets a new agent token, and the agent certificate pinned for the old MAC address is dropped. The same limits apply as for a re-flash: a server of a cluster has to be removed from the cluster first. If the machine is really another one, give it another name instead.
+
 ## Serving the UI from a node
 
 Any Linux node can also serve the API and UI. On the machine, run as root:

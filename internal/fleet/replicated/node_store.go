@@ -36,7 +36,14 @@ type NodeIdentity struct {
 	// TLSOnly is set on a confirmed replacement, in the same write, so the node
 	// is never reached in plaintext. It is sticky and part of snapshots.
 	TLSOnly bool `json:"tls_only,omitempty"`
+	// ReplaceMAC names the MAC address the node had, when an admin approved a machine with a new MAC address to take
+	// over the node of the same name (a new network card, or a clone). It needs Guard and Replace, and the node
+	// holding that MAC address must still have this name, so a stale request cannot take over another node.
+	ReplaceMAC string `json:"replace_mac,omitempty"`
 }
+
+// ErrReplaceTargetChanged is the answer when the node a replacement was approved for is gone or has another name.
+var ErrReplaceTargetChanged = errors.New("the node to replace has changed since the request was approved; check it and approve again")
 
 // ErrKnownNode is the answer when a guarded upsert meets a registered node.
 var ErrKnownNode = errors.New("a node with this MAC address is already registered")
@@ -78,6 +85,21 @@ func upsertIdentity(tx *gorm.DB, id NodeIdentity) error {
 	err := tx.Where(whereMAC, id.MACAddress).First(&n).Error
 	if err == nil && id.Guard && !id.Replace {
 		return ErrKnownNode
+	}
+	if id.ReplaceMAC != "" {
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if !id.Guard || !id.Replace || err == nil {
+			return ErrKnownNode // asked for a takeover without permission, or the new MAC address is already a node
+		}
+		// The same node with another network card: its record, and with it its cluster and role, stays.
+		old := models.CanonicalMAC(id.ReplaceMAC)
+		if lookup := tx.Where(whereMAC, old).First(&n).Error; lookup != nil || n.Name != id.Name {
+			return ErrReplaceTargetChanged
+		}
+		n.MACAddress = id.MACAddress
+		err = nil
 	}
 	switch {
 	case err == nil:
