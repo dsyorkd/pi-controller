@@ -189,6 +189,12 @@ func giteaSpec() *appSpec {
 			{name: "site_url", def: "", check: checkSiteURL},
 			bindSetting(),
 		},
+		validate: func(v map[string]string) error {
+			if v["web_port"] == v["ssh_port"] {
+				return fmt.Errorf("the web port and the Git SSH port must differ (both are %s)", v["web_port"])
+			}
+			return nil
+		},
 		prepareData: prepareGitea,
 		finish:      finishGitea,
 		run: func(v map[string]string, dir string) []string {

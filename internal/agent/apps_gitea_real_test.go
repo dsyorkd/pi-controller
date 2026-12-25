@@ -60,19 +60,21 @@ func TestRealGiteaServer(t *testing.T) {
 	}
 
 	deploy(pass, nil)
-	code, _, _ := call("GET", "/api/healthz", "", "", "")
-	assert.Equal(t, 200, code)
-	code, _, hdr := call("GET", "/explore/repos", "", "", "")
-	assert.Contains(t, []int{302, 303}, code, "an anonymous visitor is sent to sign in")
-	assert.Contains(t, hdr.Get("Location"), "login")
-	code, page, _ := call("GET", "/user/sign_up", "", "", "")
-	_ = page
-	call("POST", "/user/sign_up", "", "", "user_name=intruder&email=i%40example.com&password=Intrud3r-pass-12&retype=Intrud3r-pass-12")
-	code, _, _ = call("GET", "/api/v1/user", "intruder", "Intrud3r-pass-12", "")
-	assert.Equal(t, 401, code, "open registration is off: nobody can make an account")
-	code, _, _ = call("GET", "/install", "", "", "")
-	assert.NotEqual(t, 200, code, "the install page is locked")
-	code, _, _ = call("GET", "/api/v1/user", "owner", "wrong-password-xyz", "")
+	// What must hold on every start, including a redeploy over kept data.
+	locked := func(when string) {
+		code, _, _ := call("GET", "/api/healthz", "", "", "")
+		assert.Equal(t, 200, code, when)
+		code, _, hdr := call("GET", "/explore/repos", "", "", "")
+		assert.Contains(t, []int{302, 303}, code, when+": an anonymous visitor is sent to sign in")
+		assert.Contains(t, hdr.Get("Location"), "login", when)
+		call("POST", "/user/sign_up", "", "", "user_name=intruder&email=i%40example.com&password=Intrud3r-pass-12&retype=Intrud3r-pass-12")
+		code, _, _ = call("GET", "/api/v1/user", "intruder", "Intrud3r-pass-12", "")
+		assert.Equal(t, 401, code, when+": open registration is off: nobody can make an account")
+		code, _, _ = call("GET", "/install", "", "", "")
+		assert.NotEqual(t, 200, code, when+": the install page is locked")
+	}
+	locked("after the first start")
+	code, _, _ := call("GET", "/api/v1/user", "owner", "wrong-password-xyz", "")
 	assert.Equal(t, 401, code)
 	code, body, _ := call("GET", "/api/v1/user", "owner", pass, "")
 	require.Equal(t, 200, code, body)
@@ -88,8 +90,6 @@ func TestRealGiteaServer(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(body), &repo))
 	assert.Equal(t, base+"/owner/keepme.git", repo.CloneURL, "the site address is right from the start")
 	assert.Contains(t, repo.SSHURL, ":"+ssh+"/owner/keepme.git", "git over SSH names its own port")
-	code, body, hdr = call("GET", "/owner/keepme/actions", "owner", pass, "")
-	_, _ = code, hdr
 	code, body, _ = call("GET", "/api/v1/repos/owner/keepme", "owner", pass, "")
 	assert.Contains(t, body, `"has_actions":false`, "Actions is off")
 	clone := func(user, password string) error {
@@ -114,8 +114,10 @@ func TestRealGiteaServer(t *testing.T) {
 	deploy(`N3w-pass\"word`, map[string]string{SettingExistingData: "reuse"})
 	code, _, _ = call("GET", "/api/v1/user", "owner", pass, "")
 	assert.Equal(t, 401, code, "the old password no longer works")
-	code, _, _ = call("GET", "/api/v1/repos/owner/keepme", "owner", `N3w-pass\"word`, "")
+	code, body, _ = call("GET", "/api/v1/repos/owner/keepme", "owner", `N3w-pass\"word`, "")
 	assert.Equal(t, 200, code, "the repository is still there")
+	assert.Contains(t, body, `"has_actions":false`, "Actions is still off after the redeploy")
+	locked("after the redeploy")
 
 	// Only a removal that asks for it deletes them.
 	require.NoError(t, m.Remove(&pb.RemoveAppRequest{App: "gitea", DeleteData: true}))

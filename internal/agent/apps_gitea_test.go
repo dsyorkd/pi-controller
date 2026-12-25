@@ -163,3 +163,10 @@ func TestGiteaSiteAddress(t *testing.T) {
 	assert.Equal(t, "http://[fd00::5]:3030/", giteaSiteURL(map[string]string{"bind_address": "fd00::5", "web_port": "3030"}))
 	assert.Equal(t, "http://10.0.0.5:3030/", giteaSiteURL(map[string]string{"bind_address": "10.0.0.5", "web_port": "3030"}))
 }
+
+func TestGiteaRefusesTheSamePortForWebAndSSH(t *testing.T) {
+	m := newGiteaApps(t, &giteaDocker{health: 1})
+	err := m.Deploy(giteaRequest(map[string]string{"web_port": "3030", "ssh_port": "3030"}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must differ")
+}
