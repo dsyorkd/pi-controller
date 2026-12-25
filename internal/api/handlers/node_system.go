@@ -452,6 +452,22 @@ func (h *NodeSystemHandler) Firmware(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// AccessControl returns the node's SELinux and AppArmor state. Admin only; read only.
+func (h *NodeSystemHandler) AccessControl(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.AccessControl(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's access control state") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Certificates returns the node's trusted certificate authorities. Admin only; read only.
 func (h *NodeSystemHandler) Certificates(c *gin.Context) {
 	if h.unavailable(c) {

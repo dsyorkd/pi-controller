@@ -46,6 +46,7 @@ type SystemAgent interface {
 	Devices(ctx context.Context, node *models.Node) (*pb.GetDevicesResponse, error)
 	Firmware(ctx context.Context, node *models.Node) (*pb.GetFirmwareResponse, error)
 	StorageLayout(ctx context.Context, node *models.Node) (*pb.GetStorageLayoutResponse, error)
+	AccessControl(ctx context.Context, node *models.Node) (*pb.GetAccessControlResponse, error)
 	Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error)
 	Logs(ctx context.Context, node *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error)
 	Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error)
@@ -326,6 +327,19 @@ func (s *NodeSystemService) Firmware(ctx context.Context, nodeID uint) (*pb.GetF
 		return nil, err
 	}
 	out, err := s.agent.Firmware(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// AccessControl reads a node's SELinux and AppArmor state. It only reads, so it is not recorded.
+func (s *NodeSystemService) AccessControl(ctx context.Context, nodeID uint) (*pb.GetAccessControlResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.AccessControl(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}

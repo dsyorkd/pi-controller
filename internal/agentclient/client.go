@@ -840,6 +840,21 @@ func (c *Client) Firmware(ctx context.Context, node *models.Node) (*pb.GetFirmwa
 	return resp, nil
 }
 
+// AccessControl reads the node's SELinux and AppArmor state.
+func (c *Client) AccessControl(ctx context.Context, node *models.Node) (*pb.GetAccessControlResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetAccessControl(ctx, &pb.GetAccessControlRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s access control: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // Certificates reads the node's trusted certificate authorities added by hand.
 func (c *Client) Certificates(ctx context.Context, node *models.Node) (*pb.GetCertificatesResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
