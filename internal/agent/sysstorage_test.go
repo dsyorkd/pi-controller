@@ -319,3 +319,25 @@ func TestWhenTheTimeRunsOutTheRestIsSkippedAndSaidSo(t *testing.T) {
 	assert.Contains(t, r.Disks[1].Note, "ran out")
 	assert.Contains(t, strings.Join(r.Warnings, " "), "/dev/sdb: not read")
 }
+
+func TestAPartitionWhoseFileSystemWasNotProbedForLackOfTimeIsSaidSo(t *testing.T) {
+	old := viewDeadline
+	viewDeadline = 50 * time.Millisecond
+	defer func() { viewDeadline = old }()
+	e := piStorageEnv(t)
+	inner := e.run
+	e.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		out, err := inner(ctx, name, args...)
+		if name == "sfdisk" {
+			time.Sleep(120 * time.Millisecond) // the table is read, but the time is gone
+		}
+		return out, err
+	}
+	r := collectStorageLayout(context.Background(), e)
+	require.Len(t, r.Disks, 1)
+	d := r.Disks[0]
+	require.Len(t, d.Partitions, 2)
+	assert.Empty(t, d.Partitions[0].Fstype, "no probe was made")
+	assert.Contains(t, d.Note, "not checked for a file system")
+	assert.True(t, d.TableKnown)
+}
