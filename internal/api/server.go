@@ -598,6 +598,8 @@ func (s *Server) setupRoutes() {
 			nodes.POST("/:id/system/disks/partition", s.requireRole("admin"), sysHandler.ApplyPartition)
 			nodes.POST("/:id/system/disks/lvm/plan", s.requireRole("admin"), sysHandler.PlanLvm)
 			nodes.POST("/:id/system/disks/lvm", s.requireRole("admin"), sysHandler.ApplyLvm)
+			nodes.POST("/:id/system/disks/raid/plan", s.requireRole("admin"), sysHandler.PlanRaid)
+			nodes.POST("/:id/system/disks/raid", s.requireRole("admin"), sysHandler.ApplyRaid)
 			nodes.GET("/:id/system/changes/latest", s.requireRole("admin"), sysHandler.LatestSystemChange)
 			nodes.POST("/:id/system/changes/:change_id/retry-rollback", s.requireRole("admin"), sysHandler.RetryRollback)
 			nodes.GET("/:id/system/packages/jobs/:job", s.requireRole("admin"), sysHandler.PackageJob)

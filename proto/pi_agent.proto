@@ -53,6 +53,8 @@ service PiAgentService {
   rpc ApplyPartition(PartitionRequest) returns (PartitionResult);
   rpc PlanLvm(LvmRequest) returns (LvmPlan);
   rpc ApplyLvm(LvmRequest) returns (LvmResult);
+  rpc PlanRaid(RaidRequest) returns (RaidPlan);
+  rpc ApplyRaid(RaidRequest) returns (RaidResult);
   rpc GetFirmware(GetFirmwareRequest) returns (GetFirmwareResponse);
   rpc GetStorageLayout(GetStorageLayoutRequest) returns (GetStorageLayoutResponse);
 
@@ -1811,6 +1813,40 @@ message LvmResult {
   string summary = 4;
   repeated string steps = 5;
   bool undone = 6;             // the change failed and what had been made was taken away again
+}
+
+// ---- RAID (md) changes: make an array, add a spare, take a member out, stop an array ----
+
+message RaidRequest {
+  string action = 1;           // create, addspare, remove or stop
+  string array = 2;            // create: the new array's name (shown as /dev/md/<name>); others: the array, such as md0
+  string level = 3;            // create: raid1, raid5, raid6 or raid10
+  repeated string devices = 4; // create: the partitions that become members
+  string device = 5;           // addspare and remove: the one device
+  string plan_digest = 6;
+  bool ack = 7;
+}
+
+message RaidPlan {
+  string action = 1;
+  string array = 2;
+  string summary = 3;
+  string before = 4;
+  string after = 5;
+  repeated string steps = 6;
+  repeated string warnings = 7;
+  repeated string refusals = 8;
+  repeated string ids = 9;     // each device's name, size, serial and ids, so a person can compare them
+  string digest = 10;
+  int64 size_bytes = 11;       // create: the size the array would have
+}
+
+message RaidResult {
+  string action = 1;
+  string array = 2;
+  string summary = 3;
+  repeated string steps = 4;
+  bool undone = 5;
 }
 
 message GetCIRunnerRequest {}

@@ -80,15 +80,21 @@ func lvmRoundUp(n, extent int64) int64 {
 // lvmDigest is a fingerprint of the plan as it was read, so that a confirmation covers exactly that plan. It is
 // SHA-256 because it covers names read from disks, and it is not a secret. The refusals are not part of it.
 func lvmDigest(p *pb.LvmPlan) string {
+	return planFingerprint([]string{p.Action, p.Vg, p.Lv, fmt.Sprint(p.SizeBytes), p.Summary, p.Before, p.After}, p.Ids, p.Steps)
+}
+
+// planFingerprint is the SHA-256 of a plan's fields, ids and steps, each one length-prefixed so that a boundary
+// cannot move.
+func planFingerprint(fields, ids, steps []string) string {
 	h := sha256.New()
 	field := func(s string) { fmt.Fprintf(h, "%d:%s\n", len(s), s) }
-	for _, s := range []string{p.Action, p.Vg, p.Lv, fmt.Sprint(p.SizeBytes), p.Summary, p.Before, p.After} {
+	for _, s := range fields {
 		field(s)
 	}
-	for _, s := range p.Ids {
+	for _, s := range ids {
 		field("i:" + s)
 	}
-	for _, s := range p.Steps {
+	for _, s := range steps {
 		field("s:" + s)
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -225,7 +231,7 @@ func planCreateVg(ctx context.Context, e sysEnv, p *pb.LvmPlan, req *pb.LvmReque
 			continue
 		}
 		seen[dev] = true
-		size, why := lvmDeviceUnused(ctx, e, p, dev)
+		size, why := lvmDeviceUnused(ctx, e, &p.Ids, dev)
 		r = append(r, why...)
 		total += size
 		names = append(names, dev)
@@ -247,7 +253,7 @@ func planCreateVg(ctx context.Context, e sysEnv, p *pb.LvmPlan, req *pb.LvmReque
 }
 
 // lvmDeviceUnused says why one partition may not become a physical volume, and adds its ids to the plan.
-func lvmDeviceUnused(ctx context.Context, e sysEnv, p *pb.LvmPlan, dev string) (int64, []string) {
+func lvmDeviceUnused(ctx context.Context, e sysEnv, ids *[]string, dev string) (int64, []string) {
 	var r []string
 	d, err := readFormatDisk(ctx, e, dev)
 	if err != nil {
@@ -256,7 +262,7 @@ func lvmDeviceUnused(ctx context.Context, e sysEnv, p *pb.LvmPlan, dev string) (
 	switch {
 	case d.Type == "loop" && formatAllowLoop:
 	case d.Type != "part":
-		r = append(r, fmt.Sprintf("%s is a %s; a partition is used for a physical volume", dev, d.Type))
+		r = append(r, fmt.Sprintf("%s is a %s; a partition is used here", dev, d.Type))
 	}
 	if d.Size <= 0 {
 		r = append(r, dev+" reports no size")
@@ -268,9 +274,9 @@ func lvmDeviceUnused(ctx context.Context, e sysEnv, p *pb.LvmPlan, dev string) (
 	case pt == "":
 		r = append(r, dev+": its partition type could not be read, so it is not known not to be a boot or system partition")
 	case systemPartTypes[pt] != "":
-		r = append(r, fmt.Sprintf("%s is %s; it is not used for LVM", dev, systemPartTypes[pt]))
+		r = append(r, fmt.Sprintf("%s is %s; it is not used here", dev, systemPartTypes[pt]))
 	case pt == "0xef" || pt == "ef":
-		r = append(r, dev+" is an EFI system partition; it is not used for LVM")
+		r = append(r, dev+" is an EFI system partition; it is not used here")
 	}
 	if d.RO {
 		r = append(r, dev+" is read-only")
@@ -306,14 +312,14 @@ func lvmDeviceUnused(ctx context.Context, e sysEnv, p *pb.LvmPlan, dev string) (
 	} else if unchecked != "" {
 		r = append(r, unchecked)
 	}
-	r = append(r, lvmParentRefusals(ctx, e, p, dev, d)...)
-	p.Ids = append(p.Ids, fmt.Sprintf("%s: %s, partition id %s, partition name %q", dev, fmtSize(int64(d.Size)), d.PartUUID, d.PartLabel))
+	r = append(r, lvmParentRefusals(ctx, e, ids, dev, d)...)
+	*ids = append(*ids, fmt.Sprintf("%s: %s, partition id %s, partition name %q", dev, fmtSize(int64(d.Size)), d.PartUUID, d.PartLabel))
 	return int64(d.Size), r
 }
 
 // lvmParentRefusals holds the disk a partition is on to the same rule as every other disk change, and adds the
 // disk's serial number to the plan.
-func lvmParentRefusals(ctx context.Context, e sysEnv, p *pb.LvmPlan, dev string, d *fmtNode) []string {
+func lvmParentRefusals(ctx context.Context, e sysEnv, ids *[]string, dev string, d *fmtNode) []string {
 	if d.Type == "loop" {
 		return nil
 	}
@@ -325,7 +331,7 @@ func lvmParentRefusals(ctx context.Context, e sysEnv, p *pb.LvmPlan, dev string,
 	if err != nil {
 		return []string{err.Error()}
 	}
-	p.Ids = append(p.Ids, fmt.Sprintf("the disk of %s is %s, model %q, serial %q, world-wide name %q, table id %s", dev, parent, pd.Model, pd.Serial, pd.Wwn, pd.PtUUID))
+	*ids = append(*ids, fmt.Sprintf("the disk of %s is %s, model %q, serial %q, world-wide name %q, table id %s", dev, parent, pd.Model, pd.Serial, pd.Wwn, pd.PtUUID))
 	var r []string
 	for _, why := range partitionRefusals(ctx, e, pd, "") {
 		r = append(r, fmt.Sprintf("%s: %s", parent, why))

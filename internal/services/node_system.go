@@ -67,6 +67,8 @@ type SystemAgent interface {
 	ApplyPartition(ctx context.Context, node *models.Node, req *pb.PartitionRequest) (*pb.PartitionResult, error)
 	PlanLvm(ctx context.Context, node *models.Node, req *pb.LvmRequest) (*pb.LvmPlan, error)
 	ApplyLvm(ctx context.Context, node *models.Node, req *pb.LvmRequest) (*pb.LvmResult, error)
+	PlanRaid(ctx context.Context, node *models.Node, req *pb.RaidRequest) (*pb.RaidPlan, error)
+	ApplyRaid(ctx context.Context, node *models.Node, req *pb.RaidRequest) (*pb.RaidResult, error)
 }
 
 // NodeSystemInventory is a node's operating system inventory as the API

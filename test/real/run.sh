@@ -1,13 +1,12 @@
 #!/bin/sh
 # Runs the gated real-tool tests of the node agent (PI_FW_REAL, PI_SSH_REAL) against the real ufw, nftables and
-# sshd, of the partition changes against real sfdisk on loop devices, and of the LVM changes against real lvm2 on a loop
-# device, in throw-away ubuntu:24.04 containers.
-# Usage: test/real/run.sh [ufw|nftables|ssh|partition|lvm ...]; no argument runs all.
+# sshd, of the partition changes against real sfdisk on loop devices, of the LVM changes against real lvm2 on a loop device, and of the RAID changes against real mdadm on loop devices, in throw-away ubuntu:24.04 containers.
+# Usage: test/real/run.sh [ufw|nftables|ssh|partition|lvm|raid ...]; no argument runs all.
 set -eu
 cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 CGO_ENABLED=0 go test -c -o "$out/agent.test" ./internal/agent
-[ $# -gt 0 ] || set -- ufw nftables ssh partition lvm
+[ $# -gt 0 ] || set -- ufw nftables ssh partition lvm raid
 status=0
 for s in "$@"; do
   echo "=== $s"
@@ -15,6 +14,11 @@ for s in "$@"; do
   # /dev gives; the test makes its own loop device and only ever writes to that one.
   flags="--cap-add NET_ADMIN --cap-add NET_RAW"
   [ "$s" != partition ] || flags="--privileged -v /dev:/dev"
+  if [ "$s" = raid ]; then
+    # Arrays need the kernel's md driver: load it on the host (the runner has sudo)
+    sudo -n modprobe raid1 2>/dev/null || modprobe raid1 2>/dev/null || true
+    flags="--privileged -v /dev:/dev"
+  fi
   if [ "$s" = lvm ]; then
     # Volumes need the kernel's device-mapper, which a container cannot load: load it on the host (the runner has sudo)
     sudo -n modprobe dm_mod 2>/dev/null || modprobe dm_mod 2>/dev/null || true
@@ -32,6 +36,10 @@ for s in "$@"; do
   fi
   # The partition scenario must have run the test with a mounted partition and passed it: a runner that cannot make
   # loop devices with partition nodes would otherwise pass with nothing tested
+  if [ "$s" = raid ] && ! grep -q -- "--- PASS: TestRealRaidOnLoopDevices" "$out/$s.log"; then
+    echo "FAIL: TestRealRaidOnLoopDevices did not pass in $s" >&2
+    status=1
+  fi
   if [ "$s" = lvm ] && ! grep -q -- "--- PASS: TestRealLvmOnALoopDevice" "$out/$s.log"; then
     echo "FAIL: TestRealLvmOnALoopDevice did not pass in $s" >&2
     status=1
