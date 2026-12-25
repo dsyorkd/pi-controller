@@ -256,6 +256,7 @@ func f2bJailPlan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemC
 			p.Warnings = append(p.Warnings, w.setting+" is also set for "+w.jail+" in "+strings.Join(also, ", ")+". The file fail2ban reads last wins; if it is not this one, the change is checked afterwards and put back.")
 		}
 		if f2bNeedsAck(w) {
+			p.NeedsAck = p.Refused == ""
 			if w.setting == "bantime" {
 				p.Warnings = append(p.Warnings, "A ban of more than a day can lock out someone who mistypes a few passwords, including you, for that long. The controller's own address is never banned from here, but yours may be.")
 			} else {

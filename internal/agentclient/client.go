@@ -810,6 +810,21 @@ func (c *Client) Devices(ctx context.Context, node *models.Node) (*pb.GetDevices
 	return resp, nil
 }
 
+// StorageLayout reads the node's partition tables, LVM volumes and software RAID arrays.
+func (c *Client) StorageLayout(ctx context.Context, node *models.Node) (*pb.GetStorageLayoutResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetStorageLayout(ctx, &pb.GetStorageLayoutRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s storage layout: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // Certificates reads the node's trusted certificate authorities added by hand.
 func (c *Client) Certificates(ctx context.Context, node *models.Node) (*pb.GetCertificatesResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

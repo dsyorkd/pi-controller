@@ -49,6 +49,7 @@ const (
 	PiAgentService_GetProcesses_FullMethodName              = "/pi_agent.PiAgentService/GetProcesses"
 	PiAgentService_GetDevices_FullMethodName                = "/pi_agent.PiAgentService/GetDevices"
 	PiAgentService_GetCertificates_FullMethodName           = "/pi_agent.PiAgentService/GetCertificates"
+	PiAgentService_GetStorageLayout_FullMethodName          = "/pi_agent.PiAgentService/GetStorageLayout"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
 	PiAgentService_GetPackageJob_FullMethodName             = "/pi_agent.PiAgentService/GetPackageJob"
 	PiAgentService_PreviewPackageJob_FullMethodName         = "/pi_agent.PiAgentService/PreviewPackageJob"
@@ -115,6 +116,7 @@ type PiAgentServiceClient interface {
 	GetProcesses(ctx context.Context, in *GetProcessesRequest, opts ...grpc.CallOption) (*GetProcessesResponse, error)
 	GetDevices(ctx context.Context, in *GetDevicesRequest, opts ...grpc.CallOption) (*GetDevicesResponse, error)
 	GetCertificates(ctx context.Context, in *GetCertificatesRequest, opts ...grpc.CallOption) (*GetCertificatesResponse, error)
+	GetStorageLayout(ctx context.Context, in *GetStorageLayoutRequest, opts ...grpc.CallOption) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error)
@@ -456,6 +458,16 @@ func (c *piAgentServiceClient) GetCertificates(ctx context.Context, in *GetCerti
 	return out, nil
 }
 
+func (c *piAgentServiceClient) GetStorageLayout(ctx context.Context, in *GetStorageLayoutRequest, opts ...grpc.CallOption) (*GetStorageLayoutResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetStorageLayoutResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetStorageLayout_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(StartPackageJobResponse)
@@ -727,6 +739,7 @@ type PiAgentServiceServer interface {
 	GetProcesses(context.Context, *GetProcessesRequest) (*GetProcessesResponse, error)
 	GetDevices(context.Context, *GetDevicesRequest) (*GetDevicesResponse, error)
 	GetCertificates(context.Context, *GetCertificatesRequest) (*GetCertificatesResponse, error)
+	GetStorageLayout(context.Context, *GetStorageLayoutRequest) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error)
@@ -857,6 +870,9 @@ func (UnimplementedPiAgentServiceServer) GetDevices(context.Context, *GetDevices
 }
 func (UnimplementedPiAgentServiceServer) GetCertificates(context.Context, *GetCertificatesRequest) (*GetCertificatesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetCertificates not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetStorageLayout(context.Context, *GetStorageLayoutRequest) (*GetStorageLayoutResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetStorageLayout not implemented")
 }
 func (UnimplementedPiAgentServiceServer) StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartPackageJob not implemented")
@@ -1485,6 +1501,24 @@ func _PiAgentService_GetCertificates_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_GetStorageLayout_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetStorageLayoutRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetStorageLayout(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetStorageLayout_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetStorageLayout(ctx, req.(*GetStorageLayoutRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_StartPackageJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StartPackageJobRequest)
 	if err := dec(in); err != nil {
@@ -2000,6 +2034,10 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetCertificates",
 			Handler:    _PiAgentService_GetCertificates_Handler,
+		},
+		{
+			MethodName: "GetStorageLayout",
+			Handler:    _PiAgentService_GetStorageLayout_Handler,
 		},
 		{
 			MethodName: "StartPackageJob",
