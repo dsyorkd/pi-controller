@@ -185,6 +185,11 @@ func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlRe
 	return &pb.GetSysctlResponse{CanChange: true, Keys: keys}, nil
 }
 
+func (f *fakeSystemAgent) Hosts(context.Context, *models.Node) (*pb.GetHostsResponse, error) {
+	f.calls = append(f.calls, "hosts")
+	return &pb.GetHostsResponse{Known: true, CanChange: true, Hostname: "pi-01", Entries: []*pb.HostsEntry{{Ip: "10.0.0.9", Names: []string{"nas.lan"}, Line: 3, Ours: true}}}, nil
+}
+
 func (f *fakeSystemAgent) Accounts(context.Context, *models.Node) (*pb.GetAccountsResponse, error) {
 	f.calls = append(f.calls, "accounts")
 	if f.err != nil {
@@ -459,6 +464,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/sensors", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/accounts", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/accounts", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/hosts", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/hosts", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/jobs", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/logs", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/logs", "operator", http.StatusForbidden},
@@ -1085,6 +1092,24 @@ func TestTheAccountsViewIsAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
 	var n int64
 	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
 	assert.Zero(t, n, "reading is not an action")
+}
+
+func TestTheHostsViewIsAdminOnlyAndAHostsChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/hosts", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"nas.lan"`)
+	body := `{"kind":"hosts","hosts_action":"add","hosts_ip":"10.0.0.9","hosts_names":["nas.lan","nas"]}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "add", c.HostsAction)
+	assert.Equal(t, "10.0.0.9", c.HostsIp)
+	assert.Equal(t, []string{"nas.lan", "nas"}, c.HostsNames)
+	many := `{"kind":"hosts","hosts_action":"add","hosts_ip":"10.0.0.9","hosts_names":["a","b","c","d","e","f","g","h","i","j","k"]}`
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", many).Code)
 }
 
 func TestAnAccountChangeCarriesItsFieldsAndIsRecordedWithoutAnythingSecret(t *testing.T) {
