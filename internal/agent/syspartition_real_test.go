@@ -227,12 +227,14 @@ func TestRealPartitionChangesOnADiskWithAMountedPartition(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, back.Table.Partitions, 1)
 	assert.Equal(t, "first", back.Table.Partitions[0].Name)
-	// What a restore does not do is recorded here: the kernel still lists the partition that was added, although the
-	// disk's table no longer has it, until it is told (partx --update) or the node restarts. The agent's own restore
-	// only happens before the kernel is told, so this is the hand restore its failure message describes.
-	// The kernel's own list (sysfs) is read, not the device node, which udev may not have made yet.
+	// What the kernel lists after a hand restore is only logged. Right after the restore it may still list the partition
+	// that was added (nothing told it otherwise), or it may already have dropped it: udev, or the loop device when
+	// sfdisk closes it, can re-read the table on its own, and the runner log of 2026-12-25 showed the second. Either
+	// is fine here. What must hold is that the table on the disk is the saved one, which was checked above: a restore
+	// that failed would leave two partitions in it. The kernel's own list (sysfs) is read, not the device node, which
+	// udev may not have made yet.
 	_, err = os.Stat("/sys/block/" + filepath.Base(dev) + "/" + filepath.Base(dev) + "p2")
-	assert.NoError(t, err, "the kernel still lists partition 2 after the table was put back with --no-reread")
+	t.Logf("after the hand restore the kernel still lists partition 2: %v", err == nil)
 }
 
 // TestRealPartitionGrowTheLastPartitionAndItsFileSystem grows a mounted ext4 partition into the free space after it
