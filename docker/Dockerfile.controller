@@ -2,8 +2,12 @@
 FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS ui
 RUN apk add --no-cache git
 ARG KUBES_AURA_REPO=https://github.com/dsyorkd/kubes-aura.git
-ARG KUBES_AURA_REF=main
-RUN git clone --quiet "${KUBES_AURA_REPO}" /ui && git -C /ui checkout --quiet "${KUBES_AURA_REF}"
+# The UI commit is the one in UI_VERSION unless a build argument names another
+ARG KUBES_AURA_REF=
+COPY UI_VERSION /UI_VERSION
+RUN ref="${KUBES_AURA_REF:-$(cat /UI_VERSION)}" \
+    && { [ -n "$ref" ] || { echo "UI_VERSION is empty and no KUBES_AURA_REF was given" >&2; exit 1; }; } \
+    && git clone --quiet "${KUBES_AURA_REPO}" /ui && git -C /ui checkout --quiet "$ref"
 WORKDIR /ui
 RUN npm ci --ignore-scripts && npm run build
 
