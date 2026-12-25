@@ -405,11 +405,7 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 	}
 	resp.Endpoints = spec.endpoints(web)
 	if spec.endpointsExtra != nil {
-		extra := 0
-		if o, err := m.runner.Run(ctx, nil, "docker", "inspect", "-f", `{{index .Config.Labels "`+extraPortLabel+`"}}`, spec.container); err == nil {
-			extra, _ = strconv.Atoi(strings.TrimSpace(string(o)))
-		}
-		resp.Endpoints = spec.endpointsExtra(web, extra)
+		resp.Endpoints = spec.endpointsExtra(web, m.extraPort(ctx, spec))
 	}
 	// An app deployed before the bind setting has no label and listens everywhere.
 	if len(fields) > 2 && resp.Phase == pb.AppPhase_APP_PHASE_RUNNING && resp.Message == "" {
@@ -421,6 +417,16 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 	}
 	resp.Message = note(resp.Message)
 	return resp, nil
+}
+
+// extraPort reads the app's second port from its container's label; 0 when it has none or cannot be read.
+func (m *AppManager) extraPort(ctx context.Context, spec *appSpec) int {
+	o, err := m.runner.Run(ctx, nil, "docker", "inspect", "-f", `{{index .Config.Labels "`+extraPortLabel+`"}}`, spec.container)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(o)))
+	return n
 }
 
 // Wait blocks until the running operation finishes. It exists for tests.

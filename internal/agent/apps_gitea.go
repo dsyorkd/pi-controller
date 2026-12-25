@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -81,10 +82,9 @@ func giteaSiteURL(v map[string]string) string {
 	if host == "" {
 		host = primaryAddress()
 	}
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	return "http://" + host + ":" + v["web_port"] + "/"
+	// Built from parts so an IPv6 address gets its brackets. The address is plain HTTP on purpose: Gitea here has no
+	// certificate to offer, so people who put it behind a TLS front give an https site_url themselves.
+	return (&url.URL{Scheme: "http", Host: net.JoinHostPort(host, v["web_port"]), Path: "/"}).String()
 }
 
 func giteaEnv(v map[string]string) []string {
