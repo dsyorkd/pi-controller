@@ -208,6 +208,11 @@ func (f *fakeSystemAgent) Locale(context.Context, *models.Node) (*pb.GetLocaleRe
 	return &pb.GetLocaleResponse{Known: true, CanChange: true, Lang: "en_GB.UTF-8", Keymap: "uk", Locales: []string{"C.utf8", "en_GB.utf8"}, Keymaps: []string{"de", "uk"}}, nil
 }
 
+func (f *fakeSystemAgent) Modules(context.Context, *models.Node) (*pb.GetModulesResponse, error) {
+	f.calls = append(f.calls, "modules")
+	return &pb.GetModulesResponse{Known: true, CanChange: true, Loaded: []*pb.ModuleInfo{{Name: "dummy", SizeBytes: 16384}}}, nil
+}
+
 func (f *fakeSystemAgent) Accounts(context.Context, *models.Node) (*pb.GetAccountsResponse, error) {
 	f.calls = append(f.calls, "accounts")
 	if f.err != nil {
@@ -488,6 +493,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/swap", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/locale", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/locale", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/modules", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/modules", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/jobs", "operator", http.StatusForbidden},
@@ -1164,6 +1171,21 @@ func TestTheLocaleViewIsAdminOnlyAndALocaleChangeCarriesItsFields(t *testing.T) 
 	require.NotNil(t, c)
 	assert.Equal(t, "set_keymap", c.LocaleAction)
 	assert.Equal(t, "de", c.LocaleName)
+}
+
+func TestTheModulesViewIsAdminOnlyAndAModuleChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/modules", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "dummy")
+	body := `{"kind":"module","module_action":"load","module_name":"dummy"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "load", c.ModuleAction)
+	assert.Equal(t, "dummy", c.ModuleName)
 }
 
 func TestAnAccountChangeCarriesItsFieldsAndIsRecordedWithoutAnythingSecret(t *testing.T) {

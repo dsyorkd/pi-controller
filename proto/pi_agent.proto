@@ -44,6 +44,7 @@ service PiAgentService {
   rpc GetHosts(GetHostsRequest) returns (GetHostsResponse);
   rpc GetSwap(GetSwapRequest) returns (GetSwapResponse);
   rpc GetLocale(GetLocaleRequest) returns (GetLocaleResponse);
+  rpc GetModules(GetModulesRequest) returns (GetModulesResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -511,6 +512,8 @@ message SystemChange {
   int32 swap_mb = 56;            // create_file: the size in megabytes
   string locale_action = 57;     // kind "locale": set_locale or set_keymap
   string locale_name = 58;       // a locale (en_GB.UTF-8) or a console keymap (de)
+  string module_action = 59;     // kind "module": load, unload, persist or unpersist
+  string module_name = 60;
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -1383,4 +1386,31 @@ message GetLocaleResponse {
   bool truncated = 8;
   repeated string warnings = 9;
   bool can_change_keymap = 10;    // localectl can set the console layout (not on Debian-based systems)
+}
+
+// Kernel modules: what is loaded, and what is loaded at start.
+message GetModulesRequest {}
+
+message ModuleInfo {
+  string name = 1;
+  int64 size_bytes = 2;
+  int64 used_count = 3;
+  repeated string used_by = 4;
+  string state = 5;
+}
+
+message ModulePersisted {
+  string name = 1;
+  string file = 2;               // /etc/modules or a file under /etc/modules-load.d
+  bool ours = 3;                 // our own file: the only one changed from here
+}
+
+message GetModulesResponse {
+  bool known = 1;
+  bool can_change = 2;
+  repeated ModuleInfo loaded = 3;
+  repeated ModulePersisted persisted = 4;
+  bool truncated = 5;
+  bool netboot = 6;
+  repeated string warnings = 7;
 }

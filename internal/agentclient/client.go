@@ -780,6 +780,21 @@ func (c *Client) Locale(ctx context.Context, node *models.Node) (*pb.GetLocaleRe
 	return resp, nil
 }
 
+// Modules reads the node's loaded kernel modules and those kept across restarts.
+func (c *Client) Modules(ctx context.Context, node *models.Node) (*pb.GetModulesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetModules(ctx, &pb.GetModulesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s modules: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // Accounts reads the node's users and groups.
 func (c *Client) Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
