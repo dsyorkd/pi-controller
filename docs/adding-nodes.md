@@ -140,6 +140,8 @@ A new network card, or a cloned virtual machine, gives a registered node a diffe
 
 Ask to join with a request instead. The request list shows `replaces_node` with `by_name: true` and the node's current `mac_address`, so the admin sees exactly which node it would take over. Approve with `{"replace": true}`: the node keeps its record (cluster and role), takes the new MAC address, is reached over TLS only, gets a new agent token, and the agent certificate pinned for the old MAC address is dropped. The same limits apply as for a re-flash: a server of a cluster has to be removed from the cluster first. If the machine is really another one, give it another name instead.
 
+While the fleet shares its state (replication on), this move is refused: a node on an older build would apply it as something else. Remove the old node first, then approve the request as a new node.
+
 ## Serving the UI from a node
 
 Any Linux node can also serve the API and UI. On the machine, run as root:

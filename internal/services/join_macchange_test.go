@@ -126,36 +126,29 @@ func settingFor(t *testing.T, s *JoinService, key string) (string, bool) {
 	return st.Value, st.Key != ""
 }
 
-func TestReplicatedApprovalWithReplaceMovesTheNodeToItsNewMAC(t *testing.T) {
+func TestReplicatedApprovalRefusesToMoveANodeToANewMACAndChangesNothing(t *testing.T) {
 	db, repl := raftFixture(t, "127.0.0.1:18447")
 	join := NewJoinService(db, logger.Default())
 	join.SetReplicator(repl)
-	pins := NewAgentPins(db)
-	pins.SetReplicator(repl)
-	join.SetAgentPins(pins)
 
 	first, _, err := join.CreateToken("first", time.Hour)
 	require.NoError(t, err)
 	old, err := join.Join(JoinRequest{Token: first, Name: "pi-07", IPAddress: "10.0.0.7", MACAddress: "aa:00:00:00:01:07"})
 	require.NoError(t, err)
-	require.NoError(t, pins.SetPin(old.Node.ID, fpA))
 
-	_, jr, err := join.CreateRequest(JoinRequest{Name: "pi-07", IPAddress: "10.0.0.77", MACAddress: "aa:00:00:00:01:99", AgentCertFingerprint: fpB}, "10.0.0.77")
+	_, jr, err := join.CreateRequest(JoinRequest{Name: "pi-07", IPAddress: "10.0.0.77", MACAddress: "aa:00:00:00:01:99"}, "10.0.0.77")
 	require.NoError(t, err)
-	_, err = join.ApproveRequest(jr.ID, false)
-	assert.ErrorIs(t, err, ErrAlreadyExists, "not without Replace")
+	for _, replace := range []bool{false, true} {
+		_, err = join.ApproveRequest(jr.ID, replace)
+		require.Error(t, err)
+	}
+	assert.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "older build")
 
-	approval, err := join.ApproveRequest(jr.ID, true)
-	require.NoError(t, err)
-	assert.Equal(t, old.Node.ID, approval.Node.ID)
 	var n models.Node
 	require.NoError(t, db.DB().First(&n, old.Node.ID).Error)
-	assert.Equal(t, "aa:00:00:00:01:99", n.MACAddress)
-	assert.True(t, n.TLSOnly)
-	pin, ok := pins.Pin(n.ID)
-	require.True(t, ok)
-	assert.Equal(t, fpB, pin)
-	var left int64
-	require.NoError(t, db.DB().Model(&models.Setting{}).Where("key = ?", pinPrefix+"aa:00:00:00:01:07").Count(&left).Error)
-	assert.Zero(t, left)
+	assert.Equal(t, "aa:00:00:00:01:07", n.MACAddress, "the node is untouched")
+	var count int64
+	require.NoError(t, db.DB().Model(&models.Node{}).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
 }

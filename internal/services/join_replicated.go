@@ -155,24 +155,23 @@ func (s *JoinService) approveReplicated(id uint, replace bool) (*Approval, error
 	if err != nil {
 		return nil, err
 	}
-	if named == nil && existing == nil {
+	if named != nil {
+		// Moving a record to another MAC address needs a command that a node on an older build would apply as
+		// something else, and nodes cannot yet tell the leader which commands they understand. Until they can,
+		// refuse rather than let the nodes end up with different data.
+		return nil, fmt.Errorf("%w: moving the node %q to a new MAC address is not available while the fleet shares its state, because a node on an older build would apply it differently. Remove the old node first, then approve this request as a new node", ErrConflict, named.Name)
+	}
+	if existing == nil {
 		if err := checkNameFree(s.db.DB(), req.Name); err != nil {
 			return nil, err
 		}
 	}
-	isNew := existing == nil && named == nil
+	isNew := existing == nil
 	// The node is stored and the request approved in one step in the log: a
 	// request denied in the meantime, or a node that cannot be stored, leaves
 	// nothing behind, and two admins approving at once cannot store one token
 	// and hand out another.
-	took := existing
-	if named != nil {
-		took = named
-	}
-	ident := identityFor(req, agentToken, took, replace)
-	if named != nil {
-		ident.ReplaceMAC = named.MACAddress
-	}
+	ident := identityFor(req, agentToken, existing, replace)
 	err = s.repl.Replicate(replicated.Command{Type: replicated.CmdRequestApprove, Node: &ident, Request: &replicated.RequestRecord{
 		PollHash: jr.PollHash, AgentToken: agentToken, NodeMAC: jr.MACAddress,
 	}})
@@ -181,19 +180,12 @@ func (s *JoinService) approveReplicated(id uint, replace bool) (*Approval, error
 		return nil, errors.Wrap(ErrConflict, "that join request is no longer waiting")
 	case err != nil && strings.Contains(err.Error(), replicated.ErrKnownNode.Error()):
 		return nil, fmt.Errorf("%w: this machine is already registered. Ask an admin to confirm the replacement", ErrConflict)
-	case err != nil && strings.Contains(err.Error(), replicated.ErrReplaceTargetChanged.Error()):
-		return nil, fmt.Errorf("%w: %s", ErrConflict, replicated.ErrReplaceTargetChanged.Error())
 	case err != nil:
 		return nil, uniqueToExists(err)
 	}
 	var node models.Node
 	if err := s.db.DB().Where("mac_address = ?", models.CanonicalMAC(req.MACAddress)).First(&node).Error; err != nil {
 		return nil, err
-	}
-	if named != nil && s.pins != nil {
-		if err := s.pins.ForgetMAC(named.MACAddress); err != nil {
-			return nil, err
-		}
 	}
 	cleared, err := s.recordPin(node.ID, jr.AgentCertFingerprint, !isNew)
 	if err != nil {
