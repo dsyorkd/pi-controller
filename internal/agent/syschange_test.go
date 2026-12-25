@@ -572,3 +572,29 @@ func TestNoSecondChangeStartsWhileAnotherWaitsOrRollsBack(t *testing.T) {
 	_, err = c.apply(context.Background(), ce.sysEnv, hostChange("other-three"), 60)
 	assert.NoError(t, err, "allowed once the rollback has finished")
 }
+
+// TestASettingsChangeIsRefusedWhileADiskIsFormattedOrItsTableWritten forces the order: the lock a format and a
+// partition change hold is taken before the change engine looks at its journal, so the two never overlap, and the
+// other way round the engine records its change while holding the same lock, which the disk work then sees.
+func TestASettingsChangeIsRefusedWhileADiskIsFormattedOrItsTableWritten(t *testing.T) {
+	ce := newChangeEnv(t)
+	writeFile(t, ce.fs.root, "etc/hostname", "pi-04\n")
+	c := newChanges(t)
+
+	release, busy := diskWorkStart("a partition change on /dev/sdb")
+	require.Empty(t, busy)
+	_, err := c.apply(context.Background(), ce.sysEnv, hostChange("pi-zero"), 60)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "a partition change on /dev/sdb is running")
+	assert.Empty(t, c.inFlight(), "nothing was recorded or changed")
+	release()
+
+	first, err := c.apply(context.Background(), ce.sysEnv, hostChange("pi-zero"), 60)
+	require.NoError(t, err)
+	assert.Empty(t, diskWorkBusy(), "the lock is let go as soon as the change is recorded")
+	assert.NotEmpty(t, changeInFlightOf(c), "and the change waiting to be confirmed is what a disk change then sees")
+	_, err = c.confirm(ce.sysEnv, first.ChangeId)
+	require.NoError(t, err)
+}
+
+func changeInFlightOf(c *changes) string { return c.inFlight() }

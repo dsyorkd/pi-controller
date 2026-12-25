@@ -184,6 +184,48 @@ func (h *NodeSystemHandler) ApplyFormat(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// PlanPartition says what a partition change would do and whether it is allowed. Nothing is written.
+func (h *NodeSystemHandler) PlanPartition(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.PartitionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action (add, label or type) and a disk such as /dev/sdb"})
+		return
+	}
+	out, err := h.service.PlanPartition(c.Request.Context(), id, req)
+	if h.fail(c, err, "Failed to plan the partition change") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// ApplyPartition makes one partition change. Admin only; audited, with the table saved first.
+func (h *NodeSystemHandler) ApplyPartition(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.PartitionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send the plan's request with the disk's serial number, the plan's digest and the confirmation"})
+		return
+	}
+	out, err := h.service.ApplyPartition(c.Request.Context(), id, req, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to change the partition table") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // ServiceLogs returns the newest journal lines of a service.
 func (h *NodeSystemHandler) ServiceLogs(c *gin.Context) {
 	if h.unavailable(c) {

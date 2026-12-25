@@ -441,6 +441,9 @@ func formatRefusals(ctx context.Context, e sysEnv, d *fmtNode, self string) []st
 	if pending := restartPending(); pending != "" {
 		add("a " + pending + " of this node is about to start")
 	}
+	if msg := settingsChangeBusy(); msg != "" {
+		add(msg)
+	}
 	return dedupe(r)
 }
 
@@ -670,6 +673,15 @@ func applyFormat(ctx context.Context, e sysEnv, req *pb.FormatRequest) (*pb.Form
 	}
 	if req.GetPlanDigest() != p.Digest {
 		return nil, status.Error(codes.FailedPrecondition, "the disk or the node changed since you looked, read the plan again")
+	}
+	// One lock for a format, a partition change and a settings change: none starts while another runs or waits.
+	releaseDisk, busyDisk := diskWorkStart("formatting " + p.Device)
+	if busyDisk != "" {
+		return nil, status.Error(codes.FailedPrecondition, busyDisk+" is running right now; wait for it to finish")
+	}
+	defer releaseDisk()
+	if msg := settingsChangeBusy(); msg != "" {
+		return nil, status.Error(codes.FailedPrecondition, msg)
 	}
 	formatMu.Lock()
 	if formatting != "" {
