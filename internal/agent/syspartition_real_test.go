@@ -225,4 +225,9 @@ func TestRealPartitionChangesOnADiskWithAMountedPartition(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, back.Table.Partitions, 1)
 	assert.Equal(t, "first", back.Table.Partitions[0].Name)
+	// What a restore does not do is recorded here: the kernel still lists the partition that was added, although the
+	// disk's table no longer has it, until it is told (partx --update) or the node restarts. The agent's own restore
+	// only happens before the kernel is told, so this is the hand restore its failure message describes.
+	_, err = os.Stat(dev + "p2")
+	assert.NoError(t, err, "the kernel still lists partition 2 after the table was put back with --no-reread")
 }

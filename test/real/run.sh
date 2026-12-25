@@ -24,6 +24,12 @@ for s in "$@"; do
     echo "FAIL: $s skipped a test or ran none" >&2
     status=1
   fi
+  # The partition scenario must have run the test with a mounted partition and passed it: a runner that cannot make
+  # loop devices with partition nodes would otherwise pass with nothing tested
+  if [ "$s" = partition ] && ! grep -q -- '--- PASS: TestRealPartitionChangesOnADiskWithAMountedPartition' "$out/$s.log"; then
+    echo "FAIL: the mounted-partition test did not pass in $s" >&2
+    status=1
+  fi
 done
 rm -rf "$out"
 exit $status
