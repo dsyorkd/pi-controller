@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -145,8 +146,8 @@ func f2bJailSettings(ctx context.Context, e sysEnv, j *pb.SecurityJail) {
 	b, ok1 := f2bGet(ctx, e, j.Name, "bantime")
 	f, ok2 := f2bGet(ctx, e, j.Name, "findtime")
 	r, ok3 := f2bGet(ctx, e, j.Name, "maxretry")
-	if ok1 && ok2 && ok3 {
-		j.BanSeconds, j.FindSeconds, j.MaxRetry, j.SettingsKnown = b, f, toInt32(int(r)), true
+	if ok1 && ok2 && ok3 && r >= 0 && r <= math.MaxInt32 {
+		j.BanSeconds, j.FindSeconds, j.MaxRetry, j.SettingsKnown = b, f, int32(r), true
 	}
 	ours, _ := f2bOurSettings(e)
 	for k := range ours[j.Name] {
