@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,6 +25,7 @@ type ciNode struct {
 	cgroup   string
 	failNext map[string]string // command prefix -> error text
 	users    map[string]int
+	subuid   string // the file usermod writes to; "" means usermod records nothing
 }
 
 func (n *ciNode) Run(_ context.Context, _ []string, name string, args ...string) ([]byte, error) {
@@ -50,6 +52,13 @@ func (n *ciNode) Run(_ context.Context, _ []string, name string, args ...string)
 			return []byte(itoa(uid) + "\n"), nil
 		}
 		return nil, errors.New("no such user")
+	case name == "usermod" && len(args) == 3 && args[0] == "--add-subuids" && n.subuid != "":
+		// usermod --add-subuids START-END USER
+		var a, b int
+		_, _ = fmt.Sscanf(args[1], "%d-%d", &a, &b)
+		f, _ := os.OpenFile(n.subuid, os.O_APPEND|os.O_WRONLY, 0o644)
+		_, _ = fmt.Fprintf(f, "%s:%d:%d\n", args[2], a, b-a+1)
+		_ = f.Close()
 	case name == "useradd":
 		n.users[args[len(args)-1]] = 1500
 	case strings.HasSuffix(name, "nft") && len(args) > 0 && args[0] == "list":
@@ -93,6 +102,7 @@ func newCIGuard(t *testing.T, n *ciNode) *CIGuard {
 	}}
 	require.NoError(t, os.MkdirAll(g.p.systemd, 0o755))
 	g.delegate = must("controllers", "cpuset cpu io memory pids\n")
+	n.subuid = g.p.subuid
 	return g
 }
 
@@ -126,7 +136,7 @@ func TestCIEnableSetsUpTheUserTheRulesAndTheGuard(t *testing.T) {
 
 	rules, err := os.ReadFile(filepath.Join(g.p.dir, "pi_ci.nft"))
 	require.NoError(t, err)
-	assert.Contains(t, string(rules), "meta skuid != 1500 accept")
+	assert.Contains(t, string(rules), "meta skuid != { 1500, 165536-231071 } accept", "the job user and its whole sub-id range")
 	assert.Contains(t, string(rules), "ip daddr 192.168.1.5 tcp dport 3030 accept")
 	st, err := os.Stat(filepath.Join(g.p.dir, "pi_ci.nft"))
 	require.NoError(t, err)
@@ -199,6 +209,59 @@ func TestCIStopIfUnsafeStopsTheRunnerOnlyWhenTheCheckFails(t *testing.T) {
 	n.listing = ""
 	require.Error(t, g.StopIfUnsafe(ctx, ciRunnerUnit))
 	assert.True(t, n.ran("systemctl stop pi-ci-runner.service"))
+	assert.False(t, n.ran("systemctl kill"), "a stop that worked needs no kill")
+}
+
+// A stop that fails must not leave the runner running unprotected: the unit and the job user's processes are killed,
+// and every failure is reported.
+func TestCIStopIfUnsafeKillsWhenTheStopFails(t *testing.T) {
+	n := healthyNode()
+	g := newCIGuard(t, n)
+	ctx := context.Background()
+	require.NoError(t, g.Enable(ctx, CIParams{GitAddr: "192.168.1.5", GitPort: 3030}))
+	n.listing = ""
+	n.failNext["systemctl stop"] = "Failed to stop pi-ci-runner.service: unit is busy"
+	err := g.StopIfUnsafe(ctx, ciRunnerUnit)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rules are missing", "the check's own error is kept")
+	assert.Contains(t, err.Error(), "could not stop pi-ci-runner.service")
+	assert.True(t, n.ran("systemctl kill --signal=SIGKILL pi-ci-runner.service"))
+	assert.True(t, n.ran("pkill -KILL -u pi-ci"))
+
+	// Even the kill can fail, and then that is reported too.
+	n.failNext["systemctl kill"] = "Access denied"
+	err = g.StopIfUnsafe(ctx, ciRunnerUnit)
+	assert.ErrorContains(t, err, "could not kill pi-ci-runner.service")
+}
+
+// Without a readable sub-id range the rules would leave out the processes running under another user inside a
+// container, so the guard does not turn on and writes no rules.
+func TestCIEnableRefusesWithoutTheSubIDRange(t *testing.T) {
+	n := healthyNode()
+	g := newCIGuard(t, n)
+	n.subuid = "" // usermod records nothing, so the user has no range afterwards
+	err := g.Enable(context.Background(), CIParams{GitAddr: "192.168.1.5", GitPort: 3030})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "sub-id range")
+	_, statErr := os.Stat(filepath.Join(g.p.dir, "pi_ci.nft"))
+	assert.True(t, os.IsNotExist(statErr))
+	assert.False(t, n.ran("sh -c command -v nft -f"))
+
+	n2 := healthyNode()
+	g2 := newCIGuard(t, n2)
+	require.NoError(t, os.WriteFile(g2.p.subuid, []byte("pi-ci:0:65536\n"), 0o644)) // a range that would judge root
+	assert.Error(t, g2.Enable(context.Background(), CIParams{GitAddr: "192.168.1.5", GitPort: 3030}))
+}
+
+func TestTheRulesUnitLoadsAfterNftablesServiceAndTheGuardWatchesEveryTenSeconds(t *testing.T) {
+	g := newCIGuard(t, healthyNode())
+	require.NoError(t, g.Enable(context.Background(), CIParams{GitAddr: "192.168.1.5", GitPort: 3030}))
+	unit, err := os.ReadFile(filepath.Join(g.p.systemd, "pi-ci-rules.service"))
+	require.NoError(t, err)
+	assert.Contains(t, string(unit), "After=nftables.service", "Debian's default nftables config flushes every rule when it starts")
+	timer, err := os.ReadFile(filepath.Join(g.p.systemd, "pi-ci-guard.timer"))
+	require.NoError(t, err)
+	assert.Contains(t, string(timer), "OnUnitActiveSec=10s")
 }
 
 func TestCIDisableRemovesTheRulesAndUnitsButKeepsTheUser(t *testing.T) {

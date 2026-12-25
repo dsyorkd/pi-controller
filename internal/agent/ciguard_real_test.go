@@ -42,6 +42,16 @@ func TestRealCIGuard(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.True(t, strings.HasSuffix(out, "600"), out)
 
+	// The rules judge the job user's whole sub-id range, not only its own id, and every IPv6 and local address.
+	out, err = sh("nft list table inet pi_ci")
+	require.NoError(t, err, out)
+	assert.Regexp(t, `meta skuid != \{ \d+, \d+-\d+ \}`, out)
+	assert.Contains(t, out, "fib daddr type local reject")
+	assert.Contains(t, out, "meta nfproto ipv6 reject")
+	unit, err := os.ReadFile("/etc/systemd/system/pi-ci-rules.service")
+	require.NoError(t, err)
+	assert.Contains(t, string(unit), "After=nftables.service")
+
 	// A stand-in runner, so the guard has something to stop.
 	require.NoError(t, os.WriteFile("/etc/systemd/system/pi-ci-runner.service", []byte("[Service]\nExecStart=/bin/sleep infinity\n"), 0o644))
 	_, err = sh("systemctl daemon-reload && systemctl start pi-ci-runner.service")

@@ -128,7 +128,13 @@ func (g *CIGuard) Enable(ctx context.Context, p CIParams) error {
 	if err := g.checkDelegation(ctx, uid); err != nil {
 		return err
 	}
-	rules, err := cirules.Render(cirules.Params{JobUID: uid, GitAddr: p.GitAddr, GitPort: p.GitPort})
+	// Processes that run under another user inside a container have host ids from this range, so the rules must judge
+	// it too. If it cannot be read the guard does not turn on: it would leave those processes out.
+	subs, err := userSubRanges(g.p.subuid, ciUser)
+	if err != nil || len(subs) == 0 {
+		return fmt.Errorf("cannot read the job user's sub-id range from %s, so the rules could not cover its containers' processes: %v", g.p.subuid, err)
+	}
+	rules, err := cirules.Render(cirules.Params{JobUID: uid, SubIDs: subs, GitAddr: p.GitAddr, GitPort: p.GitPort})
 	if err != nil {
 		return err
 	}
@@ -187,6 +193,28 @@ func (g *CIGuard) ensureUser(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("could not keep the job user's session manager running: %s", oneLine([]byte(out)))
 	}
 	return uid, nil
+}
+
+// userSubRanges returns the user's sub-id ranges from a /etc/subuid style file.
+func userSubRanges(path, user string) ([]cirules.IDRange, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []cirules.IDRange
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Split(strings.TrimSpace(l), ":")
+		if len(f) != 3 || f[0] != user {
+			continue
+		}
+		start, e1 := strconv.Atoi(f[1])
+		count, e2 := strconv.Atoi(f[2])
+		if e1 != nil || e2 != nil || start < 1 || count < 1 {
+			return nil, fmt.Errorf("the line for %s in %s is not a usable range", user, path)
+		}
+		out = append(out, cirules.IDRange{Start: start, Count: count})
+	}
+	return out, nil
 }
 
 // subRange says whether the user already has a range in the file and, when not, where a free range of 65536 starts.
@@ -251,7 +279,7 @@ func digest(s string) string {
 // The runner unit itself (added with the runner) must order itself after the rules unit and start with the check.
 func (g *CIGuard) writeUnits(ctx context.Context, nft, rulesFile string) error {
 	units := map[string]string{
-		ciRulesUnit:                 "[Unit]\nDescription=Pi Controller: network rules for build jobs\nBefore=network-pre.target\nWants=network-pre.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=" + nft + " -f " + rulesFile + "\nExecStop=-" + nft + " delete table inet " + cirules.Table + "\n\n[Install]\nWantedBy=multi-user.target\n",
+		ciRulesUnit:                 "[Unit]\nDescription=Pi Controller: network rules for build jobs\nAfter=nftables.service\nBefore=network-pre.target\nWants=network-pre.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=" + nft + " -f " + rulesFile + "\nExecStop=-" + nft + " delete table inet " + cirules.Table + "\n\n[Install]\nWantedBy=multi-user.target\n",
 		ciGuardUnit + ".service":    "[Unit]\nDescription=Pi Controller: stop build jobs when their network rules are gone\n\n[Service]\nType=oneshot\nExecStart=" + g.exe + " ci-check --stop-unit " + ciRunnerUnit + "\n",
 		ciGuardUnit + ciTimerSuffix: "[Unit]\nDescription=Pi Controller: check the build job network rules\n\n[Timer]\nOnBootSec=10s\nOnUnitActiveSec=10s\nAccuracySec=1s\n\n[Install]\nWantedBy=timers.target\n",
 	}
@@ -287,21 +315,33 @@ func (g *CIGuard) Check(ctx context.Context) error {
 		return errors.New("the job network rules are missing")
 	}
 	if digest(listing) != strings.TrimSpace(string(want)) {
-		return errors.New("the job network rules were changed")
+		return errors.New("the job network rules were changed (or nftables was updated and lists them differently): turn build jobs off and on again")
 	}
 	return nil
 }
 
-// StopIfUnsafe runs the check and, when it fails, stops the runner unit. It returns the check's error.
+// StopIfUnsafe runs the check and, when it fails, stops the runner unit. A stop that fails is not trusted: the unit is
+// then killed, and so is everything the job user runs. It returns the check's error, joined with any failure to stop.
 func (g *CIGuard) StopIfUnsafe(ctx context.Context, unit string) error {
 	err := g.Check(ctx)
 	if err == nil {
 		return nil
 	}
-	if unit != "" {
-		_, _ = g.out(ctx, "systemctl", "stop", unit)
+	if unit == "" {
+		return err
 	}
-	return err
+	out, stopErr := g.out(ctx, "systemctl", "stop", unit)
+	if stopErr == nil {
+		return err
+	}
+	errs := []error{err, fmt.Errorf("could not stop %s: %s", unit, oneLine([]byte(out)))}
+	if kout, kerr := g.out(ctx, "systemctl", "kill", "--signal=SIGKILL", unit); kerr != nil {
+		errs = append(errs, fmt.Errorf("could not kill %s: %s", unit, oneLine([]byte(kout))))
+	}
+	if kout, kerr := g.out(ctx, "pkill", "-KILL", "-u", ciUser); kerr != nil && kout != "" {
+		errs = append(errs, fmt.Errorf("could not kill the job user's processes: %s", oneLine([]byte(kout))))
+	}
+	return errors.Join(errs...)
 }
 
 // Disable stops the runner, removes the rules, the guard and its units. The job user and its home stay: they may hold

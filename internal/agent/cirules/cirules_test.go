@@ -8,63 +8,79 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var sub = []IDRange{{165536, 65536}}
+
+func rendered(t *testing.T) []string {
+	t.Helper()
+	out, err := Render(Params{JobUID: 5, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 80})
+	require.NoError(t, err)
+	return strings.Split(out, "\n")
+}
+
+func line(lines []string, contains string) int {
+	for i, l := range lines {
+		if strings.Contains(l, contains) {
+			return i
+		}
+	}
+	return -1
+}
+
 func TestRenderFillsEveryPlaceholder(t *testing.T) {
-	out, err := Render(Params{JobUID: 1234, GitAddr: "192.168.1.5", GitPort: 3030})
+	out, err := Render(Params{JobUID: 1234, SubIDs: []IDRange{{165536, 65536}, {300000, 10}}, GitAddr: "192.168.1.5", GitPort: 3030})
 	require.NoError(t, err)
 	assert.NotContains(t, out, "@")
-	assert.Contains(t, out, "meta skuid != 1234 accept")
+	assert.Contains(t, out, "meta skuid != { 1234, 165536-231071, 300000-300009 } accept", "the user's own id and its whole sub-id range are judged")
 	assert.Contains(t, out, "ip daddr 192.168.1.5 tcp dport 3030 accept")
 }
 
 // Every range a job must be kept out of is in the rules; this list is the contract, and the CI check has a listener in
-// each of the ranges that Docker, VPNs and home networks use.
+// the ranges that Docker, VPNs and home networks use.
 func TestEveryPrivateRangeIsRefused(t *testing.T) {
-	out, err := Render(Params{JobUID: 5, GitAddr: "10.0.0.2", GitPort: 80})
-	require.NoError(t, err)
-	var v4, v6 string
-	for _, l := range strings.Split(out, "\n") {
-		switch {
-		case strings.Contains(l, "ip daddr {"):
-			v4 = l
-		case strings.Contains(l, "ip6 daddr {"):
-			v6 = l
-		}
-	}
+	lines := rendered(t)
+	v4 := lines[line(lines, "ip daddr {")]
 	for _, c := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "0.0.0.0/8", "224.0.0.0/4"} {
 		assert.Contains(t, v4, c)
 	}
-	for _, c := range []string{"::1/128", "fc00::/7", "fe80::/10", "fd7a:115c:a1e0::/48", "::ffff:0:0/96"} {
-		assert.Contains(t, v6, c)
-	}
 	assert.Contains(t, v4, "reject")
-	assert.Contains(t, v6, "reject")
+}
+
+// Whatever address the node itself has, public or global IPv6, is refused, and so is every IPv6 address.
+func TestTheNodeItselfAndAllOfIPv6AreRefused(t *testing.T) {
+	lines := rendered(t)
+	local := line(lines, "fib daddr type local reject")
+	v6 := line(lines, "meta nfproto ipv6 reject")
+	require.NotEqual(t, -1, local, "every address of the node itself")
+	require.NotEqual(t, -1, v6, "all of IPv6")
+	// The exceptions come first, so the git server and the stub resolver stay reachable.
+	assert.Less(t, line(lines, "tcp dport 80 accept"), local)
+	assert.Less(t, line(lines, "127.0.0.53"), local)
 }
 
 func TestRenderRefusesValuesThatCouldChangeTheRules(t *testing.T) {
 	for _, p := range []Params{
-		{JobUID: 0, GitAddr: "10.0.0.2", GitPort: 80},
-		{JobUID: -1, GitAddr: "10.0.0.2", GitPort: 80},
-		{JobUID: 5, GitAddr: "10.0.0.2 accept", GitPort: 80},
-		{JobUID: 5, GitAddr: "fd00::2", GitPort: 80},
-		{JobUID: 5, GitAddr: "10.0.0.2", GitPort: 0},
-		{JobUID: 5, GitAddr: "10.0.0.2", GitPort: 70000},
+		{JobUID: 0, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 80},
+		{JobUID: -1, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 80},
+		{JobUID: 5, SubIDs: sub, GitAddr: "10.0.0.2 accept", GitPort: 80},
+		{JobUID: 5, SubIDs: sub, GitAddr: "fd00::2", GitPort: 80},
+		{JobUID: 5, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 0},
+		{JobUID: 5, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 70000},
+		{JobUID: 5, GitAddr: "10.0.0.2", GitPort: 80},                                // no sub-ids: refused, not guessed
+		{JobUID: 5, SubIDs: []IDRange{{0, 65536}}, GitAddr: "10.0.0.2", GitPort: 80}, // would judge root
+		{JobUID: 5, SubIDs: []IDRange{{100000, 0}}, GitAddr: "10.0.0.2", GitPort: 80},
 	} {
 		_, err := Render(p)
 		assert.Error(t, err, "%+v", p)
 	}
 }
 
-// The job user's own traffic is the only traffic the rules judge: everyone else is accepted on the first line.
+// Only the job user's traffic is judged: everyone else is accepted on the first rule, before anything rejects.
 func TestOtherUsersAreAcceptedFirst(t *testing.T) {
-	out, _ := Render(Params{JobUID: 5, GitAddr: "10.0.0.2", GitPort: 80})
-	lines := strings.Split(out, "\n")
-	first := -1
+	lines := rendered(t)
+	first := line(lines, "meta skuid")
+	require.NotEqual(t, -1, first)
 	for i, l := range lines {
-		if strings.Contains(l, "meta skuid") {
-			first = i
-		}
 		if strings.Contains(l, "reject") {
-			require.NotEqual(t, -1, first)
 			assert.Less(t, first, i)
 		}
 	}

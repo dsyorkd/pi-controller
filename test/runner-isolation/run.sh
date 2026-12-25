@@ -9,9 +9,10 @@
 #      root, and cannot see or read the agent's folder.
 #   3. The job's memory, process and cpu limits are really in force (read back inside the job, and a job over its
 #      memory is killed).
-#   4. Firewall rules by user id keep a job off every private, loopback, link-local and VPN range, in both IP
-#      families, while the git server's address and the internet stay reachable. Tested with and without Podman's
-#      own networking.
+#   4. Firewall rules by user id (the job user's own and its whole sub-id range) keep a job off the node itself on any
+#      of its addresses, every private, loopback, link-local and VPN range and all of IPv6, while the git server's
+#      address and the internet stay reachable. Tested with Podman's own networking, with none, and on the host
+#      network as root and as another user inside the container.
 #   5. The start check refuses when the rule table is missing or changed.
 set -u
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -48,6 +49,9 @@ check "cgroups v2 is in use" test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
 id "${JOB_USER}" >/dev/null 2>&1 || useradd -m -s /bin/bash "${JOB_USER}"
 grep -q "^${JOB_USER}:" /etc/subuid || echo "${JOB_USER}:200000:65536" >> /etc/subuid
 grep -q "^${JOB_USER}:" /etc/subgid || echo "${JOB_USER}:200000:65536" >> /etc/subgid
+# The job user's sub-id range as the node has it (useradd may have made one): the rules must judge all of it.
+IFS=: read -r _ SUB_START SUB_COUNT < <(grep "^${JOB_USER}:" /etc/subuid | head -n 1)
+SUB_END=$((SUB_START + SUB_COUNT - 1))
 loginctl enable-linger "${JOB_USER}"
 JOB_UID=$(id -u "${JOB_USER}")
 JOB_HOME=/home/${JOB_USER}
@@ -102,16 +106,18 @@ check "the same job with enough memory finishes (control)" grep -q survived /tmp
 check "a job over its memory is killed"                    not grep -q survived /tmp/oom-limited.out
 
 # --- 4 -----------------------------------------------------------------------------------------------------------
-for a in 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9; do ip addr add "${a}/32" dev lo; done
-for a in fd00::5 fd7a:115c:a1e0::5 fe80::99; do ip -6 addr add "${a}/128" dev lo nodad; done
-for a in 127.0.0.1 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 fd00::5 fd7a:115c:a1e0::5; do
+# 198.51.100.7 and 2001:db8:1::5 are in none of the listed ranges: they stand for the node's own public IPv4 address and
+# global IPv6 address, which only the "everything that is local" and "all of IPv6" rules can refuse.
+for a in 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 198.51.100.7; do ip addr add "${a}/32" dev lo; done
+for a in fd00::5 fd7a:115c:a1e0::5 fe80::99 2001:db8:1::5; do ip -6 addr add "${a}/128" dev lo nodad; done
+for a in 127.0.0.1 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 198.51.100.7 fd00::5 fd7a:115c:a1e0::5 2001:db8:1::5; do
   (python3 -m http.server 8000 --bind "${a}" >/dev/null 2>&1 &)
 done
 sleep 2
 # Local addresses are given as host:port, without a scheme: curl and busybox wget then speak plain HTTP to our own
 # throwaway listeners, which is all they are.
 GIT_URL="${GIT_ADDR}:8000/"
-PRIVATE=(127.0.0.1:8000/ 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 172.31.255.9:8000/ 100.64.1.1:8000/ 169.254.9.9:8000/ '[fd00::5]:8000/' '[fd7a:115c:a1e0::5]:8000/')
+PRIVATE=(127.0.0.1:8000/ 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 172.31.255.9:8000/ 100.64.1.1:8000/ 169.254.9.9:8000/ 198.51.100.7:8000/ '[fd00::5]:8000/' '[fd7a:115c:a1e0::5]:8000/' '[2001:db8:1::5]:8000/')
 reach() {
   local target=$1
   asjob curl -s -m 4 -o /dev/null -w '%{http_code}' "${target}" 2>/dev/null
@@ -126,13 +132,24 @@ job() {
 for u in "${PRIVATE[@]}" "${GIT_URL}"; do
   check "before the rules the job user reaches ${u} (control)" test "$(reach "${u}")" = 200
 done
-for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 100.64.1.1:8000/; do
+for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 100.64.1.1:8000/ 198.51.100.7:8000/; do
   check "before the rules a job with a network reaches ${u} (control)" job "${u}"
+done
+# A job on the host network whose processes run as a user other than root inside the container: their host id comes from
+# the job user's sub-id range, not from its own id, so a rule on the job user's id alone would never judge them.
+hostjob() {
+  local inside_user=$1 target=$2
+  asjob podman run --rm --network host --user "${inside_user}" "${SAFE[@]}" --memory 128m --pids-limit 50 "${IMAGE}" wget -q -T 4 -O /dev/null "${target}"
+}
+for iu in 0:0 1000:1000; do
+  for u in 10.99.0.1:8000/ 198.51.100.7:8000/ 127.0.0.1:8000/; do
+    check "before the rules a host-network job as ${iu} reaches ${u} (control)" hostjob "${iu}" "${u}"
+  done
 done
 
 # The rules are the agent's own file, filled in the same way (internal/agent/cirules renders it too).
 RULES_TEMPLATE="${SCRIPT_DIR}/../../internal/agent/cirules/pi_ci.nft"
-sed -e "s/@JOB_UID@/${JOB_UID}/g" -e "s/@GIT_ADDR@/${GIT_ADDR}/g" -e 's/@GIT_PORT@/8000/g' "${RULES_TEMPLATE}" > /tmp/pi_ci.nft
+sed -e "s/@JOB_UIDS@/{ ${JOB_UID}, ${SUB_START}-${SUB_END} }/g" -e "s/@GIT_ADDR@/${GIT_ADDR}/g" -e 's/@GIT_PORT@/8000/g' "${RULES_TEMPLATE}" > /tmp/pi_ci.nft
 if nft -c -f /tmp/pi_ci.nft && nft -f /tmp/pi_ci.nft; then ok "the rule set loads"; else bad "the rule set does not load"; exit 1; fi
 EXPECTED=$(nft list table inet pi_ci | sha256sum)
 
@@ -149,6 +166,14 @@ check "a job with a network reaches the git server address" job "${GIT_URL}"
 check "a job with a network reaches the internet"           job https://api.github.com/
 for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 100.64.1.1:8000/; do
   check "a job with a network is refused ${u}" not job "${u}"
+done
+
+# A host-network job as root, and as a user other than root, inside the container: judged by the sub-id range.
+for iu in 0:0 1000:1000; do
+  check "a host-network job as ${iu} still reaches the git server address" hostjob "${iu}" "${GIT_URL}"
+  for u in 10.99.0.1:8000/ 198.51.100.7:8000/ 127.0.0.1:8000/ 172.20.5.5:8000/; do
+    check "a host-network job as ${iu} is refused ${u}" not hostjob "${iu}" "${u}"
+  done
 done
 
 # --- 5 -----------------------------------------------------------------------------------------------------------
