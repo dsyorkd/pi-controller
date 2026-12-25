@@ -22,7 +22,13 @@ bad()  { echo "FAIL  $*"; fail=1; }
 check() {
   local what=$1
   shift
-  if "$@"; then ok "${what}"; else bad "${what}"; fi
+  if "$@"; then
+    ok "${what}"
+  else
+    bad "${what}"
+    # What the last job printed, so a failure says why and not only that.
+    if [[ -s /tmp/job.last ]]; then sed 's/^/        job said: /' /tmp/job.last; fi
+  fi
   return 0
 }
 not() { ! "$@"; }
@@ -36,7 +42,7 @@ cleanup() {
   pkill -f "http.server 8000 --bind" 2>/dev/null
   loginctl disable-linger "${JOB_USER}" 2>/dev/null
   userdel -r "${JOB_USER}" 2>/dev/null
-  rm -rf "${AGENT_DIR}" /tmp/pi_ci.nft /tmp/oom-*.out
+  rm -rf "${AGENT_DIR}" /tmp/pi_ci.nft /tmp/oom-*.out /tmp/job.last
   return 0
 }
 trap cleanup EXIT
@@ -125,7 +131,8 @@ reach() {
 }
 job() {
   local target=$1
-  asjob podman run --rm "${SAFE[@]}" --memory 128m --pids-limit 50 "${IMAGE}" wget -q -T 4 -O /dev/null "${target}"
+  : > /tmp/job.last
+  asjob podman run --rm "${SAFE[@]}" --memory 128m --pids-limit 50 "${IMAGE}" sh -c 'cat /etc/resolv.conf; wget -T 4 -O /dev/null "$1"' sh "${target}" > /tmp/job.last 2>&1
 }
 # Positive controls: before any rule exists, the job user and a job with a network reach every one of these, so a
 # "refused" below can only come from the rules and not from a listener that was never there.
@@ -139,7 +146,8 @@ done
 # the job user's sub-id range, not from its own id, so a rule on the job user's id alone would never judge them.
 hostjob() {
   local inside_user=$1 target=$2
-  asjob podman run --rm --network host --user "${inside_user}" "${SAFE[@]}" --memory 128m --pids-limit 50 "${IMAGE}" wget -q -T 4 -O /dev/null "${target}"
+  : > /tmp/job.last
+  asjob podman run --rm --network host --user "${inside_user}" "${SAFE[@]}" --memory 128m --pids-limit 50 "${IMAGE}" wget -T 4 -O /dev/null "${target}" > /tmp/job.last 2>&1
 }
 for iu in 0:0 1000:1000; do
   for u in 10.99.0.1:8000/ 198.51.100.7:8000/ 127.0.0.1:8000/; do
