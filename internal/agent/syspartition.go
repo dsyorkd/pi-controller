@@ -643,7 +643,7 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 			return res, status.Errorf(codes.Internal, "the change failed (%v); the saved table was not put back because %s. It is in %s", werr, why, res.SavedTable)
 		}
 		if rerr := restoreTable(wctx, e, p.Disk, saved); rerr != nil {
-			return res, status.Errorf(codes.Internal, "the change failed (%v) and the saved table could not be put back (%v); it is in %s: put it back with sfdisk %s < that file", werr, rerr, res.SavedTable, p.Disk)
+			return res, status.Errorf(codes.Internal, "the change failed (%v) and the saved table could not be put back (%v); it is in %s: put it back with sfdisk --no-reread %s < that file, then make the kernel match with partx --update (or restart the node)", werr, rerr, res.SavedTable, p.Disk)
 		}
 		res.Restored = true
 		res.Steps = append(res.Steps, "put the saved partition table back")
@@ -653,8 +653,8 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 		res.Steps = append(res.Steps, fsNote)
 		return res, status.Errorf(codes.Internal, "the partition was made larger, but %s. The table as it was is saved in %s", fsNote, res.SavedTable)
 	}
-	if e.has("partprobe") && p.Action != "grow" {
-		_, _ = e.run(wctx, "partprobe", p.Disk)
+	if p.Action != "grow" { // a grow already told the kernel with partx --update
+		tellKernel(wctx, e, p, after, sector)
 	}
 	if e.has("udevadm") {
 		_, _ = e.run(wctx, "udevadm", "settle", "--timeout=20")
@@ -662,28 +662,73 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 	res.Steps = append(res.Steps, "read the table back: it is as planned")
 	if p.Action == "add" {
 		res.Steps = append(res.Steps, kernelSeesNewPartition(e, p, after, sector))
+	} else if p.Action != "grow" && diskPartitionInUse(wctx, e, p.Disk) {
+		res.Steps = append(res.Steps, "the kernel still has the old table for this disk because a partition of it is in use: the new "+map[string]string{"label": "name", "type": "type"}[p.Action]+" shows in /dev/disk/by-partlabel and in udev after a restart of the node or once the disk is no longer in use")
 	}
 	return res, nil
 }
 
-// kernelSeesNewPartition says whether the kernel lists the partition that was just added, from /sys/block, after
-// partprobe. A disk with a partition in use is written without the kernel re-reading it, so the kernel may not have
-// it yet; the answer is part of the result so the person is told, not left to find out.
-func kernelSeesNewPartition(e sysEnv, p *pb.PartitionPlan, after sfdiskDoc, sector int64) string {
-	var node string
+// diskPartitionInUse says whether any partition of the disk is mounted or used as swap, which is what keeps the
+// kernel from reading a changed table.
+func diskPartitionInUse(ctx context.Context, e sysEnv, disk string) bool {
+	d, err := readFormatDisk(ctx, e, disk)
+	if err != nil {
+		return false
+	}
+	used := false
+	walkFmt(d, func(n *fmtNode) {
+		if n.Type == "part" && n.Mountpoint != "" {
+			used = true
+		}
+	})
+	return used
+}
+
+// newPartitionNode is the device node of the partition an add just made, found in the table by where it starts.
+func newPartitionNode(p *pb.PartitionPlan, after sfdiskDoc, sector int64) string {
 	for _, q := range after.Table.Partitions {
 		if q.Start == p.StartBytes/sector && q.Size == p.SizeBytes/sector {
-			node = path.Base(q.Node)
+			return path.Base(q.Node)
 		}
 	}
+	return ""
+}
+
+// tellKernel makes the kernel know about the change after it was written without a re-read. A new partition is
+// added with partx, which only adds that one partition and so works while another partition of the disk is mounted
+// (a real run showed partprobe does not add it then); partprobe is the fallback where partx is missing.
+func tellKernel(ctx context.Context, e sysEnv, p *pb.PartitionPlan, after sfdiskDoc, sector int64) {
+	if p.Action == "add" && e.has("partx") {
+		if m := trailingNumber.FindString(newPartitionNode(p, after, sector)); m != "" {
+			_, _ = e.run(ctx, "partx", "--add", "--nr", m, p.Disk)
+			return
+		}
+	}
+	if e.has("partprobe") {
+		_, _ = e.run(ctx, "partprobe", p.Disk)
+	}
+}
+
+// kernelSeesNewPartition says whether the kernel lists the partition that was just added, from /sys/block. A disk
+// with a partition in use is written without the kernel re-reading it, so the kernel may not have it yet; the
+// answer is part of the result so the person is told, not left to find out.
+func kernelSeesNewPartition(e sysEnv, p *pb.PartitionPlan, after sfdiskDoc, sector int64) string {
+	node := newPartitionNode(p, after, sector)
 	if node == "" {
 		return "could not tell whether the kernel lists the new partition"
 	}
 	dir := filepath.Join(sysBlockDir, path.Base(p.Disk), node)
-	if start := sysfsString(e, dir, "start"); start != "" && start == fmt.Sprint(p.StartBytes/sector) {
+	start, size := sysfsString(e, dir, "start"), sysfsString(e, dir, "size")
+	wantStart, wantSize := fmt.Sprint(p.StartBytes/sector), fmt.Sprint(p.SizeBytes/sector)
+	switch {
+	case start == wantStart && size == wantSize:
 		return "the kernel lists the new partition (" + node + ")"
+	case start != "" || size != "":
+		// Something else holds this number in the kernel, for example a partition an earlier change added and a later
+		// restore of the table removed from the disk; partx --add cannot replace it.
+		return fmt.Sprintf("the kernel has a different partition with this number (%s: start %s, size %s sectors): it is not in sync with the disk's table; restart the node, or remove it with partx --delete once it is not in use", node, start, size)
 	}
-	return "the kernel does not list the new partition (" + node + ") yet: it is in the table, but it can only be used after a restart of the node or after partprobe or partx --add succeeds once the disk is no longer in use"
+	return "the kernel does not list the new partition (" + node + ") yet: it is in the table, but it can only be used after a restart of the node or once partx --add succeeds"
 }
 
 // writePartition runs the one sfdisk command that changes the table.
