@@ -277,3 +277,34 @@ func TestRealPartitionGrowTheLastPartitionAndItsFileSystem(t *testing.T) {
 	assert.Equal(t, "kept", string(got))
 	mustOnlySaved(t, res)
 }
+
+// TestRealPartitionMoveTheBackupTableAfterTheDiskGrew makes a GPT on a small loop device, makes the device larger
+// the way a clone onto a bigger card would (the table stays as it was), and moves the backup table to the end with
+// real sfdisk. It needs no partition devices, so it runs in a sandbox as well.
+func TestRealPartitionMoveTheBackupTableAfterTheDiskGrew(t *testing.T) {
+	dev := realLoopDisk(t, "label: gpt\nsize=32MiB, type=L, name=\"data\"\n")
+	back, err := exec.Command("losetup", "-nO", "BACK-FILE", dev).Output()
+	require.NoError(t, err)
+	require.NoError(t, os.Truncate(strings.TrimSpace(string(back)), 512<<20))
+	require.NoError(t, exec.Command("losetup", "-c", dev).Run())
+
+	e := realPartitionEnv(t)
+	before, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	require.True(t, gptBackupMisplaced(before, 512<<20/512), "the disk is larger than its table")
+
+	grow, err := planPartition(context.Background(), e, &pb.PartitionRequest{Action: "grow", Disk: dev, Number: 1})
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(grow.Refusals, ";"), "backup copy of this disk's partition table is not at the end")
+
+	res := realPartitionRun(t, e, &pb.PartitionRequest{Action: "movebackup", Disk: dev})
+	t.Logf("%v", res.Steps)
+	after, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	assert.False(t, gptBackupMisplaced(after, 512<<20/512))
+	require.Len(t, after.Table.Partitions, 1)
+	assert.Equal(t, before.Table.Partitions[0].Start, after.Table.Partitions[0].Start)
+	assert.Equal(t, before.Table.Partitions[0].Size, after.Table.Partitions[0].Size)
+	assert.Equal(t, "data", after.Table.Partitions[0].Name)
+	mustOnlySaved(t, res)
+}
