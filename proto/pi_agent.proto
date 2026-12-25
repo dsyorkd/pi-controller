@@ -520,6 +520,8 @@ message SystemChange {
   string cert_action = 61;       // kind "certificate": add or remove
   string cert_pem = 62;          // add: one CA certificate in PEM form
   string cert_fingerprint = 63;  // remove: the SHA-256 of a certificate that was added from here
+  string jail_setting = 64;      // security action fail2ban_set or fail2ban_reset: bantime, findtime or maxretry
+  string jail_value = 65;        // fail2ban_set: the number (seconds for the two times)
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -909,6 +911,11 @@ message SecurityJail {
   int32 currently_failed = 4;
   repeated string banned_ips = 5;  // the addresses banned now (at most 100)
   bool banned_truncated = 6;       // more are banned than are listed
+  int64 ban_seconds = 7;           // the jail's bantime as fail2ban reports it (-1 is permanent)
+  int64 find_seconds = 8;
+  int32 max_retry = 9;
+  bool settings_known = 10;        // the three numbers above could be read
+  repeated string settings_ours = 11; // which of bantime, findtime, maxretry are set by Pi Controller's own file
 }
 
 message SecurityFail2ban {
