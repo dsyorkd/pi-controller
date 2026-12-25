@@ -133,6 +133,8 @@ func TestRealCIJob(t *testing.T) {
 	// through the same retries as the checks that prove the runner, because the registries turn CI runners away now and then.
 	c := NewCIRunnerForThisNode()
 	c.g.exe = exe
+	c.g.r = sayingRunner{t: t, inner: c.g.r}
+	c.r = sayingRunner{t: t, inner: c.r}
 	label := "pi-ci:docker://public.ecr.aws/docker/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
 	t.Cleanup(func() {
 		_ = c.Disable(ctx)
@@ -231,4 +233,23 @@ func pullDockerFromAny(t *testing.T, sources []string, digest string) string {
 	}
 	require.FailNow(t, "the image could not be pulled from any registry")
 	return ""
+}
+
+// sayingRunner passes every command on and tells the test the whole of what a sign-in said, because the product
+// keeps only the start of a failed command's output.
+type sayingRunner struct {
+	t     *testing.T
+	inner CommandRunner
+}
+
+func (s sayingRunner) Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+	out, err := s.inner.Run(ctx, env, name, args...)
+	if strings.Contains(strings.Join(args, " "), " register ") && err != nil {
+		tail := string(out)
+		if len(tail) > 3000 {
+			tail = tail[len(tail)-3000:]
+		}
+		s.t.Logf("the sign-in said (end of its output): %s", tail)
+	}
+	return out, err
 }
