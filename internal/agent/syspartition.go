@@ -243,8 +243,8 @@ func planPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*pb
 		return nil, status.Error(codes.InvalidArgument, "the disk must be a name such as /dev/sdb")
 	}
 	action := req.GetAction()
-	if action != "add" && action != "label" && action != "type" && action != "grow" {
-		return nil, status.Error(codes.InvalidArgument, "the action must be add, label, type or grow")
+	if action != "add" && action != "label" && action != "type" && action != "grow" && action != "movebackup" {
+		return nil, status.Error(codes.InvalidArgument, "the action must be add, label, type, grow or movebackup")
 	}
 	for _, b := range []string{"lsblk", "blkid", "sfdisk"} {
 		if !e.has(b) {
@@ -289,6 +289,8 @@ func planPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*pb
 		refusals = append(refusals, planLabel(p, req, doc, sector, d)...)
 	case "type":
 		refusals = append(refusals, planType(p, req, doc, sector, d)...)
+	case "movebackup":
+		refusals = append(refusals, planMoveBackup(ctx, p, doc, sector, e)...)
 	case "grow":
 		refusals = append(refusals, planGrow(ctx, p, req, doc, sector, d, e)...)
 	}
@@ -550,6 +552,8 @@ func verifyPartition(doc sfdiskDoc, p *pb.PartitionPlan, req *pb.PartitionReques
 		if q := doc.find(p.Disk, req.GetNumber()); q == nil || q.Name != req.GetLabel() {
 			return fmt.Errorf("the partition's name is not the new one")
 		}
+	case "movebackup":
+		return verifyMoveBackup(doc, before, p, sector)
 	case "grow":
 		q := doc.find(p.Disk, req.GetNumber())
 		old := before.find(p.Disk, req.GetNumber())
@@ -663,7 +667,7 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 		res.Steps = append(res.Steps, fsNote)
 		return res, status.Errorf(codes.Internal, "the partition was made larger, but %s. The table as it was is saved in %s", fsNote, res.SavedTable)
 	}
-	if p.Action != "grow" { // a grow already told the kernel with partx --update
+	if p.Action != "grow" && p.Action != "movebackup" { // a grow already told the kernel; a moved backup table is not in the kernel
 		tellKernel(wctx, e, p, after, sector)
 	}
 	if e.has("udevadm") {
@@ -672,7 +676,7 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 	res.Steps = append(res.Steps, "read the table back: it is as planned")
 	if p.Action == "add" {
 		res.Steps = append(res.Steps, kernelSeesNewPartition(e, p, after, sector))
-	} else if p.Action != "grow" && diskPartitionInUse(wctx, e, p.Disk) {
+	} else if p.Action != "grow" && p.Action != "movebackup" && diskPartitionInUse(wctx, e, p.Disk) {
 		res.Steps = append(res.Steps, "the kernel still has the old table for this disk because a partition of it is in use: the new "+map[string]string{"label": "name", "type": "type"}[p.Action]+" shows in /dev/disk/by-partlabel and in udev after a restart of the node or once the disk is no longer in use")
 	}
 	return res, nil
@@ -752,6 +756,11 @@ func writePartition(ctx context.Context, e sysEnv, p *pb.PartitionPlan, req *pb.
 		script := fmt.Sprintf("start=%d, size=%d, type=%s%s\n", p.StartBytes/sector, p.SizeBytes/sector, typeID, nameClause(req.GetLabel()))
 		res.Steps = append(res.Steps, "sfdisk --no-reread --append "+p.Disk)
 		if out, err := e.runIn(ctx, script, "sfdisk", "--no-reread", "--append", p.Disk); err != nil {
+			return fmt.Errorf("sfdisk failed: %v: %s", err, strings.TrimSpace(firstLine(string(out), nil)))
+		}
+	case "movebackup":
+		res.Steps = append(res.Steps, "sfdisk --no-reread --relocate gpt-bak-std "+p.Disk)
+		if out, err := e.run(ctx, "sfdisk", "--no-reread", "--relocate", "gpt-bak-std", p.Disk); err != nil {
 			return fmt.Errorf("sfdisk failed: %v: %s", err, strings.TrimSpace(firstLine(string(out), nil)))
 		}
 	case "grow":
