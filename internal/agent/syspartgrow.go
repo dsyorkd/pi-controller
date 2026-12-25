@@ -36,7 +36,7 @@ func partitionNodeInfo(d *fmtNode, node string) *fmtNode {
 }
 
 // planGrow fills the plan for growing a partition and returns what refuses it.
-func planGrow(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sector int64, d *fmtNode, e sysEnv) []string {
+func planGrow(ctx context.Context, p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sector int64, d *fmtNode, e sysEnv) []string {
 	part := doc.find(p.Disk, req.GetNumber())
 	if part == nil {
 		return []string{fmt.Sprintf("the disk has no partition %d", req.GetNumber())}
@@ -54,6 +54,9 @@ func planGrow(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sect
 			return []string{fmt.Sprintf("%s is not the last partition on the disk; only the last one is grown, and nothing is moved", part.Node)}
 		}
 	}
+	if doc.Table.Label == "gpt" && p.DiskSizeBytes/sector > doc.Table.LastLBA+1+33 {
+		return []string{"the backup copy of this disk's partition table is not at the end of the disk, which is what is left after the disk or card was cloned onto a larger one; the space after the table's end cannot be used until the backup table is moved to the end (sgdisk -e), which is not done from here yet"}
+	}
 	gapEnd := int64(0)
 	for _, g := range freeGaps(doc, sector, p.DiskSizeBytes/sector) {
 		if g.StartBytes == end*sector {
@@ -66,7 +69,7 @@ func planGrow(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sect
 	if gapEnd == 0 || (newEnd-end)*sector < partMiB {
 		return []string{fmt.Sprintf("there is no free space of at least 1 MiB right after %s", part.Node)}
 	}
-	if r := growFsRefusal(d, part.Node, e); r != "" {
+	if r := growFsRefusal(ctx, d, part.Node, e); r != "" {
 		return []string{r}
 	}
 	fs := partitionNodeInfo(d, part.Node)
@@ -78,24 +81,28 @@ func planGrow(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sect
 	p.Warnings = append(p.Warnings,
 		"Growing a file system cannot be undone: it is not shrunk back from here. The partition table is saved first and put back if the partition cannot be made larger, but not once the file system has been grown.",
 		"A power cut or a failure between the two steps leaves the partition larger and the file system at its old size, which still works; the result says how to finish.")
-	if doc.Table.Label == "gpt" && p.DiskSizeBytes/sector > doc.Table.LastLBA+1+33 {
-		p.Warnings = append(p.Warnings, "the disk is larger than its partition table says (the backup copy of the table is not at the end); the space after the table's end is not offered, and the table is not moved from here")
-	}
 	p.Steps = []string{"save the partition table", fmt.Sprintf("sfdisk --no-reread -N %d %s: make the partition end at %d", req.GetNumber(), p.Disk, newEnd),
 		fmt.Sprintf("partx --update --nr %d %s: tell the kernel the new size", req.GetNumber(), p.Disk), growCommand(fs, part.Node), "read the table back and check the size"}
 	return nil
 }
 
-// growCommand is the command that grows the file system on a partition, as shown in the plan.
-func growCommand(fs *fmtNode, node string) string {
+// growArgs is the tool and the arguments that grow the file system on a partition. The arguments stay a list: a
+// mount point may hold a space or anything else a shell would split.
+func growArgs(fs *fmtNode, node string) (string, []string) {
 	if growFsKinds[fs.Fstype] == "xfs_growfs" {
-		return "xfs_growfs " + fs.Mountpoint
+		return "xfs_growfs", []string{fs.Mountpoint}
 	}
-	return "resize2fs " + node
+	return "resize2fs", []string{node}
+}
+
+// growCommand is the same command as one line, for the plan and the result, never to be run.
+func growCommand(fs *fmtNode, node string) string {
+	tool, args := growArgs(fs, node)
+	return tool + " " + strings.Join(args, " ")
 }
 
 // growFsRefusal says why the file system on a partition is not grown, or "".
-func growFsRefusal(d *fmtNode, node string, e sysEnv) string {
+func growFsRefusal(ctx context.Context, d *fmtNode, node string, e sysEnv) string {
 	fs := partitionNodeInfo(d, node)
 	if fs == nil {
 		return node + " could not be found on the disk"
@@ -116,6 +123,60 @@ func growFsRefusal(d *fmtNode, node string, e sysEnv) string {
 		return tool + " is not installed, so the file system cannot be grown"
 	case !e.has("partx"):
 		return "partx is not installed, so the kernel cannot be told the partition is larger"
+	}
+	if why := growMountRefusal(e, node, fs.Mountpoint); why != "" {
+		return why
+	}
+	if tool == "resize2fs" {
+		return growExtRefusal(ctx, e, node)
+	}
+	return ""
+}
+
+// growMountRefusal says why a file system mounted read-only is not grown: the resize would fail after the table was
+// already written.
+func growMountRefusal(e sysEnv, node, mountpoint string) string {
+	mounts, err := parseMounts(e.fs)
+	if err != nil {
+		return fmt.Sprintf("could not read /proc/self/mounts (%v), so whether %s is mounted read-only was not checked", err, node)
+	}
+	for _, m := range mounts {
+		if m.target != mountpoint || (m.source != node && !strings.HasPrefix(m.source, "/dev/")) {
+			continue
+		}
+		for _, o := range strings.Split(m.options, ",") {
+			if o == "ro" {
+				return fmt.Sprintf("%s is mounted read-only at %s; a file system is only grown while it can be written", node, mountpoint)
+			}
+		}
+	}
+	return ""
+}
+
+// growExtRefusal says why an ext file system that is not clean is not grown: it has errors or an unfinished journal
+// and should be checked first.
+func growExtRefusal(ctx context.Context, e sysEnv, node string) string {
+	if !e.has("dumpe2fs") {
+		return "dumpe2fs is not installed, so whether the file system is clean could not be checked"
+	}
+	out, err := e.run(ctx, "dumpe2fs", "-h", node)
+	if err != nil && len(out) == 0 {
+		return fmt.Sprintf("the state of the file system on %s could not be read (%v)", node, err)
+	}
+	state := ""
+	for _, line := range strings.Split(string(out), "\n") {
+		if v, ok := strings.CutPrefix(line, "Filesystem state:"); ok {
+			state = strings.TrimSpace(v)
+		}
+		if v, ok := strings.CutPrefix(line, "Filesystem features:"); ok && strings.Contains(v, "needs_recovery") {
+			return fmt.Sprintf("the file system on %s has an unfinished journal (needs recovery); check it first", node)
+		}
+	}
+	if state != "clean" {
+		if state == "" {
+			state = "unknown"
+		}
+		return fmt.Sprintf("the file system on %s is not clean (state: %s); check it first, then grow it", node, state)
 	}
 	return ""
 }
@@ -144,11 +205,11 @@ func growAfterTable(ctx context.Context, e sysEnv, p *pb.PartitionPlan, req *pb.
 	}
 	cmd := growCommand(fs, node)
 	res.Steps = append(res.Steps, cmd)
-	parts := strings.Fields(cmd)
+	tool, args := growArgs(fs, node)
 	gctx, cancel := context.WithTimeout(ctx, growWait)
 	defer cancel()
-	if out, err := e.runWide(gctx, parts[0], parts[1:]...); err != nil {
-		return nil, fmt.Sprintf("%s failed (%v: %s). The partition is now larger, and the file system still works at its old size; run %s once the cause is fixed", parts[0], err, strings.TrimSpace(firstLine(string(out), nil)), cmd)
+	if out, err := e.runWide(gctx, tool, args...); err != nil {
+		return nil, fmt.Sprintf("%s failed (%v: %s). The partition is now larger, and the file system still works at its old size; run %s once the cause is fixed", tool, err, strings.TrimSpace(firstLine(string(out), nil)), cmd)
 	}
 	res.Steps = append(res.Steps, "the file system now fills the partition")
 	return nil, ""

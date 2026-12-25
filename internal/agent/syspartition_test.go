@@ -31,6 +31,9 @@ type partLab struct {
 	cmds      []string
 	scripts   []string
 	failOn    string      // an sfdisk argument whose write fails
+	argv      [][]string  // every command with its arguments as they were passed
+	extState  string      // what dumpe2fs says about the file system ("" is clean)
+	extFeat   string      // the features dumpe2fs lists
 	skewWrite bool        // a write that "works" but leaves a different table
 	onSfdisk  func(n int) // runs before the nth sfdisk --json answer
 	reads     int
@@ -53,7 +56,7 @@ func newPartLab(t *testing.T, label string) *partLab {
 		l.table.Table.FirstLBA, l.table.Table.LastLBA = 34, 204766
 	}
 	l.table.Table.Partitions = []sfdiskPart{{Node: "/dev/sdb1", Start: 2048, Size: 20480, Type: partTypeNames["linux"][map[bool]int{true: 0, false: 1}[label == "gpt"]], Name: "first"}}
-	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "partprobe", "partx", "resize2fs", "xfs_growfs", "udevadm", "fuser"}, nil)
+	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "partprobe", "partx", "resize2fs", "xfs_growfs", "dumpe2fs", "udevadm", "fuser"}, nil)
 	writeFile(t, l.fs.root, "proc/self/mounts", "/dev/sda2 / ext4 rw 0 0\n")
 	l.run = l.runFake
 	l.runIn = l.runInFake
@@ -68,7 +71,14 @@ func (l *partLab) runFake(_ context.Context, name string, args ...string) ([]byt
 	defer l.mu.Unlock()
 	key := name + " " + strings.Join(args, " ")
 	l.cmds = append(l.cmds, key)
+	l.argv = append(l.argv, append([]string{name}, args...))
 	switch name {
+	case "dumpe2fs":
+		st := l.extState
+		if st == "" {
+			st = "clean"
+		}
+		return []byte("Filesystem features:      " + l.extFeat + "\nFilesystem state:         " + st + "\n"), nil
 	case "lsblk":
 		b, _ := json.Marshal(map[string]any{"blockdevices": []fmtNode{l.disk}})
 		return b, nil
@@ -780,11 +790,11 @@ func TestGrowRefusals(t *testing.T) {
 			l.disk.Children[0].Children = []fmtNode{{Name: "md0", Path: "/dev/md0", Type: "raid1"}}
 		}, "another device (md0) is built on"},
 		"no resize tool": {func(l *partLab) {
-			l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "partx"}, nil)
+			l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "partx", "dumpe2fs"}, nil)
 			l.run, l.runIn = l.runFake, l.runInFake
 		}, "resize2fs is not installed"},
 		"no partx": {func(l *partLab) {
-			l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "resize2fs"}, nil)
+			l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "resize2fs", "dumpe2fs"}, nil)
 			l.run, l.runIn = l.runFake, l.runInFake
 		}, "partx is not installed"},
 		"not the last": {func(l *partLab) {
@@ -833,6 +843,8 @@ func TestWhenTheKernelCannotTakeTheNewSizeTheSavedTableIsPutBack(t *testing.T) {
 	assert.True(t, res.Restored)
 	assert.EqualValues(t, 20480, l.table.Table.Partitions[0].Size, "the table is as it was")
 	assert.NotContains(t, l.ran(), "resize2fs", "the file system is not touched")
+	assert.Contains(t, err.Error(), "the kernel could not be put back on the old size", "partx failed again, and the result says so")
+	assert.Contains(t, err.Error(), "partx --update --nr 1 /dev/sdb")
 
 	// The kernel answers but lists another size.
 	l = growLab(t, "gpt")
@@ -842,6 +854,14 @@ func TestWhenTheKernelCannotTakeTheNewSizeTheSavedTableIsPutBack(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, res.Restored)
 	assert.NotContains(t, l.ran(), "resize2fs")
+	updates := 0
+	for _, a := range l.argv {
+		if len(a) > 1 && a[0] == "partx" && a[1] == "--update" {
+			updates++
+		}
+	}
+	assert.Equal(t, 2, updates, "the kernel is told the new size, then the old one again after the restore")
+	assert.Contains(t, strings.Join(res.Steps, ";"), "told the kernel the old size again")
 }
 
 func TestWhenTheFileSystemCannotBeGrownThePartitionStaysLargerAndTheResultSaysHowToFinish(t *testing.T) {
@@ -864,7 +884,8 @@ func TestAGrowThatDoesNotReadBackAsPlannedIsPutBack(t *testing.T) {
 	res, err := applyPartition(context.Background(), l.sysEnv, r)
 	require.Error(t, err)
 	assert.True(t, res.Restored)
-	assert.NotContains(t, l.ran(), "partx --update")
+	assert.Equal(t, 1, strings.Count(l.ran(), "partx --update"), "the kernel was not told the new size; the only update is the one after the restore")
+	assert.Less(t, strings.Index(l.ran(), "IN sfdisk --no-reread /dev/sdb"), strings.Index(l.ran(), "partx --update"))
 }
 
 func TestANewPartitionIsAddedToTheKernelWithPartxAndOnlyThatOne(t *testing.T) {
@@ -923,4 +944,53 @@ func TestARenameOrTypeChangeOnADiskInUseSaysTheKernelStillHasTheOldTable(t *test
 	res, err = applyPartition(context.Background(), l.sysEnv, l.confirmed(t, &pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 2, TypeId: "swap"}))
 	require.NoError(t, err)
 	assert.Contains(t, strings.Join(res.Steps, ";"), "the new type shows")
+}
+
+func TestTheFileSystemIsGrownWithItsArgumentsAsAListNotSplitOnSpaces(t *testing.T) {
+	l := growLab(t, "gpt")
+	l.disk.Children[0].Fstype, l.disk.Children[0].Mountpoint = "xfs", "/mnt/my data -d /etc"
+	_, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, growReq()))
+	require.NoError(t, err)
+	found := false
+	for _, a := range l.argv {
+		if a[0] == "xfs_growfs" {
+			found = true
+			assert.Equal(t, []string{"xfs_growfs", "/mnt/my data -d /etc"}, a)
+		}
+	}
+	assert.True(t, found)
+}
+
+func TestAGrowIsRefusedBeforeAnythingIsWrittenForAReadOnlyMountOrAnUncleanFileSystem(t *testing.T) {
+	cases := map[string]struct {
+		mut  func(l *partLab)
+		want string
+	}{
+		"read-only mount": {func(l *partLab) {
+			writeFile(t, l.fs.root, "proc/self/mounts", "/dev/sdb1 /mnt/data ext4 ro,relatime 0 0\n")
+		}, "is mounted read-only at /mnt/data"},
+		"errors":  {func(l *partLab) { l.extState = "clean with errors" }, "is not clean (state: clean with errors)"},
+		"journal": {func(l *partLab) { l.extFeat = "has_journal needs_recovery extent" }, "unfinished journal"},
+	}
+	for name, c := range cases {
+		l := growLab(t, "gpt")
+		c.mut(l)
+		p, err := planPartition(context.Background(), l.sysEnv, growReq())
+		require.NoError(t, err, name)
+		assert.Contains(t, strings.Join(p.Refusals, ";"), c.want, name)
+		r := growReq()
+		r.Serial, r.PlanDigest, r.Ack = p.Serial, p.Digest, true
+		_, err = applyPartition(context.Background(), l.sysEnv, r)
+		require.Error(t, err, name)
+		assert.Empty(t, l.writes(), name)
+	}
+}
+
+func TestAGPTDiskWhoseBackupTableIsNotAtTheEndIsRefusedAndTheCauseIsNamed(t *testing.T) {
+	l := growLab(t, "gpt")
+	l.table.Table.LastLBA = 100000 // the table was made for a smaller disk, as after cloning onto a larger card
+	p, err := planPartition(context.Background(), l.sysEnv, growReq())
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "the backup copy of this disk's partition table is not at the end of the disk")
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "cloned onto a larger one")
 }

@@ -290,7 +290,7 @@ func planPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*pb
 	case "type":
 		refusals = append(refusals, planType(p, req, doc, sector, d)...)
 	case "grow":
-		refusals = append(refusals, planGrow(p, req, doc, sector, d, e)...)
+		refusals = append(refusals, planGrow(ctx, p, req, doc, sector, d, e)...)
 	}
 	inUse := ""
 	walkFmt(d, func(n *fmtNode) {
@@ -647,6 +647,16 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 		}
 		res.Restored = true
 		res.Steps = append(res.Steps, "put the saved partition table back")
+		if p.Action == "grow" {
+			// The kernel may already have taken the larger size: put it back on the old one, or say that it could not be.
+			n := fmt.Sprint(req.GetNumber())
+			if out, kerr := e.run(wctx, "partx", "--update", "--nr", n, p.Disk); kerr != nil {
+				why := fmt.Sprintf("the kernel could not be put back on the old size (%v: %s); it may still list the larger partition: run partx --update --nr %s %s or restart the node", kerr, strings.TrimSpace(firstLine(string(out), nil)), n, p.Disk)
+				res.Steps = append(res.Steps, why)
+				return res, status.Errorf(codes.Internal, "the change did not work (%v); the saved partition table was put back, but %s", werr, why)
+			}
+			res.Steps = append(res.Steps, "told the kernel the old size again")
+		}
 		return res, status.Errorf(codes.Internal, "the change did not work (%v); the saved partition table was put back", werr)
 	}
 	if fsNote != "" {
