@@ -53,7 +53,7 @@ func newPartLab(t *testing.T, label string) *partLab {
 		l.table.Table.FirstLBA, l.table.Table.LastLBA = 34, 204766
 	}
 	l.table.Table.Partitions = []sfdiskPart{{Node: "/dev/sdb1", Start: 2048, Size: 20480, Type: partTypeNames["linux"][map[bool]int{true: 0, false: 1}[label == "gpt"]], Name: "first"}}
-	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "partprobe", "udevadm", "fuser"}, nil)
+	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "partprobe", "partx", "udevadm", "fuser"}, nil)
 	writeFile(t, l.fs.root, "proc/self/mounts", "/dev/sda2 / ext4 rw 0 0\n")
 	l.run = l.runFake
 	l.runIn = l.runInFake
@@ -690,4 +690,22 @@ func TestARefusedPlanIsNeverAppliedEvenWithAMatchingDigestAndTick(t *testing.T) 
 	assert.Contains(t, err.Error(), "this disk is not changed")
 	assert.Empty(t, l.writes(), "nothing was saved or written")
 	assert.NotContains(t, l.ran(), "sfdisk --dump")
+}
+
+func TestANewPartitionIsAddedToTheKernelWithPartxAndOnlyThatOne(t *testing.T) {
+	l := newPartLab(t, "gpt")
+	_, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, l.req()))
+	require.NoError(t, err)
+	assert.Contains(t, l.ran(), "partx --add --nr 2 /dev/sdb")
+	assert.NotContains(t, l.ran(), "partprobe", "partprobe does not add a partition while another one of the disk is mounted")
+
+	// Without partx the old way is the fallback, and a rename never needs the kernel told of a new partition.
+	l = newPartLab(t, "gpt")
+	l.sysEnv = fakeEnv(t, []string{"lsblk", "blkid", "sfdisk", "partprobe", "udevadm", "fuser"}, nil)
+	writeFile(t, l.fs.root, "proc/self/mounts", "/dev/sda2 / ext4 rw 0 0\n")
+	l.run, l.runIn = l.runFake, l.runInFake
+	_, err = applyPartition(context.Background(), l.sysEnv, l.confirmed(t, l.req()))
+	require.NoError(t, err)
+	assert.Contains(t, l.ran(), "partprobe /dev/sdb")
+	assert.NotContains(t, l.ran(), "partx")
 }

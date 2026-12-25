@@ -191,7 +191,8 @@ func TestRealPartitionChangesOnADiskWithAMountedPartition(t *testing.T) {
 	require.NoError(t, exec.Command("mount", part, mnt).Run())
 	t.Cleanup(func() { _ = exec.Command("umount", mnt).Run() })
 
-	// What sfdisk itself does here is only logged: its answer for a disk in use differs between versions.
+	// What sfdisk itself does is only logged: util-linux 2.39 writes the table and says that re-reading it failed
+	// ("Device or resource busy") instead of refusing, so the kernel keeps the old table until it is told.
 	o, err := exec.Command("sfdisk", "--part-label", dev, "1", "plain").CombinedOutput()
 	t.Logf("plain sfdisk on a disk in use: %v: %s", err, strings.TrimSpace(string(o)))
 	_ = exec.Command("sfdisk", "--no-reread", "--part-label", dev, "1", "first").Run()
@@ -211,7 +212,7 @@ func TestRealPartitionChangesOnADiskWithAMountedPartition(t *testing.T) {
 	require.Len(t, after.Table.Partitions, 2)
 	assert.Equal(t, "mounted-one", after.Table.Partitions[0].Name)
 	assert.Equal(t, "renamed", after.Table.Partitions[1].Name)
-	assert.Contains(t, strings.Join(res.Steps, ";"), "the kernel lists the new partition", "partprobe told the kernel about the new partition")
+	assert.Contains(t, strings.Join(res.Steps, ";"), "the kernel lists the new partition", "partx told the kernel about the new partition, which partprobe does not while another partition is mounted")
 
 	p, err := planPartition(context.Background(), e, &pb.PartitionRequest{Action: "type", Disk: dev, Number: 1, TypeId: "swap"})
 	require.NoError(t, err)

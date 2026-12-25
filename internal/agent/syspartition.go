@@ -633,9 +633,7 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 		res.Steps = append(res.Steps, "put the saved partition table back")
 		return res, status.Errorf(codes.Internal, "the change did not work (%v); the saved partition table was put back", werr)
 	}
-	if e.has("partprobe") {
-		_, _ = e.run(wctx, "partprobe", p.Disk)
-	}
+	tellKernel(wctx, e, p, after, sector)
 	if e.has("udevadm") {
 		_, _ = e.run(wctx, "udevadm", "settle", "--timeout=20")
 	}
@@ -646,16 +644,36 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 	return res, nil
 }
 
-// kernelSeesNewPartition says whether the kernel lists the partition that was just added, from /sys/block, after
-// partprobe. A disk with a partition in use is written without the kernel re-reading it, so the kernel may not have
-// it yet; the answer is part of the result so the person is told, not left to find out.
-func kernelSeesNewPartition(e sysEnv, p *pb.PartitionPlan, after sfdiskDoc, sector int64) string {
-	var node string
+// newPartitionNode is the device node of the partition an add just made, found in the table by where it starts.
+func newPartitionNode(p *pb.PartitionPlan, after sfdiskDoc, sector int64) string {
 	for _, q := range after.Table.Partitions {
 		if q.Start == p.StartBytes/sector && q.Size == p.SizeBytes/sector {
-			node = path.Base(q.Node)
+			return path.Base(q.Node)
 		}
 	}
+	return ""
+}
+
+// tellKernel makes the kernel know about the change after it was written without a re-read. A new partition is
+// added with partx, which only adds that one partition and so works while another partition of the disk is mounted
+// (a real run showed partprobe does not add it then); partprobe is the fallback where partx is missing.
+func tellKernel(ctx context.Context, e sysEnv, p *pb.PartitionPlan, after sfdiskDoc, sector int64) {
+	if p.Action == "add" && e.has("partx") {
+		if m := trailingNumber.FindString(newPartitionNode(p, after, sector)); m != "" {
+			_, _ = e.run(ctx, "partx", "--add", "--nr", m, p.Disk)
+			return
+		}
+	}
+	if e.has("partprobe") {
+		_, _ = e.run(ctx, "partprobe", p.Disk)
+	}
+}
+
+// kernelSeesNewPartition says whether the kernel lists the partition that was just added, from /sys/block. A disk
+// with a partition in use is written without the kernel re-reading it, so the kernel may not have it yet; the
+// answer is part of the result so the person is told, not left to find out.
+func kernelSeesNewPartition(e sysEnv, p *pb.PartitionPlan, after sfdiskDoc, sector int64) string {
+	node := newPartitionNode(p, after, sector)
 	if node == "" {
 		return "could not tell whether the kernel lists the new partition"
 	}
@@ -663,7 +681,7 @@ func kernelSeesNewPartition(e sysEnv, p *pb.PartitionPlan, after sfdiskDoc, sect
 	if start := sysfsString(e, dir, "start"); start != "" && start == fmt.Sprint(p.StartBytes/sector) {
 		return "the kernel lists the new partition (" + node + ")"
 	}
-	return "the kernel does not list the new partition (" + node + ") yet: it is in the table, but it can only be used after a restart of the node or after partprobe or partx --add succeeds once the disk is no longer in use"
+	return "the kernel does not list the new partition (" + node + ") yet: it is in the table, but it can only be used after a restart of the node or once partx --add succeeds"
 }
 
 // writePartition runs the one sfdisk command that changes the table.
