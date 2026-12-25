@@ -149,6 +149,23 @@ func (s *JoinService) approveReplicated(id uint, replace bool) (*Approval, error
 	if err := checkReplace(existing, req.Replace, false); err != nil {
 		return nil, err
 	}
+	// A replacement with a new MAC address that the admin approved to take over the node of the same name.
+	req.ReplaceByName = replace
+	named, err := takeoverByName(s.db.DB(), req, existing)
+	if err != nil {
+		return nil, err
+	}
+	if named != nil {
+		// Moving a record to another MAC address needs a command that a node on an older build would apply as
+		// something else, and nodes cannot yet tell the leader which commands they understand. Until they can,
+		// refuse rather than let the nodes end up with different data.
+		return nil, fmt.Errorf("%w: moving the node %q to a new MAC address is not available while the fleet shares its state, because a node on an older build would apply it differently. Remove the old node first, then approve this request as a new node", ErrConflict, named.Name)
+	}
+	if existing == nil {
+		if err := checkNameFree(s.db.DB(), req.Name); err != nil {
+			return nil, err
+		}
+	}
 	isNew := existing == nil
 	// The node is stored and the request approved in one step in the log: a
 	// request denied in the meantime, or a node that cannot be stored, leaves

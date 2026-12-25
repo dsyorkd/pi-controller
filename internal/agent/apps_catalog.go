@@ -76,11 +76,16 @@ type appSpec struct {
 	validate func(v map[string]string) error
 	// cmd, when set, is appended after the image: the command the container runs.
 	cmd func(v map[string]string) []string
+	// prepareData, when set, makes the folders the app needs on the node before its container starts. It gets the same
+	// settings as run, with defaults filled in.
+	prepareData func(v map[string]string, appDir string) error
 	// uid, when not zero, is the user the container runs as; the app's data
 	// directory is handed to it before the container starts.
 	uid int
 	// endpoints lists the ports the app listens on, given its main port.
 	endpoints func(port int) []*pb.AppEndpoint
+	// endpointsExtra, when set, is used instead of endpoints for an app with a second port, kept on a label.
+	endpointsExtra func(port, extra int) []*pb.AppEndpoint
 	// finish, when set, completes the app's own first-time setup once its container has started. It only runs when
 	// the caller gave an admin_password, which is kept in memory and never reaches the container or a command line.
 	finish func(ctx context.Context, m *AppManager, v map[string]string, web int) error
@@ -341,6 +346,14 @@ var webPortSetting = func(def string) setting {
 	}}
 }
 
+// wordPressAddressFromRequest is added to wp-config.php of a new site. Without it WordPress writes the address the
+// setup was done through (here 127.0.0.1 or a service name) into its settings, and every page then points visitors
+// at a name their browser cannot reach. The address is taken from each request instead, so the site works through
+// the node's own address, a name or a load balancer. The host is checked for plain host characters first.
+const wordPressAddressFromRequest = "if (!empty($_SERVER['HTTP_HOST']) && preg_match('/^[A-Za-z0-9.:\\[\\]-]{1,255}$/', $_SERVER['HTTP_HOST'])) { " +
+	"$pi_scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http'; " +
+	"define('WP_HOME', $pi_scheme . '://' . $_SERVER['HTTP_HOST']); define('WP_SITEURL', WP_HOME); }"
+
 var appCatalog = map[string]*appSpec{
 	"pihole": {
 		name: "pihole", container: "pihole", image: "pihole/pihole:latest@sha256:dfc42061ef48df869b8ac128ff7a5d4af021d113419ac1458995f100f870d026", port: "web_port",
@@ -489,6 +502,8 @@ var appCatalog = map[string]*appSpec{
 			return []*pb.AppEndpoint{{Name: "web", Port: int32(web), Protocol: "tcp"}}
 		},
 	},
+	"fileserver": fileServerSpec(),
+	"gitea":      giteaSpec(),
 	"wordpress": {
 		name: "wordpress", container: "wordpress", image: "wordpress:latest@sha256:02ef7e6591ddaf2d34d17412c4b2119a49097a125739e59ff4cac4c7866e47e8", port: "web_port",
 		settings: []setting{
@@ -513,6 +528,7 @@ var appCatalog = map[string]*appSpec{
 				"-e", "WORDPRESS_DB_HOST=" + v["db_host"] + ":" + v["db_port"],
 				"-e", "WORDPRESS_DB_NAME=" + v["db_name"],
 				"-e", "WORDPRESS_DB_USER=" + v["db_user"],
+				"-e", "WORDPRESS_CONFIG_EXTRA=" + wordPressAddressFromRequest,
 				"-v", filepath.Join(dir, "html") + ":/var/www/html",
 			}
 		},

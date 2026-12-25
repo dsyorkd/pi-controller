@@ -50,19 +50,24 @@ const (
 	changeReverted  = "reverted"
 	changeFailed    = "failed"
 
-	defaultChangeDir     = "/var/lib/pi-agent/changes"
-	defaultConfirmSecs   = 120
-	maxConfirmSecs       = 600
-	keepChanges          = 10
-	revertStepTimeout    = 30 * time.Second
-	systemctl            = "systemctl"
-	maxChangeNameLen     = 253
-	changeKindHostname   = "hostname"
-	changeKindTimezone   = "timezone"
-	changeKindNTP        = "ntp"
-	changeKindDNS        = "dns"
-	changeKindAccount    = "account"
-	netbootRefusedReason = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
+	defaultChangeDir      = "/var/lib/pi-agent/changes"
+	defaultConfirmSecs    = 120
+	maxConfirmSecs        = 600
+	keepChanges           = 10
+	revertStepTimeout     = 30 * time.Second
+	systemctl             = "systemctl"
+	maxChangeNameLen      = 253
+	changeKindHostname    = "hostname"
+	changeKindTimezone    = "timezone"
+	changeKindNTP         = "ntp"
+	changeKindDNS         = "dns"
+	changeKindAccount     = "account"
+	changeKindHosts       = "hosts"
+	changeKindSwap        = "swap"
+	changeKindLocale      = "locale"
+	changeKindModule      = "module"
+	changeKindCertificate = "certificate"
+	netbootRefusedReason  = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
 // undoStep is one thing that puts a step of a change back.
@@ -277,6 +282,16 @@ func applierFor(kind string) (changeApplier, error) {
 		return wifiChange{}, nil
 	case changeKindAccount:
 		return accountChange{}, nil
+	case changeKindHosts:
+		return hostsChange{}, nil
+	case changeKindSwap:
+		return swapChange{}, nil
+	case changeKindLocale:
+		return localeChange{}, nil
+	case changeKindModule:
+		return moduleChange{}, nil
+	case changeKindCertificate:
+		return certChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -428,6 +443,9 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 				}
 			}
 		case "cmd":
+			if swapUndoSkippable(e, u.Argv) || moduleUndoSkippable(e, u.Argv) {
+				break
+			}
 			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil && !alreadyUndone(u.Argv, string(out)) && !undoneByExit(u.Argv, err) {
 				errs = append(errs, fmt.Errorf("%s: %w %s", strings.Join(u.Argv, " "), err, firstLine(string(out), nil)))
 			}
@@ -955,6 +973,16 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindWifi + ":" + ch.GetInterface()
 	case changeKindAccount:
 		return changeKindAccount + ":" + ch.GetAccountName()
+	case changeKindHosts:
+		return changeKindHosts
+	case changeKindSwap:
+		return changeKindSwap
+	case changeKindLocale:
+		return changeKindLocale
+	case changeKindModule:
+		return changeKindModule + ":" + moduleKey(ch.GetModuleName())
+	case changeKindCertificate:
+		return changeKindCertificate
 	}
 	return ""
 }

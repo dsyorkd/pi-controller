@@ -24,6 +24,8 @@ const (
 	portLabel = "pi-controller.web-port"
 	// bindLabel records the address a monitoring app listens on ("all" for every interface).
 	bindLabel = "pi-controller.bind"
+	// extraPortLabel records a second port (Gitea's SSH port) for the apps that have one.
+	extraPortLabel = "pi-controller.extra-port"
 )
 
 // AppManager deploys and removes catalog apps as Docker containers. Deploy and
@@ -158,7 +160,7 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	delete(m.failure, spec.name)
 	m.done = make(chan struct{})
 	started = true
-	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done, endInstaller, spec.finisher(settings))
+	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done, endInstaller, spec.beforeRun(settings, appDir), spec.finisher(settings))
 	return nil
 }
 
@@ -192,16 +194,16 @@ func (m *AppManager) exists(spec *appSpec) (bool, error) {
 	if err == nil {
 		return true, nil
 	}
-	if errors.Is(err, exec.ErrNotFound) || strings.Contains(string(out), "No such") {
+	if errors.Is(err, exec.ErrNotFound) || strings.Contains(strings.ToLower(string(out)), "no such") {
 		return false, nil
 	}
 	return false, fmt.Errorf("could not check whether %s is deployed: %w", spec.name, err)
 }
 
-func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}, endInstaller func(), finish func(context.Context, *AppManager, int) error) {
+func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}, endInstaller func(), before func() error, finish func(context.Context, *AppManager, int) error) {
 	defer close(done)
 	defer endInstaller()
-	err := m.deploy(spec, appDir, args, env, cmd, web)
+	err := m.deploy(spec, appDir, args, env, cmd, web, before)
 	if err == nil && finish != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 		if ferr := finish(ctx, m, web); ferr != nil {
@@ -225,7 +227,7 @@ func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []st
 	m.logger.WithField("app", spec.name).Info("App deployed")
 }
 
-func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []string, web int) error {
+func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []string, web int, before func() error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 	defer cancel()
 
@@ -234,6 +236,11 @@ func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []strin
 	}
 	if err := os.MkdirAll(appDir, 0o750); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
+	}
+	if before != nil {
+		if err := before(); err != nil {
+			return fmt.Errorf("prepare folders: %w", err)
+		}
 	}
 	if spec.uid != 0 {
 		// The container runs as an ordinary user, so it owns its data directory.
@@ -337,7 +344,7 @@ func (m *AppManager) Remove(req *pb.RemoveAppRequest) error {
 }
 
 func (m *AppManager) remove(ctx context.Context, spec *appSpec, deleteData bool) error {
-	if out, err := m.runner.Run(ctx, nil, "docker", "rm", "-f", spec.container); err != nil && !strings.Contains(string(out), "No such container") {
+	if out, err := m.runner.Run(ctx, nil, "docker", "rm", "-f", spec.container); err != nil && !strings.Contains(strings.ToLower(string(out)), "no such container") {
 		return fmt.Errorf("docker rm failed: %w: %s", err, tail(string(out)))
 	}
 	if deleteData {
@@ -397,6 +404,9 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 		web, _ = strconv.Atoi(fields[1])
 	}
 	resp.Endpoints = spec.endpoints(web)
+	if spec.endpointsExtra != nil {
+		resp.Endpoints = spec.endpointsExtra(web, m.extraPort(ctx, spec))
+	}
 	// An app deployed before the bind setting has no label and listens everywhere.
 	if len(fields) > 2 && resp.Phase == pb.AppPhase_APP_PHASE_RUNNING && resp.Message == "" {
 		if fields[2] == "all" {
@@ -407,6 +417,16 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 	}
 	resp.Message = note(resp.Message)
 	return resp, nil
+}
+
+// extraPort reads the app's second port from its container's label; 0 when it has none or cannot be read.
+func (m *AppManager) extraPort(ctx context.Context, spec *appSpec) int {
+	o, err := m.runner.Run(ctx, nil, "docker", "inspect", "-f", `{{index .Config.Labels "`+extraPortLabel+`"}}`, spec.container)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(o)))
+	return n
 }
 
 // Wait blocks until the running operation finishes. It exists for tests.

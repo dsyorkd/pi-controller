@@ -735,6 +735,156 @@ func (c *Client) Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlRe
 	return resp, nil
 }
 
+// Hosts reads the node's hosts file.
+func (c *Client) Hosts(ctx context.Context, node *models.Node) (*pb.GetHostsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetHosts(ctx, &pb.GetHostsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s hosts: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Swap reads the node's swap areas.
+func (c *Client) Swap(ctx context.Context, node *models.Node) (*pb.GetSwapResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetSwap(ctx, &pb.GetSwapRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s swap: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Locale reads the node's language and console keyboard layout.
+func (c *Client) Locale(ctx context.Context, node *models.Node) (*pb.GetLocaleResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetLocale(ctx, &pb.GetLocaleRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s locale: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Modules reads the node's loaded kernel modules and those kept across restarts.
+func (c *Client) Modules(ctx context.Context, node *models.Node) (*pb.GetModulesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetModules(ctx, &pb.GetModulesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s modules: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Devices reads the node's USB and PCI devices.
+func (c *Client) Devices(ctx context.Context, node *models.Node) (*pb.GetDevicesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetDevices(ctx, &pb.GetDevicesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s devices: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// StorageLayout reads the node's partition tables, LVM volumes and software RAID arrays.
+func (c *Client) StorageLayout(ctx context.Context, node *models.Node) (*pb.GetStorageLayoutResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetStorageLayout(ctx, &pb.GetStorageLayoutRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s storage layout: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Firmware reads the node's BIOS, UEFI or bootloader version and the updates on offer.
+func (c *Client) Firmware(ctx context.Context, node *models.Node) (*pb.GetFirmwareResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetFirmware(ctx, &pb.GetFirmwareRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s firmware: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// AccessControl reads the node's SELinux and AppArmor state.
+func (c *Client) AccessControl(ctx context.Context, node *models.Node) (*pb.GetAccessControlResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetAccessControl(ctx, &pb.GetAccessControlRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s access control: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Certificates reads the node's trusted certificate authorities added by hand.
+func (c *Client) Certificates(ctx context.Context, node *models.Node) (*pb.GetCertificatesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetCertificates(ctx, &pb.GetCertificatesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s certificates: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Processes reads the node's running processes.
+func (c *Client) Processes(ctx context.Context, node *models.Node) (*pb.GetProcessesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetProcesses(ctx, &pb.GetProcessesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s processes: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // Accounts reads the node's users and groups.
 func (c *Client) Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

@@ -50,4 +50,8 @@ type ReplacedNode struct {
 	// FingerprintChanged is true when the node's pinned agent certificate differs
 	// from the one the request offers.
 	FingerprintChanged bool `json:"fingerprint_changed"`
+	// ByName is true when the request has a different MAC address from the node, which it would take over only
+	// because it asks for the same name (a new network card, or a clone). MACAddress is then the node's current one.
+	ByName     bool   `json:"by_name,omitempty"`
+	MACAddress string `json:"mac_address,omitempty"`
 }

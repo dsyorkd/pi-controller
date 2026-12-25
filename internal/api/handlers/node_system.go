@@ -340,6 +340,166 @@ func (h *NodeSystemHandler) Sysctl(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Hosts returns the node's hosts file. Admin only; read only.
+func (h *NodeSystemHandler) Hosts(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Hosts(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's hosts file") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Swap returns the node's swap areas. Admin only; read only.
+func (h *NodeSystemHandler) Swap(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Swap(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's swap") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Locale returns the node's language and console keyboard layout. Admin only; read only.
+func (h *NodeSystemHandler) Locale(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Locale(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's language and keyboard") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Modules returns the node's kernel modules. Admin only; read only.
+func (h *NodeSystemHandler) Modules(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Modules(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's kernel modules") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Devices returns the node's USB and PCI devices. Admin only; read only.
+func (h *NodeSystemHandler) Devices(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Devices(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's devices") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// StorageLayout returns the node's partition tables, LVM volumes and RAID arrays. Admin only; read only.
+func (h *NodeSystemHandler) StorageLayout(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.StorageLayout(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's storage layout") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Firmware returns the node's firmware versions and updates on offer. Admin only; read only.
+func (h *NodeSystemHandler) Firmware(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Firmware(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's firmware") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// AccessControl returns the node's SELinux and AppArmor state. Admin only; read only.
+func (h *NodeSystemHandler) AccessControl(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.AccessControl(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's access control state") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Certificates returns the node's trusted certificate authorities. Admin only; read only.
+func (h *NodeSystemHandler) Certificates(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Certificates(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's trusted certificates") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Processes returns the node's running processes. Admin only (command lines can hold secrets); read only.
+func (h *NodeSystemHandler) Processes(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Processes(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's processes") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Accounts returns the node's users and groups, with no password hash. Admin only; read only.
 func (h *NodeSystemHandler) Accounts(c *gin.Context) {
 	if h.unavailable(c) {

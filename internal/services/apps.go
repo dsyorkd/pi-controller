@@ -27,7 +27,7 @@ type AppAgent interface {
 
 // generatesPassword lists the apps whose "password" setting is made up for the
 // user when they leave it out.
-var generatesPassword = map[string]bool{"pihole": true, "mariadb": true}
+var generatesPassword = map[string]bool{"pihole": true, "mariadb": true, "fileserver": true}
 
 // AppService deploys catalog apps (such as Pi-hole) onto nodes through their
 // agents. The agent is the source of truth for what is running, so the
@@ -118,6 +118,15 @@ func (s *AppService) Deploy(ctx context.Context, nodeID uint, app string, settin
 	if app == "wordpress" && used["admin_password"] == "" && used[settingExistingData] != "reuse" && used["site_setup"] != "skip" {
 		// A new site is open to whoever finishes its setup page first, so the agent finishes it with a password made
 		// here. It comes back once, like the others, and is not stored. Reused data already has its administrator.
+		pw, err := randomPassword()
+		if err != nil {
+			return nil, err
+		}
+		used["admin_password"] = pw
+	}
+	if app == "gitea" && used["admin_password"] == "" {
+		// The first administrator is made with a password made here, which comes back once like the others and is not
+		// stored. A removal that kept the repositories and a new deploy over them sets it again, so a lost one is recoverable.
 		pw, err := randomPassword()
 		if err != nil {
 			return nil, err

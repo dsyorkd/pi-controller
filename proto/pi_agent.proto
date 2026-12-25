@@ -41,6 +41,16 @@ service PiAgentService {
   rpc GetJobs(GetJobsRequest) returns (GetJobsResponse);
   rpc GetLogs(GetLogsRequest) returns (GetLogsResponse);
   rpc GetAccounts(GetAccountsRequest) returns (GetAccountsResponse);
+  rpc GetHosts(GetHostsRequest) returns (GetHostsResponse);
+  rpc GetSwap(GetSwapRequest) returns (GetSwapResponse);
+  rpc GetLocale(GetLocaleRequest) returns (GetLocaleResponse);
+  rpc GetModules(GetModulesRequest) returns (GetModulesResponse);
+  rpc GetProcesses(GetProcessesRequest) returns (GetProcessesResponse);
+  rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
+  rpc GetCertificates(GetCertificatesRequest) returns (GetCertificatesResponse);
+  rpc GetAccessControl(GetAccessControlRequest) returns (GetAccessControlResponse);
+  rpc GetFirmware(GetFirmwareRequest) returns (GetFirmwareResponse);
+  rpc GetStorageLayout(GetStorageLayoutRequest) returns (GetStorageLayoutResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -501,6 +511,20 @@ message SystemChange {
   string account_comment = 49;   // create_user: the full name or note
   repeated string account_groups = 50; // create_user: other groups to join
   string account_sudo = 51;      // create_user and set_sudo: yes or no
+  string hosts_action = 52;      // kind "hosts": add or remove
+  string hosts_ip = 53;          // the address the names stand for
+  repeated string hosts_names = 54; // one or more host names
+  string swap_action = 55;       // kind "swap": create_file or remove_file
+  int32 swap_mb = 56;            // create_file: the size in megabytes
+  string locale_action = 57;     // kind "locale": set_locale or set_keymap
+  string locale_name = 58;       // a locale (en_GB.UTF-8) or a console keymap (de)
+  string module_action = 59;     // kind "module": load, unload, persist or unpersist
+  string module_name = 60;
+  string cert_action = 61;       // kind "certificate": add or remove
+  string cert_pem = 62;          // add: one CA certificate in PEM form
+  string cert_fingerprint = 63;  // remove: the SHA-256 of a certificate that was added from here
+  string jail_setting = 64;      // security action fail2ban_set or fail2ban_reset: bantime, findtime or maxretry
+  string jail_value = 65;        // fail2ban_set: the number (seconds for the two times)
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -514,6 +538,7 @@ message SystemChangePlan {
   bool in_fstab = 7;               // an unmount: the mount has a line in /etc/fstab, so it comes back at boot
   string shared_kind = 8;          // a mount: the disk is reached over iSCSI, Fibre Channel or NBD, so another machine may use it
   repeated string kept_open = 9;   // a firewall change: what the node keeps reachable whatever the rule says, and why
+  bool needs_ack = 10;             // set by the plans that ask for a tick (fail2ban, sysctl, certificates): the page shows it and the node refuses to apply without ack_risk
 }
 
 message ApplySystemChangeRequest {
@@ -890,6 +915,11 @@ message SecurityJail {
   int32 currently_failed = 4;
   repeated string banned_ips = 5;  // the addresses banned now (at most 100)
   bool banned_truncated = 6;       // more are banned than are listed
+  int64 ban_seconds = 7;           // the jail's bantime as fail2ban reports it (-1 is permanent)
+  int64 find_seconds = 8;
+  int32 max_retry = 9;
+  bool settings_known = 10;        // the three numbers above could be read
+  repeated string settings_ours = 11; // which of bantime, findtime, maxretry are set by Pi Controller's own file
 }
 
 message SecurityFail2ban {
@@ -1304,4 +1334,384 @@ message GetLogsResponse {
   repeated LogEntry entries = 1;   // oldest first
   bool truncated = 2;              // more matched than were returned, or the journal read was cut short
   int32 scanned = 3;               // how many journal entries were looked at
+}
+
+// The hosts file: which names the node resolves without asking DNS. Entries Pi Controller added are marked and
+// can be taken away from here; the others are shown and left alone.
+message GetHostsRequest {}
+
+message HostsEntry {
+  string ip = 1;
+  repeated string names = 2;
+  string comment = 3;
+  int32 line = 4;
+  bool ours = 5;                  // added from here (carries the Pi Controller marker): can be removed from here
+  bool locked = 6;                // localhost or the node's own name: never changed from here
+}
+
+message GetHostsResponse {
+  bool known = 1;                 // the file could be read
+  bool can_change = 2;            // it is a plain file this agent may replace
+  string hostname = 3;
+  repeated HostsEntry entries = 4;
+  repeated string warnings = 5;
+  bool truncated = 6;
+}
+
+// Swap: what the node swaps to, and the one swap file that can be made or taken away from here. Read only here.
+message GetSwapRequest {}
+
+message SwapDevice {
+  string name = 1;
+  string kind = 2;                // file, partition
+  int64 size_kb = 3;
+  int64 used_kb = 4;
+  int32 priority = 5;
+  bool zram = 6;                  // compressed memory, not a disk
+  bool ours = 7;                  // the swap file made from this page
+}
+
+message SwapSaved {
+  string spec = 1;                // what /etc/fstab names
+  bool ours = 2;
+}
+
+message GetSwapResponse {
+  int64 memory_kb = 1;
+  int64 available_kb = 2;
+  repeated SwapDevice devices = 3;
+  repeated SwapSaved saved = 4;
+  string fs_type = 5;             // of /
+  int64 free_bytes = 6;
+  bool netboot = 7;
+  string zram_config = 8;         // the file that sets zram up, when there is one (only named, never changed)
+  bool can_change = 9;
+  repeated string warnings = 10;
+}
+
+// Locale and keyboard: the system language and the console keyboard layout, with what the node offers.
+message GetLocaleRequest {}
+
+message GetLocaleResponse {
+  bool known = 1;                 // localectl answered
+  bool can_change = 2;
+  string lang = 3;                // LANG now, empty when unset
+  string keymap = 4;              // console keymap now
+  string x11_layout = 5;          // shown only: the desktop layout is not changed from here
+  repeated string locales = 6;    // generated on the node
+  repeated string keymaps = 7;
+  bool truncated = 8;
+  repeated string warnings = 9;
+  bool can_change_keymap = 10;    // localectl can set the console layout (not on Debian-based systems)
+}
+
+// Kernel modules: what is loaded, and what is loaded at start.
+message GetModulesRequest {}
+
+message ModuleInfo {
+  string name = 1;
+  int64 size_bytes = 2;
+  int64 used_count = 3;
+  repeated string used_by = 4;
+  string state = 5;
+}
+
+message ModulePersisted {
+  string name = 1;
+  string file = 2;               // /etc/modules or a file under /etc/modules-load.d
+  bool ours = 3;                 // our own file: the only one changed from here
+}
+
+message GetModulesResponse {
+  bool known = 1;
+  bool can_change = 2;
+  repeated ModuleInfo loaded = 3;
+  repeated ModulePersisted persisted = 4;
+  bool truncated = 5;
+  bool netboot = 6;
+  repeated string warnings = 7;
+}
+
+// Processes, read from /proc. Read only. Names and command lines are cleaned and clipped, and secrets on a command
+// line are hidden; the controller shows the command lines to admins only.
+message GetProcessesRequest {}
+
+message ProcessInfo {
+  int64 pid = 1;
+  int64 ppid = 2;
+  string user = 3;
+  string state = 4;
+  string name = 5;
+  string cmdline = 6;
+  int64 rss_kb = 7;
+  int64 cpu_ticks = 8;           // user + system time in clock ticks
+  int64 threads = 9;
+}
+
+message GetProcessesResponse {
+  bool known = 1;
+  repeated ProcessInfo processes = 2;   // the busiest by memory
+  int64 total = 3;               // process directories seen in /proc
+  bool truncated = 4;           // only the busiest of those read are listed
+  repeated string warnings = 5;
+  int64 read = 6;               // how many were read; fewer than total when the node has more than the limit
+  bool incomplete = 7;          // not every process was read (limit reached or the request ended)
+}
+
+// USB and PCI devices, read from sysfs. Read only.
+message GetDevicesRequest {}
+
+message UsbDevice {
+  string path = 1;                // 1-1.2
+  string vendor_id = 2;
+  string product_id = 3;
+  string manufacturer = 4;
+  string product = 5;
+  string speed = 6;               // Mb/s as sysfs says
+  string device_class = 7;
+  string driver = 8;              // drivers on its interfaces
+}
+
+message PciDevice {
+  string address = 1;             // 0000:00:1f.2
+  string vendor_id = 2;
+  string device_id = 3;
+  string class_code = 4;
+  string class_name = 5;          // from lspci, when installed
+  string vendor_name = 6;
+  string device_name = 7;
+  string driver = 8;
+}
+
+message GetDevicesResponse {
+  bool usb_known = 1;
+  bool pci_known = 2;
+  repeated UsbDevice usb = 3;
+  repeated PciDevice pci = 4;
+  bool truncated = 5;
+  repeated string warnings = 6;
+}
+
+// Trusted certificate authorities: the ones added by hand next to the system's own list. Read only here; adding and
+// removing goes through a system change of kind "certificate".
+message GetCertificatesRequest {}
+
+message CertAnchor {
+  string file = 1;
+  string subject = 2;
+  string issuer = 3;
+  string fingerprint = 4;        // SHA-256 of the certificate, lower-case hex
+  string not_before = 5;         // RFC 3339, UTC
+  string not_after = 6;
+  bool is_ca = 7;
+  bool ours = 8;                 // added from here, so it may be removed from here
+  bool expired = 9;
+  string problem = 10;           // set when the file could not be read as a certificate
+}
+
+message GetCertificatesResponse {
+  bool known = 1;
+  string tool = 2;               // update-ca-certificates or update-ca-trust
+  string anchor_dir = 3;
+  int64 bundle_count = 4;        // certificates in the system's combined list
+  repeated CertAnchor anchors = 5;
+  bool truncated = 6;
+  bool can_change = 7;
+  repeated string warnings = 8;
+}
+
+// Storage layout: partition tables, LVM and software RAID. Read only; nothing here changes a disk.
+message GetStorageLayoutRequest {}
+
+message StoragePartition {
+  string path = 1;                // /dev/sda1
+  int32 number = 2;
+  int64 start_bytes = 3;
+  int64 size_bytes = 4;
+  string type_id = 5;             // GPT type GUID or the DOS type byte, as the table says
+  string label = 6;               // GPT partition name
+  string fstype = 7;              // from blkid's low-level probe
+  string fs_label = 8;
+  string fs_uuid = 9;
+  repeated string mountpoints = 10;
+  repeated string used_by = 11;   // swap, lvm (volume group), raid (array), or the device that holds it
+  bool bootable = 12;             // DOS active flag
+}
+
+message StorageGap {
+  int64 start_bytes = 1;
+  int64 size_bytes = 2;
+}
+
+message StorageDisk {
+  string path = 1;                // /dev/sda
+  int64 size_bytes = 2;
+  string table = 3;               // gpt, dos, or empty when there is no table
+  string table_id = 4;
+  int32 sector_size = 5;
+  repeated StoragePartition partitions = 6;
+  repeated StorageGap free = 7;   // gaps of at least 1 MiB
+  bool root_disk = 8;             // holds the root filesystem, directly or through LVM or RAID
+  bool table_known = 9;           // false: the table could not be read, so nothing is claimed about it
+  string note = 10;
+}
+
+message LvmPv {
+  string name = 1;
+  string vg = 2;
+  int64 size_bytes = 3;
+  int64 free_bytes = 4;
+}
+
+message LvmVg {
+  string name = 1;
+  int64 size_bytes = 2;
+  int64 free_bytes = 3;
+  int32 pv_count = 4;
+  int32 lv_count = 5;
+}
+
+message LvmLv {
+  string name = 1;
+  string vg = 2;
+  int64 size_bytes = 3;
+  string kind = 4;                // linear, striped, thin-pool, thin, snapshot, raid1 ...
+  string origin = 5;
+  string pool = 6;
+  bool active = 7;
+  bool open = 8;                  // in use: mounted or held open
+  repeated string mountpoints = 9;
+}
+
+message RaidMember {
+  string device = 1;
+  string state = 2;               // in_sync, spare, faulty, write_mostly ...
+  int32 slot = 3;                 // -1 when it has none
+}
+
+message RaidArray {
+  string name = 1;                // md0
+  string level = 2;               // raid1, raid5 ...
+  string state = 3;               // clean, active, inactive ...
+  int64 size_bytes = 4;
+  repeated RaidMember members = 5;
+  string sync_action = 6;         // idle, resync, recover, check ...
+  double sync_percent = 7;        // -1 when nothing is syncing
+  bool degraded = 8;
+  repeated string mountpoints = 9;
+}
+
+message GetStorageLayoutResponse {
+  repeated StorageDisk disks = 1;
+  bool sfdisk_installed = 2;
+  bool lvm_installed = 3;
+  bool lvm_known = 4;
+  repeated LvmPv pvs = 5;
+  repeated LvmVg vgs = 6;
+  repeated LvmLv lvs = 7;
+  bool raid_known = 8;            // /proc/mdstat could be read
+  bool mdadm_installed = 9;
+  bool mdadm_conf = 10;           // an mdadm.conf exists
+  repeated RaidArray raids = 11;
+  bool truncated = 12;
+  repeated string warnings = 13;
+}
+
+// Firmware: the board's BIOS or UEFI, a Raspberry Pi's bootloader EEPROM, and what fwupd knows. Read only.
+message GetFirmwareRequest {}
+
+message PiBootloader {
+  bool installed = 1;             // rpi-eeprom-update is on the node
+  bool known = 2;                 // its answer could be read
+  bool update_available = 3;
+  string current = 4;             // the version as the tool prints it, date included
+  int64 current_epoch = 5;
+  string latest = 6;
+  int64 latest_epoch = 7;
+  string release = 8;             // default, latest, critical ...
+  bool frozen = 9;                // the EEPROM is write-protected or frozen
+  string detail = 10;             // why it could not be read
+}
+
+message FirmwareDevice {
+  string name = 1;
+  string id = 2;
+  string version = 3;
+  string vendor = 4;
+  bool updatable = 5;
+  string update_version = 6;      // the newest release fwupd offers, when there is one
+  string update_summary = 7;
+}
+
+message GetFirmwareResponse {
+  string platform = 1;            // raspberry-pi, x86-uefi, x86-bios or other
+  string model = 2;               // the board or device-tree model
+  string vendor = 3;
+  string bios_vendor = 4;
+  string bios_version = 5;
+  string bios_date = 6;
+  bool efi = 7;
+  PiBootloader pi = 8;
+  bool fwupd_installed = 9;
+  bool fwupd_known = 10;
+  repeated FirmwareDevice devices = 11;
+  int32 updates_available = 12;
+  bool throttle_known = 13;       // Raspberry Pi: vcgencmd answered
+  bool under_voltage_now = 14;
+  bool under_voltage_seen = 15;
+  bool truncated = 16;
+  repeated string warnings = 17;
+}
+
+// Mandatory access control: SELinux and AppArmor. Read only; no mode, boolean or profile is changed from here.
+message GetAccessControlRequest {}
+
+message SeBoolean {
+  string name = 1;
+  bool on = 2;
+}
+
+message SePortLabel {
+  string label = 1;               // ssh_port_t
+  string protocol = 2;            // tcp, udp
+  string ports = 3;               // 2222 or 8000-8010
+}
+
+message SelinuxState {
+  bool present = 1;               // the kernel has SELinux (selinuxfs is there)
+  string mode = 2;                // enforcing, permissive or disabled
+  string config_mode = 3;         // what /etc/selinux/config sets for the next boot
+  string policy_type = 4;         // targeted, mls ...
+  bool booleans_known = 5;
+  repeated SeBoolean booleans = 6;
+  bool denials_known = 7;
+  int32 denial_count = 8;         // access denials found in the audit log since boot
+  repeated string recent_denials = 9;
+  bool ports_known = 10;
+  repeated SePortLabel local_ports = 11; // port labels added on this node (semanage port -l -C)
+  bool truncated = 12;
+}
+
+message AppArmorProfile {
+  string name = 1;
+  string mode = 2;                // enforce, complain, kill, unconfined ...
+}
+
+message AppArmorState {
+  bool present = 1;               // the kernel has AppArmor enabled
+  bool known = 2;                 // the profile list could be read
+  repeated AppArmorProfile profiles = 3;
+  int32 enforce_count = 4;
+  int32 complain_count = 5;
+  int32 other_count = 6;
+  bool truncated = 7;
+}
+
+message GetAccessControlResponse {
+  repeated string lsms = 1;       // the security modules the kernel runs, in order
+  bool lsm_known = 2;
+  string active = 3;              // selinux, apparmor or none
+  SelinuxState selinux = 4;
+  AppArmorState apparmor = 5;
+  repeated string warnings = 6;
 }

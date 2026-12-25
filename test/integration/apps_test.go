@@ -31,7 +31,7 @@ type fakeAppAgent struct {
 func (a *fakeAppAgent) DeployApp(_ context.Context, _ *models.Node, req *pb.DeployAppRequest) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if req.App != "pihole" && req.App != "mariadb" && req.App != "wordpress" {
+	if req.App != "pihole" && req.App != "mariadb" && req.App != "wordpress" && req.App != "gitea" && req.App != "fileserver" {
 		return status.Error(codes.InvalidArgument, `unknown app "`+req.App+`"`)
 	}
 	if a.deployed {
@@ -195,6 +195,42 @@ func TestWordPressAdminPasswordIsGeneratedOnceAndNotForReusedData(t *testing.T) 
 	rec = postJSON(t, srv, path, map[string]interface{}{"settings": map[string]string{"db_host": "10.3.0.3", "db_password": "chosenpass1", "site_setup": "skip"}}, "")
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	assert.NotContains(t, agent.deploys[len(agent.deploys)-1].Settings, "admin_password", "a second web server on the same database leaves the setup to the first")
+}
+
+// The Git server's first administrator and the file server's account get passwords made by the controller, returned
+// once. Gitea gets one even over kept repositories, because deploying again is how a lost password is replaced.
+func TestGitAndFileServerPasswordsAreGenerated(t *testing.T) {
+	db, log := newTestDB(t)
+	agent := &fakeAppAgent{}
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"},
+		log, db, api.WithAppAgent(agent))
+	node := &models.Node{Name: "git1", IPAddress: "10.3.0.5", MACAddress: "02:00:00:00:03:05", AgentToken: "a"}
+	require.NoError(t, db.DB().Create(node).Error)
+	base := "/api/v1/nodes/" + strconv.Itoa(int(node.ID)) + "/apps/"
+	again := func() {
+		agent.mu.Lock()
+		agent.deployed = false
+		agent.mu.Unlock()
+	}
+
+	rec := doRequest(srv, "POST", base+"gitea")
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	var deployed struct {
+		Settings map[string]string `json:"settings"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &deployed))
+	assert.Len(t, deployed.Settings["admin_password"], 16)
+	assert.Equal(t, deployed.Settings["admin_password"], agent.deploys[0].Settings["admin_password"])
+
+	again()
+	rec = postJSON(t, srv, base+"gitea", map[string]interface{}{"settings": map[string]string{"existing_data": "reuse"}}, "")
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.Len(t, agent.deploys[len(agent.deploys)-1].Settings["admin_password"], 16, "a new password is made over kept repositories")
+
+	again()
+	rec = doRequest(srv, "POST", base+"fileserver")
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.Len(t, agent.deploys[len(agent.deploys)-1].Settings["password"], 16)
 }
 
 // dataRefusingAgent behaves like a node that has data from an earlier deploy: it refuses unless told how to treat it.

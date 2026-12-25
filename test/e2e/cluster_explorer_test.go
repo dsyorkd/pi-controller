@@ -128,6 +128,7 @@ func TestExplorerAgainstRealK3s(t *testing.T) {
 	t.Run("apply and restart a pod", e.applyAndRestart)
 	t.Run("bad manifests", e.badManifests)
 	t.Run("remove a project namespace", e.removeProjectNamespace)
+	t.Run("failover lab manifest", e.failoverLab)
 	t.Run("helm: K3s charts left alone", e.helmK3sChartsLeftAlone)
 	t.Run("helm: broken chart", e.helmBrokenChart)
 	t.Run("helm: good chart", func(t *testing.T) { e.helmGoodChart(t, chartURL) })
