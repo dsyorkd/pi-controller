@@ -133,8 +133,8 @@ func TestRealCIJob(t *testing.T) {
 	// through the same retries as the checks that prove the runner, because the registries turn CI runners away now and then.
 	c := NewCIRunnerForThisNode()
 	c.g.exe = exe
-	c.g.r = sayingRunner{t: t, inner: c.g.r}
-	c.r = sayingRunner{t: t, inner: c.r}
+	c.g.r = sayingRunner{t: t, url: gitURL, inner: c.g.r}
+	c.r = sayingRunner{t: t, url: gitURL, inner: c.r}
 	label := "pi-ci:docker://public.ecr.aws/docker/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
 	t.Cleanup(func() {
 		_ = c.Disable(ctx)
@@ -239,10 +239,23 @@ func pullDockerFromAny(t *testing.T, sources []string, digest string) string {
 // keeps only the start of a failed command's output.
 type sayingRunner struct {
 	t     *testing.T
+	url   string
 	inner CommandRunner
 }
 
 func (s sayingRunner) Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+	if strings.Contains(strings.Join(args, " "), " register ") {
+		// The guard is on and the sign-in is about to start: say what the job user's network sees right now.
+		for _, cmd := range []string{
+			"nft list table inet pi_ci",
+			"iptables -t nat -S | grep -e 13030 -e DOCKER",
+			"setpriv --reuid pi-ci --regid pi-ci --init-groups curl -sS -m 6 -o /dev/null -w 'job user to Git server: %{http_code}' " + s.url + "/api/v1/version",
+			"setpriv --reuid pi-ci --regid pi-ci --init-groups curl -sS -m 6 -o /dev/null -w 'job user to Git server container: %{http_code}' http://$(docker inspect -f '{{.NetworkSettings.IPAddress}}' gitea):3000/api/v1/version",
+		} {
+			diag, derr := exec.Command("sh", "-c", cmd+" 2>&1").CombinedOutput()
+			s.t.Logf("before the sign-in $ %s\n%s (%v)", cmd, diag, derr)
+		}
+	}
 	out, err := s.inner.Run(ctx, env, name, args...)
 	if strings.Contains(strings.Join(args, " "), " register ") && err != nil {
 		tail := string(out)
