@@ -64,6 +64,7 @@ const (
 	changeKindAccount    = "account"
 	changeKindHosts      = "hosts"
 	changeKindSwap       = "swap"
+	changeKindLocale     = "locale"
 	netbootRefusedReason = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
@@ -283,6 +284,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return hostsChange{}, nil
 	case changeKindSwap:
 		return swapChange{}, nil
+	case changeKindLocale:
+		return localeChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -968,6 +971,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindHosts
 	case changeKindSwap:
 		return changeKindSwap
+	case changeKindLocale:
+		return changeKindLocale
 	}
 	return ""
 }

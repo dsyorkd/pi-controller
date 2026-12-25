@@ -203,6 +203,11 @@ func (f *fakeSystemAgent) Swap(context.Context, *models.Node) (*pb.GetSwapRespon
 	return &pb.GetSwapResponse{MemoryKb: 1 << 20, CanChange: true, FsType: "ext4", Devices: []*pb.SwapDevice{{Name: "/dev/zram0", Kind: "partition", SizeKb: 1024, Zram: true}}}, nil
 }
 
+func (f *fakeSystemAgent) Locale(context.Context, *models.Node) (*pb.GetLocaleResponse, error) {
+	f.calls = append(f.calls, "locale")
+	return &pb.GetLocaleResponse{Known: true, CanChange: true, Lang: "en_GB.UTF-8", Keymap: "uk", Locales: []string{"C.utf8", "en_GB.utf8"}, Keymaps: []string{"de", "uk"}}, nil
+}
+
 func (f *fakeSystemAgent) Accounts(context.Context, *models.Node) (*pb.GetAccountsResponse, error) {
 	f.calls = append(f.calls, "accounts")
 	if f.err != nil {
@@ -481,6 +486,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/accounts", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/swap", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/swap", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/locale", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/locale", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/jobs", "operator", http.StatusForbidden},
@@ -1142,6 +1149,21 @@ func TestTheSwapViewIsAdminOnlyAndASwapChangeCarriesItsFields(t *testing.T) {
 	require.NotNil(t, c)
 	assert.Equal(t, "create_file", c.SwapAction)
 	assert.EqualValues(t, 512, c.SwapMb)
+}
+
+func TestTheLocaleViewIsAdminOnlyAndALocaleChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/locale", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "en_GB.UTF-8")
+	body := `{"kind":"locale","locale_action":"set_keymap","locale_name":"de"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "set_keymap", c.LocaleAction)
+	assert.Equal(t, "de", c.LocaleName)
 }
 
 func TestAnAccountChangeCarriesItsFieldsAndIsRecordedWithoutAnythingSecret(t *testing.T) {

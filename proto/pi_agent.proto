@@ -43,6 +43,7 @@ service PiAgentService {
   rpc GetAccounts(GetAccountsRequest) returns (GetAccountsResponse);
   rpc GetHosts(GetHostsRequest) returns (GetHostsResponse);
   rpc GetSwap(GetSwapRequest) returns (GetSwapResponse);
+  rpc GetLocale(GetLocaleRequest) returns (GetLocaleResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -508,6 +509,8 @@ message SystemChange {
   repeated string hosts_names = 54; // one or more host names
   string swap_action = 55;       // kind "swap": create_file or remove_file
   int32 swap_mb = 56;            // create_file: the size in megabytes
+  string locale_action = 57;     // kind "locale": set_locale or set_keymap
+  string locale_name = 58;       // a locale (en_GB.UTF-8) or a console keymap (de)
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -1364,4 +1367,20 @@ message GetSwapResponse {
   string zram_config = 8;         // the file that sets zram up, when there is one (only named, never changed)
   bool can_change = 9;
   repeated string warnings = 10;
+}
+
+// Locale and keyboard: the system language and the console keyboard layout, with what the node offers.
+message GetLocaleRequest {}
+
+message GetLocaleResponse {
+  bool known = 1;                 // localectl answered
+  bool can_change = 2;
+  string lang = 3;                // LANG now, empty when unset
+  string keymap = 4;              // console keymap now
+  string x11_layout = 5;          // shown only: the desktop layout is not changed from here
+  repeated string locales = 6;    // generated on the node
+  repeated string keymaps = 7;
+  bool truncated = 8;
+  repeated string warnings = 9;
+  bool can_change_keymap = 10;    // localectl can set the console layout (not on Debian-based systems)
 }
