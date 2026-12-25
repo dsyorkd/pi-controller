@@ -33,6 +33,7 @@ check() {
 }
 not() { ! "$@"; }
 
+HTTP_CODE='%{http_code}' # what curl is asked to print
 JOB_USER=pi-ci-test
 AGENT_DIR=/var/lib/pi-agent-isolation-test
 # The git server sits on the node's own address, as a Git server on a node does. (A throwaway address on lo would not do:
@@ -169,19 +170,23 @@ while True:
     d, p = s.recvfrom(100)
     s.sendto(b'pong', p)" >/dev/null 2>&1 &)
 sleep 2
-ctr_addr() { docker inspect -f '{{.NetworkSettings.IPAddress}}' "$1"; }
+ctr_addr() {
+  local name=$1
+  docker inspect -f '{{.NetworkSettings.IPAddress}}' "${name}"
+  return 0
+}
 GIT_CONTAINER="$(ctr_addr pi-ci-git):80/"
 OTHER_CONTAINER="$(ctr_addr pi-ci-other):80/"
 SECOND_PORT="${GIT_ADDR}:8001/"
 echo "git server containers: $(docker ps --filter name=pi-ci- --format '{{.Names}} {{.Status}} {{.Ports}}' | tr '\n' ';')"
-check "the git server container answers the node itself (control)" test "$(curl -s -m 4 -o /dev/null -w '%{http_code}' "${GIT_ADDR}:8000/")" = 200
+check "the git server container answers the node itself (control)" test "$(curl -s -m 4 -o /dev/null -w "${HTTP_CODE}" "${GIT_ADDR}:8000/")" = 200
 # Local addresses are given as host:port, without a scheme: curl and busybox wget then speak plain HTTP to our own
 # throwaway listeners, which is all they are.
 GIT_URL="${GIT_ADDR}:8000/"
 PRIVATE=(127.0.0.1:8000/ 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 172.31.255.9:8000/ 100.64.1.1:8000/ 169.254.9.9:8000/ 198.51.100.7:8000/ '[fd00::5]:8000/' '[fd7a:115c:a1e0::5]:8000/' '[2001:db8:1::5]:8000/')
 reach() {
   local target=$1
-  asjob curl -s -m 4 -o /dev/null -w '%{http_code}' "${target}" 2>/dev/null
+  asjob curl -s -m 4 -o /dev/null -w "${HTTP_CODE}" "${target}" 2>/dev/null
   return 0
 }
 job() {
@@ -219,14 +224,20 @@ done
 
 # What a job must still be refused although the git server's address and port are open: another port on the same
 # address, the container's own private address, another container's, and UDP to the same address and port.
+rootget() {
+  local target=$1
+  curl -s -m 4 -o /dev/null -w "${HTTP_CODE}" "${target}"
+  return 0
+}
 LOOKALIKES=("${SECOND_PORT}" "${GIT_CONTAINER}" "${OTHER_CONTAINER}")
 udp_answers() { # the output of a command that sent "ping" to ${GIT_ADDR} port 8000 over UDP
-  grep -q pong <<<"$1"
+  local said=$1
+  grep -q pong <<<"${said}"
 }
 udp_host() { udp_answers "$("$@" sh -c 'printf ping | nc -u -w 2 "$1" 8000' sh "${GIT_ADDR}" 2>/dev/null)"; }
 udp_job() { udp_answers "$(asjob podman run --rm "${SAFE[@]}" "${IMAGE}" sh -c 'printf ping | nc -u -w 2 "$1" 8000' sh "${GIT_ADDR}" 2>/dev/null)"; }
 for u in "${LOOKALIKES[@]}"; do
-  check "before the rules root reaches ${u} (control)"          test "$(curl -s -m 4 -o /dev/null -w '%{http_code}' "${u}")" = 200
+  check "before the rules root reaches ${u} (control)"          test "$(rootget "${u}")" = 200
   check "before the rules the job user reaches ${u} (control)"  test "$(reach "${u}")" = 200
   check "before the rules a job with a network reaches ${u} (control)" job "${u}"
 done
@@ -264,7 +275,7 @@ sed -e "s/@DNS_ADDRS@/{ ${DNS_ADDRS} }/g" -e "s/@JOB_UIDS@/{ ${JOB_UID}, ${SUB_S
 if nft -c -f /tmp/pi_ci.nft && nft -f /tmp/pi_ci.nft; then ok "the rule set loads"; else bad "the rule set does not load"; exit 1; fi
 EXPECTED=$(nft list table inet pi_ci | sha256sum)
 
-check "other users still reach the node's own listener" test "$(curl -s -m 4 -o /dev/null -w '%{http_code}' 127.0.0.1:8000/)" = 200
+check "other users still reach the node's own listener" test "$(curl -s -m 4 -o /dev/null -w "${HTTP_CODE}" 127.0.0.1:8000/)" = 200
 check "the job user reaches the git server address"      test "$(reach "${GIT_URL}")" = 200
 for u in "${PRIVATE[@]}"; do
   check "the job user is refused ${u}" test "$(reach "${u}")" != 200
@@ -290,7 +301,7 @@ done
 # The Docker-run git server's neighbours stay refused: the rule that lets the rewritten connection through names the
 # one address, the one port and TCP, so none of these gets in. Root (not the job user) still reaches them all.
 for u in "${LOOKALIKES[@]}"; do
-  check "root still reaches ${u} with the rules loaded"              test "$(curl -s -m 4 -o /dev/null -w '%{http_code}' "${u}")" = 200
+  check "root still reaches ${u} with the rules loaded"              test "$(rootget "${u}")" = 200
   check "the job user is refused ${u}"                               test "$(reach "${u}")" != 200
   check "a job with a network is refused ${u}"                       not job "${u}"
   for iu in 0:0 1000:1000; do
