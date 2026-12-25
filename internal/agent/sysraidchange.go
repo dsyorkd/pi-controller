@@ -57,7 +57,12 @@ func readRaidState(ctx context.Context, e sysEnv, name string) (*raidState, erro
 		return nil, fmt.Errorf("there is no array %s", name)
 	}
 	sc := newStorageContext(e)
-	st := &raidState{name: name, level: raidSysfs(e, name, "level"), disks: int(sysfsInt(e, filepath.Join(sysBlockDir, name, "md", "raid_disks"))),
+	// A count outside what an array can have is read as none, so a bad file cannot make a wrong number of members.
+	disks := sysfsInt(e, filepath.Join(sysBlockDir, name, "md", "raid_disks"))
+	if disks < 0 || disks > 4096 {
+		disks = 0
+	}
+	st := &raidState{name: name, level: raidSysfs(e, name, "level"), disks: int(disks),
 		syncAction: raidSysfs(e, name, "sync_action"), arrayState: raidSysfs(e, name, "array_state"), members: raidMembers(e, name),
 		mounts: sc.mounts["/dev/"+name], holders: holderNames(e, name), holdsRoot: sc.root[name]}
 	if d, err := readFormatDisk(ctx, e, "/dev/"+name); err == nil {
