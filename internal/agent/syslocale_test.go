@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,21 +15,36 @@ import (
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
-// localeNode fakes localectl with a little state, so a change shows up when the node is read again.
+// localeNode fakes localectl with its state kept in the files it would write (/etc/locale.conf, /etc/vconsole.conf),
+// so putting a file back also puts the node back.
 func localeNode(t *testing.T, lang, keymap string) (sysEnv, *struct{ lang, keymap string }) {
 	t.Helper()
 	e := fakeEnv(t, []string{"localectl", "locale"}, nil)
 	writeFile(t, e.fs.root, "run/systemd/system/.keep", "")
-	st := &struct{ lang, keymap string }{lang, keymap}
+	if lang != "" {
+		writeFile(t, e.fs.root, "etc/locale.conf", "LANG="+lang+"\n")
+	}
+	if keymap != "" {
+		writeFile(t, e.fs.root, "etc/vconsole.conf", "KEYMAP="+keymap+"\n")
+	}
+	get := func(rel, key string) string {
+		b, err := os.ReadFile(filepath.Join(e.fs.root, rel))
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(b)), key+"="))
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(e.fs.root, "etc"), 0o755))
+	st := &struct{ lang, keymap string }{}
 	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		switch strings.Join(append([]string{name}, args...), " ") {
 		case "localectl status":
-			l := "System Locale: LANG=" + st.lang + "\n"
-			if st.lang == "" {
+			l := "System Locale: LANG=" + get("etc/locale.conf", "LANG") + "\n"
+			if get("etc/locale.conf", "LANG") == "" {
 				l = "System Locale: n/a\n"
 			}
-			k := "VC Keymap: " + st.keymap + "\n"
-			if st.keymap == "" {
+			k := "VC Keymap: " + get("etc/vconsole.conf", "KEYMAP") + "\n"
+			if get("etc/vconsole.conf", "KEYMAP") == "" {
 				k = "VC Keymap: (unset)\n"
 			}
 			return []byte("   " + l + "    " + k + "   X11 Layout: n/a\n"), nil
@@ -37,15 +54,18 @@ func localeNode(t *testing.T, lang, keymap string) (sysEnv, *struct{ lang, keyma
 			return []byte("de\nus\nuk\n"), nil
 		}
 		if len(args) == 2 && name == "localectl" && args[0] == "set-locale" {
-			st.lang = strings.TrimPrefix(args[1], "LANG=")
-			return nil, nil
+			v := strings.TrimPrefix(args[1], "LANG=")
+			if v == "" {
+				return nil, errors.New("Locale  is not valid, refusing.")
+			}
+			return nil, os.WriteFile(filepath.Join(e.fs.root, "etc/locale.conf"), []byte("LANG="+v+"\n"), 0o644)
 		}
 		if len(args) == 2 && name == "localectl" && args[0] == "set-keymap" {
-			st.keymap = args[1]
-			return nil, nil
+			return nil, os.WriteFile(filepath.Join(e.fs.root, "etc/vconsole.conf"), []byte("KEYMAP="+args[1]+"\n"), 0o644)
 		}
 		return nil, errors.New("not faked: " + name + " " + strings.Join(args, " "))
 	}
+	st.lang, st.keymap = lang, keymap
 	return e, st
 }
 
@@ -90,7 +110,7 @@ func TestOnlyNamesTheNodeListsAreAccepted(t *testing.T) {
 }
 
 func TestALanguageSpelledWithEitherUTF8IsTheSameAndIsSetAsTheNodeSpellsIt(t *testing.T) {
-	e, st := localeNode(t, "en_GB.UTF-8", "uk")
+	e, _ := localeNode(t, "en_GB.UTF-8", "uk")
 	req := localeReq("set_locale", "en_US.UTF-8")
 	p, err := localeChange{}.plan(context.Background(), e, req)
 	require.NoError(t, err)
@@ -99,31 +119,48 @@ func TestALanguageSpelledWithEitherUTF8IsTheSameAndIsSetAsTheNodeSpellsIt(t *tes
 	c := newChanges(t)
 	ch, err := c.apply(context.Background(), e, req, 1)
 	require.NoError(t, err)
-	assert.Equal(t, "en_US.utf8", st.lang)
+	assert.Equal(t, "en_US.utf8", readLocale(context.Background(), e).lang)
 	require.NoError(t, localeChange{}.verify(context.Background(), e, req))
 	require.Eventually(t, func() bool { g, _ := c.get(e, ch.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
-	assert.Equal(t, "en_GB.UTF-8", st.lang, "put back unless confirmed")
+	assert.Equal(t, "en_GB.UTF-8", readLocale(context.Background(), e).lang, "put back unless confirmed")
 }
 
 func TestAKeyboardLayoutIsSetAndPutBackUnlessConfirmed(t *testing.T) {
-	e, st := localeNode(t, "en_GB.UTF-8", "uk")
+	e, _ := localeNode(t, "en_GB.UTF-8", "uk")
 	req := localeReq("set_keymap", "de")
 	c := newChanges(t)
 	ch, err := c.apply(context.Background(), e, req, 1)
 	require.NoError(t, err)
-	assert.Equal(t, "de", st.keymap)
+	assert.Equal(t, "de", readLocale(context.Background(), e).keymap)
 	require.NoError(t, localeChange{}.verify(context.Background(), e, req))
 	require.Eventually(t, func() bool { g, _ := c.get(e, ch.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
-	assert.Equal(t, "uk", st.keymap)
+	assert.Equal(t, "uk", readLocale(context.Background(), e).keymap)
 }
 
 func TestAnUnsetLanguageIsPutBackAsUnset(t *testing.T) {
-	e, st := localeNode(t, "", "")
+	e, _ := localeNode(t, "", "")
 	req := localeReq("set_locale", "C.utf8")
 	c := newChanges(t)
 	ch, err := c.apply(context.Background(), e, req, 1)
 	require.NoError(t, err)
-	assert.Equal(t, "C.utf8", st.lang)
+	assert.Equal(t, "C.utf8", readLocale(context.Background(), e).lang)
 	require.Eventually(t, func() bool { g, _ := c.get(e, ch.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
-	assert.Equal(t, "", st.lang)
+	assert.Equal(t, "", readLocale(context.Background(), e).lang)
+	_, statErr := os.Stat(filepath.Join(e.fs.root, "etc/locale.conf"))
+	assert.True(t, os.IsNotExist(statErr), "the file localectl made is taken away again")
+}
+
+func TestADebianBasedNodeChangesTheLanguageButNotTheKeyboardLayout(t *testing.T) {
+	e, _ := localeNode(t, "en_GB.UTF-8", "")
+	writeFile(t, e.fs.root, "etc/debian_version", "12.0\n")
+	r := collectLocale(context.Background(), e)
+	assert.True(t, r.CanChange)
+	assert.False(t, r.CanChangeKeymap)
+	assert.NotEmpty(t, r.Warnings)
+	p, err := localeChange{}.plan(context.Background(), e, localeReq("set_keymap", "de"))
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "Debian")
+	p, err = localeChange{}.plan(context.Background(), e, localeReq("set_locale", "en_US.utf8"))
+	require.NoError(t, err)
+	assert.Empty(t, p.Refused)
 }

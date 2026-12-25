@@ -1382,4 +1382,5 @@ message GetLocaleResponse {
   repeated string keymaps = 7;
   bool truncated = 8;
   repeated string warnings = 9;
+  bool can_change_keymap = 10;    // localectl can set the console layout (not on Debian-based systems)
 }

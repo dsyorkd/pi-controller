@@ -21,6 +21,7 @@ import (
 const (
 	localectl      = "localectl"
 	localeLangKey  = "LANG"
+	debianVersion  = "/etc/debian_version"
 	maxLocaleList  = 400
 	maxKeymapList  = 800
 	maxLocaleNameN = 64
@@ -32,6 +33,13 @@ var localeNameRe = regexp.MustCompile(`^[A-Za-z0-9_.@\-]{1,64}$`)
 func localeKey(s string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(s)), "utf-8", "utf8")
 }
+
+// localeFiles are the files localectl keeps the language in, depending on the distribution.
+var localeFiles = []string{"/etc/locale.conf", "/etc/default/locale"}
+
+// keymapByLocalectl says whether localectl can set the console keyboard layout here. Debian (and so Raspberry Pi OS
+// and Ubuntu) patches localectl to refuse it ("Setting X11 and console keymaps is not supported in Debian").
+func keymapByLocalectl(e sysEnv) bool { return !pathExists(e.fs.path(debianVersion)) }
 
 type localeNow struct {
 	lang   string
@@ -102,6 +110,10 @@ func collectLocale(ctx context.Context, e sysEnv) *pb.GetLocaleResponse {
 	}
 	r.Known, r.CanChange = true, true
 	r.Lang, r.Keymap, r.X11Layout = n.lang, n.keymap, n.layout
+	r.CanChangeKeymap = keymapByLocalectl(e)
+	if !r.CanChangeKeymap {
+		r.Warnings = append(r.Warnings, "this node's localectl cannot set the keyboard layout (Debian-based systems use /etc/default/keyboard and setupcon instead), so only the language can be changed from here")
+	}
 	locales, cut := nameList(ctx, e, maxLocaleList, "locale", "-a")
 	if cut {
 		locales = locales[:maxLocaleList]
@@ -180,6 +192,8 @@ func (localeChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb
 	have := pick(list, name, false)
 	p.Summary, p.Before, p.After = "Set the console keyboard layout to "+name, n.keymap, name
 	switch {
+	case !keymapByLocalectl(e):
+		p.Refused = "this node's localectl cannot set the keyboard layout (it is a Debian-based system); only the language can be changed from here"
 	case have == "":
 		p.Refused = name + " is not a keyboard layout this node lists (localectl list-keymaps)"
 	case have == n.keymap:
@@ -201,14 +215,30 @@ func (localeChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *
 		if have := pick(list, name, true); have != "" {
 			name = have
 		}
-		// An empty old value is put back as an empty LANG=, which localectl takes as "no setting".
-		return s.run(ctx, []string{localectl, "set-locale", localeLangKey + "=" + n.lang}, localectl, "set-locale", localeLangKey+"="+name)
+		// The files are saved whole first: localectl refuses an empty LANG=, so a node that had none is put back by
+		// restoring (or removing) the file. A language that was set is also set again by command.
+		for _, f := range localeFiles {
+			s.snapshot(f)
+		}
+		var undo []string
+		if n.lang != "" {
+			undo = []string{localectl, "set-locale", localeLangKey + "=" + n.lang}
+		}
+		err := s.run(ctx, undo, localectl, "set-locale", localeLangKey+"="+name)
+		s.markWritten(localeFiles...)
+		return err
 	}
-	undo := []string{localectl, "set-keymap", n.keymap}
-	if n.keymap == "" {
-		undo = []string{localectl, "set-keymap", ""}
+	if !keymapByLocalectl(e) {
+		return status.Error(codes.FailedPrecondition, "this node's localectl cannot set the keyboard layout")
 	}
-	return s.run(ctx, undo, localectl, "set-keymap", name)
+	s.snapshot("/etc/vconsole.conf")
+	var undo []string
+	if n.keymap != "" {
+		undo = []string{localectl, "set-keymap", n.keymap}
+	}
+	err = s.run(ctx, undo, localectl, "set-keymap", name)
+	s.markWritten("/etc/vconsole.conf")
+	return err
 }
 
 func (localeChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error {
