@@ -193,6 +193,11 @@ func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlRe
 	return &pb.GetSysctlResponse{CanChange: true, Keys: keys}, nil
 }
 
+func (f *fakeSystemAgent) Swap(context.Context, *models.Node) (*pb.GetSwapResponse, error) {
+	f.calls = append(f.calls, "swap")
+	return &pb.GetSwapResponse{MemoryKb: 1 << 20, CanChange: true, FsType: "ext4", Devices: []*pb.SwapDevice{{Name: "/dev/zram0", Kind: "partition", SizeKb: 1024, Zram: true}}}, nil
+}
+
 func (f *fakeSystemAgent) Accounts(context.Context, *models.Node) (*pb.GetAccountsResponse, error) {
 	f.calls = append(f.calls, "accounts")
 	if f.err != nil {
@@ -469,6 +474,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/sensors", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/accounts", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/accounts", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/swap", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/swap", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/jobs", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/logs", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/logs", "operator", http.StatusForbidden},
@@ -1095,6 +1102,21 @@ func TestTheAccountsViewIsAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
 	var n int64
 	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
 	assert.Zero(t, n, "reading is not an action")
+}
+
+func TestTheSwapViewIsAdminOnlyAndASwapChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/swap", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "zram0")
+	body := `{"kind":"swap","swap_action":"create_file","swap_mb":512}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "create_file", c.SwapAction)
+	assert.EqualValues(t, 512, c.SwapMb)
 }
 
 func TestAnAccountChangeCarriesItsFieldsAndIsRecordedWithoutAnythingSecret(t *testing.T) {

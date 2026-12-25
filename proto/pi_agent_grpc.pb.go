@@ -42,6 +42,7 @@ const (
 	PiAgentService_GetJobs_FullMethodName                   = "/pi_agent.PiAgentService/GetJobs"
 	PiAgentService_GetLogs_FullMethodName                   = "/pi_agent.PiAgentService/GetLogs"
 	PiAgentService_GetAccounts_FullMethodName               = "/pi_agent.PiAgentService/GetAccounts"
+	PiAgentService_GetSwap_FullMethodName                   = "/pi_agent.PiAgentService/GetSwap"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
 	PiAgentService_GetPackageJob_FullMethodName             = "/pi_agent.PiAgentService/GetPackageJob"
 	PiAgentService_PreviewPackageJob_FullMethodName         = "/pi_agent.PiAgentService/PreviewPackageJob"
@@ -101,6 +102,7 @@ type PiAgentServiceClient interface {
 	GetJobs(ctx context.Context, in *GetJobsRequest, opts ...grpc.CallOption) (*GetJobsResponse, error)
 	GetLogs(ctx context.Context, in *GetLogsRequest, opts ...grpc.CallOption) (*GetLogsResponse, error)
 	GetAccounts(ctx context.Context, in *GetAccountsRequest, opts ...grpc.CallOption) (*GetAccountsResponse, error)
+	GetSwap(ctx context.Context, in *GetSwapRequest, opts ...grpc.CallOption) (*GetSwapResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error)
@@ -372,6 +374,16 @@ func (c *piAgentServiceClient) GetAccounts(ctx context.Context, in *GetAccountsR
 	return out, nil
 }
 
+func (c *piAgentServiceClient) GetSwap(ctx context.Context, in *GetSwapRequest, opts ...grpc.CallOption) (*GetSwapResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetSwapResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetSwap_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(StartPackageJobResponse)
@@ -636,6 +648,7 @@ type PiAgentServiceServer interface {
 	GetJobs(context.Context, *GetJobsRequest) (*GetJobsResponse, error)
 	GetLogs(context.Context, *GetLogsRequest) (*GetLogsResponse, error)
 	GetAccounts(context.Context, *GetAccountsRequest) (*GetAccountsResponse, error)
+	GetSwap(context.Context, *GetSwapRequest) (*GetSwapResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error)
@@ -745,6 +758,9 @@ func (UnimplementedPiAgentServiceServer) GetLogs(context.Context, *GetLogsReques
 }
 func (UnimplementedPiAgentServiceServer) GetAccounts(context.Context, *GetAccountsRequest) (*GetAccountsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetAccounts not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetSwap(context.Context, *GetSwapRequest) (*GetSwapResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetSwap not implemented")
 }
 func (UnimplementedPiAgentServiceServer) StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartPackageJob not implemented")
@@ -1247,6 +1263,24 @@ func _PiAgentService_GetAccounts_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_GetSwap_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSwapRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetSwap(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetSwap_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetSwap(ctx, req.(*GetSwapRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_StartPackageJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StartPackageJobRequest)
 	if err := dec(in); err != nil {
@@ -1734,6 +1768,10 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetAccounts",
 			Handler:    _PiAgentService_GetAccounts_Handler,
+		},
+		{
+			MethodName: "GetSwap",
+			Handler:    _PiAgentService_GetSwap_Handler,
 		},
 		{
 			MethodName: "StartPackageJob",

@@ -340,6 +340,22 @@ func (h *NodeSystemHandler) Sysctl(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Swap returns the node's swap areas. Admin only; read only.
+func (h *NodeSystemHandler) Swap(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Swap(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's swap") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Accounts returns the node's users and groups, with no password hash. Admin only; read only.
 func (h *NodeSystemHandler) Accounts(c *gin.Context) {
 	if h.unavailable(c) {

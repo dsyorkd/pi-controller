@@ -41,6 +41,7 @@ service PiAgentService {
   rpc GetJobs(GetJobsRequest) returns (GetJobsResponse);
   rpc GetLogs(GetLogsRequest) returns (GetLogsResponse);
   rpc GetAccounts(GetAccountsRequest) returns (GetAccountsResponse);
+  rpc GetSwap(GetSwapRequest) returns (GetSwapResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -501,6 +502,8 @@ message SystemChange {
   string account_comment = 49;   // create_user: the full name or note
   repeated string account_groups = 50; // create_user: other groups to join
   string account_sudo = 51;      // create_user and set_sudo: yes or no
+  string swap_action = 55;       // kind "swap": create_file or remove_file
+  int32 swap_mb = 56;            // create_file: the size in megabytes
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -1304,4 +1307,35 @@ message GetLogsResponse {
   repeated LogEntry entries = 1;   // oldest first
   bool truncated = 2;              // more matched than were returned, or the journal read was cut short
   int32 scanned = 3;               // how many journal entries were looked at
+}
+
+// Swap: what the node swaps to, and the one swap file that can be made or taken away from here. Read only here.
+message GetSwapRequest {}
+
+message SwapDevice {
+  string name = 1;
+  string kind = 2;                // file, partition
+  int64 size_kb = 3;
+  int64 used_kb = 4;
+  int32 priority = 5;
+  bool zram = 6;                  // compressed memory, not a disk
+  bool ours = 7;                  // the swap file made from this page
+}
+
+message SwapSaved {
+  string spec = 1;                // what /etc/fstab names
+  bool ours = 2;
+}
+
+message GetSwapResponse {
+  int64 memory_kb = 1;
+  int64 available_kb = 2;
+  repeated SwapDevice devices = 3;
+  repeated SwapSaved saved = 4;
+  string fs_type = 5;             // of /
+  int64 free_bytes = 6;
+  bool netboot = 7;
+  string zram_config = 8;         // the file that sets zram up, when there is one (only named, never changed)
+  bool can_change = 9;
+  repeated string warnings = 10;
 }
