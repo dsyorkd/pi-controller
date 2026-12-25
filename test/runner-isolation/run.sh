@@ -62,8 +62,9 @@ asjob() {
     XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}" XDG_CONFIG_HOME="${JOB_HOME}/.config" XDG_DATA_HOME="${JOB_HOME}/.local/share" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus" "$@"
 }
-# Pinned by digest (the index of alpine 3.20), so the check does not change under us.
-IMAGE=docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+# Pinned by digest (the index of alpine 3.20), so the check does not change under us. Pulled from the AWS mirror of the
+# same image: Docker Hub turns away the shared addresses of CI runners.
+IMAGE=public.ecr.aws/docker/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
 asjob podman pull -q "${IMAGE}" >/dev/null || { bad "could not pull ${IMAGE}"; exit 1; }
 SAFE=(--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges)
 
@@ -106,21 +107,25 @@ for a in 127.0.0.1 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 100.64.1.1 169.254.9.9 f
   (python3 -m http.server 8000 --bind "${a}" >/dev/null 2>&1 &)
 done
 sleep 2
-GIT_URL="http://${GIT_ADDR}:8000/"
-PRIVATE=(http://127.0.0.1:8000/ http://10.99.0.1:8000/ http://192.168.77.5:8000/ http://100.64.1.1:8000/ http://169.254.9.9:8000/ 'http://[fd00::5]:8000/' 'http://[fd7a:115c:a1e0::5]:8000/')
+# Local addresses are given as host:port, without a scheme: curl and busybox wget then speak plain HTTP to our own
+# throwaway listeners, which is all they are.
+GIT_URL="${GIT_ADDR}:8000/"
+PRIVATE=(127.0.0.1:8000/ 10.99.0.1:8000/ 192.168.77.5:8000/ 100.64.1.1:8000/ 169.254.9.9:8000/ '[fd00::5]:8000/' '[fd7a:115c:a1e0::5]:8000/')
 reach() {
-  asjob curl -s -m 4 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null
+  local target=$1
+  asjob curl -s -m 4 -o /dev/null -w '%{http_code}' "${target}" 2>/dev/null
   return 0
 }
 job() {
-  asjob podman run --rm "${SAFE[@]}" --memory 128m --pids-limit 50 "${IMAGE}" wget -q -T 4 -O /dev/null "$1"
+  local target=$1
+  asjob podman run --rm "${SAFE[@]}" --memory 128m --pids-limit 50 "${IMAGE}" wget -q -T 4 -O /dev/null "${target}"
 }
 # Positive controls: before any rule exists, the job user and a job with a network reach every one of these, so a
 # "refused" below can only come from the rules and not from a listener that was never there.
 for u in "${PRIVATE[@]}" "${GIT_URL}"; do
   check "before the rules the job user reaches ${u} (control)" test "$(reach "${u}")" = 200
 done
-for u in http://10.99.0.1:8000/ http://192.168.77.5:8000/ http://100.64.1.1:8000/; do
+for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 100.64.1.1:8000/; do
   check "before the rules a job with a network reaches ${u} (control)" job "${u}"
 done
 
@@ -138,7 +143,7 @@ RULES
 if nft -c -f /tmp/pi_ci.nft && nft -f /tmp/pi_ci.nft; then ok "the rule set loads"; else bad "the rule set does not load"; exit 1; fi
 EXPECTED=$(nft list table inet pi_ci | sha256sum)
 
-check "other users still reach the node's own listener" test "$(curl -s -m 4 -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/)" = 200
+check "other users still reach the node's own listener" test "$(curl -s -m 4 -o /dev/null -w '%{http_code}' 127.0.0.1:8000/)" = 200
 check "the job user reaches the git server address"      test "$(reach "${GIT_URL}")" = 200
 for u in "${PRIVATE[@]}"; do
   check "the job user is refused ${u}" test "$(reach "${u}")" != 200
@@ -148,7 +153,7 @@ check "the job user reaches the internet" test "$(reach https://api.github.com/)
 # the same from inside a job with Podman's own networking on
 check "a job with a network reaches the git server address" job "${GIT_URL}"
 check "a job with a network reaches the internet"           job https://api.github.com/
-for u in http://10.99.0.1:8000/ http://192.168.77.5:8000/ http://100.64.1.1:8000/; do
+for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 100.64.1.1:8000/; do
   check "a job with a network is refused ${u}" not job "${u}"
 done
 
