@@ -25,6 +25,67 @@ die() {
 	exit 1
 }
 
+# fetch URL OUTFILE. The pin identifies the control plane's own key, so it stands
+# in for certificate authority checks (the certificate is often self-signed).
+fetch() {
+	url="$1"
+	out="$2"
+	if [ -n "$PIN" ]; then
+		curl -fsSL -k --pinnedpubkey "$PIN" -o "$out" "$url"
+	else
+		curl -fsSL -o "$out" "$url"
+	fi
+}
+
+# fetch_code URL OUTFILE saves the answer whatever its status and prints the
+# HTTP status, so a caller can tell "not found" from every other failure.
+fetch_code() {
+	url="$1"
+	out="$2"
+	if [ -n "$PIN" ]; then
+		curl -sSL -k --pinnedpubkey "$PIN" -o "$out" -w '%{http_code}' "$url"
+	else
+		curl -sSL -o "$out" -w '%{http_code}' "$url"
+	fi
+}
+
+# check_download DIGEST_URL FILE compares FILE with the SHA-256 the control plane
+# gives. That checksum comes from the same place as the binary, so it catches a
+# damaged or partial download, not a control plane someone has taken over. Only
+# a 404 (an older control plane that has no checksum) is used with a warning;
+# any other answer, or no answer, stops the install.
+check_download() {
+	digest_url="$1"
+	file="$2"
+	want_file="$file.sha256"
+	code=$(fetch_code "$digest_url" "$want_file") || die "could not ask the control plane for the binary's checksum"
+	case "$code" in
+	200) ;;
+	404)
+		rm -f "$want_file"
+		echo "Warning: the control plane gave no checksum (an older version), so this download could not be checked." >&2
+		return 0
+		;;
+	*) die "the control plane answered HTTP $code when asked for the binary's checksum; nothing was installed" ;;
+	esac
+	want=$(cut -d' ' -f1 <"$want_file")
+	rm -f "$want_file"
+	case "$want" in
+	*[!0-9a-f]* | "") die "the control plane's checksum is not a SHA-256" ;;
+	*) ;;
+	esac
+	[ "${#want}" = 64 ] || die "the control plane's checksum is not a SHA-256"
+	if command -v sha256sum >/dev/null 2>&1; then
+		got=$(sha256sum "$file" | cut -d' ' -f1)
+	elif command -v shasum >/dev/null 2>&1; then
+		got=$(shasum -a 256 "$file" | cut -d' ' -f1)
+	else
+		echo "Warning: neither sha256sum nor shasum is installed, so this download could not be checked." >&2
+		return 0
+	fi
+	[ "$got" = "$want" ] || die "the downloaded binary does not match the checksum the control plane gave (damaged or incomplete download); nothing was installed"
+}
+
 main() {
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -72,16 +133,11 @@ main() {
 	# has succeeded.
 	NEW_BIN="$BIN.new"
 	NEW_CONF="$CONF.new"
-	trap 'rm -f "$NEW_BIN" "$NEW_CONF"' EXIT
+	trap 'rm -f "$NEW_BIN" "$NEW_BIN.sha256" "$NEW_CONF"' EXIT
 
 	echo "Downloading pi ($ARCH) from $SERVER"
-	if [ -n "$PIN" ]; then
-		# The pin identifies the control plane's own key, so it stands in for
-		# certificate authority checks (the certificate is often self-signed).
-		curl -fsSL -k --pinnedpubkey "$PIN" -o "$NEW_BIN" "$SERVER/download/pi-linux-$ARCH"
-	else
-		curl -fsSL -o "$NEW_BIN" "$SERVER/download/pi-linux-$ARCH"
-	fi
+	fetch "$SERVER/download/pi-linux-$ARCH" "$NEW_BIN" || die "could not download the binary from $SERVER"
+	check_download "$SERVER/download/pi-linux-$ARCH.sha256" "$NEW_BIN"
 	chmod 755 "$NEW_BIN"
 	"$NEW_BIN" version >/dev/null || die "the downloaded binary does not run on this machine"
 

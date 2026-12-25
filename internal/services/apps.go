@@ -115,6 +115,15 @@ func (s *AppService) Deploy(ctx context.Context, nodeID uint, app string, settin
 		}
 		used["password"] = pw
 	}
+	if app == "wordpress" && used["admin_password"] == "" && used[settingExistingData] != "reuse" && used["site_setup"] != "skip" {
+		// A new site is open to whoever finishes its setup page first, so the agent finishes it with a password made
+		// here. It comes back once, like the others, and is not stored. Reused data already has its administrator.
+		pw, err := randomPassword()
+		if err != nil {
+			return nil, err
+		}
+		used["admin_password"] = pw
+	}
 	if err := s.agent.DeployApp(ctx, node, &pb.DeployAppRequest{App: app, Settings: used}); err != nil {
 		return nil, agentError(err)
 	}

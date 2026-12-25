@@ -951,3 +951,18 @@ func (c *Client) PiConfigAction(ctx context.Context, node *models.Node, req *pb.
 	}
 	return resp, nil
 }
+
+// GetWifi reads the node's Wi-Fi devices, saved networks and the networks in range.
+func (c *Client) GetWifi(ctx context.Context, node *models.Node) (*pb.WifiView, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetWifi(ctx, &pb.GetWifiRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s wifi: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}

@@ -2,6 +2,8 @@ package agentcmd
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -24,12 +26,13 @@ const (
 
 // system runs commands and replaces files; tests swap it for a fake.
 type system struct {
-	run      func(name string, args ...string) error
-	root     string // prefix for installed paths (PI_INSTALL_ROOT), empty on a real machine
-	exePath  func() (string, error)
-	stdout   io.Writer
-	hasUnit  func() bool
-	download func(api *controllerAPI, dest string) error
+	run     func(name string, args ...string) error
+	root    string // prefix for installed paths (PI_INSTALL_ROOT), empty on a real machine
+	exePath func() (string, error)
+	stdout  io.Writer
+	hasUnit func() bool
+	// download fetches this machine's binary; verified is false when the control plane gave no checksum to compare with.
+	download func(api *controllerAPI, dest string) (verified bool, err error)
 }
 
 func realSystem() *system {
@@ -72,24 +75,48 @@ func binaryName() string {
 	return "pi-linux-" + arch
 }
 
-func downloadBinary(api *controllerAPI, dest string) error {
+// digestHeader is the response header in which the control plane gives the SHA-256 of the binary it serves.
+// It is the same controller's word, so it catches a damaged or partial download, not a controller that was
+// taken over.
+const digestHeader = "X-Pi-Sha256"
+
+func downloadBinary(api *controllerAPI, dest string) (verified bool, err error) {
 	resp, err := api.http.Get(api.base + "/download/" + binaryName())
 	if err != nil {
-		return fmt.Errorf("download the new binary: %w", err)
+		return false, fmt.Errorf("download the new binary: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download the new binary: HTTP %d", resp.StatusCode)
+		return false, fmt.Errorf("download the new binary: HTTP %d", resp.StatusCode)
 	}
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	hash := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(f, hash), resp.Body); err != nil {
 		f.Close()
-		return fmt.Errorf("download the new binary: %w", err)
+		return false, fmt.Errorf("download the new binary: %w", err)
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return false, err
+	}
+	// No header at all is an older control plane. A header that is there but empty, repeated or not a SHA-256
+	// is a control plane that is broken or tampered with, and is not treated as "no checksum".
+	values := resp.Header.Values(digestHeader)
+	if len(values) == 0 {
+		return false, nil
+	}
+	want := strings.ToLower(strings.TrimSpace(values[0]))
+	if _, err := hex.DecodeString(want); len(values) != 1 || len(want) != sha256.Size*2 || err != nil {
+		_ = os.Remove(dest)
+		return false, fmt.Errorf("download the new binary: the control plane's %s header is not a SHA-256, so nothing was replaced", digestHeader)
+	}
+	if got := hex.EncodeToString(hash.Sum(nil)); got != want {
+		_ = os.Remove(dest)
+		return false, fmt.Errorf("download the new binary: it does not match the checksum the control plane gave (got %s, expected %s); the download is damaged or incomplete, so nothing was replaced", got, want)
+	}
+	return true, nil
 }
 
 func copyFile(src, dest string) error {
@@ -225,7 +252,11 @@ func runUpgrade(s *system, api *controllerAPI, dur time.Duration, binary string,
 		err = copyFile(binary, staged)
 	} else {
 		s.say("Downloading %s from %s", binaryName(), api.base)
-		err = s.download(api, staged)
+		var verified bool
+		verified, err = s.download(api, staged)
+		if err == nil && !verified {
+			s.say("Warning: the control plane gave no checksum (an older version), so this download could not be checked.")
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("%w (still in upgrade mode until it times out; \"pi maintenance end\" ends it)", err)
