@@ -646,6 +646,9 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 	}
 	if werr != nil {
 		res.Steps = append(res.Steps, "the change failed: "+werr.Error())
+		// Putting the table back has its own time: the change may have failed because its time ran out.
+		wctx, rcancel := cleanUpContext(ctx, 2*time.Minute)
+		defer rcancel()
 		if why := restoreRefusal(wctx, e, p.Disk, before); why != "" {
 			res.Steps = append(res.Steps, "the saved table was not put back: "+why)
 			return res, status.Errorf(codes.Internal, "the change failed (%v); the saved table was not put back because %s. It is in %s", werr, why, res.SavedTable)
