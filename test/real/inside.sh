@@ -60,6 +60,8 @@ case "$scenario" in
     ;;
   apparmor)
     apt-get install -y -qq --no-install-recommends apparmor apparmor-utils util-linux >/dev/null
+    # sysfs does not carry securityfs, where the kernel lists its profiles: mount it (the container is privileged)
+    mountpoint -q /sys/kernel/security || mount -t securityfs securityfs /sys/kernel/security
     # A real profile the test writes and loads itself; PI_APPARMOR_REQUIRE makes a kernel without AppArmor a failure
     PI_APPARMOR_REAL=1 PI_APPARMOR_REQUIRE=1 /agent.test -test.run 'TestRealAppArmor' -test.v
     ;;
