@@ -14,6 +14,7 @@
 #      own networking.
 #   5. The start check refuses when the rule table is missing or changed.
 set -u
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 fail=0
 ok()   { echo "PASS  $*"; }
 bad()  { echo "FAIL  $*"; fail=1; }
@@ -101,16 +102,16 @@ check "the same job with enough memory finishes (control)" grep -q survived /tmp
 check "a job over its memory is killed"                    not grep -q survived /tmp/oom-limited.out
 
 # --- 4 -----------------------------------------------------------------------------------------------------------
-for a in 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 100.64.1.1 169.254.9.9; do ip addr add "${a}/32" dev lo; done
+for a in 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9; do ip addr add "${a}/32" dev lo; done
 for a in fd00::5 fd7a:115c:a1e0::5 fe80::99; do ip -6 addr add "${a}/128" dev lo nodad; done
-for a in 127.0.0.1 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 100.64.1.1 169.254.9.9 fd00::5 fd7a:115c:a1e0::5; do
+for a in 127.0.0.1 10.99.0.1 "${GIT_ADDR}" 192.168.77.5 172.20.5.5 172.31.255.9 100.64.1.1 169.254.9.9 fd00::5 fd7a:115c:a1e0::5; do
   (python3 -m http.server 8000 --bind "${a}" >/dev/null 2>&1 &)
 done
 sleep 2
 # Local addresses are given as host:port, without a scheme: curl and busybox wget then speak plain HTTP to our own
 # throwaway listeners, which is all they are.
 GIT_URL="${GIT_ADDR}:8000/"
-PRIVATE=(127.0.0.1:8000/ 10.99.0.1:8000/ 192.168.77.5:8000/ 100.64.1.1:8000/ 169.254.9.9:8000/ '[fd00::5]:8000/' '[fd7a:115c:a1e0::5]:8000/')
+PRIVATE=(127.0.0.1:8000/ 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 172.31.255.9:8000/ 100.64.1.1:8000/ 169.254.9.9:8000/ '[fd00::5]:8000/' '[fd7a:115c:a1e0::5]:8000/')
 reach() {
   local target=$1
   asjob curl -s -m 4 -o /dev/null -w '%{http_code}' "${target}" 2>/dev/null
@@ -125,22 +126,13 @@ job() {
 for u in "${PRIVATE[@]}" "${GIT_URL}"; do
   check "before the rules the job user reaches ${u} (control)" test "$(reach "${u}")" = 200
 done
-for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 100.64.1.1:8000/; do
+for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 100.64.1.1:8000/; do
   check "before the rules a job with a network reaches ${u} (control)" job "${u}"
 done
 
-cat > /tmp/pi_ci.nft <<RULES
-table inet pi_ci {
-  chain out {
-    type filter hook output priority 0; policy accept;
-    meta skuid != ${JOB_UID} accept
-    ip daddr ${GIT_ADDR} tcp dport 8000 accept
-    ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
-    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } reject with icmp type admin-prohibited
-    ip6 daddr { ::1/128, fc00::/7, fe80::/10, fd7a:115c:a1e0::/48, ff00::/8, ::ffff:0:0/96, 64:ff9b::/96 } reject with icmpv6 type admin-prohibited
-  }
-}
-RULES
+# The rules are the agent's own file, filled in the same way (internal/agent/cirules renders it too).
+RULES_TEMPLATE="${SCRIPT_DIR}/../../internal/agent/cirules/pi_ci.nft"
+sed -e "s/@JOB_UID@/${JOB_UID}/g" -e "s/@GIT_ADDR@/${GIT_ADDR}/g" -e 's/@GIT_PORT@/8000/g' "${RULES_TEMPLATE}" > /tmp/pi_ci.nft
 if nft -c -f /tmp/pi_ci.nft && nft -f /tmp/pi_ci.nft; then ok "the rule set loads"; else bad "the rule set does not load"; exit 1; fi
 EXPECTED=$(nft list table inet pi_ci | sha256sum)
 
@@ -155,7 +147,7 @@ check "the job user reaches the internet" test "$(reach https://api.github.com/)
 # the same from inside a job with Podman's own networking on
 check "a job with a network reaches the git server address" job "${GIT_URL}"
 check "a job with a network reaches the internet"           job https://api.github.com/
-for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 100.64.1.1:8000/; do
+for u in 10.99.0.1:8000/ 192.168.77.5:8000/ 172.20.5.5:8000/ 100.64.1.1:8000/; do
   check "a job with a network is refused ${u}" not job "${u}"
 done
 

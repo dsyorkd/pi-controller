@@ -1,0 +1,20 @@
+# The one copy of the build job network rules. The node agent renders it for a runner node, and the CI check
+# (test/runner-isolation/run.sh) renders the same file, so what is tested is what is installed.
+#
+# They match on the job user's id (rootless containers leave the node as that user's own connections), refuse every
+# private, loopback, link-local, CGNAT and VPN range in both IP families, and allow the git server, the node's stub
+# resolver and the public internet. Other users are never touched.
+#
+# Placeholders: @JOB_UID@ the job user's id, @GIT_ADDR@ and @GIT_PORT@ the one private address jobs may reach.
+add table inet pi_ci
+delete table inet pi_ci
+table inet pi_ci {
+  chain out {
+    type filter hook output priority 0; policy accept;
+    meta skuid != @JOB_UID@ accept
+    ip daddr @GIT_ADDR@ tcp dport @GIT_PORT@ accept
+    ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
+    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } reject with icmp type admin-prohibited
+    ip6 daddr { ::1/128, fc00::/7, fe80::/10, fd7a:115c:a1e0::/48, ff00::/8, ::ffff:0:0/96, 64:ff9b::/96 } reject with icmpv6 type admin-prohibited
+  }
+}
