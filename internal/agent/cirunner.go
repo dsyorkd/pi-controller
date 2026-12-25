@@ -343,9 +343,9 @@ func removeIfThere(path string) error {
 	return nil
 }
 
-// readPlainFile reads a regular file of at most max bytes without following a link at the path. A pipe, a device, a
+// readPlainFile reads a regular file of at most limit bytes without following a link at the path. A pipe, a device, a
 // link or a file that is too large is refused: they are what a job could leave where root is about to read.
-func readPlainFile(path string, max int64) ([]byte, error) {
+func readPlainFile(path string, limit int64) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -358,15 +358,15 @@ func readPlainFile(path string, max int64) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a plain file", path)
 	}
-	if fi.Size() > max {
-		return nil, fmt.Errorf("%s is larger than the %d bytes a runner can be", path, max)
+	if fi.Size() > limit {
+		return nil, fmt.Errorf("%s is larger than the %d bytes a runner can be", path, limit)
 	}
-	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(b)) > max {
-		return nil, fmt.Errorf("%s is larger than the %d bytes a runner can be", path, max)
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s is larger than the %d bytes a runner can be", path, limit)
 	}
 	return b, nil
 }
