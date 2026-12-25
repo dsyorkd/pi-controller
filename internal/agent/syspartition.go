@@ -243,8 +243,8 @@ func planPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*pb
 		return nil, status.Error(codes.InvalidArgument, "the disk must be a name such as /dev/sdb")
 	}
 	action := req.GetAction()
-	if action != "add" && action != "label" && action != "type" {
-		return nil, status.Error(codes.InvalidArgument, "the action must be add, label or type")
+	if action != "add" && action != "label" && action != "type" && action != "grow" {
+		return nil, status.Error(codes.InvalidArgument, "the action must be add, label, type or grow")
 	}
 	for _, b := range []string{"lsblk", "blkid", "sfdisk"} {
 		if !e.has(b) {
@@ -289,6 +289,8 @@ func planPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*pb
 		refusals = append(refusals, planLabel(p, req, doc, sector, d)...)
 	case "type":
 		refusals = append(refusals, planType(p, req, doc, sector, d)...)
+	case "grow":
+		refusals = append(refusals, planGrow(ctx, p, req, doc, sector, d, e)...)
 	}
 	inUse := ""
 	walkFmt(d, func(n *fmtNode) {
@@ -548,6 +550,12 @@ func verifyPartition(doc sfdiskDoc, p *pb.PartitionPlan, req *pb.PartitionReques
 		if q := doc.find(p.Disk, req.GetNumber()); q == nil || q.Name != req.GetLabel() {
 			return fmt.Errorf("the partition's name is not the new one")
 		}
+	case "grow":
+		q := doc.find(p.Disk, req.GetNumber())
+		old := before.find(p.Disk, req.GetNumber())
+		if q == nil || old == nil || q.Start != old.Start || q.Size*sector != p.SizeBytes || len(doc.Table.Partitions) != len(before.Table.Partitions) {
+			return fmt.Errorf("the partition is not the size that was planned")
+		}
 	case "type":
 		want, _ := partTypeID(doc.Table.Label, req.GetTypeId())
 		if q := doc.find(p.Disk, req.GetNumber()); q == nil || !strings.EqualFold(q.Type, want) {
@@ -574,7 +582,7 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 	if req.GetPlanDigest() != p.Digest {
 		return nil, status.Error(codes.FailedPrecondition, "the disk or the node changed since you looked, read the plan again")
 	}
-	if e.runIn == nil && p.Action == "add" {
+	if e.runIn == nil && (p.Action == "add" || p.Action == "grow") {
 		return nil, status.Error(codes.FailedPrecondition, "this agent cannot give sfdisk a script")
 	}
 	// The same lock as a format and a settings change: while this holds it, neither starts, and a change that
@@ -620,6 +628,14 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 			werr = verifyPartition(after, p, req, before, sector)
 		}
 	}
+	fsNote := ""
+	if werr == nil && p.Action == "grow" {
+		// The file system can take long, so it has its own time. Until the kernel has the new size nothing else has
+		// changed, so a failure up to there puts the saved table back like any other.
+		gctx, gcancel := context.WithTimeout(ctx, growWait+time.Minute)
+		werr, fsNote = growAfterTable(gctx, e, p, req, sector, res)
+		gcancel()
+	}
 	if werr != nil {
 		res.Steps = append(res.Steps, "the change failed: "+werr.Error())
 		if why := restoreRefusal(wctx, e, p.Disk, before); why != "" {
@@ -631,16 +647,32 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 		}
 		res.Restored = true
 		res.Steps = append(res.Steps, "put the saved partition table back")
+		if p.Action == "grow" {
+			// The kernel may already have taken the larger size: put it back on the old one, or say that it could not be.
+			n := fmt.Sprint(req.GetNumber())
+			if out, kerr := e.run(wctx, "partx", "--update", "--nr", n, p.Disk); kerr != nil {
+				why := fmt.Sprintf("the kernel could not be put back on the old size (%v: %s); it may still list the larger partition: run partx --update --nr %s %s or restart the node", kerr, strings.TrimSpace(firstLine(string(out), nil)), n, p.Disk)
+				res.Steps = append(res.Steps, why)
+				return res, status.Errorf(codes.Internal, "the change did not work (%v); the saved partition table was put back, but %s", werr, why)
+			}
+			res.Steps = append(res.Steps, "told the kernel the old size again")
+		}
 		return res, status.Errorf(codes.Internal, "the change did not work (%v); the saved partition table was put back", werr)
 	}
-	tellKernel(wctx, e, p, after, sector)
+	if fsNote != "" {
+		res.Steps = append(res.Steps, fsNote)
+		return res, status.Errorf(codes.Internal, "the partition was made larger, but %s. The table as it was is saved in %s", fsNote, res.SavedTable)
+	}
+	if p.Action != "grow" { // a grow already told the kernel with partx --update
+		tellKernel(wctx, e, p, after, sector)
+	}
 	if e.has("udevadm") {
 		_, _ = e.run(wctx, "udevadm", "settle", "--timeout=20")
 	}
 	res.Steps = append(res.Steps, "read the table back: it is as planned")
 	if p.Action == "add" {
 		res.Steps = append(res.Steps, kernelSeesNewPartition(e, p, after, sector))
-	} else if diskPartitionInUse(wctx, e, p.Disk) {
+	} else if p.Action != "grow" && diskPartitionInUse(wctx, e, p.Disk) {
 		res.Steps = append(res.Steps, "the kernel still has the old table for this disk because a partition of it is in use: the new "+map[string]string{"label": "name", "type": "type"}[p.Action]+" shows in /dev/disk/by-partlabel and in udev after a restart of the node or once the disk is no longer in use")
 	}
 	return res, nil
@@ -720,6 +752,11 @@ func writePartition(ctx context.Context, e sysEnv, p *pb.PartitionPlan, req *pb.
 		script := fmt.Sprintf("start=%d, size=%d, type=%s%s\n", p.StartBytes/sector, p.SizeBytes/sector, typeID, nameClause(req.GetLabel()))
 		res.Steps = append(res.Steps, "sfdisk --no-reread --append "+p.Disk)
 		if out, err := e.runIn(ctx, script, "sfdisk", "--no-reread", "--append", p.Disk); err != nil {
+			return fmt.Errorf("sfdisk failed: %v: %s", err, strings.TrimSpace(firstLine(string(out), nil)))
+		}
+	case "grow":
+		res.Steps = append(res.Steps, fmt.Sprintf("sfdisk --no-reread -N %d %s", req.GetNumber(), p.Disk))
+		if out, err := e.runIn(ctx, fmt.Sprintf("size=%d\n", p.SizeBytes/sector), "sfdisk", "--no-reread", "-N", fmt.Sprint(req.GetNumber()), p.Disk); err != nil {
 			return fmt.Errorf("sfdisk failed: %v: %s", err, strings.TrimSpace(firstLine(string(out), nil)))
 		}
 	case "label":

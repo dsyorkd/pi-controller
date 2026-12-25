@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -228,6 +230,50 @@ func TestRealPartitionChangesOnADiskWithAMountedPartition(t *testing.T) {
 	// What a restore does not do is recorded here: the kernel still lists the partition that was added, although the
 	// disk's table no longer has it, until it is told (partx --update) or the node restarts. The agent's own restore
 	// only happens before the kernel is told, so this is the hand restore its failure message describes.
-	_, err = os.Stat(dev + "p2")
+	// The kernel's own list (sysfs) is read, not the device node, which udev may not have made yet.
+	_, err = os.Stat("/sys/block/" + filepath.Base(dev) + "/" + filepath.Base(dev) + "p2")
 	assert.NoError(t, err, "the kernel still lists partition 2 after the table was put back with --no-reread")
+}
+
+// TestRealPartitionGrowTheLastPartitionAndItsFileSystem grows a mounted ext4 partition into the free space after it
+// with real sfdisk, partx and resize2fs, and checks the table, the kernel's size, the file system's size and that
+// what was written before the grow is still there. Like the mounted-partition test it needs partition devices for a
+// loop device, so a runner without them fails rather than passes quietly.
+func TestRealPartitionGrowTheLastPartitionAndItsFileSystem(t *testing.T) {
+	dev := realLoopDisk(t, "label: gpt\nsize=32MiB, type=L, name=\"data\"\n")
+	for _, b := range []string{"mkfs.ext4", "mount", "umount", "partx", "resize2fs", "dumpe2fs"} {
+		if _, err := exec.LookPath(b); err != nil {
+			t.Skip(b + " is not installed")
+		}
+	}
+	part := dev + "p1"
+	require.Eventually(t, func() bool { _, err := os.Stat(part); return err == nil }, 10*time.Second, 100*time.Millisecond, "the kernel made no device for the first partition")
+	require.NoError(t, exec.Command("mkfs.ext4", "-q", "-F", part).Run())
+	mnt := filepath.Join(t.TempDir(), "mnt")
+	require.NoError(t, os.MkdirAll(mnt, 0o755))
+	require.NoError(t, exec.Command("mount", part, mnt).Run())
+	t.Cleanup(func() { _ = exec.Command("umount", mnt).Run() })
+	require.NoError(t, os.WriteFile(filepath.Join(mnt, "before"), []byte("kept"), 0o600))
+
+	e := realPartitionEnv(t)
+	res := realPartitionRun(t, e, &pb.PartitionRequest{Action: "grow", Disk: dev, Number: 1})
+	t.Logf("%v", res.Steps)
+
+	after, err := readSfdisk(context.Background(), e, dev)
+	require.NoError(t, err)
+	require.Len(t, after.Table.Partitions, 1)
+	assert.Greater(t, after.Table.Partitions[0].Size, int64(32<<20/512)*4, "the partition is much larger than the 32 MiB it was")
+	sys, err := os.ReadFile("/sys/block/" + filepath.Base(dev) + "/" + filepath.Base(part) + "/size")
+	require.NoError(t, err)
+	assert.Equal(t, strconv.FormatInt(after.Table.Partitions[0].Size, 10), strings.TrimSpace(string(sys)), "the kernel has the new size")
+	out, err := exec.Command("dumpe2fs", "-h", part).CombinedOutput()
+	require.NoError(t, err, string(out))
+	m := regexp.MustCompile(`Block count:\s+(\d+)`).FindStringSubmatch(string(out))
+	require.NotNil(t, m, string(out))
+	blocks, _ := strconv.ParseInt(m[1], 10, 64)
+	assert.Greater(t, blocks*4096, int64(100<<20), "the file system now fills the larger partition")
+	got, err := os.ReadFile(filepath.Join(mnt, "before"))
+	require.NoError(t, err)
+	assert.Equal(t, "kept", string(got))
+	mustOnlySaved(t, res)
 }
