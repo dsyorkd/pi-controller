@@ -2,6 +2,7 @@ package replicated
 
 import (
 	"errors"
+	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -101,6 +102,16 @@ func threeNodes(t *testing.T, base int) (a, b, c *member) {
 }
 
 func addr(port int) string { return "127.0.0.1:" + strconv.Itoa(port) }
+
+// freeAddr is an address nothing is listening on right now, for tests that must not depend on a fixed port being free.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	a := l.Addr().String()
+	require.NoError(t, l.Close())
+	return a
+}
 
 func TestAWriteOnTheLeaderReachesEveryNode(t *testing.T) {
 	a, b, c := threeNodes(t, 18100)

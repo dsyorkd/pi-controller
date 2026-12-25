@@ -120,11 +120,11 @@ func TestAnUnknownOutcomeIsNeverForwardedOrRetried(t *testing.T) {
 // first: with the short timeouts of the other tests it could step down before the write was sent (see the next test).
 func TestALeaderThatLosesLeadershipMidWriteReportsAnUnknownOutcome(t *testing.T) {
 	long := func(c *Config) { c.LeaseForTests = 3 * time.Second }
-	a := newMemberCfg(t, "pi-03", addr(19030), true, long)
+	a := newMemberCfg(t, "pi-03", freeAddr(t), true, long)
 	waitLeader(t, a)
 	// The followers wait as long as the leader, or they would call elections between its slow heartbeats.
-	b := newMemberCfg(t, "pi-04", addr(19032), false, long)
-	c := newMemberCfg(t, "pi-05", addr(19034), false, long)
+	b := newMemberCfg(t, "pi-04", freeAddr(t), false, long)
+	c := newMemberCfg(t, "pi-05", freeAddr(t), false, long)
 	require.NoError(t, a.node.AddVoter(b.id, b.addr))
 	require.NoError(t, a.node.AddVoter(c.id, c.addr))
 
@@ -144,10 +144,10 @@ func TestALeaderThatLosesLeadershipMidWriteReportsAnUnknownOutcome(t *testing.T)
 // has not grown, so a caller may safely try again. Raft answers not-leader only for writes it never took into its log;
 // one it had taken in ends with ErrLeadershipLost, which is the unknown outcome above.
 func TestAWriteRefusedForWantOfALeaderWasNeverSent(t *testing.T) {
-	a := newMember(t, "pi-03", addr(19036), true)
+	a := newMember(t, "pi-03", freeAddr(t), true)
 	waitLeader(t, a)
-	b := newMember(t, "pi-04", addr(19038), false)
-	c := newMember(t, "pi-05", addr(19040), false)
+	b := newMember(t, "pi-04", freeAddr(t), false)
+	c := newMember(t, "pi-05", freeAddr(t), false)
 	require.NoError(t, a.node.AddVoter(b.id, b.addr))
 	require.NoError(t, a.node.AddVoter(c.id, c.addr))
 	require.NoError(t, b.node.Close())
