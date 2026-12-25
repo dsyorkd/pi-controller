@@ -150,6 +150,9 @@ done
 [[ -n "${docker_image}" ]] || { bad "could not pull the test image for Docker from any of three registries"; exit 1; }
 docker run -d --name pi-ci-git -p "${GIT_ADDR}:8000:80" "${docker_image}" sh -c 'mkdir /www && echo ok > /www/index.html && exec httpd -f -p 80 -h /www' >/dev/null || { bad "could not start the git server container"; exit 1; }
 sleep 2
+echo "git server container: $(docker ps -a --filter name=pi-ci-git --format '{{.Status}} {{.Ports}}')"
+docker logs pi-ci-git 2>&1 | tail -5 | sed 's/^/        container said: /'
+check "the git server container answers the node itself (control)" test "$(curl -s -m 4 -o /dev/null -w '%{http_code}' "${GIT_ADDR}:8000/")" = 200
 # Local addresses are given as host:port, without a scheme: curl and busybox wget then speak plain HTTP to our own
 # throwaway listeners, which is all they are.
 GIT_URL="${GIT_ADDR}:8000/"
