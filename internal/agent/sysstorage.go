@@ -243,6 +243,14 @@ func freeGaps(d sfdiskDoc, sectorSize, totalSectors int64) []*pb.StorageGap {
 	return gaps
 }
 
+// sectorSize32 narrows a sector size, which is 512 or 4096 on real disks, after checking it fits.
+func sectorSize32(n int64) int32 {
+	if n <= 0 || n > 1<<20 {
+		return 512
+	}
+	return int32(n)
+}
+
 func readStorageDisk(ctx context.Context, e sysEnv, sc storageContext, name string) *pb.StorageDisk {
 	path := "/dev/" + name
 	sector := sysfsInt(e, filepath.Join(sysBlockDir, name, "queue", "logical_block_size"))
@@ -250,7 +258,7 @@ func readStorageDisk(ctx context.Context, e sysEnv, sc storageContext, name stri
 		sector = 512
 	}
 	total := sysfsInt(e, filepath.Join(sysBlockDir, name, "size")) // always in 512-byte units
-	d := &pb.StorageDisk{Path: path, SizeBytes: total * 512, SectorSize: toInt32(int(sector)), RootDisk: sc.root[name]}
+	d := &pb.StorageDisk{Path: path, SizeBytes: total * 512, SectorSize: sectorSize32(sector), RootDisk: sc.root[name]}
 	if !e.has("sfdisk") {
 		d.Note = "sfdisk is not installed, so the partition table is not read"
 		return d
@@ -272,7 +280,7 @@ func readStorageDisk(ctx context.Context, e sysEnv, sc storageContext, name stri
 	if doc.Table.SectorSize > 0 {
 		sector = doc.Table.SectorSize
 	}
-	d.TableKnown, d.Table, d.TableId, d.SectorSize = true, cleanShown(doc.Table.Label, 0), cleanShown(doc.Table.ID, 0), toInt32(int(sector))
+	d.TableKnown, d.Table, d.TableId, d.SectorSize = true, cleanShown(doc.Table.Label, 0), cleanShown(doc.Table.ID, 0), sectorSize32(sector)
 	for i, p := range doc.Table.Partitions {
 		if i >= maxPartitions {
 			d.Note = fmt.Sprintf("only the first %d partitions are shown", maxPartitions)
