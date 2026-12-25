@@ -223,6 +223,14 @@ func (f *fakeSystemAgent) Processes(context.Context, *models.Node) (*pb.GetProce
 	return &pb.GetProcessesResponse{Known: true, Total: 1, Processes: []*pb.ProcessInfo{{Pid: 1, User: "root", Name: "systemd", Cmdline: "/sbin/init"}}}, nil
 }
 
+func (f *fakeSystemAgent) StorageLayout(context.Context, *models.Node) (*pb.GetStorageLayoutResponse, error) {
+	f.calls = append(f.calls, "storage-layout")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetStorageLayoutResponse{Disks: []*pb.StorageDisk{{Path: "/dev/sda", SizeBytes: 1 << 30, Table: "gpt", TableKnown: true}}, RaidKnown: true}, nil
+}
+
 func (f *fakeSystemAgent) Firmware(context.Context, *models.Node) (*pb.GetFirmwareResponse, error) {
 	f.calls = append(f.calls, "firmware")
 	if f.err != nil {
@@ -531,6 +539,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/devices", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/firmware", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/firmware", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/storage-layout", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/storage-layout", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/jobs", "operator", http.StatusForbidden},
@@ -1260,6 +1270,14 @@ func TestTheProcessesViewIsAdminOnly(t *testing.T) {
 	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/processes", "", "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "systemd")
+}
+
+func TestTheStorageLayoutViewIsAdminOnly(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/storage-layout", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "/dev/sda")
 }
 
 func TestTheFirmwareViewIsAdminOnly(t *testing.T) {
