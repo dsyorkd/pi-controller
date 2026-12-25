@@ -58,5 +58,10 @@ case "$scenario" in
     # Real mdadm on loop devices the test makes; PI_RAID_REQUIRE_MD makes a kernel without md a failure
     PI_RAID_REAL=1 PI_RAID_REQUIRE_MD=1 /agent.test -test.run 'TestRealRaid' -test.v
     ;;
+  apparmor)
+    apt-get install -y -qq --no-install-recommends apparmor apparmor-utils util-linux >/dev/null
+    # A real profile the test writes and loads itself; PI_APPARMOR_REQUIRE makes a kernel without AppArmor a failure
+    PI_APPARMOR_REAL=1 PI_APPARMOR_REQUIRE=1 /agent.test -test.run 'TestRealAppArmor' -test.v
+    ;;
   *) echo "unknown scenario $scenario" >&2; exit 2 ;;
 esac
