@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -19,9 +20,10 @@ func TestKubernetesClientMatchesDefaultK3s(t *testing.T) {
 	minor, err := strconv.Atoi(k3s[1])
 	require.NoError(t, err)
 
+	libs := []string{"k8s.io/api", "k8s.io/apimachinery", "k8s.io/client-go"}
 	mod, err := os.ReadFile("../../go.mod")
 	require.NoError(t, err)
-	for _, lib := range []string{"k8s.io/api", "k8s.io/apimachinery", "k8s.io/client-go"} {
+	for _, lib := range libs {
 		m := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(lib) + ` v0\.(\d+)\.`).FindSubmatch(mod)
 		require.NotNil(t, m, "go.mod has no %s", lib)
 		assert.Equal(t, k3s[1], string(m[1]), "%s must be 0.%d.x to match the default K3s %s", lib, minor, DefaultK3sVersion)
@@ -37,14 +39,18 @@ func TestKubernetesClientMatchesDefaultK3s(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(raw, &cfg))
 	want := "<0." + strconv.Itoa(minor+1) + ".0"
-	found := false
+	// Every one of the three libraries must be named by a rule with that limit, so a bulk update cannot move
+	// api or apimachinery ahead of the server while client-go is held back.
+	covered := map[string]bool{}
 	for _, r := range cfg.PackageRules {
 		for _, n := range r.MatchPackageNames {
-			if n == "k8s.io/client-go" {
-				found = true
-				assert.Equal(t, want, r.AllowedVersions, "renovate.json keeps client-go on 0.%d.x", minor)
+			if slices.Contains(libs, n) {
+				covered[n] = true
+				assert.Equal(t, want, r.AllowedVersions, "renovate.json keeps %s on 0.%d.x", n, minor)
 			}
 		}
 	}
-	assert.True(t, found, "renovate.json has no rule for k8s.io/client-go")
+	for _, lib := range libs {
+		assert.True(t, covered[lib], "renovate.json has no rule for %s", lib)
+	}
 }
