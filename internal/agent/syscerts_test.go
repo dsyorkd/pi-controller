@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -22,6 +24,7 @@ import (
 )
 
 type certOpts struct {
+	rsaBits   int
 	cn        string
 	ca        bool
 	notAfter  time.Time
@@ -31,8 +34,17 @@ type certOpts struct {
 
 func makeCert(t *testing.T, o certOpts) (*x509.Certificate, []byte) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
+	var key crypto.Signer
+	var pub crypto.PublicKey
+	if o.rsaBits > 0 {
+		k, err := rsa.GenerateKey(rand.Reader, o.rsaBits)
+		require.NoError(t, err)
+		key, pub = k, &k.PublicKey
+	} else {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		key, pub = k, &k.PublicKey
+	}
 	if o.notAfter.IsZero() {
 		o.notAfter = time.Now().Add(365 * 24 * time.Hour)
 	}
@@ -47,7 +59,7 @@ func makeCert(t *testing.T, o certOpts) (*x509.Certificate, []byte) {
 		BasicConstraintsValid: true, IsCA: o.ca, KeyUsage: x509.KeyUsageCertSign,
 		PermittedDNSDomains: o.names,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, pub, key)
 	require.NoError(t, err)
 	c, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
@@ -170,6 +182,7 @@ func TestCertificatesThatMustNotBeAddedAreRefused(t *testing.T) {
 	e, _, base := certNode(t)
 	_, notCA := makeCert(t, certOpts{cn: "Site", ca: false})
 	_, expired := makeCert(t, certOpts{cn: "Old", ca: true, notBefore: time.Now().Add(-48 * time.Hour), notAfter: time.Now().Add(-24 * time.Hour)})
+	_, weak := makeCert(t, certOpts{cn: "Weak", ca: true, rsaBits: 1024})
 	_, future := makeCert(t, certOpts{cn: "Later", ca: true, notBefore: time.Now().Add(24 * time.Hour), notAfter: time.Now().Add(48 * time.Hour)})
 	basePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: base.Raw})
 	c1, ok1 := makeCert(t, certOpts{cn: "Home CA", ca: true})
@@ -178,6 +191,7 @@ func TestCertificatesThatMustNotBeAddedAreRefused(t *testing.T) {
 		"not a CA":                  string(notCA),
 		"expired":                   string(expired),
 		"not yet valid":             string(future),
+		"a 1024-bit RSA key":        string(weak),
 		"already in the list":       string(basePEM),
 		"already in the anchor dir": string(ok1),
 	} {
@@ -242,4 +256,12 @@ func TestOnlyAuthoritiesAddedFromHereAreRemovedAndTheyComeBackOnRollBack(t *test
 	require.Eventually(t, func() bool { g, _ := c.get(e, ch.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
 	prints, _ := bundlePrints(e, mustStore(t, e))
 	assert.True(t, prints[certPrint(mine)], "put back and trusted again")
+}
+
+func TestAnRSAKeyOf2048BitsIsAccepted(t *testing.T) {
+	e, _, _ := certNode(t)
+	_, ok := makeCert(t, certOpts{cn: "RSA CA", ca: true, rsaBits: 2048})
+	p, err := certChange{}.plan(context.Background(), e, certReqAdd(string(ok), true))
+	require.NoError(t, err)
+	assert.Empty(t, p.Refused)
 }
