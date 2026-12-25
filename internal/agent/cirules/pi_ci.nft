@@ -3,12 +3,13 @@
 #
 # They match on the job user's ids: its own and its whole sub-id range, which is the host id of every process that
 # runs under another user inside a rootless container (so a container on the host network is judged too). Judged
-# traffic may reach only the git server, the node's stub resolver and the public internet over IPv4. It is refused
+# traffic may reach only the git server, the node's name servers (port 53) and the public internet over IPv4. It is refused
 # every address that belongs to the node itself (whatever its address), every private, link-local, CGNAT and VPN range,
 # and all of IPv6. Other users are never touched.
 #
 # Placeholders (a name between two at-signs): JOB_UIDS is the job user's id set, such as { 1500, 165536-231071 };
-# GIT_ADDR and GIT_PORT are the one private address jobs may reach.
+# GIT_ADDR and GIT_PORT are the one private address jobs may reach; DNS_ADDRS is the set of the node's own name
+# servers (always the stub resolver 127.0.0.53, and what the node's resolver files list), reachable on port 53 only.
 add table inet pi_ci
 delete table inet pi_ci
 table inet pi_ci {
@@ -16,7 +17,7 @@ table inet pi_ci {
     type filter hook output priority 0; policy accept;
     meta skuid != @JOB_UIDS@ accept
     ip daddr @GIT_ADDR@ tcp dport @GIT_PORT@ accept
-    ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
+    ip daddr @DNS_ADDRS@ meta l4proto { tcp, udp } th dport 53 accept
     fib daddr type local reject with icmpx type admin-prohibited
     ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } reject with icmp type admin-prohibited
     meta nfproto ipv6 reject with icmpx type admin-prohibited

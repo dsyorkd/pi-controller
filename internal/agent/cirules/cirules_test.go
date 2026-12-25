@@ -38,7 +38,7 @@ func TestRenderFillsEveryPlaceholder(t *testing.T) {
 // the ranges that Docker, VPNs and home networks use.
 func TestEveryPrivateRangeIsRefused(t *testing.T) {
 	lines := rendered(t)
-	v4 := lines[line(lines, "ip daddr {")]
+	v4 := lines[line(lines, "ip daddr { 0.0.0.0/8")]
 	for _, c := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "0.0.0.0/8", "224.0.0.0/4"} {
 		assert.Contains(t, v4, c)
 	}
@@ -54,7 +54,23 @@ func TestTheNodeItselfAndAllOfIPv6AreRefused(t *testing.T) {
 	require.NotEqual(t, -1, v6, "all of IPv6")
 	// The exceptions come first, so the git server and the stub resolver stay reachable.
 	assert.Less(t, line(lines, "tcp dport 80 accept"), local)
-	assert.Less(t, line(lines, "127.0.0.53"), local)
+	assert.Less(t, line(lines, "th dport 53 accept"), local)
+}
+
+func TestNameServersAreReachableOnPort53Only(t *testing.T) {
+	out, err := Render(Params{JobUID: 5, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 80, DNS: []string{"10.0.0.2", "192.168.1.1", "127.0.0.53", "192.168.1.1"}})
+	require.NoError(t, err)
+	assert.Contains(t, out, "ip daddr { 127.0.0.53, 10.0.0.2, 192.168.1.1 } meta l4proto { tcp, udp } th dport 53 accept", "the stub resolver first, each server once")
+	lines := strings.Split(out, "\n")
+	assert.Less(t, line(lines, "th dport 53 accept"), line(lines, "fib daddr type local"), "the exception comes before the local and private refusals")
+	// Without any listed server there is still the stub resolver.
+	out, err = Render(Params{JobUID: 5, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 80})
+	require.NoError(t, err)
+	assert.Contains(t, out, "ip daddr { 127.0.0.53 } meta l4proto")
+	for _, bad := range []string{"fd00::1", "not-an-address", "10.0.0.2 accept"} {
+		_, err := Render(Params{JobUID: 5, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 80, DNS: []string{bad}})
+		assert.Error(t, err, bad)
+	}
 }
 
 func TestRenderRefusesValuesThatCouldChangeTheRules(t *testing.T) {

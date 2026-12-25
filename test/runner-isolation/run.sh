@@ -157,7 +157,17 @@ done
 
 # The rules are the agent's own file, filled in the same way (internal/agent/cirules renders it too).
 RULES_TEMPLATE="${SCRIPT_DIR}/../../internal/agent/cirules/pi_ci.nft"
-sed -e "s/@JOB_UIDS@/{ ${JOB_UID}, ${SUB_START}-${SUB_END} }/g" -e "s/@GIT_ADDR@/${GIT_ADDR}/g" -e 's/@GIT_PORT@/8000/g' "${RULES_TEMPLATE}" > /tmp/pi_ci.nft
+# The node's own name servers (IPv4, once each, after the stub resolver), as the agent lists them: jobs may ask these on
+# port 53 and nothing else of theirs.
+DNS_ADDRS="127.0.0.53"
+for f in /run/systemd/resolve/resolv.conf /etc/resolv.conf; do
+  while read -r ns; do
+    case " ${DNS_ADDRS} " in *" ${ns} "*|*" ${ns},"*) continue ;; esac
+    DNS_ADDRS="${DNS_ADDRS}, ${ns}"
+  done < <(awk '$1=="nameserver" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print $2}' "${f}" 2>/dev/null)
+done
+echo "name servers jobs may ask: ${DNS_ADDRS}"
+sed -e "s/@DNS_ADDRS@/{ ${DNS_ADDRS} }/g" -e "s/@JOB_UIDS@/{ ${JOB_UID}, ${SUB_START}-${SUB_END} }/g" -e "s/@GIT_ADDR@/${GIT_ADDR}/g" -e 's/@GIT_PORT@/8000/g' "${RULES_TEMPLATE}" > /tmp/pi_ci.nft
 if nft -c -f /tmp/pi_ci.nft && nft -f /tmp/pi_ci.nft; then ok "the rule set loads"; else bad "the rule set does not load"; exit 1; fi
 EXPECTED=$(nft list table inet pi_ci | sha256sum)
 

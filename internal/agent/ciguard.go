@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -39,13 +40,15 @@ type ciPaths struct {
 	subgid     string
 	maxUserNS  string
 	cgroupRoot string
-	systemdRun string // exists when systemd is running
+	systemdRun string   // exists when systemd is running
+	resolvConf []string // files that list the node's name servers
 }
 
 func defaultCIPaths() ciPaths {
 	return ciPaths{
 		dir: "/etc/pi-controller/ci", systemd: "/etc/systemd/system", subuid: "/etc/subuid", subgid: "/etc/subgid",
 		maxUserNS: "/proc/sys/user/max_user_namespaces", cgroupRoot: "/sys/fs/cgroup", systemdRun: "/run/systemd/system",
+		resolvConf: []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"},
 	}
 }
 
@@ -134,7 +137,7 @@ func (g *CIGuard) Enable(ctx context.Context, p CIParams) error {
 	if err != nil || len(subs) == 0 {
 		return fmt.Errorf("cannot read the job user's sub-id range from %s, so the rules could not cover its containers' processes: %v", g.p.subuid, err)
 	}
-	rules, err := cirules.Render(cirules.Params{JobUID: uid, SubIDs: subs, GitAddr: p.GitAddr, GitPort: p.GitPort})
+	rules, err := cirules.Render(cirules.Params{JobUID: uid, SubIDs: subs, GitAddr: p.GitAddr, GitPort: p.GitPort, DNS: nameServers(g.p.resolvConf)})
 	if err != nil {
 		return err
 	}
@@ -193,6 +196,29 @@ func (g *CIGuard) ensureUser(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("could not keep the job user's session manager running: %s", oneLine([]byte(out)))
 	}
 	return uid, nil
+}
+
+// nameServers lists the IPv4 name servers the node's resolver files name. Jobs reach these on port 53 only: without
+// them a job could not look up a name when the node's resolver is a private address (the router or the VPC's).
+// IPv6 ones are left out because jobs have no IPv6. A file that cannot be read is skipped.
+func nameServers(files []string) []string {
+	var out []string
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			fields := strings.Fields(l)
+			if len(fields) < 2 || fields[0] != "nameserver" {
+				continue
+			}
+			if a, err := netip.ParseAddr(fields[1]); err == nil && a.Is4() && !contains(out, a.String()) {
+				out = append(out, a.String())
+			}
+		}
+	}
+	return out
 }
 
 // userSubRanges returns the user's sub-id ranges from a /etc/subuid style file.

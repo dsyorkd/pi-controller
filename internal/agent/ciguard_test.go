@@ -102,6 +102,7 @@ func newCIGuard(t *testing.T, n *ciNode) *CIGuard {
 	}}
 	require.NoError(t, os.MkdirAll(g.p.systemd, 0o755))
 	g.delegate = must("controllers", "cpuset cpu io memory pids\n")
+	g.p.resolvConf = []string{must("resolved.conf", "# managed\nnameserver 10.0.0.2\nnameserver fd00::53\nsearch lan\n"), must("resolv.conf", "nameserver 127.0.0.53\nnameserver 10.0.0.2\n"), filepath.Join(root, "missing.conf")}
 	n.subuid = g.p.subuid
 	return g
 }
@@ -138,6 +139,7 @@ func TestCIEnableSetsUpTheUserTheRulesAndTheGuard(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(rules), "meta skuid != { 1500, 165536-231071 } accept", "the job user and its whole sub-id range")
 	assert.Contains(t, string(rules), "ip daddr 192.168.1.5 tcp dport 3030 accept")
+	assert.Contains(t, string(rules), "ip daddr { 127.0.0.53, 10.0.0.2 } meta l4proto { tcp, udp } th dport 53 accept", "jobs may ask the node's name servers, port 53 only, IPv4 only, each once")
 	st, err := os.Stat(filepath.Join(g.p.dir, "pi_ci.nft"))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), st.Mode().Perm())

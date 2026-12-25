@@ -25,7 +25,11 @@ type Params struct {
 	SubIDs  []IDRange // the job user's sub-id ranges: the host ids of every process running under another user inside its containers
 	GitAddr string    // the one private IPv4 address jobs may reach
 	GitPort int
+	DNS     []string // the node's name servers (IPv4), reachable on port 53 only; the stub resolver 127.0.0.53 is always included
 }
+
+// StubResolver is the local resolver systemd-resolved listens on; jobs may always ask it.
+const StubResolver = "127.0.0.53"
 
 // maxID is the largest id the kernel hands out to a user (a 32-bit id, with -1 kept back).
 const maxID int64 = 4294967294
@@ -52,9 +56,28 @@ func Render(p Params) (string, error) {
 	if p.GitPort < 1 || p.GitPort > 65535 {
 		return "", fmt.Errorf("the git server port %d is not a port", p.GitPort)
 	}
-	r := strings.NewReplacer("@JOB_UIDS@", "{ "+strings.Join(ids, ", ")+" }", "@GIT_ADDR@", a.String(), "@GIT_PORT@", strconv.Itoa(p.GitPort))
+	dns := []string{StubResolver}
+	for _, d := range p.DNS {
+		da, err := netip.ParseAddr(d)
+		if err != nil || !da.Is4() {
+			return "", fmt.Errorf("the name server %q must be an IPv4 address", d)
+		}
+		if da.String() != StubResolver && !contains(dns, da.String()) {
+			dns = append(dns, da.String())
+		}
+	}
+	r := strings.NewReplacer("@DNS_ADDRS@", "{ "+strings.Join(dns, ", ")+" }", "@JOB_UIDS@", "{ "+strings.Join(ids, ", ")+" }", "@GIT_ADDR@", a.String(), "@GIT_PORT@", strconv.Itoa(p.GitPort))
 	return r.Replace(template), nil
 }
 
 // Template is the file as written, with its placeholders. The CI check reads this same file.
 func Template() string { return template }
+
+func contains(l []string, s string) bool {
+	for _, v := range l {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
