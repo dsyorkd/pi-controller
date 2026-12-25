@@ -318,6 +318,15 @@ func readStorageDisk(ctx context.Context, e sysEnv, sc *storageContext, name str
 		d.Partitions = append(d.Partitions, storagePartition(ctx, e, sc, sector, p))
 	}
 	d.Free = freeGaps(doc, sector, d.SizeBytes/sector)
+	// A file system probe that was skipped for lack of time leaves a partition looking empty; say so on the disk.
+	if timeRanOut(ctx) && d.Note == "" {
+		for _, p := range d.Partitions {
+			if p.Fstype == "" {
+				d.Note = "the time for reading the layout ran out, so some partitions were not checked for a file system"
+				break
+			}
+		}
+	}
 	return d
 }
 
