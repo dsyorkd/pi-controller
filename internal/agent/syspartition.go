@@ -628,6 +628,14 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 			werr = verifyPartition(after, p, req, before, sector)
 		}
 	}
+	fsNote := ""
+	if werr == nil && p.Action == "grow" {
+		// The file system can take long, so it has its own time. Until the kernel has the new size nothing else has
+		// changed, so a failure up to there puts the saved table back like any other.
+		gctx, gcancel := context.WithTimeout(ctx, growWait+time.Minute)
+		werr, fsNote = growAfterTable(gctx, e, p, req, sector, res)
+		gcancel()
+	}
 	if werr != nil {
 		res.Steps = append(res.Steps, "the change failed: "+werr.Error())
 		if why := restoreRefusal(wctx, e, p.Disk, before); why != "" {
@@ -641,7 +649,11 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 		res.Steps = append(res.Steps, "put the saved partition table back")
 		return res, status.Errorf(codes.Internal, "the change did not work (%v); the saved partition table was put back", werr)
 	}
-	if e.has("partprobe") {
+	if fsNote != "" {
+		res.Steps = append(res.Steps, fsNote)
+		return res, status.Errorf(codes.Internal, "the partition was made larger, but %s. The table as it was is saved in %s", fsNote, res.SavedTable)
+	}
+	if e.has("partprobe") && p.Action != "grow" {
 		_, _ = e.run(wctx, "partprobe", p.Disk)
 	}
 	if e.has("udevadm") {
