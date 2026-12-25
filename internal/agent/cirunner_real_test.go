@@ -100,8 +100,15 @@ func TestRealCIJob(t *testing.T) {
 		return resp.StatusCode, b
 	}
 	var token string
-	for _, path := range []string{"/api/v1/admin/actions/runners/registration-token", "/api/v1/admin/runners/registration-token"} {
-		if code, b := call("GET", path, ""); code == 200 {
+	var seen []string
+	for try := 0; try < 15 && token == ""; try++ {
+		seen = seen[:0]
+		for _, path := range []string{"/api/v1/admin/actions/runners/registration-token", "/api/v1/admin/runners/registration-token"} {
+			code, b := call("GET", path, "")
+			if code != 200 {
+				seen = append(seen, fmt.Sprintf("%s: %d %.200s", path, code, b))
+				continue
+			}
 			var r struct {
 				Token string `json:"token"`
 			}
@@ -109,8 +116,11 @@ func TestRealCIJob(t *testing.T) {
 			token = r.Token
 			break
 		}
+		if token == "" {
+			time.Sleep(2 * time.Second)
+		}
 	}
-	require.NotEmpty(t, token, "the Git server gave no runner registration token")
+	require.NotEmpty(t, token, "the Git server gave no runner registration token: %v", seen)
 
 	// Turn build jobs on through the agent: the real guard, the real runner image, the real sign-in. The pull goes
 	// through the same retries as the checks that prove the runner, because the registries turn CI runners away now and then.
