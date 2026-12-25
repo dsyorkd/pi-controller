@@ -48,6 +48,7 @@ service PiAgentService {
   rpc GetProcesses(GetProcessesRequest) returns (GetProcessesResponse);
   rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
   rpc GetCertificates(GetCertificatesRequest) returns (GetCertificatesResponse);
+  rpc GetFirmware(GetFirmwareRequest) returns (GetFirmwareResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -1514,4 +1515,50 @@ message GetCertificatesResponse {
   bool truncated = 6;
   bool can_change = 7;
   repeated string warnings = 8;
+}
+
+// Firmware: the board's BIOS or UEFI, a Raspberry Pi's bootloader EEPROM, and what fwupd knows. Read only.
+message GetFirmwareRequest {}
+
+message PiBootloader {
+  bool installed = 1;             // rpi-eeprom-update is on the node
+  bool known = 2;                 // its answer could be read
+  bool update_available = 3;
+  string current = 4;             // the version as the tool prints it, date included
+  int64 current_epoch = 5;
+  string latest = 6;
+  int64 latest_epoch = 7;
+  string release = 8;             // default, latest, critical ...
+  bool frozen = 9;                // the EEPROM is write-protected or frozen
+  string detail = 10;             // why it could not be read
+}
+
+message FirmwareDevice {
+  string name = 1;
+  string id = 2;
+  string version = 3;
+  string vendor = 4;
+  bool updatable = 5;
+  string update_version = 6;      // the newest release fwupd offers, when there is one
+  string update_summary = 7;
+}
+
+message GetFirmwareResponse {
+  string platform = 1;            // raspberry-pi, x86-uefi, x86-bios or other
+  string model = 2;               // the board or device-tree model
+  string vendor = 3;
+  string bios_vendor = 4;
+  string bios_version = 5;
+  string bios_date = 6;
+  bool efi = 7;
+  PiBootloader pi = 8;
+  bool fwupd_installed = 9;
+  bool fwupd_known = 10;
+  repeated FirmwareDevice devices = 11;
+  int32 updates_available = 12;
+  bool throttle_known = 13;       // Raspberry Pi: vcgencmd answered
+  bool under_voltage_now = 14;
+  bool under_voltage_seen = 15;
+  bool truncated = 16;
+  repeated string warnings = 17;
 }

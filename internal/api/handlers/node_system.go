@@ -420,6 +420,22 @@ func (h *NodeSystemHandler) Devices(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Firmware returns the node's firmware versions and updates on offer. Admin only; read only.
+func (h *NodeSystemHandler) Firmware(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Firmware(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's firmware") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Certificates returns the node's trusted certificate authorities. Admin only; read only.
 func (h *NodeSystemHandler) Certificates(c *gin.Context) {
 	if h.unavailable(c) {
