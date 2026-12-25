@@ -115,6 +115,25 @@ func (l *partLab) sfdisk(args []string) ([]byte, error) {
 	case "--dump":
 		b, _ := json.Marshal(l.table)
 		return b, nil
+	case "--delete":
+		if l.failOn == "--delete" {
+			return []byte("sfdisk: boom"), errors.New("exit status 1")
+		}
+		n, _ := strconv.Atoi(args[2])
+		if l.skewWrite {
+			return nil, nil
+		}
+		var keep []sfdiskPart
+		for _, q := range l.table.Table.Partitions {
+			if q.Node != partitionNode(args[1], int32(n)) {
+				keep = append(keep, q)
+			}
+		}
+		l.table.Table.Partitions = keep
+		if l.changeIDs && len(keep) > 0 {
+			keep[0].UUID = "changed-guid"
+		}
+		return nil, nil
 	case "--help":
 		if l.noRelocate {
 			return []byte("Usage: sfdisk [options] <dev>\n"), nil
@@ -338,7 +357,7 @@ func TestLabelAndTypeRefusals(t *testing.T) {
 		"root type":         {"gpt", &pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 1, TypeId: "4f68bce3-e8cd-4db1-96e7-fbcaf984b709"}, "boot or system partition type"},
 		"extended":          {"dos", &pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 1, TypeId: "5"}, "extended partition type"},
 		"garbage type":      {"gpt", &pb.PartitionRequest{Action: "type", Disk: "/dev/sdb", Number: 1, TypeId: "linux; rm -rf /"}, "type on a GPT disk"},
-		"unknown action":    {"gpt", &pb.PartitionRequest{Action: "delete", Disk: "/dev/sdb", Number: 1}, "the action must be"},
+		"unknown action":    {"gpt", &pb.PartitionRequest{Action: "format", Disk: "/dev/sdb", Number: 1}, "the action must be"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1027,6 +1046,130 @@ func TestAMountedExtFileSystemThatCarriesNeedsRecoveryIsGrownBecauseThatIsNormal
 	assert.Empty(t, p.Refusals)
 }
 
+// delLab is a disk with two partitions, the second holding an unmounted ext4 file system.
+func delLab(t *testing.T, label string) *partLab {
+	l := newPartLab(t, label)
+	l.table.Table.Partitions = append(l.table.Table.Partitions, sfdiskPart{Node: "/dev/sdb2", Start: 22528, Size: 40960, Type: partTypeNames["linux"][map[bool]int{true: 0, false: 1}[label == "gpt"]], Name: "second"})
+	l.disk.Children = append(l.disk.Children, fmtNode{Name: "sdb2", Path: "/dev/sdb2", Type: "part", Size: flexInt(20 * partMiB), Fstype: "ext4", UUID: "uuid-two", PartUUID: "puuid-two", Label: "scratch"})
+	return l
+}
+
+func delReq(n int32) *pb.PartitionRequest {
+	return &pb.PartitionRequest{Action: "delete", Disk: "/dev/sdb", Number: n}
+}
+
+func TestRemovingAPartitionNamesItByItsPlaceAndIdsSavesTheTableFirstAndNeedsTheTick(t *testing.T) {
+	l := delLab(t, "gpt")
+	p, err := planPartition(context.Background(), l.sysEnv, delReq(2))
+	require.NoError(t, err)
+	require.Empty(t, p.Refusals)
+	assert.Contains(t, p.Summary, "Remove /dev/sdb2 from the partition table")
+	assert.Contains(t, p.Before, "starts at sector 22528")
+	assert.Contains(t, p.Before, "ext4 file system labelled scratch")
+	ids := strings.Join(p.Ids, ";")
+	assert.Contains(t, ids, "/dev/sdb2 starts at sector 22528 and is 40960 sectors long")
+	assert.Contains(t, ids, "sdb2 partition id puuid-two")
+	assert.Contains(t, strings.Join(p.Warnings, ";"), "can no longer be reached through the table")
+
+	r := delReq(2)
+	r.Serial, r.PlanDigest = p.Serial, p.Digest
+	_, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err, "no tick, no write")
+	assert.Empty(t, l.writes())
+
+	// A tick for the plan of partition 2 does not remove partition 1.
+	r = delReq(1)
+	r.Serial, r.PlanDigest, r.Ack = p.Serial, p.Digest, true
+	_, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.Len(t, l.table.Table.Partitions, 2)
+
+	res, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, delReq(2)))
+	require.NoError(t, err)
+	ran := l.ran()
+	assert.Contains(t, ran, "sfdisk --no-reread --delete /dev/sdb 2")
+	assert.Less(t, strings.Index(ran, "sfdisk --dump"), strings.Index(ran, "--delete /dev/sdb 2"))
+	assert.Contains(t, ran, "partx --delete --nr 2 /dev/sdb")
+	require.Len(t, l.table.Table.Partitions, 1)
+	assert.Equal(t, "/dev/sdb1", l.table.Table.Partitions[0].Node)
+	assert.False(t, res.Restored)
+}
+
+func TestRemovingAPartitionIsRefusedWhileItIsInUseListedInFstabOrASystemPartition(t *testing.T) {
+	cases := map[string]struct {
+		mut  func(l *partLab)
+		want string
+	}{
+		"mounted": {func(l *partLab) { l.disk.Children[1].Mountpoint = "/mnt/x" }, "is not removed while it is mounted at /mnt/x"},
+		"swap":    {func(l *partLab) { l.disk.Children[1].Fstype, l.disk.Children[1].Mountpoint = "swap", "[SWAP]" }, "used as swap"},
+		"lvm":     {func(l *partLab) { l.disk.Children[1].Fstype = "LVM2_member" }, "physical volume of LVM"},
+		"raid":    {func(l *partLab) { l.disk.Children[1].Fstype = "linux_raid_member" }, "member of a RAID array"},
+		"holder": {func(l *partLab) {
+			l.disk.Children[1].Children = []fmtNode{{Name: "md0", Path: "/dev/md0", Type: "raid1"}}
+		}, "another device (md0) is built on it"},
+		"fstab by uuid": {func(l *partLab) {
+			writeFile(t, l.fs.root, "etc/fstab", "UUID=uuid-two /srv/data ext4 defaults 0 2\n")
+		}, "is listed in /etc/fstab (/srv/data)"},
+		"fstab by path": {func(l *partLab) {
+			writeFile(t, l.fs.root, "etc/fstab", "/dev/sdb2 /srv/data ext4 defaults 0 2\n")
+		}, "is listed in /etc/fstab"},
+		"fstab by partuuid": {func(l *partLab) {
+			writeFile(t, l.fs.root, "etc/fstab", "PARTUUID=puuid-two /srv/data ext4 defaults 0 2\n")
+		}, "is listed in /etc/fstab"},
+		"efi system partition": {func(l *partLab) { l.table.Table.Partitions[1].Type = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" }, "it is not removed from here"},
+		"no such partition":    {func(l *partLab) {}, "has no partition 9"},
+		"extended on dos": {func(l *partLab) {
+			l.table.Table.Label = "dos"
+			l.table.Table.Partitions[1].Type = "5"
+		}, "extended partition"},
+	}
+	for name, c := range cases {
+		l := delLab(t, "gpt")
+		c.mut(l)
+		n := int32(2)
+		if name == "no such partition" {
+			n = 9
+		}
+		p, err := planPartition(context.Background(), l.sysEnv, delReq(n))
+		require.NoError(t, err, name)
+		assert.Contains(t, strings.Join(p.Refusals, ";"), c.want, name)
+	}
+	// A line in fstab for the other partition does not stop this one.
+	l := delLab(t, "gpt")
+	writeFile(t, l.fs.root, "etc/fstab", "UUID=something-else / ext4 defaults 0 1\n")
+	p, err := planPartition(context.Background(), l.sysEnv, delReq(2))
+	require.NoError(t, err)
+	assert.Empty(t, p.Refusals)
+}
+
+func TestARemoveThatFailsOrLeavesTheTableDifferentPutsTheSavedTableBack(t *testing.T) {
+	l := delLab(t, "gpt")
+	r := l.confirmed(t, delReq(2))
+	l.failOn = "--delete"
+	res, err := applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.True(t, res.Restored)
+	assert.Len(t, l.table.Table.Partitions, 2)
+
+	l = delLab(t, "gpt")
+	r = l.confirmed(t, delReq(2))
+	l.skewWrite = true // sfdisk "works" but the partition is still there
+	res, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.True(t, res.Restored)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "the partition is still in the table")
+}
+
+func TestARemovedPartitionIsDroppedFromTheKernelAloneEvenWithAnotherOneMounted(t *testing.T) {
+	l := delLab(t, "gpt")
+	l.disk.Children[0].Mountpoint = "/mnt/data"
+	res, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, delReq(2)))
+	require.NoError(t, err)
+	assert.Contains(t, l.ran(), "partx --delete --nr 2 /dev/sdb")
+	assert.NotContains(t, l.ran(), "partprobe")
+	assert.NotContains(t, strings.Join(res.Steps, ";"), "the kernel still has the old table")
+}
+
 // cloneLab is a disk whose GPT was made for a smaller disk: the usable area ends well before the end.
 func cloneLab(t *testing.T) *partLab {
 	l := newPartLab(t, "gpt")
@@ -1146,4 +1289,62 @@ func TestMovingTheBackupTableOnTheDiskHoldingTheSystemIsRefusedAndNothingIsWritt
 	require.Error(t, err)
 	assert.NotContains(t, l.ran(), "--relocate")
 	assert.NotContains(t, l.ran(), "sfdisk --dump")
+}
+
+func TestARemovedPartitionThatTheKernelStillListsIsSaidInAStepThatStartsWithTheKernel(t *testing.T) {
+	l := delLab(t, "gpt")
+	writeFile(t, l.fs.root, "sys/block/sdb/sdb2/size", "40960\n")
+	res, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, delReq(2)))
+	require.NoError(t, err)
+	got := ""
+	for _, s := range res.Steps {
+		if strings.HasPrefix(s, "the kernel ") {
+			got = s
+		}
+	}
+	assert.Contains(t, got, "the kernel still has sdb2 listed")
+	assert.Contains(t, got, "partx --delete --nr 2 /dev/sdb")
+
+	l = delLab(t, "gpt")
+	res, err = applyPartition(context.Background(), l.sysEnv, l.confirmed(t, delReq(2)))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "the kernel no longer lists sdb2")
+}
+
+func TestARemoveThatChangesTheDiskIdOrAnotherPartitionsGUIDIsPutBack(t *testing.T) {
+	l := delLab(t, "gpt")
+	l.table.Table.ID = "DISK-ID"
+	l.table.Table.Partitions[0].UUID = "guid-one"
+	r := l.confirmed(t, delReq(2))
+	l.changeIDs = true
+	res, err := applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.True(t, res.Restored)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "partition /dev/sdb1 is not as it was")
+	assert.Len(t, l.table.Table.Partitions, 2)
+}
+
+func TestRemovingAPartitionOnTheDiskHoldingTheSystemIsRefusedAndNothingIsWritten(t *testing.T) {
+	l := delLab(t, "gpt")
+	l.disk.Children[0].Mountpoint = "/"
+	p, err := planPartition(context.Background(), l.sysEnv, delReq(2))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "holds the node's system")
+	r := delReq(2)
+	r.Serial, r.PlanDigest, r.Ack = p.Serial, p.Digest, true
+	_, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.Empty(t, l.writes())
+	assert.NotContains(t, l.ran(), "--delete")
+	assert.NotContains(t, l.ran(), "sfdisk --dump")
+}
+
+func TestThePlanDoesNotSayEmptyWhenNoFileSystemWasRecognised(t *testing.T) {
+	l := delLab(t, "gpt")
+	l.disk.Children[1].Fstype = ""
+	p, err := planPartition(context.Background(), l.sysEnv, delReq(2))
+	require.NoError(t, err)
+	require.Empty(t, p.Refusals)
+	assert.Contains(t, p.Before, "no file system was recognised (it may still hold data)")
+	assert.NotContains(t, strings.ToLower(p.Before+p.After+strings.Join(p.Warnings, ";")), "empty")
 }
