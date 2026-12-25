@@ -197,7 +197,12 @@ func TestAnUndoOfSwapOnOrOffThatHasNothingToDoIsSkipped(t *testing.T) {
 
 func TestAnUnconfirmedRemovalPutsTheSwapFileTheLineAndTheSwapBack(t *testing.T) {
 	e, log := swapNode(t, "ext4", 4<<30)
-	_, err := newChanges(t).apply(context.Background(), e, swapReq("create_file", 128), 1)
+	// The first change is confirmed: left alone it would be rolled back on its own timer at about the same moment
+	// as the removal below, and the two rollbacks would undo each other's work.
+	first := newChanges(t)
+	created, err := first.apply(context.Background(), e, swapReq("create_file", 128), 1)
+	require.NoError(t, err)
+	_, err = first.confirm(e, created.ChangeId)
 	require.NoError(t, err)
 	fstabWith := mustRead(t, e, "etc/fstab")
 	before, err := os.Stat(filepath.Join(e.fs.root, strings.TrimPrefix(swapFile, "/")))
