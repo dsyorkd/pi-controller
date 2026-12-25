@@ -130,6 +130,9 @@ func (l *partLab) sfdisk(args []string) ([]byte, error) {
 			}
 		}
 		l.table.Table.Partitions = keep
+		if l.changeIDs && len(keep) > 0 {
+			keep[0].UUID = "changed-guid"
+		}
 		return nil, nil
 	case "--help":
 		if l.noRelocate {
@@ -1286,4 +1289,62 @@ func TestMovingTheBackupTableOnTheDiskHoldingTheSystemIsRefusedAndNothingIsWritt
 	require.Error(t, err)
 	assert.NotContains(t, l.ran(), "--relocate")
 	assert.NotContains(t, l.ran(), "sfdisk --dump")
+}
+
+func TestARemovedPartitionThatTheKernelStillListsIsSaidInAStepThatStartsWithTheKernel(t *testing.T) {
+	l := delLab(t, "gpt")
+	writeFile(t, l.fs.root, "sys/block/sdb/sdb2/size", "40960\n")
+	res, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, delReq(2)))
+	require.NoError(t, err)
+	got := ""
+	for _, s := range res.Steps {
+		if strings.HasPrefix(s, "the kernel ") {
+			got = s
+		}
+	}
+	assert.Contains(t, got, "the kernel still has sdb2 listed")
+	assert.Contains(t, got, "partx --delete --nr 2 /dev/sdb")
+
+	l = delLab(t, "gpt")
+	res, err = applyPartition(context.Background(), l.sysEnv, l.confirmed(t, delReq(2)))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "the kernel no longer lists sdb2")
+}
+
+func TestARemoveThatChangesTheDiskIdOrAnotherPartitionsGUIDIsPutBack(t *testing.T) {
+	l := delLab(t, "gpt")
+	l.table.Table.ID = "DISK-ID"
+	l.table.Table.Partitions[0].UUID = "guid-one"
+	r := l.confirmed(t, delReq(2))
+	l.changeIDs = true
+	res, err := applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.True(t, res.Restored)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "partition /dev/sdb1 is not as it was")
+	assert.Len(t, l.table.Table.Partitions, 2)
+}
+
+func TestRemovingAPartitionOnTheDiskHoldingTheSystemIsRefusedAndNothingIsWritten(t *testing.T) {
+	l := delLab(t, "gpt")
+	l.disk.Children[0].Mountpoint = "/"
+	p, err := planPartition(context.Background(), l.sysEnv, delReq(2))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(p.Refusals, ";"), "holds the node's system")
+	r := delReq(2)
+	r.Serial, r.PlanDigest, r.Ack = p.Serial, p.Digest, true
+	_, err = applyPartition(context.Background(), l.sysEnv, r)
+	require.Error(t, err)
+	assert.Empty(t, l.writes())
+	assert.NotContains(t, l.ran(), "--delete")
+	assert.NotContains(t, l.ran(), "sfdisk --dump")
+}
+
+func TestThePlanDoesNotSayEmptyWhenNoFileSystemWasRecognised(t *testing.T) {
+	l := delLab(t, "gpt")
+	l.disk.Children[1].Fstype = ""
+	p, err := planPartition(context.Background(), l.sysEnv, delReq(2))
+	require.NoError(t, err)
+	require.Empty(t, p.Refusals)
+	assert.Contains(t, p.Before, "no file system was recognised (it may still hold data)")
+	assert.NotContains(t, strings.ToLower(p.Before+p.After+strings.Join(p.Warnings, ";")), "empty")
 }

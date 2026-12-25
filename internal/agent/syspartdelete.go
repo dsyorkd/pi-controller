@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
+	"path/filepath"
 	"strings"
 
 	pb "github.com/dsyorkd/pi-controller/proto"
@@ -38,7 +40,7 @@ func planDelete(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, se
 		return []string{why}
 	}
 	fs := partitionNodeInfo(d, part.Node)
-	what := "no file system that was seen"
+	what := "no file system was recognised (it may still hold data)"
 	if fs != nil && fs.Fstype != "" {
 		what = fs.Fstype + " file system"
 		if fs.Label != "" {
@@ -99,6 +101,10 @@ func verifyDelete(doc, before sfdiskDoc, p *pb.PartitionPlan, req *pb.PartitionR
 	if doc.find(p.Disk, req.GetNumber()) != nil {
 		return fmt.Errorf("the partition is still in the table")
 	}
+	// The disk's own id and the GUID of every partition that stays must be the same: boot lines and fstab name them.
+	if doc.Table.ID != before.Table.ID {
+		return fmt.Errorf("the disk's own id changed from %s to %s", before.Table.ID, doc.Table.ID)
+	}
 	if len(doc.Table.Partitions) != len(before.Table.Partitions)-1 {
 		return fmt.Errorf("the table has %d partitions, expected %d", len(doc.Table.Partitions), len(before.Table.Partitions)-1)
 	}
@@ -109,7 +115,7 @@ func verifyDelete(doc, before sfdiskDoc, p *pb.PartitionPlan, req *pb.PartitionR
 		}
 		found := false
 		for _, q := range doc.Table.Partitions {
-			if q.Node == o.Node && q.Start == o.Start && q.Size == o.Size && q.Type == o.Type && q.Name == o.Name {
+			if q.Node == o.Node && q.Start == o.Start && q.Size == o.Size && q.Type == o.Type && q.Name == o.Name && q.UUID == o.UUID {
 				found = true
 			}
 		}
@@ -118,4 +124,15 @@ func verifyDelete(doc, before sfdiskDoc, p *pb.PartitionPlan, req *pb.PartitionR
 		}
 	}
 	return nil
+}
+
+// kernelListsRemoved says, as a step, whether the kernel still lists the partition that was removed. A kernel that
+// still lists it means the removed space may still look in use there until the partition is dropped or the node
+// restarts.
+func kernelListsRemoved(e sysEnv, p *pb.PartitionPlan, number int32) string {
+	node := partitionNode(p.Disk, number)
+	if sysfsString(e, filepath.Join(sysBlockDir, path.Base(p.Disk), path.Base(node)), "size") == "" {
+		return "the kernel no longer lists " + path.Base(node)
+	}
+	return fmt.Sprintf("the kernel still has %s listed: it is not in the disk's table any more; restart the node, or run partx --delete --nr %d %s once nothing uses it", path.Base(node), number, p.Disk)
 }

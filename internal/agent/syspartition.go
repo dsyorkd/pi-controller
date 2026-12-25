@@ -680,6 +680,8 @@ func applyPartition(ctx context.Context, e sysEnv, req *pb.PartitionRequest) (*p
 	res.Steps = append(res.Steps, "read the table back: it is as planned")
 	if p.Action == "add" {
 		res.Steps = append(res.Steps, kernelSeesNewPartition(e, p, after, sector))
+	} else if p.Action == "delete" {
+		res.Steps = append(res.Steps, kernelListsRemoved(e, p, req.GetNumber()))
 	} else if (p.Action == "label" || p.Action == "type") && diskPartitionInUse(wctx, e, p.Disk) {
 		res.Steps = append(res.Steps, "the kernel still has the old table for this disk because a partition of it is in use: the new "+map[string]string{"label": "name", "type": "type"}[p.Action]+" shows in /dev/disk/by-partlabel and in udev after a restart of the node or once the disk is no longer in use")
 	}
