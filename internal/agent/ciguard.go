@@ -25,6 +25,10 @@ const (
 	ciRunnerUnit = "pi-ci-runner.service"
 	ciRulesUnit  = "pi-ci-rules.service"
 	ciGuardUnit  = "pi-ci-guard"
+
+	ciTimerSuffix  = ".timer"
+	ciExpectedFile = "expected.sha256"
+	ciFindNft      = "command -v nft"
 )
 
 // ciPaths are the files the guard reads and writes. Tests point them at a temporary folder.
@@ -135,7 +139,7 @@ func (g *CIGuard) Enable(ctx context.Context, p CIParams) error {
 	if err := atomicWrite(rulesFile, []byte(rules), 0o600); err != nil {
 		return err
 	}
-	nft, _ := g.out(ctx, "sh", "-c", "command -v nft")
+	nft, _ := g.out(ctx, "sh", "-c", ciFindNft)
 	if out, err := g.out(ctx, nft, "-c", "-f", rulesFile); err != nil {
 		return fmt.Errorf("the network rules do not load on this node: %s", oneLine([]byte(out)))
 	}
@@ -146,7 +150,7 @@ func (g *CIGuard) Enable(ctx context.Context, p CIParams) error {
 	if err != nil || listing == "" {
 		return errors.New("the network rules were loaded but cannot be read back")
 	}
-	if err := atomicWrite(filepath.Join(g.p.dir, "expected.sha256"), []byte(digest(listing)+"\n"), 0o600); err != nil {
+	if err := atomicWrite(filepath.Join(g.p.dir, ciExpectedFile), []byte(digest(listing)+"\n"), 0o600); err != nil {
 		return err
 	}
 	if err := g.writeUnits(ctx, nft, rulesFile); err != nil {
@@ -247,16 +251,16 @@ func digest(s string) string {
 // The runner unit itself (added with the runner) must order itself after the rules unit and start with the check.
 func (g *CIGuard) writeUnits(ctx context.Context, nft, rulesFile string) error {
 	units := map[string]string{
-		ciRulesUnit:              "[Unit]\nDescription=Pi Controller: network rules for build jobs\nBefore=network-pre.target\nWants=network-pre.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=" + nft + " -f " + rulesFile + "\nExecStop=-" + nft + " delete table inet " + cirules.Table + "\n\n[Install]\nWantedBy=multi-user.target\n",
-		ciGuardUnit + ".service": "[Unit]\nDescription=Pi Controller: stop build jobs when their network rules are gone\n\n[Service]\nType=oneshot\nExecStart=" + g.exe + " ci-check --stop-unit " + ciRunnerUnit + "\n",
-		ciGuardUnit + ".timer":   "[Unit]\nDescription=Pi Controller: check the build job network rules\n\n[Timer]\nOnBootSec=10s\nOnUnitActiveSec=10s\nAccuracySec=1s\n\n[Install]\nWantedBy=timers.target\n",
+		ciRulesUnit:                 "[Unit]\nDescription=Pi Controller: network rules for build jobs\nBefore=network-pre.target\nWants=network-pre.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=" + nft + " -f " + rulesFile + "\nExecStop=-" + nft + " delete table inet " + cirules.Table + "\n\n[Install]\nWantedBy=multi-user.target\n",
+		ciGuardUnit + ".service":    "[Unit]\nDescription=Pi Controller: stop build jobs when their network rules are gone\n\n[Service]\nType=oneshot\nExecStart=" + g.exe + " ci-check --stop-unit " + ciRunnerUnit + "\n",
+		ciGuardUnit + ciTimerSuffix: "[Unit]\nDescription=Pi Controller: check the build job network rules\n\n[Timer]\nOnBootSec=10s\nOnUnitActiveSec=10s\nAccuracySec=1s\n\n[Install]\nWantedBy=timers.target\n",
 	}
 	for name, text := range units {
 		if err := atomicWrite(filepath.Join(g.p.systemd, name), []byte(text), 0o644); err != nil {
 			return fmt.Errorf("could not write %s: %w", name, err)
 		}
 	}
-	for _, step := range [][]string{{"daemon-reload"}, {"enable", ciRulesUnit}, {"enable", "--now", ciGuardUnit + ".timer"}} {
+	for _, step := range [][]string{{"daemon-reload"}, {"enable", ciRulesUnit}, {"enable", "--now", ciGuardUnit + ciTimerSuffix}} {
 		if out, err := g.out(ctx, "systemctl", step...); err != nil {
 			return fmt.Errorf("systemctl %s failed: %s", strings.Join(step, " "), oneLine([]byte(out)))
 		}
@@ -267,14 +271,14 @@ func (g *CIGuard) writeUnits(ctx context.Context, nft, rulesFile string) error {
 // Check is what must hold before any job starts and while it runs: cgroups v2 in use, and the job network rules in
 // place exactly as they were recorded. Anything else, including not being able to tell, is a refusal.
 func (g *CIGuard) Check(ctx context.Context) error {
-	want, err := os.ReadFile(filepath.Join(g.p.dir, "expected.sha256"))
+	want, err := os.ReadFile(filepath.Join(g.p.dir, ciExpectedFile))
 	if err != nil {
 		return errors.New("build jobs are not set up on this node: the expected rules were never recorded")
 	}
 	if err := g.cgroupsV2(ctx); err != nil {
 		return err
 	}
-	nft, _ := g.out(ctx, "sh", "-c", "command -v nft")
+	nft, _ := g.out(ctx, "sh", "-c", ciFindNft)
 	if nft == "" {
 		return errors.New("nft is missing, so the job network rules cannot be checked")
 	}
@@ -304,18 +308,18 @@ func (g *CIGuard) StopIfUnsafe(ctx context.Context, unit string) error {
 // a person's work, and removing them is the person's choice.
 func (g *CIGuard) Disable(ctx context.Context) error {
 	var errs []error
-	for _, step := range [][]string{{"stop", ciRunnerUnit}, {"disable", "--now", ciGuardUnit + ".timer"}, {"disable", "--now", ciRulesUnit}} {
+	for _, step := range [][]string{{"stop", ciRunnerUnit}, {"disable", "--now", ciGuardUnit + ciTimerSuffix}, {"disable", "--now", ciRulesUnit}} {
 		_, _ = g.out(ctx, "systemctl", step...)
 	}
-	if nft, _ := g.out(ctx, "sh", "-c", "command -v nft"); nft != "" {
+	if nft, _ := g.out(ctx, "sh", "-c", ciFindNft); nft != "" {
 		_, _ = g.out(ctx, nft, "delete", "table", "inet", cirules.Table)
 	}
-	for _, f := range []string{ciRulesUnit, ciGuardUnit + ".service", ciGuardUnit + ".timer"} {
+	for _, f := range []string{ciRulesUnit, ciGuardUnit + ".service", ciGuardUnit + ciTimerSuffix} {
 		if err := os.Remove(filepath.Join(g.p.systemd, f)); err != nil && !os.IsNotExist(err) {
 			errs = append(errs, err)
 		}
 	}
-	for _, f := range []string{"pi_ci.nft", "expected.sha256"} {
+	for _, f := range []string{"pi_ci.nft", ciExpectedFile} {
 		if err := os.Remove(filepath.Join(g.p.dir, f)); err != nil && !os.IsNotExist(err) {
 			errs = append(errs, err)
 		}
