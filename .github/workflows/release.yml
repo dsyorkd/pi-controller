@@ -87,7 +87,11 @@ jobs:
         run: |
           # One release per tag: a re-run must not make a second draft
           # "gh release view" does not see a draft, so list releases (drafts included) and look for the tag
-          existing=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName,isDraft --jq ".[] | select(.tagName == \"$TAG\") | .tagName")
+          if gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName' | grep -Fxq -- "$TAG"; then
+            existing=yes
+          else
+            existing=
+          fi
           if [ -n "$existing" ]; then
             echo "A release for $TAG already exists; delete it first if this build should replace it" >&2
             exit 1
