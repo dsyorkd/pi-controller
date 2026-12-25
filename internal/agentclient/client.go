@@ -750,6 +750,21 @@ func (c *Client) Hosts(ctx context.Context, node *models.Node) (*pb.GetHostsResp
 	return resp, nil
 }
 
+// Swap reads the node's swap areas.
+func (c *Client) Swap(ctx context.Context, node *models.Node) (*pb.GetSwapResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetSwap(ctx, &pb.GetSwapRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s swap: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // Accounts reads the node's users and groups.
 func (c *Client) Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)

@@ -63,6 +63,7 @@ const (
 	changeKindDNS        = "dns"
 	changeKindAccount    = "account"
 	changeKindHosts      = "hosts"
+	changeKindSwap       = "swap"
 	netbootRefusedReason = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
@@ -280,6 +281,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return accountChange{}, nil
 	case changeKindHosts:
 		return hostsChange{}, nil
+	case changeKindSwap:
+		return swapChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -431,6 +434,9 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 				}
 			}
 		case "cmd":
+			if swapUndoSkippable(e, u.Argv) {
+				break
+			}
 			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil && !alreadyUndone(u.Argv, string(out)) && !undoneByExit(u.Argv, err) {
 				errs = append(errs, fmt.Errorf("%s: %w %s", strings.Join(u.Argv, " "), err, firstLine(string(out), nil)))
 			}
@@ -960,6 +966,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindAccount + ":" + ch.GetAccountName()
 	case changeKindHosts:
 		return changeKindHosts
+	case changeKindSwap:
+		return changeKindSwap
 	}
 	return ""
 }

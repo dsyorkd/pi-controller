@@ -564,6 +564,7 @@ func (s *Server) setupRoutes() {
 			nodes.GET("/:id/system/logs", s.requireRole("admin"), sysHandler.Logs)
 			nodes.GET("/:id/system/accounts", s.requireRole("admin"), sysHandler.Accounts)
 			nodes.GET("/:id/system/hosts", s.requireRole("admin"), sysHandler.Hosts)
+			nodes.GET("/:id/system/swap", s.requireRole("admin"), sysHandler.Swap)
 			// Changes to a node's system run as root on it: admins only, and audited.
 			nodes.GET("/:id/system/actions", s.requireRole("admin"), sysHandler.Actions)
 			nodes.POST("/:id/system/services/:unit/:action", s.requireRole("admin"), sysHandler.ServiceAction)
