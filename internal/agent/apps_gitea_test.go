@@ -170,3 +170,22 @@ func TestGiteaRefusesTheSamePortForWebAndSSH(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "must differ")
 }
+
+func TestGiteaActionsAreOffUnlessAskedFor(t *testing.T) {
+	for want, settings := range map[string]map[string]string{"false": {}, "true": {"actions": "true"}} {
+		m := newGiteaApps(t, &giteaDocker{})
+		require.NoError(t, m.Deploy(giteaRequest(settings)))
+		m.Wait()
+		var run runCall
+		for _, c := range m.runner.(*fakeRunner).calls {
+			if c.name == "docker" && c.args[0] == "run" {
+				run = c
+			}
+		}
+		assert.Contains(t, strings.Join(run.args, " "), "GITEA__actions__ENABLED="+want)
+	}
+	m := newGiteaApps(t, &giteaDocker{})
+	err := m.Deploy(giteaRequest(map[string]string{"actions": "yes"}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must be true or false")
+}

@@ -119,6 +119,24 @@ func TestRealGiteaServer(t *testing.T) {
 	assert.Contains(t, body, `"has_actions":false`, "Actions is still off after the redeploy")
 	locked("after the redeploy")
 
+	// Turning CI on for a Git server that already has repositories: remove it keeping the data, start it with actions
+	// on over the kept data. The repositories stay, and the sign-in locks still hold.
+	require.NoError(t, m.Remove(&pb.RemoveAppRequest{App: "gitea"}))
+	m.Wait()
+	deploy(`Th1rd-pass\"word`, map[string]string{SettingExistingData: "reuse", "actions": "true"})
+	code, body, _ = call("GET", "/api/v1/repos/owner/keepme", "owner", `Th1rd-pass\"word`, "")
+	assert.Equal(t, 200, code, "the repository is still there with CI on")
+	// A repository made while CI was off does not have it among its units: turning CI on for the server does not turn it on
+	// for the repository, which is done in the repository's own settings (here, through the API).
+	assert.Contains(t, body, `"has_actions":false`, "a repository made earlier still has CI off")
+	code, body, _ = call("PATCH", "/api/v1/repos/owner/keepme", "owner", `Th1rd-pass\"word`, `{"has_actions":true}`)
+	require.Equal(t, 200, code, body)
+	assert.Contains(t, body, `"has_actions":true`, "it can be turned on for that repository now that the server allows it")
+	code, body, _ = call("POST", "/api/v1/user/repos", "owner", `Th1rd-pass\"word`, `{"name":"after","auto_init":true,"private":true}`)
+	require.Equal(t, 201, code, body)
+	assert.Contains(t, body, `"has_actions":true`, "a repository made now has CI from the start")
+	locked("after turning CI on")
+
 	// Only a removal that asks for it deletes them.
 	require.NoError(t, m.Remove(&pb.RemoveAppRequest{App: "gitea", DeleteData: true}))
 	m.Wait()

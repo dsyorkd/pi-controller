@@ -100,7 +100,7 @@ func giteaEnv(v map[string]string) []string {
 		"-e", "GITEA__security__INSTALL_LOCK=true",
 		"-e", "GITEA__service__DISABLE_REGISTRATION=true",
 		"-e", "GITEA__service__REQUIRE_SIGNIN_VIEW=true",
-		"-e", "GITEA__actions__ENABLED=false",
+		"-e", "GITEA__actions__ENABLED=" + v["actions"],
 		"-e", "GITEA__log__MODE=console",
 	}
 }
@@ -187,6 +187,10 @@ func giteaSpec() *appSpec {
 			{name: "admin_password", required: true, check: passwordCheck},
 			{name: "admin_email", def: "owner@example.com", check: emailCheck},
 			{name: "site_url", def: "", check: checkSiteURL},
+			// Gitea's CI (Actions). Off unless asked for: without it no runner can sign in, and with it a runner
+			// that is turned on can take jobs. It is read when the container starts, so changing it means removing the
+			// Git server, keeping its repositories, and starting it again.
+			{name: "actions", def: "false", check: checkPattern(regexp.MustCompile(`^(true|false)$`), "must be true or false")},
 			bindSetting(),
 		},
 		validate: func(v map[string]string) error {
