@@ -25,13 +25,15 @@ const (
 	procModules   = "/proc/modules"
 	modprobe      = "modprobe"
 	modinfo       = "modinfo"
+	rmmod         = "rmmod"
+	sysModule     = "/sys/module"
 	modulesLoadD  = "/etc/modules-load.d"
 	modulesOurs   = "/etc/modules-load.d/pi-controller.conf"
 	modulesMarker = "# Written by Pi Controller. Changes made from the node's page rewrite this file."
 	maxModuleList = 600
 )
 
-var moduleNameRe = regexp.MustCompile(`^[A-Za-z0-9_\-]{1,56}$`)
+var moduleNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_\-]{0,55}$`)
 
 // moduleKey makes names that the kernel treats as equal (a dash is an underscore) compare equal.
 func moduleKey(s string) string {
@@ -147,7 +149,7 @@ func cleanModule(c *pb.SystemChange) (action, name string, err error) {
 		return "", "", status.Error(codes.InvalidArgument, `the action must be "load", "unload", "persist" or "unpersist"`)
 	}
 	if !moduleNameRe.MatchString(name) {
-		return "", "", status.Error(codes.InvalidArgument, "give a module name of letters, digits, dashes and underscores")
+		return "", "", status.Error(codes.InvalidArgument, "give a module name of letters, digits, dashes and underscores, not starting with a dash")
 	}
 	return action, name, nil
 }
@@ -160,6 +162,25 @@ func findLoaded(e sysEnv, name string) *loadedModule {
 		}
 	}
 	return nil
+}
+
+// moduleBoundTo says what a loaded module is doing that its use count does not show: drivers bound to hardware
+// (/sys/module/<n>/drivers/*), or interface types it provides to the network stack (rtnl-link-* aliases, as bridge,
+// bonding, wireguard and veth have). Empty means nothing was found.
+func moduleBoundTo(ctx context.Context, e sysEnv, name string) string {
+	if ents, err := os.ReadDir(e.fs.path(filepath.Join(sysModule, moduleKey(name), "drivers"))); err == nil && len(ents) > 0 {
+		var bus []string
+		for _, en := range ents {
+			bus = append(bus, en.Name())
+		}
+		return "it has a driver bound to hardware (" + strings.Join(bus, ", ") + ")"
+	}
+	if e.has(modinfo) {
+		if out, err := e.run(ctx, modinfo, "-F", "alias", name); err == nil && strings.Contains(string(out), "rtnl-link-") {
+			return "it provides a kind of network interface (an rtnl-link alias)"
+		}
+	}
+	return ""
 }
 
 // moduleKnown says whether the node has this module (as a file or built into the kernel).
@@ -180,8 +201,8 @@ func (moduleChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb
 		return nil, err
 	}
 	p := &pb.SystemChangePlan{Summary: strings.ToUpper(action[:1]) + action[1:] + " the kernel module " + name}
-	if !e.has(modprobe) {
-		p.Refused = "modprobe is missing on this node"
+	if !e.has(modprobe) || !e.has(rmmod) {
+		p.Refused = "modprobe or rmmod is missing on this node"
 		return p, nil
 	}
 	loaded := findLoaded(e, name)
@@ -212,10 +233,15 @@ func (moduleChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb
 		case loaded.refcnt > 0 || len(loaded.usedBy) > 0:
 			p.Refused = fmt.Sprintf("%s is in use (%d users: %s), so it is not unloaded", name, loaded.refcnt, strings.Join(loaded.usedBy, ", "))
 		}
+		if p.Refused == "" {
+			if why := moduleBoundTo(ctx, e, name); why != "" {
+				p.Refused = name + " is not unloaded: " + why + ", which the use count does not show"
+			}
+		}
 		if netboot, _ := detectNetboot(e.fs); netboot {
 			p.Refused = "this node starts from the network, and unloading a module could cut the node off from its disk"
 		}
-		p.Steps = []string{"modprobe -r " + name}
+		p.Steps = []string{"rmmod " + name}
 		p.Warnings = []string{"A module that something else loads again at start will be back after a restart. Drivers for hardware in use may stop that hardware."}
 	case "persist":
 		known, _ := moduleKnown(ctx, e, name)
@@ -223,6 +249,8 @@ func (moduleChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb
 		switch {
 		case ours[moduleKey(name)]:
 			p.Refused = name + " is already kept from here"
+		case loaded == nil:
+			p.Refused = name + " is not loaded now. Load it and see that the node is well first, then keep it: a module that fails at start can stop the node from coming up."
 		case !known:
 			p.Refused = "this node has no module called " + name
 		}
@@ -277,9 +305,10 @@ func (moduleChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *
 	}
 	switch action {
 	case "load":
-		return s.run(ctx, []string{modprobe, "-r", name}, modprobe, name)
+		// rmmod, not modprobe -r: modprobe -r also removes idle modules the loaded one depends on, which were loaded before.
+		return s.run(ctx, []string{rmmod, name}, modprobe, name)
 	case "unload":
-		return s.run(ctx, []string{modprobe, name}, modprobe, "-r", name)
+		return s.run(ctx, []string{modprobe, name}, rmmod, name)
 	case "persist":
 		return writeOurModules(s, append(ourModuleLines(e), name))
 	}
@@ -319,9 +348,9 @@ func (moduleChange) verify(_ context.Context, e sysEnv, c *pb.SystemChange) erro
 	return nil
 }
 
-// moduleUndoSkippable says whether an undo of modprobe has nothing to do: taking out a module that is not loaded
-// (the load itself failed, or it was taken out already). modprobe -r then exits with an error that is only on the
+// moduleUndoSkippable says whether an undo of a load has nothing to do: taking out a module that is not loaded
+// (the load itself failed, or it was taken out already). rmmod then exits with an error that is only on the
 // error stream, which is not kept.
 func moduleUndoSkippable(e sysEnv, argv []string) bool {
-	return len(argv) == 3 && filepath.Base(argv[0]) == modprobe && argv[1] == "-r" && findLoaded(e, argv[2]) == nil
+	return len(argv) == 2 && filepath.Base(argv[0]) == rmmod && findLoaded(e, argv[1]) == nil
 }

@@ -22,15 +22,20 @@ func moduleReq(action, name string) *pb.SystemChange {
 // moduleNode fakes modprobe and modinfo over a /proc/modules file, so loading and unloading show up when read again.
 func moduleNode(t *testing.T, loaded string) (sysEnv, *[]string) {
 	t.Helper()
-	e := fakeEnv(t, []string{"modprobe", "modinfo"}, nil)
+	e := fakeEnv(t, []string{"modprobe", "modinfo", "rmmod"}, nil)
 	writeFile(t, e.fs.root, "proc/modules", loaded)
 	var calls []string
-	known := map[string]bool{"dummy": true, "nf_tables": true, "snd_bcm2835": true, "builtinmod": true}
+	known := map[string]bool{"e1000e": true, "nf_nat": true, "wireguard": true, "dummy": true, "nf_tables": true, "snd_bcm2835": true, "builtinmod": true}
 	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		p := filepath.Join(e.fs.root, "proc/modules")
 		cur, _ := os.ReadFile(p)
 		switch {
+		case name == "modinfo" && len(args) == 3 && args[1] == "alias":
+			if strings.ReplaceAll(args[2], "-", "_") == "wireguard" {
+				return []byte("rtnl-link-wireguard\n"), nil
+			}
+			return nil, nil
 		case name == "modinfo" && len(args) == 3:
 			k := strings.ReplaceAll(args[2], "-", "_")
 			if k == "builtinmod" {
@@ -42,10 +47,10 @@ func moduleNode(t *testing.T, loaded string) (sysEnv, *[]string) {
 			return nil, errors.New("not found")
 		case name == "modprobe" && len(args) == 1:
 			return nil, os.WriteFile(p, append(cur, []byte(args[0]+" 16384 0 - Live 0x0\n")...), 0o644)
-		case name == "modprobe" && len(args) == 2 && args[0] == "-r":
+		case name == "rmmod" && len(args) == 1:
 			var keep []string
 			for _, l := range strings.Split(strings.TrimRight(string(cur), "\n"), "\n") {
-				if !strings.HasPrefix(l, args[1]+" ") {
+				if !strings.HasPrefix(l, args[0]+" ") {
 					keep = append(keep, l)
 				}
 			}
@@ -91,7 +96,8 @@ func TestWithoutModprobeModulesAreOnlyListed(t *testing.T) {
 }
 
 func TestRefusedModuleChanges(t *testing.T) {
-	e, _ := moduleNode(t, baseModules)
+	e, _ := moduleNode(t, baseModules+"wireguard 16384 0 - Live 0x0\ne1000e 1 0 - Live 0x0\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(e.fs.root, "sys/module/e1000e/drivers/pci:e1000e"), 0o755))
 	for name, c := range map[string]*pb.SystemChange{
 		"load one that is loaded":     moduleReq("load", "dummy"),
 		"load one the node lacks":     moduleReq("load", "nosuch"),
@@ -101,12 +107,15 @@ func TestRefusedModuleChanges(t *testing.T) {
 		"unload one used by another":  moduleReq("unload", "snd-bcm2835"),
 		"unpersist one not kept here": moduleReq("unpersist", "dummy"),
 		"persist one the node lacks":  moduleReq("persist", "nosuch"),
+		"persist one not loaded now":  moduleReq("persist", "bridge"),
+		"unload one with hardware":    moduleReq("unload", "e1000e"),
+		"unload one that makes links": moduleReq("unload", "wireguard"),
 	} {
 		p, err := moduleChange{}.plan(context.Background(), e, c)
 		require.NoError(t, err, name)
 		assert.NotEmpty(t, p.Refused, name)
 	}
-	for _, c := range []*pb.SystemChange{moduleReq("load", "x; reboot"), moduleReq("load", ""), moduleReq("other", "dummy"), moduleReq("load", "../x")} {
+	for _, c := range []*pb.SystemChange{moduleReq("load", "x; reboot"), moduleReq("load", ""), moduleReq("other", "dummy"), moduleReq("load", "../x"), moduleReq("load", "-r"), moduleReq("persist", "--help")} {
 		_, err := moduleChange{}.plan(context.Background(), e, c)
 		assert.Error(t, err, c.ModuleName)
 	}
@@ -124,7 +133,10 @@ func TestAModuleIsLoadedAndTakenOutAgainUnlessConfirmed(t *testing.T) {
 	require.NoError(t, moduleChange{}.verify(context.Background(), e, req))
 	require.Eventually(t, func() bool { g, _ := c.get(e, ch.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
 	assert.Nil(t, findLoaded(e, "dummy"), "taken out again")
-	assert.Contains(t, *calls, "modprobe -r dummy")
+	assert.Contains(t, *calls, "rmmod dummy", "rmmod, not modprobe -r, so idle dependencies stay")
+	for _, c := range *calls {
+		assert.NotContains(t, c, "modprobe -r")
+	}
 }
 
 func TestAnUnusedModuleIsUnloadedAndLoadedAgainUnlessConfirmed(t *testing.T) {
@@ -139,7 +151,7 @@ func TestAnUnusedModuleIsUnloadedAndLoadedAgainUnlessConfirmed(t *testing.T) {
 }
 
 func TestKeepingAModuleWritesOnlyOurFileAndLeavesOthersAlone(t *testing.T) {
-	e, _ := moduleNode(t, baseModules)
+	e, _ := moduleNode(t, baseModules+"nf_nat 16384 0 - Live 0x0\n")
 	writeFile(t, e.fs.root, "etc/modules", "i2c-dev\n")
 	req := moduleReq("persist", "dummy")
 	c := newChanges(t)
@@ -151,14 +163,14 @@ func TestKeepingAModuleWritesOnlyOurFileAndLeavesOthersAlone(t *testing.T) {
 	_, err = c.confirm(e, ch.ChangeId)
 	require.NoError(t, err)
 
-	_, err = c.apply(context.Background(), e, moduleReq("persist", "nf-tables"), 1)
+	_, err = c.apply(context.Background(), e, moduleReq("persist", "nf-nat"), 1)
 	require.NoError(t, err)
-	assert.Equal(t, modulesMarker+"\ndummy\nnf-tables\n", mustRead(t, e, "etc/modules-load.d/pi-controller.conf"))
+	assert.Equal(t, modulesMarker+"\ndummy\nnf-nat\n", mustRead(t, e, "etc/modules-load.d/pi-controller.conf"))
 
 	req = moduleReq("unpersist", "DUMMY")
 	_, err = newChanges(t).apply(context.Background(), e, req, 1)
 	require.NoError(t, err)
-	assert.Equal(t, modulesMarker+"\nnf-tables\n", mustRead(t, e, "etc/modules-load.d/pi-controller.conf"))
+	assert.Equal(t, modulesMarker+"\nnf-nat\n", mustRead(t, e, "etc/modules-load.d/pi-controller.conf"))
 	require.NoError(t, moduleChange{}.verify(context.Background(), e, req))
 }
 
@@ -172,7 +184,21 @@ func TestAFileOfOurNameThatIsNotOursIsNeverRewritten(t *testing.T) {
 
 func TestTheUndoOfALoadThatNeverHappenedIsSkippedNotFailed(t *testing.T) {
 	e, _ := moduleNode(t, baseModules)
-	assert.True(t, moduleUndoSkippable(e, []string{"modprobe", "-r", "nosuch"}))
-	assert.False(t, moduleUndoSkippable(e, []string{"modprobe", "-r", "dummy"}), "loaded: the undo has work to do")
+	assert.True(t, moduleUndoSkippable(e, []string{"rmmod", "nosuch"}))
+	assert.False(t, moduleUndoSkippable(e, []string{"rmmod", "dummy"}), "loaded: the undo has work to do")
 	assert.False(t, moduleUndoSkippable(e, []string{"modprobe", "dummy"}))
+}
+
+func TestTheReasonAModuleIsNotUnloadedNamesWhatItIsDoing(t *testing.T) {
+	e, _ := moduleNode(t, baseModules+"wireguard 16384 0 - Live 0x0\ne1000e 1 0 - Live 0x0\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(e.fs.root, "sys/module/e1000e/drivers/pci:e1000e"), 0o755))
+	p, err := moduleChange{}.plan(context.Background(), e, moduleReq("unload", "e1000e"))
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "bound to hardware")
+	p, err = moduleChange{}.plan(context.Background(), e, moduleReq("unload", "wireguard"))
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "kind of network interface")
+	p, err = moduleChange{}.plan(context.Background(), e, moduleReq("unload", "dummy"))
+	require.NoError(t, err)
+	assert.Empty(t, p.Refused)
 }
