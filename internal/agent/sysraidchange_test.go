@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,8 @@ import (
 // raidLab is the LVM lab (its disks and partitions) with mdadm and an md0 raid1 made of sdd1 and sde1.
 type raidLab struct {
 	*lvmLab
-	t *testing.T
+	t         *testing.T
+	briefLine string // what mdadm --detail --brief prints for md0
 }
 
 func (l *raidLab) sysfs(rel string) string { return filepath.Join(l.fs.root, "sys/block", rel) }
@@ -41,6 +43,8 @@ func newRaidLab(t *testing.T) *raidLab {
 	l.setAttr("md0", "array_state", "clean")
 	l.setAttr("md0", "raid_disks", "2")
 	l.setAttr("md0", "sync_action", "idle")
+	l.setAttr("md0", "component_size", fmt.Sprint(100*1024)) // KiB: each member gives 100 MiB
+	l.briefLine = "ARRAY /dev/md/data metadata=1.2 name=node:data UUID=1a2b3c4d:5e6f7a8b:9c0d1e2f:3a4b5c6d"
 	l.addMember("md0", "sdd1", "in_sync", 0)
 	l.addMember("md0", "sde1", "in_sync", 1)
 	require.NoError(t, os.MkdirAll(filepath.Join(l.fs.root, "sys/class/block/md0/holders"), 0o755))
@@ -77,6 +81,15 @@ func newRaidLab(t *testing.T) *raidLab {
 			}
 			require.NoError(l.t, os.MkdirAll(filepath.Join(l.fs.root, "dev/md"), 0o755))
 			require.NoError(l.t, os.Symlink("../md127", filepath.Join(l.fs.root, "dev/md", array)))
+		case args[0] == "--detail":
+			if l.briefLine == "" {
+				return nil, errors.New("exit status 1")
+			}
+			return []byte(l.briefLine + "\n"), nil
+		case len(args) == 5 && args[1] == "--replace":
+			arr := strings.TrimPrefix(args[0], "/dev/")
+			writeFile(l.t, l.fs.root, "sys/block/"+arr+"/md/dev-"+strings.TrimPrefix(args[2], "/dev/")+"/state", "in_sync,want_replacement\n")
+			l.setAttr(arr, "sync_action", "recover")
 		case args[0] == "--zero-superblock":
 			delete(l.fstype, args[1])
 		case args[0] == "--stop":
@@ -388,4 +401,150 @@ func TestACountOfDevicesThatCannotBeReadRefusesInsteadOfSwitchingTheCheckOff(t *
 	writeFile(t, l.fs.root, "sys/block/md0/md/raid_disks", "2\n")
 	p, _ = planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "remove", Array: "md0", Device: "/dev/sdd1"})
 	require.Empty(t, p.Refusals)
+}
+
+func TestReplacingAMemberAddsTheNewDeviceThenStartsTheCopy(t *testing.T) {
+	l := newRaidLab(t)
+	req := l.confirmed(t, &pb.RaidRequest{Action: "replace", Array: "md0", Device: "/dev/sdd1", NewDevice: "/dev/sdb2"})
+	res, err := applyRaid(context.Background(), l.sysEnv, req)
+	require.NoError(t, err, "%v", res)
+	require.Equal(t, "mdadm /dev/md0 --add /dev/sdb2\nmdadm /dev/md0 --replace /dev/sdd1 --with /dev/sdb2", l.ran())
+	require.Contains(t, strings.Join(res.Steps, "\n"), "the copy from /dev/sdd1 is running")
+}
+
+func TestAReplaceIsRefusedWhenTheArrayCannotTakeIt(t *testing.T) {
+	l := newRaidLab(t)
+	ask := func() *pb.RaidPlan {
+		p, err := planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "replace", Array: "md0", Device: "/dev/sdd1", NewDevice: "/dev/sdb2"})
+		require.NoError(t, err)
+		return p
+	}
+	require.Empty(t, ask().Refusals)
+	l.setAttr("md0", "sync_action", "resync")
+	require.Contains(t, strings.Join(ask().Refusals, "\n"), "is busy (resync)")
+	l.setAttr("md0", "sync_action", "idle")
+	l.setAttr("md0", "raid_disks", "3")
+	require.Contains(t, strings.Join(ask().Refusals, "\n"), "is missing a member")
+	l.setAttr("md0", "raid_disks", "2")
+	l.setAttr("md0", "component_size", fmt.Sprint(900*1024*1024)) // members of 900 GiB; sdb2 is 500
+	require.Contains(t, strings.Join(ask().Refusals, "\n"), "smaller than")
+	require.NoError(t, os.Remove(filepath.Join(l.fs.root, "sys/block/md0/md/component_size")))
+	require.Contains(t, strings.Join(ask().Refusals, "\n"), "could not be read")
+	l.setAttr("md0", "component_size", fmt.Sprint(100*1024))
+	l.addMember("md0", "sdd1", "faulty", 0)
+	require.Contains(t, strings.Join(ask().Refusals, "\n"), "not a working member")
+	l.addMember("md0", "sdd1", "in_sync", 0)
+	p, _ := planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "replace", Array: "md0", Device: "/dev/sdd1", NewDevice: "/dev/sde1"})
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "already a member")
+	p, _ = planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "replace", Array: "md0", Device: "/dev/sdz1", NewDevice: "/dev/sdb2"})
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "is not a member")
+	require.Empty(t, l.ran())
+}
+
+func TestAReplaceThatDoesNotStartTakesTheNewSpareOutAgain(t *testing.T) {
+	l := newRaidLab(t)
+	req := l.confirmed(t, &pb.RaidRequest{Action: "replace", Array: "md0", Device: "/dev/sdd1", NewDevice: "/dev/sdb2"})
+	l.failOn = "mdadm /dev/md0 --replace"
+	res, err := applyRaid(context.Background(), l.sysEnv, req)
+	require.ErrorContains(t, err, "the array is as it was")
+	require.True(t, res.Undone)
+	require.Contains(t, l.ran(), "mdadm /dev/md0 --remove /dev/sdb2")
+}
+
+func (l *raidLab) conf(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(l.fs.root, "etc/mdadm/mdadm.conf"))
+	if os.IsNotExist(err) {
+		return ""
+	}
+	require.NoError(t, err)
+	return string(b)
+}
+
+func TestSavingAnArrayAddsOneMarkedLineAndKeepsTheRest(t *testing.T) {
+	l := newRaidLab(t)
+	writeFile(t, l.fs.root, "etc/mdadm/mdadm.conf", "DEVICE partitions\nMAILADDR root\n")
+	req := l.confirmed(t, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	plan, err := planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	require.NoError(t, err)
+	require.Contains(t, plan.Summary, "the boot image is not rebuilt")
+	require.Contains(t, strings.Join(plan.Warnings, "\n"), "update-initramfs -u")
+	require.NotContains(t, plan.After, "comes back under the same name")
+	res, err := applyRaid(context.Background(), l.sysEnv, req)
+	require.NoError(t, err, "%v", res)
+	require.Contains(t, strings.Join(res.Steps, "\n"), "the boot image was not rebuilt")
+	want := "DEVICE partitions\nMAILADDR root\nARRAY /dev/md/data metadata=1.2 name=node:data UUID=1a2b3c4d:5e6f7a8b:9c0d1e2f:3a4b5c6d # pi-controller\n"
+	require.Equal(t, want, l.conf(t))
+	// Saved again with the same line: nothing to do.
+	p, err := planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	require.NoError(t, err)
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "nothing to do")
+	// The line changes (the name): our own line is replaced, not added twice.
+	l.briefLine = "ARRAY /dev/md/data metadata=1.2 name=other:data UUID=1a2b3c4d:5e6f7a8b:9c0d1e2f:3a4b5c6d"
+	req = l.confirmed(t, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	_, err = applyRaid(context.Background(), l.sysEnv, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(l.conf(t), "ARRAY"))
+	require.Contains(t, l.conf(t), "name=other:data")
+	for _, c := range strings.Split(l.ran(), "\n") {
+		require.Contains(t, c, "--detail", "saving only reads from mdadm")
+	}
+}
+
+func TestSavingAnArrayLeavesHandWrittenLinesAlone(t *testing.T) {
+	l := newRaidLab(t)
+	writeFile(t, l.fs.root, "etc/mdadm/mdadm.conf", "ARRAY /dev/md0 UUID=1A2B3C4D:5E6F7A8B:9C0D1E2F:3A4B5C6D\n")
+	p, err := planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	require.NoError(t, err)
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "already listed in mdadm.conf by hand")
+	writeFile(t, l.fs.root, "etc/mdadm/mdadm.conf", "ARRAY /dev/md/data UUID=ffffffff:ffffffff:ffffffff:ffffffff\n")
+	p, _ = planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "different array")
+	// What mdadm prints must be one plain ARRAY line.
+	l.briefLine = "ARRAY /dev/md/data UUID=aa:bb\nARRAY /dev/md/x"
+	p, _ = planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "not saved from here")
+	l.briefLine = ""
+	p, _ = planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "could not describe")
+}
+
+func TestSavingAnArrayMakesTheFileWhenThereIsNone(t *testing.T) {
+	l := newRaidLab(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(l.fs.root, "etc/mdadm"), 0o755))
+	req := l.confirmed(t, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	_, err := applyRaid(context.Background(), l.sysEnv, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(l.conf(t), "# pi-controller"))
+}
+
+func TestSavingUsesTheNameInDevMdWhenMdadmPrintsTheKernelName(t *testing.T) {
+	l := newRaidLab(t)
+	l.briefLine = "ARRAY /dev/md0 metadata=1.2 UUID=1a2b3c4d:5e6f7a8b:9c0d1e2f:3a4b5c6d"
+	require.NoError(t, os.MkdirAll(filepath.Join(l.fs.root, "dev/md"), 0o755))
+	require.NoError(t, os.Symlink("../md0", filepath.Join(l.fs.root, "dev/md/data")))
+	require.NoError(t, os.MkdirAll(filepath.Join(l.fs.root, "etc/mdadm"), 0o755))
+	req := l.confirmed(t, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	_, err := applyRaid(context.Background(), l.sysEnv, req)
+	require.NoError(t, err)
+	require.Contains(t, l.conf(t), "ARRAY /dev/md/data metadata=1.2 UUID=")
+}
+
+func TestAnEntryThatContinuesOverSeveralLinesCountsAsListedByHand(t *testing.T) {
+	l := newRaidLab(t)
+	conf := "DEVICE partitions\nARRAY /dev/md0\n   metadata=1.2\n\tUUID=1A2B3C4D:5E6F7A8B:9C0D1E2F:3A4B5C6D\nMAILADDR root\n"
+	writeFile(t, l.fs.root, "etc/mdadm/mdadm.conf", conf)
+	p, err := planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	require.NoError(t, err)
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "already listed in mdadm.conf by hand")
+	// A continued entry for another array under the same device name is a different array.
+	writeFile(t, l.fs.root, "etc/mdadm/mdadm.conf", "ARRAY /dev/md/data\n   UUID=ffffffff:ffffffff:ffffffff:ffffffff\n")
+	p, _ = planRaid(context.Background(), l.sysEnv, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	require.Contains(t, strings.Join(p.Refusals, "\n"), "different array")
+	// Other continued entries are copied unchanged when our line is added.
+	writeFile(t, l.fs.root, "etc/mdadm/mdadm.conf", "ARRAY /dev/md/other\n   UUID=ffffffff:ffffffff:ffffffff:ffffffff\n")
+	req := l.confirmed(t, &pb.RaidRequest{Action: "saveconf", Array: "md0"})
+	_, err = applyRaid(context.Background(), l.sysEnv, req)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(l.conf(t), "ARRAY /dev/md/other\n   UUID=ffffffff:ffffffff:ffffffff:ffffffff\nARRAY /dev/md/data "))
 }

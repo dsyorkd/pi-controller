@@ -91,3 +91,19 @@ func TestARefusedRaidChangeOrAChangedNodeNeverReachesTheApply(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "mounted at /data")
 	assert.Nil(t, agent.raid.applied)
 }
+
+func TestAReplaceCarriesBothDevicesToTheAgent(t *testing.T) {
+	agent := &fakeSystemAgent{raid: &fakeRaid{state: "s1"}}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `"action":"replace","array":"md0","device":"/dev/sdd1","new_device":"/dev/sdb2"`
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/disks/raid/plan", "", `{`+body+`}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var plan struct{ Digest string }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &plan))
+	rec = rawCall(srv, "POST", "/api/v1/nodes/1/system/disks/raid", "", `{`+body+`,"ack":true,"plan_digest":"`+plan.Digest+`"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotNil(t, agent.raid.applied)
+	assert.Equal(t, "/dev/sdd1", agent.raid.applied.GetDevice())
+	assert.Equal(t, "/dev/sdb2", agent.raid.applied.GetNewDevice())
+}

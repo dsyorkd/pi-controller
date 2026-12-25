@@ -10,7 +10,7 @@ import (
 )
 
 // RaidRequest asks for one RAID (md) change on a node: make an array from unused partitions, add a spare, take a
-// member out, or stop an array. The plan is made from the first fields; the digest and the tick must come from a plan
+// member out, replace one, save an array in mdadm.conf, or stop an array. The plan is made from the first fields; the digest and the tick must come from a plan
 // the person has read.
 type RaidRequest struct {
 	Action     string   `json:"action"`
@@ -18,6 +18,7 @@ type RaidRequest struct {
 	Level      string   `json:"level,omitempty"`
 	Devices    []string `json:"devices,omitempty"`
 	Device     string   `json:"device,omitempty"`
+	NewDevice  string   `json:"new_device,omitempty"`
 	PlanDigest string   `json:"plan_digest,omitempty"`
 	Ack        bool     `json:"ack,omitempty"`
 }
@@ -47,7 +48,7 @@ type RaidResultView struct {
 }
 
 func (r RaidRequest) pb() *pb.RaidRequest {
-	return &pb.RaidRequest{Action: r.Action, Array: r.Array, Level: r.Level, Devices: append([]string{}, r.Devices...), Device: r.Device, PlanDigest: r.PlanDigest, Ack: r.Ack}
+	return &pb.RaidRequest{Action: r.Action, Array: r.Array, Level: r.Level, Devices: append([]string{}, r.Devices...), Device: r.Device, NewDevice: r.NewDevice, PlanDigest: r.PlanDigest, Ack: r.Ack}
 }
 
 func raidPlanView(p *pb.RaidPlan) *RaidPlanView {
