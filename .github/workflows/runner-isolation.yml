@@ -7,6 +7,7 @@ on:
       - "test/runner-isolation/**"
       - ".github/workflows/runner-isolation.yml"
       - "internal/agent/ci*.go"
+      - "internal/agent/apps_gitea*.go"
       - "internal/agent/cirules/**"
       - "internal/cli/agentcmd/cicheck.go"
   workflow_dispatch:
@@ -43,3 +44,69 @@ jobs:
       # not in the tree yet, and does nothing then.
       - name: Run the agent's guard for real
         run: bash test/runner-isolation/guard.sh
+
+  # The same checks on a 64-bit ARM runner (GitHub's own, free for public repositories). Its own job, so the name of the
+  # job above, which may be a required check, stays as it is.
+  isolation-arm:
+    name: Job isolation on a real ARM runner
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install what the check needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q podman uidmap nftables
+          podman --version
+          stat -fc %T /sys/fs/cgroup
+
+      - name: Run the isolation checks
+        run: sudo bash test/runner-isolation/run.sh
+
+      # The agent's own guard, run for real (see test/runner-isolation/guard.sh). It says so in the log when the guard is
+      # not in the tree yet, and does nothing then.
+      - name: Run the agent's guard for real
+        run: bash test/runner-isolation/guard.sh
+
+  # A real job on a real Git server, run by the real runner, started and turned on by the node agent itself (see
+  # test/runner-isolation/real-job.sh), on both kinds of node. The page that offers build jobs waits for this to pass.
+  real-job:
+    name: A real build job on a real Git server (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            os: ubuntu-24.04
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install what the check needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q podman uidmap nftables python3
+          podman --version
+          docker --version
+          stat -fc %T /sys/fs/cgroup
+
+      - name: Run a real job
+        run: bash test/runner-isolation/real-job.sh

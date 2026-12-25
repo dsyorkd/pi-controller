@@ -1,0 +1,205 @@
+package agent
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+const realJobWorkflow = `name: ci
+on: [push]
+jobs:
+  reach:
+    runs-on: pi-ci
+    steps:
+      - run: echo "hello from a job as uid $(id -u)"
+      - name: the Git server can be reached
+        run: wget -q -T 6 -O /dev/null "$GIT_URL/api/healthz"
+        env:
+          GIT_URL: __GIT_URL__
+  private:
+    runs-on: pi-ci
+    steps:
+      - name: a private address on the node is refused
+        run: |
+          if wget -q -T 5 -O /dev/null 10.99.0.1:8000/; then echo "reached a private address"; exit 1; fi
+          echo "refused, as it must be"
+`
+
+// A real job on a real Git server, run by the real runner: a throwaway machine such as a CI runner. Needs root, Docker,
+// Podman, nftables, systemd and git. Set PI_CI_REAL_JOB=1 and PI_CI_EXE to a built pi-agent. Nothing runs without both.
+// It turns build jobs on through the agent, pushes a workflow to a real Gitea, and waits for the two jobs to pass: one
+// reaches the Git server, one is refused a private address on the node.
+func TestRealCIJob(t *testing.T) {
+	exe := os.Getenv("PI_CI_EXE")
+	if os.Getenv("PI_CI_REAL_JOB") != "1" || exe == "" || os.Geteuid() != 0 {
+		t.Skip("set PI_CI_REAL_JOB=1 and PI_CI_EXE=<pi-agent>, and run as root on a machine you can throw away")
+	}
+	ctx := context.Background()
+	sh := func(cmd string) (string, error) {
+		out, err := exec.Command("sh", "-c", cmd).CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	node := primaryAddress()
+	require.NotEmpty(t, node)
+	t.Logf("this node's address: %s, architecture %s", node, runtime.GOARCH)
+
+	// A private address with something listening on it: a job that could reach it would be reaching the node.
+	_, _ = sh("ip addr add 10.99.0.1/32 dev lo")
+	_, _ = sh("(python3 -m http.server 8000 --bind 10.99.0.1 >/dev/null 2>&1 &)")
+	time.Sleep(time.Second)
+	out, err := sh("curl -s -m 4 -o /dev/null -w '%{http_code}' 10.99.0.1:8000/")
+	require.NoError(t, err, out)
+	require.Equal(t, "200", out, "control: the private listener answers")
+	t.Cleanup(func() { _, _ = sh("pkill -f 'http.server 8000 --bind 10.99.0.1'; ip addr del 10.99.0.1/32 dev lo") })
+
+	// The Git server, with CI on, over a Docker image from whichever registry will give it.
+	spec := appCatalog["gitea"]
+	oldImage := spec.image
+	t.Cleanup(func() { spec.image = oldImage; _ = exec.Command("docker", "rm", "-f", "gitea").Run() })
+	digest := strings.SplitN(giteaImage, "@", 2)[1]
+	spec.image = pullDockerFromAny(t, []string{"docker.io/gitea/gitea", "mirror.gcr.io/gitea/gitea"}, digest)
+
+	m := NewAppManager(newTestApps(t, &fakeRunner{}).logger)
+	m.dataDir = filepath.Join(t.TempDir(), "apps")
+	m.timeout = 8 * time.Minute
+	m.setupPoll = 2 * time.Second
+	pass := "Real-job-pass-12345"
+	web := "13030"
+	require.NoError(t, m.Deploy(&pb.DeployAppRequest{App: "gitea", Settings: map[string]string{"web_port": web, "ssh_port": "12222", "admin_password": pass, "actions": "true", "site_url": "http://" + node + ":" + web + "/"}}))
+	m.Wait()
+	st, err := m.Status(ctx, "gitea")
+	require.NoError(t, err)
+	require.Equal(t, pb.AppPhase_APP_PHASE_RUNNING, st.Phase, st.Message)
+	gitURL := "http://" + node + ":" + web
+
+	call := func(method, path, body string) (int, []byte) {
+		req, err := http.NewRequest(method, gitURL+path, strings.NewReader(body))
+		require.NoError(t, err)
+		req.SetBasicAuth("owner", pass)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	var token string
+	for _, path := range []string{"/api/v1/admin/actions/runners/registration-token", "/api/v1/admin/runners/registration-token"} {
+		if code, b := call("GET", path, ""); code == 200 {
+			var r struct {
+				Token string `json:"token"`
+			}
+			require.NoError(t, json.Unmarshal(b, &r))
+			token = r.Token
+			break
+		}
+	}
+	require.NotEmpty(t, token, "the Git server gave no runner registration token")
+
+	// Turn build jobs on through the agent: the real guard, the real runner image, the real sign-in. The pull goes
+	// through the same retries as the checks that prove the runner, because the registries turn CI runners away now and then.
+	c := NewCIRunnerForThisNode()
+	c.g.exe = exe
+	label := "pi-ci:docker://public.ecr.aws/docker/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
+	t.Cleanup(func() {
+		_ = c.Disable(ctx)
+		_, _ = sh("loginctl disable-linger pi-ci; userdel -r pi-ci")
+	})
+	var enableErr error
+	for try := 1; try <= 4; try++ {
+		if enableErr = c.Enable(ctx, CIRunnerParams{GitURL: gitURL, Token: token, Name: "ci-test", Labels: []string{label}}); enableErr == nil || !strings.Contains(enableErr.Error(), "could not pull") {
+			break
+		}
+		t.Logf("turning jobs on, try %d: %v", try, enableErr)
+		time.Sleep(time.Duration(try*20) * time.Second)
+	}
+	require.NoError(t, enableErr)
+	status := c.Status(ctx)
+	require.True(t, status.Enabled, "%+v", status)
+	require.Empty(t, status.GuardError)
+	t.Logf("status: %+v", status)
+	dump := func() {
+		out, _ := sh("journalctl -u pi-ci-runner.service -u pi-ci-podman.service --no-pager -n 80")
+		t.Logf("runner log:\n%s", out)
+	}
+
+	// A repository with the workflow in it. The push that adds it starts the jobs.
+	code, b := call("POST", "/api/v1/user/repos", `{"name":"ci-demo","auto_init":true,"private":true}`)
+	require.Equal(t, 201, code, string(b))
+	wf := strings.ReplaceAll(realJobWorkflow, "__GIT_URL__", gitURL)
+	body, _ := json.Marshal(map[string]string{"message": "add the workflow", "content": base64.StdEncoding.EncodeToString([]byte(wf))})
+	code, b = call("POST", "/api/v1/repos/owner/ci-demo/contents/.gitea/workflows/ci.yaml", string(body))
+	require.Equal(t, 201, code, string(b))
+
+	// Wait for both jobs. Anything but success is a failure of the whole feature, with the runner's log to read.
+	deadline := time.Now().Add(10 * time.Minute)
+	var last string
+	for time.Now().Before(deadline) {
+		code, b = call("GET", "/api/v1/repos/owner/ci-demo/actions/tasks", "")
+		if code == 200 {
+			var r struct {
+				Runs []struct {
+					Name   string `json:"name"`
+					Status string `json:"status"`
+				} `json:"workflow_runs"`
+			}
+			require.NoError(t, json.Unmarshal(b, &r))
+			last = string(b)
+			done, ok := 0, 0
+			for _, run := range r.Runs {
+				switch run.Status {
+				case "success":
+					done++
+					ok++
+				case "failure", "cancelled", "skipped":
+					done++
+				}
+			}
+			if done >= 2 {
+				if ok < 2 {
+					dump()
+				}
+				assert.GreaterOrEqual(t, ok, 2, "both jobs should pass: %s", last)
+				return
+			}
+		}
+		time.Sleep(10 * time.Second)
+	}
+	dump()
+	require.Fail(t, fmt.Sprintf("the jobs did not finish in time; last answer: %s", last))
+}
+
+// pullDockerFromAny pulls the same digest from each registry in turn, with a few rounds and pauses, and returns the
+// reference that worked.
+func pullDockerFromAny(t *testing.T, sources []string, digest string) string {
+	t.Helper()
+	for round := 1; round <= 4; round++ {
+		for _, src := range sources {
+			ref := src + "@" + digest
+			if out, err := exec.Command("docker", "pull", "-q", ref).CombinedOutput(); err == nil {
+				return ref
+			} else {
+				t.Logf("docker pull %s: %s", ref, oneLine(out))
+			}
+		}
+		time.Sleep(time.Duration(round*15) * time.Second)
+	}
+	require.FailNow(t, "the image could not be pulled from any registry")
+	return ""
+}
