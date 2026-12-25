@@ -501,7 +501,7 @@ func (c *unifiClient) inventory(ctx context.Context) (*UnifiInventory, error) {
 		if err := json.Unmarshal(r, &n); err != nil {
 			return err
 		}
-		inv.Networks = append(inv.Networks, UnifiNetwork{ID: n.ID, Name: n.Name, VLANID: n.VLANID, Management: n.Management, Enabled: n.Enabled})
+		inv.Networks = append(inv.Networks, UnifiNetwork(n))
 		return nil
 	}); err != nil {
 		return nil, err

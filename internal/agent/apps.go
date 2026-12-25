@@ -290,7 +290,7 @@ func (m *AppManager) ensureDocker(ctx context.Context) error {
 	}
 	// The Docker installer runs package managers: see withStopGrace.
 	if out, err := m.units.run(ctx, m.runner, "docker", nil, []string{f.Name()}); err != nil {
-		return fmt.Errorf("Docker install failed: %w: %s", err, tail(string(out)))
+		return fmt.Errorf("install Docker: %w: %s", err, tail(string(out)))
 	}
 	return nil
 }
