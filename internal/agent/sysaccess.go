@@ -6,9 +6,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
-	"time"
 
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -130,11 +128,11 @@ func selinuxDenials(ctx context.Context, e sysEnv, s *pb.SelinuxState) {
 	s.RecentDenials = all
 }
 
-// auditLogLive is true when auditd is running (its pid file names a live process) or the audit log has been
-// written to since the node booted.
+// auditLogLive is true when auditd is running: its pid file names a process that is there. A log that was written
+// after boot is not enough, because auditd may have written it and then stopped, and from then on the kernel sends
+// denials to its own log.
 func auditLogLive(e sysEnv) bool {
-	st, err := os.Stat(e.fs.path("/var/log/audit/audit.log"))
-	if err != nil {
+	if !pathExists(e.fs.path("/var/log/audit/audit.log")) {
 		return false
 	}
 	for _, p := range []string{"/run/auditd.pid", "/var/run/auditd.pid"} {
@@ -144,24 +142,7 @@ func auditLogLive(e sysEnv) bool {
 			}
 		}
 	}
-	boot := bootTime(e)
-	return !boot.IsZero() && st.ModTime().After(boot)
-}
-
-// bootTime is when the node booted, from /proc/stat; zero when it cannot be read.
-func bootTime(e sysEnv) time.Time {
-	b, err := os.ReadFile(e.fs.path("/proc/stat"))
-	if err != nil {
-		return time.Time{}
-	}
-	for _, l := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(l, "btime "); ok {
-			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n > 0 {
-				return time.Unix(n, 0)
-			}
-		}
-	}
-	return time.Time{}
+	return false
 }
 
 // selinuxPorts lists the port labels added on this node, such as the one a changed SSH port needs.

@@ -19,7 +19,8 @@ func (e accessExit) Error() string { return "exit status " + strconv.Itoa(int(e)
 func selinuxEnv(t *testing.T, mode, config string, cmds map[string]string) sysEnv {
 	e := fakeEnv(t, []string{"getsebool", "ausearch", "semanage"}, cmds)
 	writeFile(t, e.fs.root, "var/log/audit/audit.log", "")
-	writeFile(t, e.fs.root, "proc/stat", "cpu 1 2 3\nbtime "+strconv.FormatInt(time.Now().Add(-time.Hour).Unix(), 10)+"\n")
+	writeFile(t, e.fs.root, "run/auditd.pid", "812\n")
+	require.NoError(t, os.MkdirAll(e.fs.root+"/proc/812", 0o755)) // auditd is running
 	writeFile(t, e.fs.root, "sys/fs/selinux/enforce", mode+"\n")
 	writeFile(t, e.fs.root, "sys/kernel/security/lsm", "lockdown,capability,selinux\n")
 	writeFile(t, e.fs.root, "etc/selinux/config", "# comment\nSELINUX="+config+"\nSELINUXTYPE=targeted\n")
@@ -94,32 +95,25 @@ func TestWithoutAnAuditLogAnEmptyAnswerIsNotNoDenials(t *testing.T) {
 	assert.False(t, collectSelinux(context.Background(), e).DenialsKnown)
 }
 
-func TestALogNobodyIsWritingToIsNotNoDenials(t *testing.T) {
+func TestAnAuditLogIsOnlyTrustedWhileAuditdIsRunning(t *testing.T) {
 	cmds := map[string]string{"ausearch -m AVC,USER_AVC -ts boot --raw": ""}
-	// auditd stopped: the log was last written before this boot, and no live process is named.
 	e := selinuxEnv(t, "1", "enforcing", cmds)
-	old := time.Now().Add(-48 * time.Hour)
-	require.NoError(t, os.Chtimes(e.fs.root+"/var/log/audit/audit.log", old, old))
+	assert.True(t, collectSelinux(context.Background(), e).DenialsKnown, "auditd is running")
+
+	// auditd wrote the log after boot and then stopped: the pid file names a process that is gone, and the log being
+	// recent changes nothing, because denials now go to the kernel log.
+	require.NoError(t, os.Remove(e.fs.root+"/proc/812"))
+	require.NoError(t, os.Chtimes(e.fs.root+"/var/log/audit/audit.log", time.Now(), time.Now()))
 	r := collectAccessControl(context.Background(), e)
 	assert.False(t, r.Selinux.DenialsKnown)
 	assert.Contains(t, strings.Join(r.Warnings, " "), "audit log is not being written")
 
-	// A pid file naming a live process is enough, even for a log that is quiet.
-	writeFile(t, e.fs.root, "run/auditd.pid", "812\n")
-	require.NoError(t, os.MkdirAll(e.fs.root+"/proc/812", 0o755))
-	assert.True(t, collectSelinux(context.Background(), e).DenialsKnown)
-
-	// A pid file for a process that is gone is not.
-	require.NoError(t, os.Remove(e.fs.root+"/proc/812"))
+	// No pid file at all, a fresh log: the same.
+	require.NoError(t, os.Remove(e.fs.root+"/run/auditd.pid"))
 	assert.False(t, collectSelinux(context.Background(), e).DenialsKnown)
-
-	// A log written since boot counts even without a pid file.
-	require.NoError(t, os.Chtimes(e.fs.root+"/var/log/audit/audit.log", time.Now(), time.Now()))
-	assert.True(t, collectSelinux(context.Background(), e).DenialsKnown)
 
 	// A pid file that tries to point elsewhere is not followed.
 	writeFile(t, e.fs.root, "run/auditd.pid", "../etc\n")
-	require.NoError(t, os.Chtimes(e.fs.root+"/var/log/audit/audit.log", old, old))
 	assert.False(t, collectSelinux(context.Background(), e).DenialsKnown)
 }
 
