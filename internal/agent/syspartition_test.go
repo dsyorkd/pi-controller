@@ -969,8 +969,8 @@ func TestAGrowIsRefusedBeforeAnythingIsWrittenForAReadOnlyMountOrAnUncleanFileSy
 		"read-only mount": {func(l *partLab) {
 			writeFile(t, l.fs.root, "proc/self/mounts", "/dev/sdb1 /mnt/data ext4 ro,relatime 0 0\n")
 		}, "is mounted read-only at /mnt/data"},
-		"errors":  {func(l *partLab) { l.extState = "clean with errors" }, "is not clean (state: clean with errors)"},
-		"journal": {func(l *partLab) { l.extFeat = "has_journal needs_recovery extent" }, "unfinished journal"},
+		"errors":      {func(l *partLab) { l.extState = "clean with errors" }, "is not clean (state: clean with errors)"},
+		"error count": {func(l *partLab) { l.extState = "clean\nFS Error count:           3" }, "has recorded 3 errors"},
 	}
 	for name, c := range cases {
 		l := growLab(t, "gpt")
@@ -993,4 +993,12 @@ func TestAGPTDiskWhoseBackupTableIsNotAtTheEndIsRefusedAndTheCauseIsNamed(t *tes
 	require.NoError(t, err)
 	assert.Contains(t, strings.Join(p.Refusals, ";"), "the backup copy of this disk's partition table is not at the end of the disk")
 	assert.Contains(t, strings.Join(p.Refusals, ";"), "cloned onto a larger one")
+}
+
+func TestAMountedExtFileSystemThatCarriesNeedsRecoveryIsGrownBecauseThatIsNormalWhileItIsMounted(t *testing.T) {
+	l := growLab(t, "gpt")
+	l.extFeat = "has_journal ext_attr needs_recovery extent" // what dumpe2fs lists for a healthy mounted ext4
+	p, err := planPartition(context.Background(), l.sysEnv, growReq())
+	require.NoError(t, err)
+	assert.Empty(t, p.Refusals)
 }

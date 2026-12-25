@@ -153,8 +153,8 @@ func growMountRefusal(e sysEnv, node, mountpoint string) string {
 	return ""
 }
 
-// growExtRefusal says why an ext file system that is not clean is not grown: it has errors or an unfinished journal
-// and should be checked first.
+// growExtRefusal says why an ext file system that is not clean, or has recorded errors, is not grown: it should be
+// checked first.
 func growExtRefusal(ctx context.Context, e sysEnv, node string) string {
 	if !e.has("dumpe2fs") {
 		return "dumpe2fs is not installed, so whether the file system is clean could not be checked"
@@ -168,8 +168,9 @@ func growExtRefusal(ctx context.Context, e sysEnv, node string) string {
 		if v, ok := strings.CutPrefix(line, "Filesystem state:"); ok {
 			state = strings.TrimSpace(v)
 		}
-		if v, ok := strings.CutPrefix(line, "Filesystem features:"); ok && strings.Contains(v, "needs_recovery") {
-			return fmt.Sprintf("the file system on %s has an unfinished journal (needs recovery); check it first", node)
+		// needs_recovery is not looked at: a journalled ext file system carries it the whole time it is mounted read-write.
+		if v, ok := strings.CutPrefix(line, "FS Error count:"); ok && strings.TrimSpace(v) != "0" {
+			return fmt.Sprintf("the file system on %s has recorded %s errors; check it first, then grow it", node, strings.TrimSpace(v))
 		}
 	}
 	if state != "clean" {
