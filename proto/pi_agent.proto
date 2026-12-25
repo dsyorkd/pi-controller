@@ -47,6 +47,7 @@ service PiAgentService {
   rpc GetModules(GetModulesRequest) returns (GetModulesResponse);
   rpc GetProcesses(GetProcessesRequest) returns (GetProcessesResponse);
   rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
+  rpc GetCertificates(GetCertificatesRequest) returns (GetCertificatesResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -516,6 +517,9 @@ message SystemChange {
   string locale_name = 58;       // a locale (en_GB.UTF-8) or a console keymap (de)
   string module_action = 59;     // kind "module": load, unload, persist or unpersist
   string module_name = 60;
+  string cert_action = 61;       // kind "certificate": add or remove
+  string cert_pem = 62;          // add: one CA certificate in PEM form
+  string cert_fingerprint = 63;  // remove: the SHA-256 of a certificate that was added from here
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -1475,4 +1479,32 @@ message GetDevicesResponse {
   repeated PciDevice pci = 4;
   bool truncated = 5;
   repeated string warnings = 6;
+}
+
+// Trusted certificate authorities: the ones added by hand next to the system's own list. Read only here; adding and
+// removing goes through a system change of kind "certificate".
+message GetCertificatesRequest {}
+
+message CertAnchor {
+  string file = 1;
+  string subject = 2;
+  string issuer = 3;
+  string fingerprint = 4;        // SHA-256 of the certificate, lower-case hex
+  string not_before = 5;         // RFC 3339, UTC
+  string not_after = 6;
+  bool is_ca = 7;
+  bool ours = 8;                 // added from here, so it may be removed from here
+  bool expired = 9;
+  string problem = 10;           // set when the file could not be read as a certificate
+}
+
+message GetCertificatesResponse {
+  bool known = 1;
+  string tool = 2;               // update-ca-certificates or update-ca-trust
+  string anchor_dir = 3;
+  int64 bundle_count = 4;        // certificates in the system's combined list
+  repeated CertAnchor anchors = 5;
+  bool truncated = 6;
+  bool can_change = 7;
+  repeated string warnings = 8;
 }

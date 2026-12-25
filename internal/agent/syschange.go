@@ -50,23 +50,24 @@ const (
 	changeReverted  = "reverted"
 	changeFailed    = "failed"
 
-	defaultChangeDir     = "/var/lib/pi-agent/changes"
-	defaultConfirmSecs   = 120
-	maxConfirmSecs       = 600
-	keepChanges          = 10
-	revertStepTimeout    = 30 * time.Second
-	systemctl            = "systemctl"
-	maxChangeNameLen     = 253
-	changeKindHostname   = "hostname"
-	changeKindTimezone   = "timezone"
-	changeKindNTP        = "ntp"
-	changeKindDNS        = "dns"
-	changeKindAccount    = "account"
-	changeKindHosts      = "hosts"
-	changeKindSwap       = "swap"
-	changeKindLocale     = "locale"
-	changeKindModule     = "module"
-	netbootRefusedReason = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
+	defaultChangeDir      = "/var/lib/pi-agent/changes"
+	defaultConfirmSecs    = 120
+	maxConfirmSecs        = 600
+	keepChanges           = 10
+	revertStepTimeout     = 30 * time.Second
+	systemctl             = "systemctl"
+	maxChangeNameLen      = 253
+	changeKindHostname    = "hostname"
+	changeKindTimezone    = "timezone"
+	changeKindNTP         = "ntp"
+	changeKindDNS         = "dns"
+	changeKindAccount     = "account"
+	changeKindHosts       = "hosts"
+	changeKindSwap        = "swap"
+	changeKindLocale      = "locale"
+	changeKindModule      = "module"
+	changeKindCertificate = "certificate"
+	netbootRefusedReason  = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
 // undoStep is one thing that puts a step of a change back.
@@ -289,6 +290,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return localeChange{}, nil
 	case changeKindModule:
 		return moduleChange{}, nil
+	case changeKindCertificate:
+		return certChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -978,6 +981,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindLocale
 	case changeKindModule:
 		return changeKindModule + ":" + moduleKey(ch.GetModuleName())
+	case changeKindCertificate:
+		return changeKindCertificate
 	}
 	return ""
 }
