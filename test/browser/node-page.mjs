@@ -26,25 +26,10 @@ if (!url || !password) {
   process.exit(2);
 }
 
-// Answers the page is allowed to get that are not a fault. Each one needs a reason.
-const expected = [
-  {
-    // The page asks for the newest change on the node; a node nobody has changed yet answers 404, and it reads that as
-    // "none yet". The browser logs any 404 as a console error, so both the answer and that log line are let through.
-    method: "GET",
-    path: new RegExp(`^/api/v1/nodes/${nodeId}/system/changes/latest$`),
-    status: 404,
-  },
-];
-
 const problems = [];
 const problem = (text) => {
   problems.push(text);
   console.error(`PROBLEM: ${text}`);
-};
-const isExpected = (method, rawUrl, status) => {
-  const u = new URL(rawUrl);
-  return expected.some((e) => e.method === method && e.status === status && e.path.test(u.pathname));
 };
 
 const browser = await chromium.launch({
@@ -60,7 +45,6 @@ page.on("response", (r) => {
   if (process.env.PI_DEBUG && r.url().includes("/api/")) console.log("  [api]", status, r.request().method(), new URL(r.url()).pathname);
   if (status < 400) return;
   const method = r.request().method();
-  if (isExpected(method, r.url(), status)) return;
   problem(`${method} ${new URL(r.url()).pathname} answered ${status}`);
 });
 page.on("requestfailed", (r) => {
@@ -72,7 +56,7 @@ page.on("requestfailed", (r) => {
 page.on("pageerror", (e) => problem(`uncaught error in the page: ${e.message}`));
 page.on("console", (m) => {
   if (m.type() !== "error") return;
-  // The browser's own line for an answer of 400 or more; the response handler above already judged that answer.
+  // The browser's own line for an answer of 400 or more; the response handler above has already reported that answer.
   if (m.text().startsWith("Failed to load resource") && m.location().url) return;
   problem(`console error: ${m.text()}`);
 });
