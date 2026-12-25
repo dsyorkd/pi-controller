@@ -822,7 +822,7 @@ func (h *NodeSystemHandler) ApplySystemChange(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
-// LatestSystemChange reports the newest change on the node. Admin only.
+// LatestSystemChange reports the newest change on the node, or 204 when nothing has been changed on it yet. Admin only.
 func (h *NodeSystemHandler) LatestSystemChange(c *gin.Context) {
 	if h.unavailable(c) {
 		return
@@ -833,6 +833,10 @@ func (h *NodeSystemHandler) LatestSystemChange(c *gin.Context) {
 	}
 	out, err := h.service.LatestSystemChange(c.Request.Context(), id)
 	if h.fail(c, err, "Failed to read the change") {
+		return
+	}
+	if out == nil {
+		c.Status(http.StatusNoContent) // nothing has been changed on this node yet
 		return
 	}
 	c.JSON(http.StatusOK, out)

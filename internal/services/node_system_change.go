@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	pb "github.com/dsyorkd/pi-controller/proto"
@@ -523,7 +525,8 @@ func trimAll(in []string) []string {
 	return out
 }
 
-// LatestSystemChange reports the most recent change on a node.
+// LatestSystemChange reports the most recent change on a node. It returns nil, with no error, for a node on which
+// nothing has been changed yet: that is an ordinary state, not a missing thing.
 func (s *NodeSystemService) LatestSystemChange(ctx context.Context, nodeID uint) (*SystemChangeView, error) {
 	node, err := s.loadNode(nodeID)
 	if err != nil {
@@ -531,6 +534,9 @@ func (s *NodeSystemService) LatestSystemChange(ctx context.Context, nodeID uint)
 	}
 	st, err := s.agent.SystemChange(ctx, node, "")
 	if err != nil {
+		if gs, ok := status.FromError(err); ok && gs.Code() == codes.NotFound {
+			return nil, nil
+		}
 		return nil, systemAgentError(err)
 	}
 	return changeView(st), nil
