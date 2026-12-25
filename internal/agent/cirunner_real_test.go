@@ -170,6 +170,9 @@ func TestRealCIJob(t *testing.T) {
 		hand, _ := sh("timeout 10 setpriv --reuid pi-ci --regid pi-ci --init-groups env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/lib/pi-ci XDG_RUNTIME_DIR=/run/user/" + by + " sh -c 'cd \"$HOME\" && exec /usr/bin/podman --log-level=debug system service --time=2 unix:///run/user/" + by + "/podman/by-hand.sock' 2>&1 | tail -25; systemctl cat pi-ci-podman.service | head -20")
 		t.Logf("the Podman socket unit is not active; by hand it says:\n%s", hand)
 	}
+	// Fail now, with the words above, rather than after the long wait for jobs that cannot start.
+	state, _ := sh("systemctl is-active pi-ci-podman.service")
+	require.Equal(t, "active", state, "the Podman socket unit of the runner is not running")
 	dump := func() {
 		// The runner restarts in a loop while the Podman socket is missing, so the first words of each unit say more than
 		// the last lines do.
