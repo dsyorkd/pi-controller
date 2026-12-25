@@ -229,6 +229,9 @@ func TestRealFileServerOverSMB(t *testing.T) {
 	_, err = exec.Command("smbclient", "//127.0.0.1/etc", "-p", port, "-U", "share%"+pass, "-c", "ls").CombinedOutput()
 	assert.Error(t, err, "no other folder is a share")
 
+	old, err := exec.Command("smbclient", "//127.0.0.1/files", "-p", port, "-U", "share%"+pass, "--option=client min protocol=NT1", "--option=client max protocol=NT1", "-c", "ls").CombinedOutput()
+	assert.Error(t, err, "SMB1 is refused: %s", old)
+
 	up := filepath.Join(t.TempDir(), "hello.txt")
 	touch(t, up, "hello")
 	_, err = smb("share", pass, "put "+up+" hello.txt")
@@ -237,6 +240,19 @@ func TestRealFileServerOverSMB(t *testing.T) {
 	b, err := os.ReadFile(shared)
 	require.NoError(t, err)
 	assert.Equal(t, "hello", string(b))
+
+	// A lost password: remove the app (keeping its data), deploy again with a new password. Only the new one works.
+	require.NoError(t, m.Remove(&pb.RemoveAppRequest{App: "fileserver"}))
+	m.Wait()
+	renewed := "n3w-Passw0rd-xyz"
+	require.NoError(t, m.Deploy(fileServerRequest(map[string]string{"password": renewed, "smb_port": port, "bind_address": "127.0.0.1", SettingExistingData: "reuse"})))
+	m.Wait()
+	require.Eventually(t, func() bool { _, err := smb("share", renewed, "ls"); return err == nil }, 60*time.Second, time.Second, "the new password is never accepted")
+	_, err = smb("share", pass, "ls")
+	assert.Error(t, err, "the old password no longer works")
+	again, err := os.ReadFile(shared)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(again), "the files are still there")
 
 	require.NoError(t, m.Remove(&pb.RemoveAppRequest{App: "fileserver", DeleteData: true}))
 	m.Wait()
@@ -265,4 +281,56 @@ func TestANewDockersLowerCaseNoSuchObjectMeansNotDeployed(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, pb.AppPhase_APP_PHASE_RUNNING, st.Phase, msg)
 	}
+}
+
+func TestTheConfigSwitchesSMB1OffByName(t *testing.T) {
+	cfg := fileServerConfig(map[string]string{"user": "share", "share": "files", "owner_uid": "1000", "read_only": "no"})
+	assert.Contains(t, cfg, `"server min protocol = SMB2_02"`)
+}
+
+// The deploy can wait minutes for Docker between the first check and the start: the folder is looked at again.
+func TestTheFolderIsCheckedAgainJustBeforeTheContainerStarts(t *testing.T) {
+	root := shareRootsIn(t)
+	appDir := filepath.Join(root, "agent", "fileserver")
+	require.NoError(t, os.MkdirAll(appDir, 0o750))
+	other := filepath.Join(root, "other")
+	require.NoError(t, os.MkdirAll(other, 0o750))
+	link := filepath.Join(root, "link")
+	require.NoError(t, os.Symlink(other, link))
+
+	// A link that led somewhere else when it was checked now leads to another place.
+	accepted, err := resolveShareFolder(link)
+	require.NoError(t, err)
+	v := map[string]string{"folder": accepted, "owner_uid": "1000"}
+	require.NoError(t, prepareFileServer(v, appDir))
+	elsewhere := filepath.Join(root, "elsewhere")
+	require.NoError(t, os.MkdirAll(elsewhere, 0o750))
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(elsewhere, link))
+	assert.Error(t, recheckShareFolder(link, appDir), "a path that now resolves elsewhere is not the one accepted")
+	require.NoError(t, os.RemoveAll(other))
+	assert.Error(t, prepareFileServer(v, appDir), "a folder that has gone is refused")
+}
+
+func TestAFolderThatHoldsTheAgentsOwnDataIsRefused(t *testing.T) {
+	root := shareRootsIn(t)
+	appDir := filepath.Join(root, "agent", "apps", "fileserver")
+	require.NoError(t, os.MkdirAll(appDir, 0o750))
+	assert.Error(t, recheckShareFolder(root, appDir), "a place disks are mounted is not itself a folder to share")
+	for _, folder := range []string{filepath.Join(root, "agent"), filepath.Join(root, "agent", "apps")} {
+		err := recheckShareFolder(folder, appDir)
+		require.Error(t, err, folder)
+		assert.Contains(t, err.Error(), "agent's own data")
+	}
+	// The agent's data folder, wherever it is, counts too; a sibling folder is fine.
+	data := filepath.Join(root, "pi-agent")
+	require.NoError(t, os.MkdirAll(filepath.Join(data, "keys"), 0o750))
+	old := agentDataDirs
+	agentDataDirs = []string{data}
+	t.Cleanup(func() { agentDataDirs = old })
+	assert.Error(t, recheckShareFolder(data, appDir))
+	assert.Error(t, recheckShareFolder(filepath.Join(data, "keys"), appDir))
+	media := filepath.Join(root, "media")
+	require.NoError(t, os.MkdirAll(media, 0o750))
+	assert.NoError(t, recheckShareFolder(media, appDir))
 }

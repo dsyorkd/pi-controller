@@ -116,6 +116,36 @@ func underShareRoot(path string) bool {
 	return false
 }
 
+// agentDataDirs hold the node's token, keys and the apps' own data. A shared folder must never contain one of them.
+var agentDataDirs = []string{"/var/lib/pi-agent"}
+
+// recheckShareFolder resolves the folder again right before the container starts. It must still resolve to the very
+// path that was accepted, and it must not contain (or sit inside) the agent's own data.
+func recheckShareFolder(folder, appDir string) error {
+	again, err := resolveShareFolder(folder)
+	if err != nil {
+		return err
+	}
+	if again != folder {
+		return fmt.Errorf("has changed since it was checked (it now leads to %s): deploy again", again)
+	}
+	for _, d := range append([]string{appDir}, agentDataDirs...) {
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			d = r
+		}
+		if within(d, folder) || within(folder, d) {
+			return fmt.Errorf("holds the agent's own data (%s), which has this node's token and keys: share another folder", d)
+		}
+	}
+	return nil
+}
+
+// within reports whether path is dir or inside it.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
 // shareFolderOf says which folder on the node the container gets: the caller's, or the agent's own next to the app's.
 func shareFolderOf(v map[string]string, appDir string) string {
 	if v["folder"] != "" {
@@ -128,6 +158,8 @@ func shareFolderOf(v map[string]string, appDir string) string {
 // reads it from the SHARE_PASSWORD environment variable when the container starts.
 func fileServerConfig(v map[string]string) string {
 	var b strings.Builder
+	// SMB1 has no protection against a changed message and is switched off by name, not left to the image's defaults.
+	b.WriteString("global:\n  - \"server min protocol = SMB2_02\"\n")
 	fmt.Fprintf(&b, "auth:\n  - user: %s\n    group: %s\n    uid: %s\n    gid: %s\n    password: ${SHARE_PASSWORD}\n", v["user"], v["user"], v["owner_uid"], v["owner_uid"])
 	fmt.Fprintf(&b, "share:\n  - name: %s\n    path: /samba/%s\n    browsable: yes\n    readonly: %s\n    guestok: no\n    validusers: %s\n", v["share"], v["share"], v["read_only"], v["user"])
 	if v["read_only"] == "no" {
@@ -145,6 +177,13 @@ func fileServerScript(v map[string]string) string {
 // prepareFileServer makes the agent's own folder (when no other is named) and gives it to the account's user number,
 // so the share can write. A folder the caller named is left exactly as it is.
 func prepareFileServer(v map[string]string, appDir string) error {
+	if v["folder"] != "" {
+		// The deploy may have waited minutes (Docker installing) since the folder was checked: look again, and share
+		// only what the first look showed.
+		if err := recheckShareFolder(v["folder"], appDir); err != nil {
+			return fmt.Errorf("folder %v", err)
+		}
+	}
 	if err := os.MkdirAll(filepath.Join(appDir, "state"), 0o750); err != nil {
 		return err
 	}
