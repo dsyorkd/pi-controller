@@ -644,3 +644,24 @@ func TestAFailedWriteDoesNotOverwriteATableSomethingElseMadeInBetween(t *testing
 		assert.NotEqual(t, "IN sfdisk --no-reread /dev/sdb", c, "no restore was run")
 	}
 }
+
+func TestTheResultSaysWhetherTheKernelListsTheNewPartition(t *testing.T) {
+	// The kernel does not list it (a disk in use is not re-read): the result says so.
+	l := newPartLab(t, "gpt")
+	res, err := applyPartition(context.Background(), l.sysEnv, l.confirmed(t, l.req()))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "the kernel does not list the new partition (sdb2) yet")
+
+	// The kernel lists it at the planned start: the result says that.
+	l = newPartLab(t, "gpt")
+	writeFile(t, l.fs.root, "sys/block/sdb/sdb2/start", "22528\n")
+	res, err = applyPartition(context.Background(), l.sysEnv, l.confirmed(t, l.req()))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(res.Steps, ";"), "the kernel lists the new partition (sdb2)")
+
+	// A rename or a type change adds no partition, so nothing is said about it.
+	l = newPartLab(t, "gpt")
+	res, err = applyPartition(context.Background(), l.sysEnv, l.confirmed(t, &pb.PartitionRequest{Action: "label", Disk: "/dev/sdb", Number: 1, Label: "x"}))
+	require.NoError(t, err)
+	assert.NotContains(t, strings.Join(res.Steps, ";"), "the kernel")
+}
