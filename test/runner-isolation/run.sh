@@ -152,7 +152,8 @@ job() {
 # True when the other end answered at all. A public site may turn away a shared runner address with an HTTP error (it
 # did, with 403, for api.github.com); that answer still proves the job got out, which is all this asks.
 job_gets_an_answer() {
-  job "$1" && return 0
+  local target=$1
+  job "${target}" && return 0
   grep -q 'server returned error: HTTP/' /tmp/job.last
 }
 # Positive controls: before any rule exists, the job user and a job with a network reach every one of these, so a
