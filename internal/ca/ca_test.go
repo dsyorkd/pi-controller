@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -539,5 +540,26 @@ func TestDefaultRangesAreWhatTheyShouldBe(t *testing.T) {
 		if k.permitsIP(net.ParseIP(out)) {
 			t.Fatalf("%s should not be allowed", out)
 		}
+	}
+}
+
+func TestFingerprintsAreUpperCaseHexPairs(t *testing.T) {
+	var sum [sha256.Size]byte
+	for i := range sum {
+		sum[i] = byte(i * 9)
+	}
+	got := hexPairs(sum)
+	if want := "00:09:12:1B:24:2D:36:3F:48:51:5A:63:6C:75:7E:87:90:99:A2:AB:B4:BD:C6:CF:D8:E1:EA:F3:FC:05:0E:17"; got != want {
+		t.Fatalf("hexPairs = %q, want %q", got, want)
+	}
+	c, err := New(t.TempDir(), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := c.Fingerprint(), hexPairs(sha256.Sum256(c.cert.Raw)); got != want {
+		t.Fatalf("CA fingerprint = %q, want %q", got, want)
+	}
+	if got, want := HolderFingerprint([]byte("key")), hexPairs(sha256.Sum256([]byte("key"))); got != want {
+		t.Fatalf("holder fingerprint = %q, want %q", got, want)
 	}
 }
