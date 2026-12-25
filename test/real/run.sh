@@ -1,21 +1,33 @@
 #!/bin/sh
 # Runs the gated real-tool tests of the node agent (PI_FW_REAL, PI_SSH_REAL) against the real ufw, nftables and
-# sshd in throw-away ubuntu:24.04 containers. Usage: test/real/run.sh [ufw|nftables|ssh ...]; no argument runs all.
+# sshd, and of the partition changes against real sfdisk on loop devices, in throw-away ubuntu:24.04 containers.
+# Usage: test/real/run.sh [ufw|nftables|ssh|partition ...]; no argument runs all.
 set -eu
 cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 CGO_ENABLED=0 go test -c -o "$out/agent.test" ./internal/agent
-[ $# -gt 0 ] || set -- ufw nftables ssh
+[ $# -gt 0 ] || set -- ufw nftables ssh partition
 status=0
 for s in "$@"; do
   echo "=== $s"
-  docker run --rm --cap-add NET_ADMIN --cap-add NET_RAW \
+  # Partition changes need loop devices with partition nodes, which only a privileged container with the runner's
+  # /dev gives; the test makes its own loop device and only ever writes to that one.
+  flags="--cap-add NET_ADMIN --cap-add NET_RAW"
+  [ "$s" != partition ] || flags="--privileged -v /dev:/dev"
+  # shellcheck disable=SC2086
+  docker run --rm $flags \
     -v "$out/agent.test:/agent.test:ro" -v "$PWD/test/real/inside.sh:/inside.sh:ro" \
     ubuntu:24.04 sh /inside.sh "$s" >"$out/$s.log" 2>&1 || status=1
   cat "$out/$s.log"
   # A test that skipped, or a name that no longer matches anything, did not test the tool: that is a failure
   if grep -E -- '^\s*--- SKIP|no tests to run' "$out/$s.log"; then
     echo "FAIL: $s skipped a test or ran none" >&2
+    status=1
+  fi
+  # The partition scenario must have run the test with a mounted partition and passed it: a runner that cannot make
+  # loop devices with partition nodes would otherwise pass with nothing tested
+  if [ "$s" = partition ] && ! grep -q -- '--- PASS: TestRealPartitionChangesOnADiskWithAMountedPartition' "$out/$s.log"; then
+    echo "FAIL: the mounted-partition test did not pass in $s" >&2
     status=1
   fi
 done

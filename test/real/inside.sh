@@ -41,5 +41,10 @@ case "$scenario" in
     PI_SSH_REAL=1 /agent.test -test.run 'TestRealSSHView|TestRealSSHChangeAndRollBack|TestRealSSHKeys' -test.v
     PI_SSH_REAL=1 PI_SSH_UFW=1 /agent.test -test.run 'TestRealSSHPortAndFirewall' -test.v
     ;;
+  partition)
+    apt-get install -y -qq --no-install-recommends fdisk util-linux e2fsprogs psmisc >/dev/null
+    # Real sfdisk on loop devices; one partition is mounted, which sfdisk only accepts with --no-reread
+    PI_PARTITION_REAL=1 /agent.test -test.run 'TestRealPartition' -test.v
+    ;;
   *) echo "unknown scenario $scenario" >&2; exit 2 ;;
 esac

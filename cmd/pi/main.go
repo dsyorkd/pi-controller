@@ -101,6 +101,7 @@ in the config file). The older --role, PI_ROLE and "role:" still work.
 		agentcmd.NewJoinCommand(),
 		agentcmd.NewDiscoverCommand(),
 		agentcmd.NewCACommand(),
+		agentcmd.NewCICheckCommand(),
 		agentcmd.NewBootConfigCommand(),
 		agentcmd.NewInstallServerCommand(),
 		fleetCommand(),
