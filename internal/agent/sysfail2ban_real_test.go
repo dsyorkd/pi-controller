@@ -14,6 +14,18 @@ import (
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
+// startLabFail2ban starts a real fail2ban server with one polling "lab" jail that bans with the dummy action.
+func startLabFail2ban(t *testing.T, sh func(...string) string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile("/usr/local/bin/systemctl", []byte("#!/bin/sh\n[ \"$1 $2\" = \"is-active fail2ban\" ] && echo active && exit 0\nexit 1\n"), 0o755))
+	require.NoError(t, os.WriteFile("/tmp/lab.log", nil, 0o644))
+	require.NoError(t, os.MkdirAll("/etc/fail2ban/jail.d", 0o755))
+	require.NoError(t, os.WriteFile("/etc/fail2ban/jail.d/lab.local", []byte("[DEFAULT]\nbanaction = dummy\n[lab]\nenabled = true\nfilter = sshd\nlogpath = /tmp/lab.log\nbackend = polling\nbantime = 600\n"), 0o644))
+	sh("fail2ban-client", "-x", "start")
+	t.Cleanup(func() { _ = exec.Command("fail2ban-client", "stop").Run() })
+	require.Eventually(t, func() bool { return exec.Command("fail2ban-client", "ping").Run() == nil }, 20*time.Second, 200*time.Millisecond)
+}
+
 // TestRealFail2banBanAndUnban bans and lets back in an address with a real fail2ban server, in a throwaway Ubuntu
 // container with the fail2ban package (PI_F2B_REAL=1). The container has no systemd, so a stand-in `systemctl`
 // says the service is active; the jail uses the dummy action so nothing touches a firewall.
@@ -26,13 +38,7 @@ func TestRealFail2banBanAndUnban(t *testing.T) {
 		require.NoError(t, err, "%s: %s", strings.Join(args, " "), out)
 		return string(out)
 	}
-	require.NoError(t, os.WriteFile("/usr/local/bin/systemctl", []byte("#!/bin/sh\n[ \"$1 $2\" = \"is-active fail2ban\" ] && echo active && exit 0\nexit 1\n"), 0o755))
-	require.NoError(t, os.WriteFile("/tmp/lab.log", nil, 0o644))
-	require.NoError(t, os.MkdirAll("/etc/fail2ban/jail.d", 0o755))
-	require.NoError(t, os.WriteFile("/etc/fail2ban/jail.d/lab.local", []byte("[DEFAULT]\nbanaction = dummy\n[lab]\nenabled = true\nfilter = sshd\nlogpath = /tmp/lab.log\nbackend = polling\nbantime = 600\n"), 0o644))
-	sh("fail2ban-client", "-x", "start")
-	t.Cleanup(func() { _ = exec.Command("fail2ban-client", "stop").Run() })
-	require.Eventually(t, func() bool { return exec.Command("fail2ban-client", "ping").Run() == nil }, 20*time.Second, 200*time.Millisecond)
+	startLabFail2ban(t, sh)
 
 	e := realSysEnv()
 	ctx := context.Background()
@@ -76,13 +82,7 @@ func TestRealFail2banJailSettings(t *testing.T) {
 		require.NoError(t, err, "%s: %s", strings.Join(args, " "), out)
 		return strings.TrimSpace(string(out))
 	}
-	require.NoError(t, os.WriteFile("/usr/local/bin/systemctl", []byte("#!/bin/sh\n[ \"$1 $2\" = \"is-active fail2ban\" ] && echo active && exit 0\nexit 1\n"), 0o755))
-	require.NoError(t, os.WriteFile("/tmp/lab.log", nil, 0o644))
-	require.NoError(t, os.MkdirAll("/etc/fail2ban/jail.d", 0o755))
-	require.NoError(t, os.WriteFile("/etc/fail2ban/jail.d/lab.local", []byte("[DEFAULT]\nbanaction = dummy\n[lab]\nenabled = true\nfilter = sshd\nlogpath = /tmp/lab.log\nbackend = polling\nbantime = 600\n"), 0o644))
-	sh("fail2ban-client", "-x", "start")
-	t.Cleanup(func() { _ = exec.Command("fail2ban-client", "stop").Run() })
-	require.Eventually(t, func() bool { return exec.Command("fail2ban-client", "ping").Run() == nil }, 20*time.Second, 200*time.Millisecond)
+	startLabFail2ban(t, sh)
 
 	e := realSysEnv()
 	ctx := context.Background()
