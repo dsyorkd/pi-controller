@@ -6,7 +6,9 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -79,7 +81,7 @@ func collectSelinux(ctx context.Context, e sysEnv) *pb.SelinuxState {
 }
 
 func selinuxBooleans(ctx context.Context, e sysEnv, s *pb.SelinuxState) {
-	if !e.has("getsebool") {
+	if !e.has("getsebool") || timeRanOut(ctx) {
 		return
 	}
 	out, err := e.run(ctx, "getsebool", "-a")
@@ -105,8 +107,9 @@ func selinuxBooleans(ctx context.Context, e sysEnv, s *pb.SelinuxState) {
 // when nothing matches, which is an answer; any other failure (no auditd, no permission) is "could not tell".
 func selinuxDenials(ctx context.Context, e sysEnv, s *pb.SelinuxState) {
 	// ausearch exits 1 both for "no matches" and for "could not open the audit log" (its message goes to stderr, which
-	// is not read), so the log has to be there before an empty answer can mean "no denials".
-	if !e.has("ausearch") || !pathExists(e.fs.path("/var/log/audit/audit.log")) {
+	// is not read), so the log has to be there before an empty answer can mean "no denials". And with auditd
+	// stopped or disabled the kernel sends denials to its own log, so a log nobody is writing to says nothing.
+	if !e.has("ausearch") || !auditLogLive(e) || timeRanOut(ctx) {
 		return
 	}
 	out, err := e.run(ctx, "ausearch", "-m", "AVC,USER_AVC", "-ts", "boot", "--raw")
@@ -127,9 +130,43 @@ func selinuxDenials(ctx context.Context, e sysEnv, s *pb.SelinuxState) {
 	s.RecentDenials = all
 }
 
+// auditLogLive is true when auditd is running (its pid file names a live process) or the audit log has been
+// written to since the node booted.
+func auditLogLive(e sysEnv) bool {
+	st, err := os.Stat(e.fs.path("/var/log/audit/audit.log"))
+	if err != nil {
+		return false
+	}
+	for _, p := range []string{"/run/auditd.pid", "/var/run/auditd.pid"} {
+		if b, err := os.ReadFile(e.fs.path(p)); err == nil {
+			if pid := strings.TrimSpace(string(b)); pid != "" && !strings.ContainsAny(pid, "/.") && pathExists(e.fs.path("/proc/"+pid)) {
+				return true
+			}
+		}
+	}
+	boot := bootTime(e)
+	return !boot.IsZero() && st.ModTime().After(boot)
+}
+
+// bootTime is when the node booted, from /proc/stat; zero when it cannot be read.
+func bootTime(e sysEnv) time.Time {
+	b, err := os.ReadFile(e.fs.path("/proc/stat"))
+	if err != nil {
+		return time.Time{}
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(l, "btime "); ok {
+			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n > 0 {
+				return time.Unix(n, 0)
+			}
+		}
+	}
+	return time.Time{}
+}
+
 // selinuxPorts lists the port labels added on this node, such as the one a changed SSH port needs.
 func selinuxPorts(ctx context.Context, e sysEnv, s *pb.SelinuxState) {
-	if !e.has("semanage") {
+	if !e.has("semanage") || timeRanOut(ctx) {
 		return
 	}
 	out, err := e.run(ctx, "semanage", "port", "-l", "-C")
@@ -181,6 +218,8 @@ func collectAppArmor(e sysEnv) *pb.AppArmorState {
 }
 
 func collectAccessControl(ctx context.Context, e sysEnv) *pb.GetAccessControlResponse {
+	ctx, cancel := withViewDeadline(ctx)
+	defer cancel()
 	r := &pb.GetAccessControlResponse{Active: "none"}
 	collectLSMs(e, r)
 	r.Selinux = collectSelinux(ctx, e)
@@ -196,6 +235,14 @@ func collectAccessControl(ctx context.Context, e sysEnv) *pb.GetAccessControlRes
 	}
 	if r.Selinux.Present && r.Selinux.ConfigMode != "" && r.Selinux.ConfigMode != r.Selinux.Mode && r.Selinux.Mode != "unknown" {
 		r.Warnings = append(r.Warnings, "SELinux is "+r.Selinux.Mode+" now but /etc/selinux/config sets "+r.Selinux.ConfigMode+" for the next boot")
+	}
+	if s := r.Selinux; s.Present {
+		switch {
+		case timeRanOut(ctx) && (!s.BooleansKnown || !s.DenialsKnown || !s.PortsKnown):
+			r.Warnings = append(r.Warnings, "some SELinux details were skipped: the time for reading them ran out")
+		case !s.DenialsKnown && e.has("ausearch") && !auditLogLive(e):
+			r.Warnings = append(r.Warnings, "the audit log is not being written (auditd is not running), so denials are not counted; they may be in the kernel log")
+		}
 	}
 	if r.Active == "apparmor" && !r.Apparmor.Known {
 		r.Warnings = append(r.Warnings, "the AppArmor profile list could not be read (it needs root)")
