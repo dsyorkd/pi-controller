@@ -36,6 +36,8 @@ type SystemAgent interface {
 	GetPiConfig(ctx context.Context, node *models.Node) (*pb.PiConfigView, error)
 	PiConfigAction(ctx context.Context, node *models.Node, req *pb.PiConfigRequest) (*pb.PiConfigView, error)
 	Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlResponse, error)
+	Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error)
+	Logs(ctx context.Context, node *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error)
 	Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error)
 	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
@@ -236,6 +238,32 @@ func (s *NodeSystemService) Accounts(ctx context.Context, nodeID uint) (*pb.GetA
 		return nil, err
 	}
 	out, err := s.agent.Accounts(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Jobs reads a node's scheduled jobs. It only reads, so it is not recorded.
+func (s *NodeSystemService) Jobs(ctx context.Context, nodeID uint) (*pb.GetJobsResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Jobs(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Logs reads the node's journal through the filters. It only reads; the filters are checked again by the node.
+func (s *NodeSystemService) Logs(ctx context.Context, nodeID uint, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Logs(ctx, node, req)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
