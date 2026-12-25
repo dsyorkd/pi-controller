@@ -536,7 +536,7 @@ message SystemChangePlan {
   bool in_fstab = 7;               // an unmount: the mount has a line in /etc/fstab, so it comes back at boot
   string shared_kind = 8;          // a mount: the disk is reached over iSCSI, Fibre Channel or NBD, so another machine may use it
   repeated string kept_open = 9;   // a firewall change: what the node keeps reachable whatever the rule says, and why
-  bool needs_ack = 10;             // the change will not be applied unless ack_risk is sent: the page shows a tick for it
+  bool needs_ack = 10;             // set by the plans that ask for a tick (fail2ban, sysctl, certificates): the page shows it and the node refuses to apply without ack_risk
 }
 
 message ApplySystemChangeRequest {

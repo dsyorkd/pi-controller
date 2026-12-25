@@ -95,13 +95,27 @@ func probeFS(ctx context.Context, e sysEnv, dev string) (fstype, label, uuid str
 	return fstype, label, uuid
 }
 
-// storageNoTable is true when blkid looked at the disk and found no partition table or file system on it.
-func storageNoTable(ctx context.Context, e sysEnv, dev string) bool {
+// storageNoTable says blkid looked at the whole disk and found no partition table on it. The disk may still carry a
+// signature of its own (a file system or an LVM physical volume on the whole disk), which is returned. Any failure of
+// blkid other than "found nothing" is not an answer.
+func storageNoTable(ctx context.Context, e sysEnv, dev string) (noTable bool, fstype string) {
 	if !e.has("blkid") {
-		return false
+		return false, ""
 	}
 	out, err := e.run(ctx, "blkid", "-p", "-o", "export", dev)
-	return err != nil && blkidFoundNothing(err) && len(strings.TrimSpace(string(out))) == 0
+	if err != nil && !blkidFoundNothing(err) && len(out) == 0 {
+		return false, ""
+	}
+	for _, l := range strings.Split(string(out), "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
+		switch k {
+		case "PTTYPE":
+			return false, ""
+		case "TYPE":
+			fstype = cleanShown(v, 0)
+		}
+	}
+	return true, fstype
 }
 
 // storageContext is what every disk's partitions are checked against.
@@ -109,10 +123,11 @@ type storageContext struct {
 	mounts map[string][]string // device path -> mount points
 	swaps  map[string]bool
 	root   map[string]bool // names of the devices the root file system sits on
+	lvm    bool            // a sign of LVM was seen: a physical volume signature, or a mapped device with an LVM uuid
 }
 
-func newStorageContext(e sysEnv) storageContext {
-	sc := storageContext{mounts: map[string][]string{}, swaps: map[string]bool{}}
+func newStorageContext(e sysEnv) *storageContext {
+	sc := &storageContext{mounts: map[string][]string{}, swaps: map[string]bool{}}
 	ms, _ := parseMounts(e.fs)
 	rootSrc := ""
 	for _, m := range ms {
@@ -182,7 +197,7 @@ func holderNames(e sysEnv, dev string) []string {
 	return out
 }
 
-func storagePartition(ctx context.Context, e sysEnv, sc storageContext, sectorSize int64, p sfdiskPart) *pb.StoragePartition {
+func storagePartition(ctx context.Context, e sysEnv, sc *storageContext, sectorSize int64, p sfdiskPart) *pb.StoragePartition {
 	out := &pb.StoragePartition{
 		Path: cleanShown(p.Node, 0), StartBytes: p.Start * sectorSize, SizeBytes: p.Size * sectorSize,
 		TypeId: cleanShown(p.Type, 0), Label: cleanShown(p.Name, 0), Bootable: p.Bootable,
@@ -193,12 +208,15 @@ func storagePartition(ctx context.Context, e sysEnv, sc storageContext, sectorSi
 			out.Number = int32(n)
 		}
 	}
-	out.Fstype, out.FsLabel, out.FsUuid = probeFS(ctx, e, p.Node)
+	if !timeRanOut(ctx) {
+		out.Fstype, out.FsLabel, out.FsUuid = probeFS(ctx, e, p.Node)
+	}
 	if sc.swaps[p.Node] {
 		out.UsedBy = append(out.UsedBy, "swap")
 	}
 	switch out.Fstype {
 	case "LVM2_member":
+		sc.lvm = true
 		out.UsedBy = append(out.UsedBy, "lvm")
 	case "linux_raid_member":
 		out.UsedBy = append(out.UsedBy, "raid")
@@ -251,7 +269,7 @@ func sectorSize32(n int64) int32 {
 	return int32(n)
 }
 
-func readStorageDisk(ctx context.Context, e sysEnv, sc storageContext, name string) *pb.StorageDisk {
+func readStorageDisk(ctx context.Context, e sysEnv, sc *storageContext, name string) *pb.StorageDisk {
 	path := "/dev/" + name
 	sector := sysfsInt(e, filepath.Join(sysBlockDir, name, "queue", "logical_block_size"))
 	if sector <= 0 {
@@ -259,14 +277,25 @@ func readStorageDisk(ctx context.Context, e sysEnv, sc storageContext, name stri
 	}
 	total := sysfsInt(e, filepath.Join(sysBlockDir, name, "size")) // always in 512-byte units
 	d := &pb.StorageDisk{Path: path, SizeBytes: total * 512, SectorSize: sectorSize32(sector), RootDisk: sc.root[name]}
+	// A disk that is not running (an iSCSI or Fibre Channel disk whose link is down, or one being removed) can hold a
+	// read for minutes that cannot be cancelled, so it is not touched.
+	if st := sysfsString(e, filepath.Join(sysBlockDir, name, "device"), "state"); st != "" && st != "running" {
+		d.Note = "not read: the device reports its state as " + st
+		return d
+	}
+	if timeRanOut(ctx) {
+		d.Note = "not read: the time for reading the layout ran out"
+		return d
+	}
 	if !e.has("sfdisk") {
 		d.Note = "sfdisk is not installed, so the partition table is not read"
 		return d
 	}
 	out, err := e.run(ctx, "sfdisk", "--json", path)
 	if err != nil {
-		if storageNoTable(ctx, e, path) {
+		if none, fs := storageNoTable(ctx, e, path); none {
 			d.TableKnown = true
+			sc.lvm = sc.lvm || fs == "LVM2_member" // a physical volume on the whole disk
 			return d
 		}
 		d.Note = fmt.Sprintf("sfdisk could not read the partition table (%v)", err)
@@ -293,6 +322,8 @@ func readStorageDisk(ctx context.Context, e sysEnv, sc storageContext, name stri
 }
 
 func collectStorageLayout(ctx context.Context, e sysEnv) *pb.GetStorageLayoutResponse {
+	ctx, cancel := withViewDeadline(ctx)
+	defer cancel()
 	r := &pb.GetStorageLayoutResponse{SfdiskInstalled: e.has("sfdisk"), LvmInstalled: e.has("pvs") && e.has("vgs") && e.has("lvs"), MdadmInstalled: e.has("mdadm")}
 	sc := newStorageContext(e)
 	names := storageDiskNames(e)
@@ -302,9 +333,15 @@ func collectStorageLayout(ctx context.Context, e sysEnv) *pb.GetStorageLayoutRes
 	for _, n := range names {
 		r.Disks = append(r.Disks, readStorageDisk(ctx, e, sc, n))
 	}
+	for _, d := range r.Disks {
+		if strings.HasPrefix(d.Note, "not read:") {
+			r.Warnings = append(r.Warnings, d.Path+": "+d.Note)
+		}
+	}
 	if !r.SfdiskInstalled {
 		r.Warnings = append(r.Warnings, "sfdisk is not installed, so partition tables are not shown")
 	}
+	sc.lvm = sc.lvm || hasLvmMappedDevice(e)
 	collectLvm(ctx, e, sc, r)
 	collectRaid(e, sc, r)
 	return r

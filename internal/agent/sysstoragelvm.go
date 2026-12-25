@@ -21,7 +21,7 @@ type lvmReport struct {
 }
 
 func lvmRows(ctx context.Context, e sysEnv, tool, fields string, pick func(r lvmReport) []map[string]string) ([]map[string]string, bool) {
-	out, err := e.run(ctx, tool, "--reportformat", "json", "--units", "b", "--nosuffix", "-o", fields)
+	out, err := e.run(ctx, tool, "--readonly", "--reportformat", "json", "--units", "b", "--nosuffix", "-o", fields)
 	if err != nil {
 		return nil, false
 	}
@@ -65,8 +65,25 @@ func lvmKind(segtype, attr string) string {
 	return cleanShown(segtype, 0)
 }
 
-func collectLvm(ctx context.Context, e sysEnv, sc storageContext, r *pb.GetStorageLayoutResponse) {
-	if !r.LvmInstalled {
+// hasLvmMappedDevice is true when a mapped device is an LVM volume (its uuid starts with LVM-).
+func hasLvmMappedDevice(e sysEnv) bool {
+	ents, _ := os.ReadDir(e.fs.path(sysBlockDir))
+	for _, en := range ents {
+		if strings.HasPrefix(en.Name(), "dm-") && strings.HasPrefix(sysfsString(e, filepath.Join(sysBlockDir, en.Name(), "dm"), "uuid"), "LVM-") {
+			return true
+		}
+	}
+	return false
+}
+
+func collectLvm(ctx context.Context, e sysEnv, sc *storageContext, r *pb.GetStorageLayoutResponse) {
+	// pvs, vgs and lvs read every block device, which wakes a disk that has spun down and can block on a dead one,
+	// so they run only when something already shows LVM is in use on this node.
+	if !r.LvmInstalled || !sc.lvm {
+		return
+	}
+	if timeRanOut(ctx) {
+		r.Warnings = append(r.Warnings, "LVM volumes were not read: the time for reading the layout ran out")
 		return
 	}
 	pvs, ok1 := lvmRows(ctx, e, "pvs", "pv_name,vg_name,pv_size,pv_free", func(x lvmReport) []map[string]string { return x.Report[0].PV })
@@ -144,7 +161,7 @@ func raidProgress(s string) float64 {
 	return x / y * 100
 }
 
-func collectRaid(e sysEnv, sc storageContext, r *pb.GetStorageLayoutResponse) {
+func collectRaid(e sysEnv, sc *storageContext, r *pb.GetStorageLayoutResponse) {
 	r.RaidKnown = pathExists(e.fs.path("/proc/mdstat"))
 	r.MdadmConf = pathExists(e.fs.path("/etc/mdadm/mdadm.conf")) || pathExists(e.fs.path("/etc/mdadm.conf"))
 	ents, _ := os.ReadDir(e.fs.path(sysBlockDir))

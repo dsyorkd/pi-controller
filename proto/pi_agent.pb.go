@@ -4190,7 +4190,7 @@ type SystemChangePlan struct {
 	InFstab    bool     `protobuf:"varint,7,opt,name=in_fstab,json=inFstab,proto3" json:"in_fstab,omitempty"`         // an unmount: the mount has a line in /etc/fstab, so it comes back at boot
 	SharedKind string   `protobuf:"bytes,8,opt,name=shared_kind,json=sharedKind,proto3" json:"shared_kind,omitempty"` // a mount: the disk is reached over iSCSI, Fibre Channel or NBD, so another machine may use it
 	KeptOpen   []string `protobuf:"bytes,9,rep,name=kept_open,json=keptOpen,proto3" json:"kept_open,omitempty"`       // a firewall change: what the node keeps reachable whatever the rule says, and why
-	NeedsAck   bool     `protobuf:"varint,10,opt,name=needs_ack,json=needsAck,proto3" json:"needs_ack,omitempty"`     // the change will not be applied unless ack_risk is sent: the page shows a tick for it
+	NeedsAck   bool     `protobuf:"varint,10,opt,name=needs_ack,json=needsAck,proto3" json:"needs_ack,omitempty"`     // set by the plans that ask for a tick (fail2ban, sysctl, certificates): the page shows it and the node refuses to apply without ack_risk
 }
 
 func (x *SystemChangePlan) Reset() {

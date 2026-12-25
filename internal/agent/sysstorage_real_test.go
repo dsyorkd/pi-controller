@@ -84,7 +84,11 @@ func TestRealStorageLayoutOfALoopDisk(t *testing.T) {
 			_ = exec.Command("vgremove", "-f", "pictltest").Run()
 			_ = exec.Command("pvremove", "-ff", "-y", dev2).Run()
 		})
-		r := collectStorageLayout(context.Background(), e)
+		// The loop device is not listed as a disk (loop devices never are), so the sign of LVM is given by hand.
+		sc := newStorageContext(e)
+		sc.lvm = true
+		r := &pb.GetStorageLayoutResponse{LvmInstalled: true}
+		collectLvm(context.Background(), e, sc, r)
 		require.True(t, r.LvmKnown, strings.Join(r.Warnings, ";"))
 		var vg *pb.LvmVg
 		for _, v := range r.Vgs {

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,9 +96,9 @@ func TestADiskWithNoTableIsEmptyNotUnknown(t *testing.T) {
 
 	e.run = func(_ context.Context, name string, _ ...string) ([]byte, error) {
 		if name == "blkid" {
-			return nil, errExit(2)
+			return nil, exitStatusError(2)
 		}
-		return nil, errExit(1)
+		return nil, exitStatusError(1)
 	}
 	d = collectStorageLayout(context.Background(), e).Disks[0]
 	assert.True(t, d.TableKnown)
@@ -105,9 +106,9 @@ func TestADiskWithNoTableIsEmptyNotUnknown(t *testing.T) {
 	assert.Empty(t, d.Partitions)
 }
 
-type errExit int
+type exitStatusError int
 
-func (e errExit) Error() string { return "exit status " + formatInt(int(e)) }
+func (e exitStatusError) Error() string { return "exit status " + formatInt(int(e)) }
 
 func TestWithoutSfdiskTheDisksAreListedWithoutTablesAndTheViewSaysWhy(t *testing.T) {
 	e := fakeEnv(t, nil, nil)
@@ -157,9 +158,9 @@ func TestLvmAndRaidMembersAreMarkedAndTheRootDiskIsFoundThroughLvm(t *testing.T)
 	e := fakeEnv(t, []string{"sfdisk", "blkid", "pvs", "vgs", "lvs", "mdadm"}, map[string]string{
 		"sfdisk --json /dev/sda":       `{"partitiontable":{"label":"gpt","firstlba":34,"lastlba":2097118,"sectorsize":512,"partitions":[{"node":"/dev/sda1","start":2048,"size":2000000,"type":"E6D6D379-F507-44C2-A23C-238F2A3DF928"}]}}`,
 		"blkid -p -o export /dev/sda1": "TYPE=LVM2_member\n",
-		"pvs --reportformat json --units b --nosuffix -o pv_name,vg_name,pv_size,pv_free":                        `{"report":[{"pv":[{"pv_name":"/dev/sda1","vg_name":"vg-0","pv_size":"1024000000","pv_free":"0"}]}]}`,
-		"vgs --reportformat json --units b --nosuffix -o vg_name,vg_size,vg_free,pv_count,lv_count":              `{"report":[{"vg":[{"vg_name":"vg-0","vg_size":"1024000000","vg_free":"0","pv_count":"1","lv_count":"2"}]}]}`,
-		"lvs --reportformat json --units b --nosuffix -o lv_name,vg_name,lv_size,lv_attr,segtype,origin,pool_lv": `{"report":[{"lv":[{"lv_name":"root-fs","vg_name":"vg-0","lv_size":"900000000","lv_attr":"-wi-ao----","segtype":"linear","origin":"","pool_lv":""},{"lv":"x"}]}]}`,
+		"pvs --readonly --reportformat json --units b --nosuffix -o pv_name,vg_name,pv_size,pv_free":                        `{"report":[{"pv":[{"pv_name":"/dev/sda1","vg_name":"vg-0","pv_size":"1024000000","pv_free":"0"}]}]}`,
+		"vgs --readonly --reportformat json --units b --nosuffix -o vg_name,vg_size,vg_free,pv_count,lv_count":              `{"report":[{"vg":[{"vg_name":"vg-0","vg_size":"1024000000","vg_free":"0","pv_count":"1","lv_count":"2"}]}]}`,
+		"lvs --readonly --reportformat json --units b --nosuffix -o lv_name,vg_name,lv_size,lv_attr,segtype,origin,pool_lv": `{"report":[{"lv":[{"lv_name":"root-fs","vg_name":"vg-0","lv_size":"900000000","lv_attr":"-wi-ao----","segtype":"linear","origin":"","pool_lv":""},{"lv":"x"}]}]}`,
 	})
 	sysDisk(t, e.fs.root, "sda", 2097152, "sda1")
 	writeFile(t, e.fs.root, "sys/block/dm-0/dm/name", "vg--0-root--fs\n")
@@ -191,6 +192,7 @@ func TestLvmAndRaidMembersAreMarkedAndTheRootDiskIsFoundThroughLvm(t *testing.T)
 
 func TestLvmToolsThatDoNotAnswerAreSaidSoAndNothingIsInvented(t *testing.T) {
 	e := fakeEnv(t, []string{"pvs", "vgs", "lvs"}, nil)
+	writeFile(t, e.fs.root, "sys/block/dm-0/dm/uuid", "LVM-abc\n")
 	r := collectStorageLayout(context.Background(), e)
 	assert.True(t, r.LvmInstalled)
 	assert.False(t, r.LvmKnown)
@@ -232,4 +234,88 @@ func TestARaidThatIsNotSyncingHasNoProgress(t *testing.T) {
 	assert.EqualValues(t, -1, raidProgress("none"))
 	assert.EqualValues(t, -1, raidProgress("1 / 0"))
 	assert.EqualValues(t, -1, raidProgress(""))
+}
+
+func TestNodeWithoutAnySignOfLvmNeverRunsTheLvmTools(t *testing.T) {
+	e := fakeEnv(t, []string{"sfdisk", "blkid", "pvs", "vgs", "lvs"}, nil)
+	sysDisk(t, e.fs.root, "sda", 2097152, "sda1")
+	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch name {
+		case "pvs", "vgs", "lvs":
+			t.Errorf("%s was run on a node with no sign of LVM", name)
+		case "sfdisk":
+			return []byte(`{"partitiontable":{"label":"gpt","firstlba":34,"lastlba":2097118,"sectorsize":512,"partitions":[{"node":"/dev/sda1","start":2048,"size":2000000,"type":"X"}]}}`), nil
+		case "blkid":
+			return []byte("TYPE=ext4\n"), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	r := collectStorageLayout(context.Background(), e)
+	assert.True(t, r.LvmInstalled)
+	assert.False(t, r.LvmKnown)
+	assert.Empty(t, r.Warnings, "no LVM is not a problem to report")
+}
+
+func TestAMappedLvmDeviceOrAPhysicalVolumeOnAWholeDiskIsASignOfLvm(t *testing.T) {
+	e := fakeEnv(t, []string{"pvs", "vgs", "lvs"}, nil)
+	assert.False(t, hasLvmMappedDevice(e))
+	writeFile(t, e.fs.root, "sys/block/dm-3/dm/uuid", "CRYPT-LUKS2-x\n")
+	assert.False(t, hasLvmMappedDevice(e), "an encrypted mapping is not LVM")
+	writeFile(t, e.fs.root, "sys/block/dm-0/dm/uuid", "LVM-abcdef\n")
+	assert.True(t, hasLvmMappedDevice(e))
+
+	e2 := fakeEnv(t, []string{"sfdisk", "blkid"}, nil)
+	sysDisk(t, e2.fs.root, "sdb", 2097152)
+	e2.run = func(_ context.Context, name string, _ ...string) ([]byte, error) {
+		if name == "blkid" {
+			return []byte("TYPE=LVM2_member\n"), exitStatusError(2)
+		}
+		return nil, exitStatusError(1)
+	}
+	sc := newStorageContext(e2)
+	readStorageDisk(context.Background(), e2, sc, "sdb")
+	assert.True(t, sc.lvm)
+}
+
+func TestADiskThatIsNotRunningIsSkippedAndSaidSo(t *testing.T) {
+	e := fakeEnv(t, []string{"sfdisk"}, nil)
+	sysDisk(t, e.fs.root, "sda", 2097152)
+	sysDisk(t, e.fs.root, "sdb", 2097152)
+	writeFile(t, e.fs.root, "sys/block/sda/device/state", "running\n")
+	writeFile(t, e.fs.root, "sys/block/sdb/device/state", "offline\n")
+	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		for _, a := range args {
+			if a == "/dev/sdb" {
+				t.Errorf("%s touched a disk that is offline", name)
+			}
+		}
+		return nil, exitStatusError(1)
+	}
+	r := collectStorageLayout(context.Background(), e)
+	require.Len(t, r.Disks, 2)
+	assert.Contains(t, r.Disks[1].Note, "state as offline")
+	assert.False(t, r.Disks[1].TableKnown)
+	assert.Contains(t, strings.Join(r.Warnings, " "), "/dev/sdb: not read")
+}
+
+func TestWhenTheTimeRunsOutTheRestIsSkippedAndSaidSo(t *testing.T) {
+	old := viewDeadline
+	viewDeadline = 50 * time.Millisecond
+	defer func() { viewDeadline = old }()
+	e := fakeEnv(t, []string{"sfdisk"}, nil)
+	sysDisk(t, e.fs.root, "sda", 2097152)
+	sysDisk(t, e.fs.root, "sdb", 2097152)
+	calls := 0
+	e.run = func(ctx context.Context, name string, _ ...string) ([]byte, error) {
+		calls++
+		<-ctx.Done() // a stuck disk: nothing returns until the deadline
+		return nil, ctx.Err()
+	}
+	start := time.Now()
+	r := collectStorageLayout(context.Background(), e)
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, 1, calls, "after the deadline no further command is started")
+	require.Len(t, r.Disks, 2)
+	assert.Contains(t, r.Disks[1].Note, "ran out")
+	assert.Contains(t, strings.Join(r.Warnings, " "), "/dev/sdb: not read")
 }

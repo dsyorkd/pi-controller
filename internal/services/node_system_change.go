@@ -115,7 +115,7 @@ type SystemChangePlanView struct {
 	Refused    string   `json:"refused,omitempty"`
 	InFstab    bool     `json:"in_fstab,omitempty"`    // an unmount: the mount has a line in /etc/fstab
 	SharedKind string   `json:"shared_kind,omitempty"` // a mount: an iSCSI, Fibre Channel or NBD disk other machines may use
-	NeedsAck   bool     `json:"needs_ack,omitempty"`   // the change is not applied unless ack_risk is sent: the page shows a tick
+	NeedsAck   bool     `json:"needs_ack,omitempty"`   // set by the plans that ask for a tick: the page shows it, and the node refuses to apply without ack_risk
 	KeptOpen   []string `json:"kept_open"`             // a firewall change: what the node keeps reachable whatever the rule says, and why
 }
 
