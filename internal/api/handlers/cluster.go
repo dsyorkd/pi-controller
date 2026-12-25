@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -254,45 +255,23 @@ func (h *ClusterHandler) Status(c *gin.Context) {
 	c.JSON(http.StatusOK, status)
 }
 
-// handleServiceError handles service layer errors and maps them to appropriate HTTP responses
+// handleServiceError maps a service error to an HTTP response. The two conflicts that have cluster-specific wording are
+// answered here; every other error goes through the shared mapping.
 func (h *ClusterHandler) handleServiceError(c *gin.Context, err error, message string) {
-	h.logger.WithError(err).Error(message)
-
-	if services.IsNotFound(err) {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error":   "Not Found",
-			"message": "Cluster not found",
-		})
-		return
-	}
-
-	if services.IsAlreadyExists(err) {
+	switch {
+	case services.IsAlreadyExists(err):
+		h.logger.WithError(err).Error(message)
 		c.JSON(http.StatusConflict, gin.H{
 			"error":   "Conflict",
 			"message": "Cluster with that name already exists",
 		})
-		return
-	}
-
-	if err == services.ErrHasAssociatedResources {
+	case errors.Is(err, services.ErrHasAssociatedResources):
+		h.logger.WithError(err).Error(message)
 		c.JSON(http.StatusConflict, gin.H{
 			"error":   "Conflict",
 			"message": "Cannot delete cluster with associated nodes",
 		})
-		return
+	default:
+		respondServiceError(c, h.logger, err, "Cluster", message)
 	}
-
-	if services.IsValidationFailed(err) || services.IsInvalidInput(err) {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Validation Failed",
-			"message": err.Error(),
-		})
-		return
-	}
-
-	// Default to internal server error
-	c.JSON(http.StatusInternalServerError, gin.H{
-		"error":   "Internal Server Error",
-		"message": message,
-	})
 }
