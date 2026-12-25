@@ -51,6 +51,8 @@ service PiAgentService {
   rpc GetAccessControl(GetAccessControlRequest) returns (GetAccessControlResponse);
   rpc PlanPartition(PartitionRequest) returns (PartitionPlan);
   rpc ApplyPartition(PartitionRequest) returns (PartitionResult);
+  rpc PlanLvm(LvmRequest) returns (LvmPlan);
+  rpc ApplyLvm(LvmRequest) returns (LvmResult);
   rpc GetFirmware(GetFirmwareRequest) returns (GetFirmwareResponse);
   rpc GetStorageLayout(GetStorageLayoutRequest) returns (GetStorageLayoutResponse);
 
@@ -1769,6 +1771,46 @@ message PartitionResult {
   repeated string steps = 4;
   string saved_table = 5;      // the partition table as it was, saved before anything was written
   bool restored = 6;           // the write failed and the saved table was put back
+}
+
+// ---- LVM changes: a volume group on unused partitions, a logical volume in it, a larger logical volume ----
+
+message LvmRequest {
+  string action = 1;           // createvg, createlv or extendlv
+  string vg = 2;               // the volume group's name (a new one for createvg)
+  string lv = 3;               // createlv: the new name; extendlv: the volume to make larger
+  repeated string devices = 4; // createvg: the partitions that become physical volumes, such as /dev/sdb1
+  int64 size_bytes = 5;        // createlv: how big; extendlv: how much to add
+  bool use_all_free = 6;       // createlv and extendlv: take all the free space of the group instead of size_bytes
+  string fstype = 7;           // createlv: ext4 or xfs to make a file system on it, empty for none
+  bool grow_fs = 8;            // extendlv: make the file system larger too
+  string plan_digest = 9;      // the digest of the plan that was read
+  bool ack = 10;               // the person confirmed this plan
+}
+
+message LvmPlan {
+  string action = 1;
+  string vg = 2;
+  string lv = 3;
+  string summary = 4;
+  string before = 5;
+  string after = 6;
+  repeated string steps = 7;
+  repeated string warnings = 8;
+  repeated string refusals = 9;
+  repeated string ids = 10;    // each device's name, size, serial and ids, so a person can compare them
+  string digest = 11;
+  int64 size_bytes = 12;       // createlv and extendlv: the size that would be added or made
+  bool needs_ack = 13;         // the change cannot be undone, so the plan has to be confirmed with the digest
+}
+
+message LvmResult {
+  string action = 1;
+  string vg = 2;
+  string lv = 3;
+  string summary = 4;
+  repeated string steps = 5;
+  bool undone = 6;             // the change failed and what had been made was taken away again
 }
 
 message GetCIRunnerRequest {}
