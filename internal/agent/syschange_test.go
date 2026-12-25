@@ -528,3 +528,47 @@ func TestAHandEditIsNoticedByTheNewAndTheOldJournalFormat(t *testing.T) {
 		_ = os.Remove(kept)
 	}
 }
+
+// TestNoSecondChangeStartsWhileAnotherWaitsOrRollsBack forces the order the engine must keep: the agent has one
+// journal, a change is recorded as applying in the same step that checks for another, and a change whose time ran
+// out is recorded as rolling back before its undo starts, so a timed rollback never overlaps a change being made.
+func TestNoSecondChangeStartsWhileAnotherWaitsOrRollsBack(t *testing.T) {
+	ce := newChangeEnv(t)
+	writeFile(t, ce.fs.root, "etc/hostname", "pi-04\n")
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	inner := ce.run
+	ce.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == hostnamectl && len(args) == 2 && args[1] == "pi-04" { // the undo: held until the test lets it go
+			started <- struct{}{}
+			<-release
+		}
+		return inner(ctx, name, args...)
+	}
+	c := newChanges(t)
+	first, err := c.apply(context.Background(), ce.sysEnv, hostChange("pi-zero"), 1)
+	require.NoError(t, err)
+
+	_, err = c.apply(context.Background(), ce.sysEnv, hostChange("other-one"), 60)
+	assert.Equal(t, codes.FailedPrecondition, code(err), "refused while the first waits to be confirmed")
+
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the timed rollback never started")
+	}
+	got, err := c.get(ce.sysEnv, first.ChangeId)
+	require.NoError(t, err)
+	assert.Equal(t, changeReverting, got.State, "the change is already marked as rolling back while its undo runs")
+	_, err = c.apply(context.Background(), ce.sysEnv, hostChange("other-two"), 60)
+	assert.Equal(t, codes.FailedPrecondition, code(err), "refused while the rollback is running")
+	assert.Contains(t, c.inFlight(), "still waiting")
+	_, err = c.confirm(ce.sysEnv, first.ChangeId)
+	assert.Equal(t, codes.FailedPrecondition, code(err), "a late confirmation is refused, not undone after it was accepted")
+
+	close(release)
+	require.Eventually(t, func() bool { g, _ := c.get(ce.sysEnv, first.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
+	assert.Empty(t, c.inFlight())
+	_, err = c.apply(context.Background(), ce.sysEnv, hostChange("other-three"), 60)
+	assert.NoError(t, err, "allowed once the rollback has finished")
+}
