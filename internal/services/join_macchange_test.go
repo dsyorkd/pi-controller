@@ -32,9 +32,7 @@ func TestAMachineWithANewMACAndAnOldNameIsRefusedWithTheWayOut(t *testing.T) {
 	assert.ErrorIs(t, err, ErrAlreadyExists)
 
 	// Neither an approval without Replace.
-	_, jr, err := s.CreateRequest(askToJoin("pi-07", "aa:bb:cc:00:01:99"), "203.0.113.9")
-	require.NoError(t, err)
-	_, err = s.ApproveRequest(jr.ID, false)
+	_, err = s.ApproveRequest(requestFor(t, s, "pi-07", "aa:bb:cc:00:01:99"), false)
 	assert.ErrorIs(t, err, ErrAlreadyExists)
 	var n models.Node
 	require.NoError(t, s.db.DB().Where("name = ?", "pi-07").First(&n).Error)
@@ -44,8 +42,7 @@ func TestAMachineWithANewMACAndAnOldNameIsRefusedWithTheWayOut(t *testing.T) {
 func TestTheRequestListNamesTheNodeANewMACWouldTakeOver(t *testing.T) {
 	s := newJoinFixture(t)
 	old := joinOnce(t, s, "pi-07", "aa:bb:cc:00:01:07")
-	_, _, err := s.CreateRequest(askToJoin("pi-07", "aa:bb:cc:00:01:99"), "203.0.113.9")
-	require.NoError(t, err)
+	requestFor(t, s, "pi-07", "aa:bb:cc:00:01:99")
 	list, err := s.ListRequests()
 	require.NoError(t, err)
 	require.Len(t, list, 1)
@@ -60,9 +57,7 @@ func TestApprovingWithReplaceMovesTheNodeToItsNewMAC(t *testing.T) {
 	pins := NewAgentPins(s.db)
 	s.SetAgentPins(pins)
 	old := joinOnce(t, s, "pi-07", "aa:bb:cc:00:01:07")
-	cluster := models.Cluster{Name: "lab"}
-	require.NoError(t, s.db.DB().Create(&cluster).Error)
-	require.NoError(t, s.db.DB().Model(&models.Node{}).Where("id = ?", old.Node.ID).Update("cluster_id", cluster.ID).Error)
+	clusterID := putInCluster(t, s, old.Node.ID, models.NodeRoleWorker)
 	require.NoError(t, pins.SetPin(old.Node.ID, fpA))
 
 	req := askToJoin("pi-07", "aa:bb:cc:00:01:99")
@@ -77,7 +72,7 @@ func TestApprovingWithReplaceMovesTheNodeToItsNewMAC(t *testing.T) {
 	require.NoError(t, s.db.DB().First(&n, old.Node.ID).Error)
 	assert.Equal(t, "aa:bb:cc:00:01:99", n.MACAddress)
 	require.NotNil(t, n.ClusterID)
-	assert.Equal(t, cluster.ID, *n.ClusterID)
+	assert.Equal(t, clusterID, *n.ClusterID)
 	assert.True(t, n.TLSOnly)
 	pin, ok := pins.Pin(n.ID)
 	require.True(t, ok)
@@ -94,14 +89,8 @@ func TestApprovingWithReplaceMovesTheNodeToItsNewMAC(t *testing.T) {
 
 func TestAServerOfAClusterIsNotTakenOverByName(t *testing.T) {
 	s := newJoinFixture(t)
-	first := joinOnce(t, s, "server", "aa:bb:cc:00:01:20")
-	cluster := models.Cluster{Name: "lab"}
-	require.NoError(t, s.db.DB().Create(&cluster).Error)
-	require.NoError(t, s.db.DB().Model(&models.Node{}).Where("id = ?", first.Node.ID).
-		Updates(map[string]interface{}{"cluster_id": cluster.ID, "role": models.NodeRoleMaster}).Error)
-	_, jr, err := s.CreateRequest(askToJoin("server", "aa:bb:cc:00:01:21"), "203.0.113.9")
-	require.NoError(t, err)
-	_, err = s.ApproveRequest(jr.ID, true)
+	putInCluster(t, s, joinOnce(t, s, "server", "aa:bb:cc:00:01:20").Node.ID, models.NodeRoleMaster)
+	_, err := s.ApproveRequest(requestFor(t, s, "server", "aa:bb:cc:00:01:21"), true)
 	assert.ErrorIs(t, err, ErrConflict)
 	assert.Contains(t, err.Error(), "cluster")
 }
@@ -109,14 +98,30 @@ func TestAServerOfAClusterIsNotTakenOverByName(t *testing.T) {
 func TestReplaceTickedWithAnUnusedNameJustAddsTheNode(t *testing.T) {
 	s := newJoinFixture(t)
 	joinOnce(t, s, "pi-07", "aa:bb:cc:00:01:07")
-	_, jr, err := s.CreateRequest(askToJoin("brand-new", "aa:bb:cc:00:01:55"), "203.0.113.9")
-	require.NoError(t, err)
-	approval, err := s.ApproveRequest(jr.ID, true)
+	approval, err := s.ApproveRequest(requestFor(t, s, "brand-new", "aa:bb:cc:00:01:55"), true)
 	require.NoError(t, err)
 	var count int64
 	require.NoError(t, s.db.DB().Model(&models.Node{}).Count(&count).Error)
 	assert.EqualValues(t, 2, count)
 	assert.Equal(t, "brand-new", approval.Node.Name)
+}
+
+// putInCluster puts a node into a new cluster, as a server when asked.
+func putInCluster(t *testing.T, s *JoinService, id uint, role models.NodeRole) uint {
+	t.Helper()
+	cluster := models.Cluster{Name: "lab"}
+	require.NoError(t, s.db.DB().Create(&cluster).Error)
+	require.NoError(t, s.db.DB().Model(&models.Node{}).Where("id = ?", id).
+		Updates(map[string]interface{}{"cluster_id": cluster.ID, "role": role}).Error)
+	return cluster.ID
+}
+
+// requestFor asks to join under a name from a MAC address and returns the request's ID.
+func requestFor(t *testing.T, s *JoinService, name, mac string) uint {
+	t.Helper()
+	_, jr, err := s.CreateRequest(askToJoin(name, mac), "203.0.113.9")
+	require.NoError(t, err)
+	return jr.ID
 }
 
 func settingFor(t *testing.T, s *JoinService, key string) (string, bool) {
