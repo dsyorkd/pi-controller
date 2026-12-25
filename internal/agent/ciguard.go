@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ const (
 
 	ciTimerSuffix  = ".timer"
 	ciExpectedFile = "expected.sha256"
+	ciServersFile  = "expected.nameservers"
 	ciFindNft      = "command -v nft"
 )
 
@@ -96,7 +98,7 @@ func (g *CIGuard) Preflight(ctx context.Context) []string {
 	if err := g.cgroupsV2(ctx); err != nil {
 		problems = append(problems, err.Error())
 	}
-	for _, t := range []struct{ tool, pkg string }{{"podman", "podman"}, {"nft", "nftables"}, {"newuidmap", "uidmap"}, {"newgidmap", "uidmap"}, {"loginctl", "systemd"}, {"useradd", "passwd"}} {
+	for _, t := range []struct{ tool, pkg string }{{"podman", "podman"}, {"nft", "nftables"}, {"newuidmap", "uidmap"}, {"newgidmap", "uidmap"}, {"loginctl", "systemd"}, {"useradd", "passwd"}, {"ip", "iproute2"}} {
 		if !g.have(ctx, t.tool) {
 			problems = append(problems, fmt.Sprintf("%s is missing: install the %s package", t.tool, t.pkg))
 		}
@@ -137,7 +139,14 @@ func (g *CIGuard) Enable(ctx context.Context, p CIParams) error {
 	if err != nil || len(subs) == 0 {
 		return fmt.Errorf("cannot read the job user's sub-id range from %s, so the rules could not cover its containers' processes: %v", g.p.subuid, err)
 	}
-	rules, err := cirules.Render(cirules.Params{JobUID: uid, SubIDs: subs, GitAddr: p.GitAddr, GitPort: p.GitPort, DNS: nameServers(g.p.resolvConf)})
+	servers, dropped, err := g.usableNameServers(ctx)
+	if err != nil {
+		return err
+	}
+	if len(servers) == 0 {
+		return fmt.Errorf("jobs would have no way to look up names: none of this node's name servers can be opened to them%s. Point the node at a name server on another machine (its router, for one), then turn build jobs on again", droppedNote(dropped))
+	}
+	rules, err := cirules.Render(cirules.Params{JobUID: uid, SubIDs: subs, GitAddr: p.GitAddr, GitPort: p.GitPort, DNS: servers})
 	if err != nil {
 		return err
 	}
@@ -160,6 +169,9 @@ func (g *CIGuard) Enable(ctx context.Context, p CIParams) error {
 		return errors.New("the network rules were loaded but cannot be read back")
 	}
 	if err := atomicWrite(filepath.Join(g.p.dir, ciExpectedFile), []byte(digest(listing)+"\n"), 0o600); err != nil {
+		return err
+	}
+	if err := atomicWrite(filepath.Join(g.p.dir, ciServersFile), []byte(serverKey(servers)+"\n"), 0o600); err != nil {
 		return err
 	}
 	if err := g.writeUnits(ctx, nft, rulesFile); err != nil {
@@ -219,6 +231,72 @@ func nameServers(files []string) []string {
 		}
 	}
 	return out
+}
+
+// usableNameServers lists the name servers jobs may be allowed to ask (the stub resolver when the node uses it, then at
+// most cirules.MaxNameServers others), and the ones left out with why. A name server is left out when it is an address
+// of this node itself (a node running Pi-hole, dnsmasq or the fleet's DNS lists itself, and opening it would open that
+// service to jobs), loopback other than the stub, unspecified, multicast or link-local. If the node's addresses cannot
+// be read the answer is an error, never a guess.
+func (g *CIGuard) usableNameServers(ctx context.Context) (servers, dropped []string, err error) {
+	own, err := g.nodeAddrs(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	others := 0
+	for _, s := range nameServers(g.p.resolvConf) {
+		a, _ := netip.ParseAddr(s)
+		switch {
+		case s == cirules.StubResolver:
+			servers = append(servers, s)
+		case contains(own, s):
+			dropped = append(dropped, s+" (this node itself)")
+		case cirules.UnusableNameServer(a) != "":
+			dropped = append(dropped, s+" ("+cirules.UnusableNameServer(a)+")")
+		case others >= cirules.MaxNameServers:
+			dropped = append(dropped, s+" (more than "+strconv.Itoa(cirules.MaxNameServers)+" are not allowed)")
+		default:
+			others++
+			servers = append(servers, s)
+		}
+	}
+	return servers, dropped, nil
+}
+
+// nodeAddrs lists the node's own IPv4 addresses.
+func (g *CIGuard) nodeAddrs(ctx context.Context) ([]string, error) {
+	out, err := g.out(ctx, "ip", "-o", "-4", "addr", "show")
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the node's own addresses: %s", oneLine([]byte(out)))
+	}
+	var addrs []string
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		for i, w := range f {
+			if w == "inet" && i+1 < len(f) {
+				if pfx, err := netip.ParsePrefix(f[i+1]); err == nil {
+					addrs = append(addrs, pfx.Addr().String())
+				}
+			}
+		}
+	}
+	if len(addrs) == 0 {
+		return nil, errors.New("the node reports no IPv4 address of its own")
+	}
+	return addrs, nil
+}
+
+func serverKey(servers []string) string {
+	s := append([]string(nil), servers...)
+	sort.Strings(s)
+	return strings.Join(s, ",")
+}
+
+func droppedNote(dropped []string) string {
+	if len(dropped) == 0 {
+		return " (it lists none)"
+	}
+	return " (left out: " + strings.Join(dropped, ", ") + ")"
 }
 
 // userSubRanges returns the user's sub-id ranges from a /etc/subuid style file.
@@ -340,6 +418,17 @@ func (g *CIGuard) Check(ctx context.Context) error {
 	if err != nil || listing == "" {
 		return errors.New("the job network rules are missing")
 	}
+	recorded, err := os.ReadFile(filepath.Join(g.p.dir, ciServersFile))
+	if err != nil {
+		return errors.New("build jobs are not set up on this node: the name servers jobs may ask were never recorded")
+	}
+	now, _, err := g.usableNameServers(ctx)
+	if err != nil {
+		return fmt.Errorf("the node's name servers cannot be checked: %w", err)
+	}
+	if serverKey(now) != strings.TrimSpace(string(recorded)) {
+		return fmt.Errorf("the node's name servers changed (the rules allow %q, the node now lists %q): turn build jobs off and on again", strings.TrimSpace(string(recorded)), serverKey(now))
+	}
 	if digest(listing) != strings.TrimSpace(string(want)) {
 		return errors.New("the job network rules were changed (or nftables was updated and lists them differently): turn build jobs off and on again")
 	}
@@ -385,7 +474,7 @@ func (g *CIGuard) Disable(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	for _, f := range []string{"pi_ci.nft", ciExpectedFile} {
+	for _, f := range []string{"pi_ci.nft", ciExpectedFile, ciServersFile} {
 		if err := os.Remove(filepath.Join(g.p.dir, f)); err != nil && !os.IsNotExist(err) {
 			errs = append(errs, err)
 		}

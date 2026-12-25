@@ -28,6 +28,27 @@ type Params struct {
 	DNS     []string // the node's name servers (IPv4), reachable on port 53 only; the stub resolver 127.0.0.53 is always included
 }
 
+// MaxNameServers is how many name servers besides the stub resolver jobs may ask.
+const MaxNameServers = 3
+
+// UnusableNameServer says why an address must never be opened to jobs as a name server, or "" when it may be: an
+// address that is this machine's own or that reaches no other machine would open a service of the node itself, and
+// multicast, link-local and the unspecified address are not name servers at all. (Whether an address is the node's own
+// is the agent's to check: it needs the node's addresses.)
+func UnusableNameServer(a netip.Addr) string {
+	switch {
+	case a.IsUnspecified():
+		return "the unspecified address"
+	case a.IsLoopback():
+		return "a loopback address"
+	case a.IsMulticast():
+		return "a multicast address"
+	case a.IsLinkLocalUnicast():
+		return "a link-local address"
+	}
+	return ""
+}
+
 // StubResolver is the local resolver systemd-resolved listens on; jobs may always ask it.
 const StubResolver = "127.0.0.53"
 
@@ -62,9 +83,15 @@ func Render(p Params) (string, error) {
 		if err != nil || !da.Is4() {
 			return "", fmt.Errorf("the name server %q must be an IPv4 address", d)
 		}
+		if why := UnusableNameServer(da); why != "" && da.String() != StubResolver {
+			return "", fmt.Errorf("the name server %s cannot be allowed to jobs: it is %s", da, why)
+		}
 		if da.String() != StubResolver && !contains(dns, da.String()) {
 			dns = append(dns, da.String())
 		}
+	}
+	if len(dns) > MaxNameServers+1 {
+		return "", fmt.Errorf("at most %d name servers can be allowed to jobs, not %d", MaxNameServers, len(dns)-1)
 	}
 	r := strings.NewReplacer("@DNS_ADDRS@", "{ "+strings.Join(dns, ", ")+" }", "@JOB_UIDS@", "{ "+strings.Join(ids, ", ")+" }", "@GIT_ADDR@", a.String(), "@GIT_PORT@", strconv.Itoa(p.GitPort))
 	return r.Replace(template), nil

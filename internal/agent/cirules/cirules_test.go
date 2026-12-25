@@ -67,10 +67,17 @@ func TestNameServersAreReachableOnPort53Only(t *testing.T) {
 	out, err = Render(Params{JobUID: 5, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 80})
 	require.NoError(t, err)
 	assert.Contains(t, out, "ip daddr { 127.0.0.53 } meta l4proto")
-	for _, bad := range []string{"fd00::1", "not-an-address", "10.0.0.2 accept"} {
+	for _, bad := range []string{"fd00::1", "not-an-address", "10.0.0.2 accept", "127.0.0.1", "127.0.0.54", "0.0.0.0", "224.0.0.251", "169.254.1.1"} {
 		_, err := Render(Params{JobUID: 5, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 80, DNS: []string{bad}})
 		assert.Error(t, err, bad)
 	}
+}
+
+func TestNoMoreThanThreeNameServers(t *testing.T) {
+	_, err := Render(Params{JobUID: 5, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 80, DNS: []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}})
+	assert.NoError(t, err)
+	_, err = Render(Params{JobUID: 5, SubIDs: sub, GitAddr: "10.0.0.2", GitPort: 80, DNS: []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"}})
+	assert.Error(t, err)
 }
 
 func TestRenderRefusesValuesThatCouldChangeTheRules(t *testing.T) {

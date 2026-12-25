@@ -157,12 +157,20 @@ done
 
 # The rules are the agent's own file, filled in the same way (internal/agent/cirules renders it too).
 RULES_TEMPLATE="${SCRIPT_DIR}/../../internal/agent/cirules/pi_ci.nft"
-# The node's own name servers (IPv4, once each, after the stub resolver), as the agent lists them: jobs may ask these on
+# The node's own name servers, as the agent lists them (CIGuard.usableNameServers): the stub resolver when listed, then
+# at most three others, IPv4, once each. Left out: this node's own addresses (a node running its own resolver would
+# otherwise open that to jobs), loopback other than the stub, 0.0.0.0, multicast and link-local. Jobs may ask these on
 # port 53 and nothing else of theirs.
+OWN_ADDRS=$(ip -o -4 addr show | awk '{for (i=1;i<NF;i++) if ($i=="inet") {split($(i+1),a,"/"); print a[1]}}')
 DNS_ADDRS="127.0.0.53"
+others=0
 for f in /run/systemd/resolve/resolv.conf /etc/resolv.conf; do
   while read -r ns; do
-    case " ${DNS_ADDRS} " in *" ${ns} "*|*" ${ns},"*) continue ;; esac
+    case " ${DNS_ADDRS//,/} " in *" ${ns} "*) continue ;; esac
+    case "${ns}" in 127.*|0.*|169.254.*|22[4-9].*|23[0-9].*) continue ;; esac
+    if grep -qxF "${ns}" <<<"${OWN_ADDRS}"; then continue; fi
+    if [[ "${others}" -ge 3 ]]; then continue; fi
+    others=$((others + 1))
     DNS_ADDRS="${DNS_ADDRS}, ${ns}"
   done < <(awk '$1=="nameserver" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print $2}' "${f}" 2>/dev/null)
 done
