@@ -420,6 +420,22 @@ func (h *NodeSystemHandler) Devices(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Processes returns the node's running processes. Admin only (command lines can hold secrets); read only.
+func (h *NodeSystemHandler) Processes(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Processes(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's processes") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // Accounts returns the node's users and groups, with no password hash. Admin only; read only.
 func (h *NodeSystemHandler) Accounts(c *gin.Context) {
 	if h.unavailable(c) {

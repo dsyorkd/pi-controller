@@ -45,6 +45,7 @@ service PiAgentService {
   rpc GetSwap(GetSwapRequest) returns (GetSwapResponse);
   rpc GetLocale(GetLocaleRequest) returns (GetLocaleResponse);
   rpc GetModules(GetModulesRequest) returns (GetModulesResponse);
+  rpc GetProcesses(GetProcessesRequest) returns (GetProcessesResponse);
   rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
 
   // Package management with the node's own package manager, as one job at a
@@ -1414,6 +1415,32 @@ message GetModulesResponse {
   bool truncated = 5;
   bool netboot = 6;
   repeated string warnings = 7;
+}
+
+// Processes, read from /proc. Read only. Names and command lines are cleaned and clipped, and secrets on a command
+// line are hidden; the controller shows the command lines to admins only.
+message GetProcessesRequest {}
+
+message ProcessInfo {
+  int64 pid = 1;
+  int64 ppid = 2;
+  string user = 3;
+  string state = 4;
+  string name = 5;
+  string cmdline = 6;
+  int64 rss_kb = 7;
+  int64 cpu_ticks = 8;           // user + system time in clock ticks
+  int64 threads = 9;
+}
+
+message GetProcessesResponse {
+  bool known = 1;
+  repeated ProcessInfo processes = 2;   // the busiest by memory
+  int64 total = 3;               // process directories seen in /proc
+  bool truncated = 4;           // only the busiest of those read are listed
+  repeated string warnings = 5;
+  int64 read = 6;               // how many were read; fewer than total when the node has more than the limit
+  bool incomplete = 7;          // not every process was read (limit reached or the request ended)
 }
 
 // USB and PCI devices, read from sysfs. Read only.

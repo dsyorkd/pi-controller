@@ -213,6 +213,11 @@ func (f *fakeSystemAgent) Modules(context.Context, *models.Node) (*pb.GetModules
 	return &pb.GetModulesResponse{Known: true, CanChange: true, Loaded: []*pb.ModuleInfo{{Name: "dummy", SizeBytes: 16384}}}, nil
 }
 
+func (f *fakeSystemAgent) Processes(context.Context, *models.Node) (*pb.GetProcessesResponse, error) {
+	f.calls = append(f.calls, "processes")
+	return &pb.GetProcessesResponse{Known: true, Total: 1, Processes: []*pb.ProcessInfo{{Pid: 1, User: "root", Name: "systemd", Cmdline: "/sbin/init"}}}, nil
+}
+
 func (f *fakeSystemAgent) Devices(context.Context, *models.Node) (*pb.GetDevicesResponse, error) {
 	f.calls = append(f.calls, "devices")
 	return &pb.GetDevicesResponse{UsbKnown: true, PciKnown: true, Usb: []*pb.UsbDevice{{Path: "1-1", VendorId: "0bda", ProductId: "8153", Product: "USB Ethernet"}}}, nil
@@ -500,6 +505,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/locale", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/modules", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/modules", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/processes", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/processes", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/devices", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/devices", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "viewer", http.StatusForbidden},
@@ -1193,6 +1200,14 @@ func TestTheModulesViewIsAdminOnlyAndAModuleChangeCarriesItsFields(t *testing.T)
 	require.NotNil(t, c)
 	assert.Equal(t, "load", c.ModuleAction)
 	assert.Equal(t, "dummy", c.ModuleName)
+}
+
+func TestTheProcessesViewIsAdminOnly(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/processes", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "systemd")
 }
 
 func TestTheDevicesViewIsAdminOnly(t *testing.T) {
