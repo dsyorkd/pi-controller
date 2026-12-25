@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -232,6 +234,21 @@ func weakSignature(a x509.SignatureAlgorithm) bool {
 	return false
 }
 
+// weakKey says why a certificate's own key is too weak to trust, or "".
+func weakKey(c *x509.Certificate) string {
+	switch k := c.PublicKey.(type) {
+	case *rsa.PublicKey:
+		if k.N.BitLen() < 2048 {
+			return fmt.Sprintf("this certificate has a %d-bit RSA key; 2048 bits is the least that is trusted", k.N.BitLen())
+		}
+	case *ecdsa.PublicKey:
+		if k.Curve.Params().BitSize < 256 {
+			return fmt.Sprintf("this certificate has a %d-bit elliptic curve key; 256 bits is the least that is trusted", k.Curve.Params().BitSize)
+		}
+	}
+	return ""
+}
+
 // refuseAdd says why a certificate must not be added, or "".
 func refuseAdd(c *x509.Certificate, prints map[string]bool, anchors []*pb.CertAnchor) string {
 	now := time.Now()
@@ -244,6 +261,8 @@ func refuseAdd(c *x509.Certificate, prints map[string]bool, anchors []*pb.CertAn
 		return "this certificate is not valid until " + c.NotBefore.UTC().Format("2006-01-02")
 	case weakSignature(c.SignatureAlgorithm):
 		return "this certificate is signed with a weak method (" + c.SignatureAlgorithm.String() + ")"
+	case weakKey(c) != "":
+		return weakKey(c)
 	case prints[certPrint(c)]:
 		return "this authority is already trusted by the node"
 	}
