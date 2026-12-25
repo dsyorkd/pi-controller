@@ -45,6 +45,7 @@ service PiAgentService {
   rpc GetSwap(GetSwapRequest) returns (GetSwapResponse);
   rpc GetLocale(GetLocaleRequest) returns (GetLocaleResponse);
   rpc GetModules(GetModulesRequest) returns (GetModulesResponse);
+  rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
 
   // Package management with the node's own package manager, as one job at a
   // time whose output the controller polls.
@@ -1413,4 +1414,38 @@ message GetModulesResponse {
   bool truncated = 5;
   bool netboot = 6;
   repeated string warnings = 7;
+}
+
+// USB and PCI devices, read from sysfs. Read only.
+message GetDevicesRequest {}
+
+message UsbDevice {
+  string path = 1;                // 1-1.2
+  string vendor_id = 2;
+  string product_id = 3;
+  string manufacturer = 4;
+  string product = 5;
+  string speed = 6;               // Mb/s as sysfs says
+  string device_class = 7;
+  string driver = 8;              // drivers on its interfaces
+}
+
+message PciDevice {
+  string address = 1;             // 0000:00:1f.2
+  string vendor_id = 2;
+  string device_id = 3;
+  string class_code = 4;
+  string class_name = 5;          // from lspci, when installed
+  string vendor_name = 6;
+  string device_name = 7;
+  string driver = 8;
+}
+
+message GetDevicesResponse {
+  bool usb_known = 1;
+  bool pci_known = 2;
+  repeated UsbDevice usb = 3;
+  repeated PciDevice pci = 4;
+  bool truncated = 5;
+  repeated string warnings = 6;
 }

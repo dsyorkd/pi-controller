@@ -213,6 +213,11 @@ func (f *fakeSystemAgent) Modules(context.Context, *models.Node) (*pb.GetModules
 	return &pb.GetModulesResponse{Known: true, CanChange: true, Loaded: []*pb.ModuleInfo{{Name: "dummy", SizeBytes: 16384}}}, nil
 }
 
+func (f *fakeSystemAgent) Devices(context.Context, *models.Node) (*pb.GetDevicesResponse, error) {
+	f.calls = append(f.calls, "devices")
+	return &pb.GetDevicesResponse{UsbKnown: true, PciKnown: true, Usb: []*pb.UsbDevice{{Path: "1-1", VendorId: "0bda", ProductId: "8153", Product: "USB Ethernet"}}}, nil
+}
+
 func (f *fakeSystemAgent) Accounts(context.Context, *models.Node) (*pb.GetAccountsResponse, error) {
 	f.calls = append(f.calls, "accounts")
 	if f.err != nil {
@@ -495,6 +500,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/locale", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/modules", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/modules", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/devices", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/devices", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/hosts", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/jobs", "operator", http.StatusForbidden},
@@ -1186,6 +1193,14 @@ func TestTheModulesViewIsAdminOnlyAndAModuleChangeCarriesItsFields(t *testing.T)
 	require.NotNil(t, c)
 	assert.Equal(t, "load", c.ModuleAction)
 	assert.Equal(t, "dummy", c.ModuleName)
+}
+
+func TestTheDevicesViewIsAdminOnly(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/devices", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "USB Ethernet")
 }
 
 func TestAnAccountChangeCarriesItsFieldsAndIsRecordedWithoutAnythingSecret(t *testing.T) {
