@@ -1,0 +1,155 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+// Growing the last partition of a disk into the free space after it, and the file system on it. The partition
+// entry is the only thing in the table that changes. A file system that has been grown is not shrunk back from
+// here, so this cannot be undone once it has run; the plan says so and the confirmation tick covers it.
+//
+// Only a partition that is the last on the disk and has free space right after it is grown, and only one that holds
+// an ext2, ext3, ext4 or xfs file system that is mounted (both grow while mounted). Anything else is refused. The
+// disk holding / or /boot is refused as for every partition change.
+
+const growWait = 10 * time.Minute
+
+// growFsKinds are the file systems that are grown here, with the tool that grows each.
+var growFsKinds = map[string]string{"ext2": "resize2fs", "ext3": "resize2fs", "ext4": "resize2fs", "xfs": "xfs_growfs"}
+
+// partitionNodeInfo finds the lsblk entry of a partition node.
+func partitionNodeInfo(d *fmtNode, node string) *fmtNode {
+	var found *fmtNode
+	walkFmt(d, func(n *fmtNode) {
+		if found == nil && (n.Path == node || "/dev/"+n.Name == node) {
+			found = n
+		}
+	})
+	return found
+}
+
+// planGrow fills the plan for growing a partition and returns what refuses it.
+func planGrow(p *pb.PartitionPlan, req *pb.PartitionRequest, doc sfdiskDoc, sector int64, d *fmtNode, e sysEnv) []string {
+	part := doc.find(p.Disk, req.GetNumber())
+	if part == nil {
+		return []string{fmt.Sprintf("the disk has no partition %d", req.GetNumber())}
+	}
+	if doc.Table.Label == "dos" {
+		for _, q := range doc.Table.Partitions {
+			if extendedDos(q.Type) {
+				return []string{"the disk has an extended partition; growing a partition on a table like that is not done from here"}
+			}
+		}
+	}
+	end := part.Start + part.Size
+	for _, q := range doc.Table.Partitions {
+		if q.Node != part.Node && q.Start+q.Size > end {
+			return []string{fmt.Sprintf("%s is not the last partition on the disk; only the last one is grown, and nothing is moved", part.Node)}
+		}
+	}
+	gapEnd := int64(0)
+	for _, g := range freeGaps(doc, sector, p.DiskSizeBytes/sector) {
+		if g.StartBytes == end*sector {
+			gapEnd = (g.StartBytes + g.SizeBytes) / sector
+		}
+	}
+	// The new end is on a 1 MiB boundary, so the partition stays aligned.
+	mib := int64(partMiB) / sector
+	newEnd := gapEnd / mib * mib
+	if gapEnd == 0 || (newEnd-end)*sector < partMiB {
+		return []string{fmt.Sprintf("there is no free space of at least 1 MiB right after %s", part.Node)}
+	}
+	if r := growFsRefusal(d, part.Node, e); r != "" {
+		return []string{r}
+	}
+	fs := partitionNodeInfo(d, part.Node)
+	oldBytes, newBytes := part.Size*sector, (newEnd-part.Start)*sector
+	p.StartBytes, p.SizeBytes = part.Start*sector, newBytes
+	p.Summary = fmt.Sprintf("Grow %s and its %s file system by %s", part.Node, fs.Fstype, fmtSize(newBytes-oldBytes))
+	p.Before = fmt.Sprintf("%s, %s file system mounted at %s", fmtSize(oldBytes), fs.Fstype, fs.Mountpoint)
+	p.After = fmt.Sprintf("%s, the file system fills it", fmtSize(newBytes))
+	p.Warnings = append(p.Warnings,
+		"Growing a file system cannot be undone: it is not shrunk back from here. The partition table is saved first and put back if the partition cannot be made larger, but not once the file system has been grown.",
+		"A power cut or a failure between the two steps leaves the partition larger and the file system at its old size, which still works; the result says how to finish.")
+	if doc.Table.Label == "gpt" && p.DiskSizeBytes/sector > doc.Table.LastLBA+1+33 {
+		p.Warnings = append(p.Warnings, "the disk is larger than its partition table says (the backup copy of the table is not at the end); the space after the table's end is not offered, and the table is not moved from here")
+	}
+	p.Steps = []string{"save the partition table", fmt.Sprintf("sfdisk --no-reread -N %d %s: make the partition end at %d", req.GetNumber(), p.Disk, newEnd),
+		fmt.Sprintf("partx --update --nr %d %s: tell the kernel the new size", req.GetNumber(), p.Disk), growCommand(fs, part.Node), "read the table back and check the size"}
+	return nil
+}
+
+// growCommand is the command that grows the file system on a partition, as shown in the plan.
+func growCommand(fs *fmtNode, node string) string {
+	if growFsKinds[fs.Fstype] == "xfs_growfs" {
+		return "xfs_growfs " + fs.Mountpoint
+	}
+	return "resize2fs " + node
+}
+
+// growFsRefusal says why the file system on a partition is not grown, or "".
+func growFsRefusal(d *fmtNode, node string, e sysEnv) string {
+	fs := partitionNodeInfo(d, node)
+	if fs == nil {
+		return node + " could not be found on the disk"
+	}
+	tool, ok := growFsKinds[fs.Fstype]
+	switch {
+	case !ok && fs.Fstype == "":
+		return node + " has no file system that was seen, so there is nothing to grow"
+	case !ok:
+		return fmt.Sprintf("the %s on %s is not grown from here (only ext2, ext3, ext4 and xfs are)", fs.Fstype, node)
+	case len(fs.Children) > 0:
+		return fmt.Sprintf("another device (%s) is built on %s", fs.Children[0].Name, node)
+	case fs.Mountpoint == "":
+		return node + " is not mounted; mount it first, because its file system is grown while it is mounted"
+	case fs.Mountpoint == "[SWAP]":
+		return node + " is used as swap"
+	case !e.has(tool):
+		return tool + " is not installed, so the file system cannot be grown"
+	case !e.has("partx"):
+		return "partx is not installed, so the kernel cannot be told the partition is larger"
+	}
+	return ""
+}
+
+// growAfterTable runs what follows a verified table write: tell the kernel, then grow the file system. It returns
+// an error when the kernel could not take the new size (the saved table is then put back by the caller, since
+// nothing else changed) and a note when the file system could not be grown (the partition stays larger).
+func growAfterTable(ctx context.Context, e sysEnv, p *pb.PartitionPlan, req *pb.PartitionRequest, sector int64, res *pb.PartitionResult) (kernelErr error, fsNote string) {
+	n := fmt.Sprint(req.GetNumber())
+	res.Steps = append(res.Steps, "partx --update --nr "+n+" "+p.Disk)
+	if out, err := e.run(ctx, "partx", "--update", "--nr", n, p.Disk); err != nil {
+		return fmt.Errorf("the kernel did not take the new size (%v: %s)", err, strings.TrimSpace(firstLine(string(out), nil))), ""
+	}
+	node := partitionNode(p.Disk, req.GetNumber())
+	want := fmt.Sprint(p.SizeBytes / sector)
+	if got := sysfsString(e, filepath.Join(sysBlockDir, path.Base(p.Disk), path.Base(node)), "size"); got != "" && got != want {
+		return fmt.Errorf("the kernel lists %s with %s sectors, not the %s that were written", node, got, want), ""
+	}
+	d, err := readFormatDisk(ctx, e, p.Disk)
+	if err != nil {
+		return nil, "the disk could not be read again (" + err.Error() + "), so the file system was not grown; the partition is now larger"
+	}
+	fs := partitionNodeInfo(d, node)
+	if fs == nil || growFsKinds[fs.Fstype] == "" || fs.Mountpoint == "" {
+		return nil, "the file system could not be found mounted again, so it was not grown; the partition is now larger"
+	}
+	cmd := growCommand(fs, node)
+	res.Steps = append(res.Steps, cmd)
+	parts := strings.Fields(cmd)
+	gctx, cancel := context.WithTimeout(ctx, growWait)
+	defer cancel()
+	if out, err := e.runWide(gctx, parts[0], parts[1:]...); err != nil {
+		return nil, fmt.Sprintf("%s failed (%v: %s). The partition is now larger, and the file system still works at its old size; run %s once the cause is fixed", parts[0], err, strings.TrimSpace(firstLine(string(out), nil)), cmd)
+	}
+	res.Steps = append(res.Steps, "the file system now fills the partition")
+	return nil, ""
+}
