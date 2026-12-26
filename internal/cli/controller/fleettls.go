@@ -164,7 +164,8 @@ func (l *identityLoader) get() (*tls.Certificate, error) {
 // root, sealed with the fleet secret, so any serving node can sign
 // certificates and approve requests.
 func shareCA(cfg *config.Config, svc *services.CAService, repl services.Replicator) error {
-	secret, err := fleetsecret.LoadStrict(cfg.Fleet.SecretFile)
+	// Weakness was judged (and warned about) when replication started.
+	secret, _, err := fleetsecret.Load(cfg.Fleet.SecretFile)
 	if err != nil {
 		return fmt.Errorf("fleet.secret_file: %w", err)
 	}
