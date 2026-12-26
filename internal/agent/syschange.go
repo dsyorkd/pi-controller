@@ -70,6 +70,7 @@ const (
 	changeKindMac         = "mac"
 	changeKindFirmware    = "firmware"
 	changeKindCPU         = "cpu"
+	changeKindJournald    = "journald"
 	netbootRefusedReason  = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
@@ -328,6 +329,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return firmwareChange{}, nil
 	case changeKindCPU:
 		return cpuChange{}, nil
+	case changeKindJournald:
+		return journaldChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -1041,6 +1044,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindFirmware
 	case changeKindCPU:
 		return changeKindCPU
+	case changeKindJournald:
+		return changeKindJournald
 	}
 	return ""
 }

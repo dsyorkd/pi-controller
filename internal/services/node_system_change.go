@@ -104,6 +104,10 @@ type SystemChangeRequest struct {
 	// the CPU frequency governor, until the node restarts
 	CPUAction   string `json:"cpu_action,omitempty"`   // set_governor
 	CPUGovernor string `json:"cpu_governor,omitempty"` // the governor as the kernel lists it
+	// the system journal's size and age limits
+	JournaldAction     string `json:"journald_action,omitempty"`       // set_limits or clear_limits
+	JournaldMaxUseMB   int32  `json:"journald_max_use_mb,omitempty"`   // the most disk the journal may use
+	JournaldMaxAgeDays int32  `json:"journald_max_age_days,omitempty"` // the oldest entry kept
 	// trusted certificate authorities
 	CertAction      string `json:"cert_action,omitempty"`      // add or remove
 	CertPEM         string `json:"cert_pem,omitempty"`         // add: one CA certificate in PEM form
@@ -151,7 +155,7 @@ const (
 	changeConfirm  = 120   // seconds the node waits for a confirmation before rolling back
 )
 
-var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true, "sysctl": true, "wifi": true, "account": true, "hosts": true, "swap": true, "locale": true, "module": true, "certificate": true, "mac": true, "firmware": true, "cpu": true}
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true, "sysctl": true, "wifi": true, "account": true, "hosts": true, "swap": true, "locale": true, "module": true, "certificate": true, "mac": true, "firmware": true, "cpu": true, "journald": true}
 
 // toPB checks a request's shape (the node checks its meaning) so the audit
 // trail and the agent only ever see short, plain values.
@@ -165,7 +169,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		}
 	}
 	// Every value is limited in length and may not hold a line break.
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP, r.JailSetting, r.JailValue, r.WifiAction, r.WifiSSID, r.WifiSecurity, r.WifiProfile, r.AccountAction, r.AccountName, r.AccountGroup, r.AccountShell, r.AccountComment, r.AccountSudo, r.HostsAction, r.HostsIP, r.SwapAction, r.LocaleAction, r.LocaleName, r.ModuleAction, r.ModuleName, r.CertAction, r.CertFingerprint, r.MacAction, r.MacName, r.FirmwareAction, r.FirmwareChannel, r.CPUAction, r.CPUGovernor}, r.AccountGroups, r.HostsNames} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP, r.JailSetting, r.JailValue, r.WifiAction, r.WifiSSID, r.WifiSecurity, r.WifiProfile, r.AccountAction, r.AccountName, r.AccountGroup, r.AccountShell, r.AccountComment, r.AccountSudo, r.HostsAction, r.HostsIP, r.SwapAction, r.LocaleAction, r.LocaleName, r.ModuleAction, r.ModuleName, r.CertAction, r.CertFingerprint, r.MacAction, r.MacName, r.FirmwareAction, r.FirmwareChannel, r.CPUAction, r.CPUGovernor, r.JournaldAction}, r.AccountGroups, r.HostsNames} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
@@ -189,7 +193,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint, SecurityAction: r.SecurityAction, SecurityEnabled: r.SecurityEnabled,
 		SysctlAction: r.SysctlAction, SysctlKey: r.SysctlKey, SysctlValue: r.SysctlValue, AckRisk: r.AckRisk, SecurityJail: r.SecurityJail, SecurityIp: r.SecurityIP, JailSetting: r.JailSetting, JailValue: r.JailValue,
 		WifiAction: r.WifiAction, WifiSsid: r.WifiSSID, WifiPassphrase: r.WifiPassphrase, WifiSecurity: r.WifiSecurity, WifiHidden: r.WifiHidden, WifiProfile: r.WifiProfile,
-		AccountAction: r.AccountAction, AccountName: r.AccountName, AccountGroup: r.AccountGroup, AccountShell: r.AccountShell, AccountComment: r.AccountComment, AccountGroups: r.AccountGroups, AccountSudo: r.AccountSudo, HostsAction: r.HostsAction, HostsIp: r.HostsIP, HostsNames: r.HostsNames, SwapAction: r.SwapAction, SwapMb: r.SwapMB, LocaleAction: r.LocaleAction, LocaleName: r.LocaleName, ModuleAction: r.ModuleAction, ModuleName: r.ModuleName, CertAction: r.CertAction, CertPem: r.CertPEM, CertFingerprint: r.CertFingerprint, MacAction: r.MacAction, MacName: r.MacName, FirmwareAction: r.FirmwareAction, FirmwareChannel: r.FirmwareChannel, CpuAction: r.CPUAction, CpuGovernor: r.CPUGovernor}, nil
+		AccountAction: r.AccountAction, AccountName: r.AccountName, AccountGroup: r.AccountGroup, AccountShell: r.AccountShell, AccountComment: r.AccountComment, AccountGroups: r.AccountGroups, AccountSudo: r.AccountSudo, HostsAction: r.HostsAction, HostsIp: r.HostsIP, HostsNames: r.HostsNames, SwapAction: r.SwapAction, SwapMb: r.SwapMB, LocaleAction: r.LocaleAction, LocaleName: r.LocaleName, ModuleAction: r.ModuleAction, ModuleName: r.ModuleName, CertAction: r.CertAction, CertPem: r.CertPEM, CertFingerprint: r.CertFingerprint, MacAction: r.MacAction, MacName: r.MacName, FirmwareAction: r.FirmwareAction, FirmwareChannel: r.FirmwareChannel, CpuAction: r.CPUAction, CpuGovernor: r.CPUGovernor, JournaldAction: r.JournaldAction, JournaldMaxUseMb: r.JournaldMaxUseMB, JournaldMaxAgeDays: r.JournaldMaxAgeDays}, nil
 }
 
 // target is a short description for the audit trail.
@@ -221,6 +225,8 @@ func (r SystemChangeRequest) target() string {
 		return "set the bootloader release channel to " + r.FirmwareChannel
 	case "cpu":
 		return "set the CPU frequency governor to " + r.CPUGovernor
+	case "journald":
+		return strings.ReplaceAll(r.JournaldAction, "_", " ") + " for the system journal"
 	case "module":
 		return r.ModuleAction + " the kernel module " + r.ModuleName
 	case "certificate":
