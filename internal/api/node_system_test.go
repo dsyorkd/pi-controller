@@ -1487,3 +1487,23 @@ func TestTheWifiViewIsAdminOnlyAndReadOnly(t *testing.T) {
 	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
 	assert.Zero(t, n)
 }
+
+func TestLatestChangeIsEmptyForANodeNothingHasChanged(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+
+	rec := agentCall(srv, "GET", "/api/v1/nodes/1/system/changes/latest", "", "", nil)
+	require.Equal(t, http.StatusOK, rec.Code, "a node with a change gets it")
+	assert.Contains(t, rec.Body.String(), `"state":"confirmed"`)
+
+	agent.err = status.Error(codes.NotFound, "no change has been made on this node")
+	rec = agentCall(srv, "GET", "/api/v1/nodes/1/system/changes/latest", "", "", nil)
+	assert.Equal(t, http.StatusNoContent, rec.Code, "nothing changed yet is an answer, not a missing page")
+	assert.Empty(t, rec.Body.String())
+
+	assert.Equal(t, http.StatusNotFound, agentCall(srv, "GET", "/api/v1/nodes/9/system/changes/latest", "", "", nil).Code, "a node that does not exist is still 404")
+
+	agent.err = status.Error(codes.Unavailable, "gone")
+	assert.Equal(t, http.StatusBadGateway, agentCall(srv, "GET", "/api/v1/nodes/1/system/changes/latest", "", "", nil).Code, "other failures are still failures")
+}
