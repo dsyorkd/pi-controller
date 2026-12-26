@@ -118,3 +118,46 @@ func TestFirmwareVerifyFailsWhenTheFileSaysAnotherChannel(t *testing.T) {
 	assert.Error(t, firmwareChange{}.verify(context.Background(), e, fwReq("latest", true)))
 	assert.NoError(t, firmwareChange{}.verify(context.Background(), e, fwReq("default", false)))
 }
+
+func TestTheLatestChannelSaysWhetherTheUpdateServiceWouldStageAndFlash(t *testing.T) {
+	ctx := context.Background()
+	mk := func(enabled string) sysEnv {
+		e := fakeEnv(t, []string{rpiEepromUpdate, "systemctl"}, map[string]string{"systemctl is-enabled " + eepromService: enabled})
+		writeFile(t, e.fs.root, "etc/default/rpi-eeprom-update", eepromDefaults)
+		return e
+	}
+	p, err := firmwareChange{}.plan(ctx, mk("enabled\n"), fwReq("latest", false))
+	require.NoError(t, err)
+	w := strings.Join(p.Warnings, " ")
+	assert.Contains(t, w, "service on this node is enabled")
+	assert.Contains(t, w, "flashed at the next restart")
+	assert.Contains(t, w, "does not start")
+	assert.True(t, p.NeedsAck)
+
+	p, _ = firmwareChange{}.plan(ctx, mk("disabled\n"), fwReq("latest", false))
+	assert.Contains(t, strings.Join(p.Warnings, " "), "is not enabled on this node")
+	assert.NotContains(t, strings.Join(p.Warnings, " "), "does not start")
+
+	// systemctl missing: not known, so the warning assumes the worse case
+	e := fwNode(t, eepromDefaults)
+	p, _ = firmwareChange{}.plan(ctx, e, fwReq("latest", false))
+	assert.Contains(t, strings.Join(p.Warnings, " "), "assumed to be enabled")
+}
+
+func TestANodeThatBootsFromTheNetworkIsNotOfferedTheLatestChannel(t *testing.T) {
+	ctx := context.Background()
+	e := fwNode(t, "FIRMWARE_RELEASE_STATUS=default\n")
+	writeFile(t, e.fs.root, "proc/cmdline", "console=tty1 root=/dev/nfs nfsroot=10.0.0.2:/srv\n")
+	p, err := firmwareChange{}.plan(ctx, e, fwReq("latest", true))
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "boots from the network")
+	assert.False(t, p.NeedsAck)
+	_, err = newChanges(t).apply(ctx, e, fwReq("latest", true), 60)
+	assert.Error(t, err, "the node refuses whatever the page sends")
+
+	// going back to the default channel is the safe direction and stays possible
+	e2 := fwNode(t, "FIRMWARE_RELEASE_STATUS=latest\n")
+	writeFile(t, e2.fs.root, "proc/cmdline", "root=/dev/nfs nfsroot=10.0.0.2:/srv\n")
+	p, _ = firmwareChange{}.plan(ctx, e2, fwReq("default", false))
+	assert.Empty(t, p.Refused)
+}

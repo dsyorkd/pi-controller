@@ -17,9 +17,16 @@ import (
 // one FIRMWARE_RELEASE_STATUS line in /etc/default/rpi-eeprom-update that says which bootloader builds
 // rpi-eeprom-update offers. Nothing is staged or flashed from here: the line only changes what a later update
 // would be. A change that is not confirmed is put back by the framework like any other file change.
+//
+// It can still lead to a flash later: on Raspberry Pi OS the rpi-eeprom-update service runs the updater by itself at
+// boot, and with the latest channel the updater stages any newer bootloader it finds (the default channel skips an
+// automatic upgrade once the bootloader is new enough, the latest one does not). The bootloader is then flashed
+// at a restart nobody chose. So the plan says whether that service is enabled, the tick for latest says what it
+// means, and a node that boots from the network is refused for latest, as it is for staging an update.
 
 const (
 	eepromDefaultsFile = "/etc/default/rpi-eeprom-update"
+	eepromService      = "rpi-eeprom-update.service"
 	maxEepromDefaults  = 64 << 10
 )
 
@@ -74,7 +81,7 @@ func readEepromDefaults(e sysEnv) (string, error) {
 	return string(b[:n]), nil
 }
 
-func (firmwareChange) plan(_ context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemChangePlan, error) {
+func (firmwareChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemChangePlan, error) {
 	ch, err := cleanFirmware(c)
 	if err != nil {
 		return nil, err
@@ -93,8 +100,25 @@ func (firmwareChange) plan(_ context.Context, e sysEnv, c *pb.SystemChange) (*pb
 	case cur == ch:
 		p.Refused = "the release channel is already " + ch
 	}
+	if netboot, why := detectNetboot(e.fs); netboot && ch == "latest" && p.Refused == "" {
+		p.Refused = "this node boots from the network (" + why + "); a bootloader update that goes wrong could leave it unable to reach its boot server, so the latest channel is not offered here"
+	}
 	p.Steps = []string{"change the FIRMWARE_RELEASE_STATUS line in " + eepromDefaultsFile + " to \"" + ch + "\""}
-	p.Warnings = []string{"This only chooses which bootloader builds the next update would offer. Nothing is installed or flashed, and the node is not restarted."}
+	p.Warnings = []string{"This only chooses which bootloader builds an update would offer. Nothing is installed or flashed by this change, and the node is not restarted."}
+	on, known := unitEnabled(ctx, e, eepromService)
+	switch {
+	case on || !known:
+		state := "is enabled"
+		if !known {
+			state = "could not be checked, so it is assumed to be enabled"
+		}
+		p.Warnings = append(p.Warnings, "The "+eepromService+" service on this node "+state+". It looks for bootloader updates by itself when the node starts and stages any it finds, and the bootloader is then flashed at the next restart. Nobody has to choose that restart or that update.")
+		if ch == "latest" {
+			p.Warnings = append(p.Warnings, "With the latest channel the service stages every newer bootloader build, including ones that are less tested. A flash that goes wrong, or a power cut during one, can leave a board that does not start and needs another computer to recover.")
+		}
+	default:
+		p.Warnings = append(p.Warnings, "The "+eepromService+" service is not enabled on this node, so no update is staged unless someone runs the updater.")
+	}
 	if ch == "latest" {
 		p.Warnings = append(p.Warnings, "The latest channel can carry newer, less tested bootloaders than the default one.")
 		p.NeedsAck = p.Refused == ""
