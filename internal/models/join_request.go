@@ -42,6 +42,7 @@ type JoinRequest struct {
 	// AgentToken is held only between approval and the node collecting it.
 	AgentToken string `json:"-"`
 	sealing    []sealPending
+	unreadable bool
 	Delivered  bool      `json:"-" gorm:"not null;default:false"`
 	CreatedAt  time.Time `json:"created_at"`
 }
@@ -68,7 +69,7 @@ func (r *JoinRequest) sealCols() []sealCol {
 // BeforeSave, AfterSave and AfterFind keep the held agent token sealed in the database.
 func (r *JoinRequest) BeforeSave(tx *gorm.DB) error {
 	var err error
-	r.sealing, err = sealBeforeSave(tx, "join_requests", r.ID, r.sealCols())
+	r.sealing, err = sealBeforeSave(tx, "join_requests", r.ID, r.sealCols(), r.unreadable)
 	return err
 }
 
@@ -81,5 +82,5 @@ func (r *JoinRequest) AfterSave(tx *gorm.DB) error {
 
 // AfterFind opens the sealed token.
 func (r *JoinRequest) AfterFind(tx *gorm.DB) error {
-	return sealAfterFind("join_requests", r.ID, r.sealCols())
+	return sealAfterFind(tx, "join_requests", r.ID, r.sealCols(), &r.unreadable)
 }

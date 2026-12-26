@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -36,6 +37,11 @@ const (
 	sealCopyPrefix = "pre-seal"
 	// sealCopyKeep is how long such a copy is kept: it holds the secrets in plain text.
 	sealCopyKeep = 14 * 24 * time.Hour
+	// sealCheckKey is a setting that holds a small known value sealed with the key: if it opens, the key is the right one.
+	sealCheckKey = "secrets.check"
+	// sealCopyReuse is how long an earlier copy counts as current, so a pass that keeps failing does not take a new
+	// plain-text copy at every start.
+	sealCopyReuse = time.Hour
 )
 
 // sealingKeyPath is the key file next to the database, or "" for a database in memory.
@@ -104,13 +110,22 @@ func startSealing(cfg *config.Config, db *storage.Database, log logger.Interface
 		return err
 	}
 	sealed.Use(box)
+	if sealedBefore {
+		if err := verifySealKey(db.DB(), keyPath); err != nil {
+			sealed.Use(nil)
+			return err
+		}
+	}
 
 	plain, err := countValues(db.DB(), false)
 	if err != nil {
 		return fmt.Errorf("check for secrets stored in plain text: %w", err)
 	}
 	if plain > 0 {
-		copyPath, cerr := databaseCopy(db, cfg.App.DataDir, sealCopyPrefix, now)
+		copyPath, cerr := recentCopy(cfg.App.DataDir, now)
+		if cerr != nil {
+			copyPath, cerr = databaseCopy(db, cfg.App.DataDir, sealCopyPrefix, now)
+		}
 		if cerr != nil {
 			log.WithError(cerr).Error("Stored secrets are not sealed this time: the database copy that must come first could not be made. They are sealed at the next start once it can")
 			return nil
@@ -124,6 +139,9 @@ func startSealing(cfg *config.Config, db *storage.Database, log logger.Interface
 		if err := db.DB().Create(&models.Setting{Key: sealedMarkerKey, Value: now.UTC().Format(time.RFC3339)}).Error; err != nil {
 			return fmt.Errorf("record that secrets are sealed: %w", err)
 		}
+	}
+	if err := ensureSealCheck(db.DB()); err != nil {
+		return err
 	}
 	removeOldCopies(cfg.App.DataDir, now, log)
 	return nil
@@ -247,4 +265,73 @@ func resetSealed(db *gorm.DB, keyPath string, now time.Time) (int, error) {
 		}
 	}
 	return count, nil
+}
+
+// ensureSealCheck stores the known value sealed with the key, once.
+func ensureSealCheck(db *gorm.DB) error {
+	var n int64
+	if err := db.Model(&models.Setting{}).Where("key = ?", sealCheckKey).Count(&n).Error; err != nil || n > 0 {
+		return err
+	}
+	v, err := sealed.Seal("settings", sealCheckKey, 1, "key-check")
+	if err != nil {
+		return err
+	}
+	return db.Create(&models.Setting{Key: sealCheckKey, Value: v}).Error
+}
+
+// verifySealKey refuses a key file that is present but is not the one the database was sealed with. It opens the
+// small known check value; a database sealed before the check existed has every sealed value opened instead. A single
+// damaged row does not stop the start (that is flagged when read), a wrong key does.
+func verifySealKey(db *gorm.DB, keyPath string) error {
+	wrong := fmt.Errorf("the key file %s does not match this database: the secrets in it were sealed with another key. Put the right key file back (from your backup of it), or, if it is gone for good, run `pi secrets reset --i-understand`, which keeps every row but blanks the sealed secrets so each node must be enrolled again", keyPath)
+	var s models.Setting
+	err := db.Where("key = ?", sealCheckKey).Limit(1).Find(&s).Error
+	if err != nil {
+		return fmt.Errorf("read the key check: %w", err)
+	}
+	if s.Key != "" {
+		if _, oerr := sealed.Open("settings", sealCheckKey, 1, s.Value); oerr != nil {
+			return wrong
+		}
+		return nil
+	}
+	failed := 0
+	if err := rewriteColumns(db, true, func(c sealedColumn, id uint, v string) (string, error) {
+		if _, oerr := sealed.Open(c.table, c.column, id, v); oerr != nil {
+			failed++
+		}
+		return v, nil
+	}); err != nil {
+		return err
+	}
+	if failed > 0 {
+		return wrong
+	}
+	return nil
+}
+
+// recentCopy returns a pre-seal copy made within sealCopyReuse, if there is one.
+func recentCopy(dataDir string, now time.Time) (string, error) {
+	files, _ := filepath.Glob(filepath.Join(dataDir, "backups", sealCopyPrefix+"-*.db"))
+	for _, f := range files {
+		if info, err := os.Lstat(f); err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) < sealCopyReuse {
+			return f, nil
+		}
+	}
+	return "", errors.New("no recent copy")
+}
+
+// runCopyExpiry removes expired plain-text copies once a day while the controller runs, until ctx ends.
+func runCopyExpiry(ctx context.Context, dataDir string, log logger.Interface) {
+	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			removeOldCopies(dataDir, now, log)
+		}
+	}
 }

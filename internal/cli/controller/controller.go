@@ -158,6 +158,9 @@ func runServer(cmd *cobra.Command, args []string) error {
 	if err := startSealing(cfg, db, log, time.Now()); err != nil {
 		return errors.Wrapf(err, "failed to set up sealed secrets")
 	}
+	expiryCtx, stopExpiry := context.WithCancel(context.Background())
+	defer stopExpiry()
+	go runCopyExpiry(expiryCtx, cfg.App.DataDir, log)
 
 	// Old GPIO readings are deleted on a schedule (gpio.retention_period).
 	retention, err := cfg.GPIO.Retention()

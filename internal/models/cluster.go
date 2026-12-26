@@ -26,6 +26,8 @@ type Cluster struct {
 	NodeToken string `json:"-" gorm:"type:text"`
 
 	sealing []sealPending
+	// SecretUnreadable is set on a row read in a list whose sealed values could not be opened.
+	SecretUnreadable bool `json:"secret_unreadable,omitempty" gorm:"-"`
 	// HA is true for a multi-server cluster (embedded etcd): more servers can
 	// join its control plane.
 	HA bool `json:"ha" gorm:"column:ha;default:false"`
@@ -105,7 +107,7 @@ func (c *Cluster) sealCols() []sealCol {
 // BeforeSave, AfterSave and AfterFind keep the kubeconfig and the node token sealed in the database.
 func (c *Cluster) BeforeSave(tx *gorm.DB) error {
 	var err error
-	c.sealing, err = sealBeforeSave(tx, "clusters", c.ID, c.sealCols())
+	c.sealing, err = sealBeforeSave(tx, "clusters", c.ID, c.sealCols(), c.SecretUnreadable)
 	return err
 }
 
@@ -118,5 +120,5 @@ func (c *Cluster) AfterSave(tx *gorm.DB) error {
 
 // AfterFind opens the sealed values.
 func (c *Cluster) AfterFind(tx *gorm.DB) error {
-	return sealAfterFind("clusters", c.ID, c.sealCols())
+	return sealAfterFind(tx, "clusters", c.ID, c.sealCols(), &c.SecretUnreadable)
 }

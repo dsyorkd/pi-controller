@@ -10,6 +10,10 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/sealed"
 )
 
+// Sealed values are bound to the row id of their table (nodes, clusters, join_requests). A migration that rebuilds one
+// of those tables must carry id over unchanged, or its sealed values stop opening; TestSealedTablesKeepTheirRowID in
+// the services package checks that id is the table's own row id.
+
 // sealCol names one column that is kept sealed in the database and the model field that holds its plain value.
 type sealCol struct {
 	column string
@@ -29,8 +33,16 @@ var errSealedWrite = errors.New("a secret column was written around the sealing 
 // sealBeforeSave swaps each plain value for its sealed form while the row is written. Models hold plain values in
 // memory; only the database sees the sealed text. A write that carries a plain secret by another route (a map or a
 // second struct passed to Updates) is refused while sealing is on, so no path can leave plain text behind.
-func sealBeforeSave(tx *gorm.DB, table string, id uint, cols []sealCol) ([]sealPending, error) {
+func sealBeforeSave(tx *gorm.DB, table string, id uint, cols []sealCol, unreadable bool) ([]sealPending, error) {
 	if !sealed.Active() {
+		return nil, nil
+	}
+	if unreadable {
+		// The stored value could not be opened when this row was read, so the model holds nothing for it: leave
+		// the sealed text in the database as it is rather than blank it.
+		for _, c := range cols {
+			tx.Statement.Omit(c.column)
+		}
 		return nil, nil
 	}
 	if err := guardOtherDest(tx, cols); err != nil {
@@ -107,18 +119,30 @@ func sealAfterSave(tx *gorm.DB, table string, id uint, pend []sealPending) error
 	return nil
 }
 
-// sealAfterFind opens the sealed values of a row that was just read. A value that cannot be opened is an error for
-// the read, never an empty string.
-func sealAfterFind(table string, id uint, cols []sealCol) error {
+// sealAfterFind opens the sealed values of a row that was just read. A value that cannot be opened is never an empty
+// string without a sign: reading one row by id returns the error; reading a list leaves the field empty, sets
+// *unreadable on that row and logs which row and column, so one damaged value does not take the whole list down.
+// Code that sends a secret must refuse a row with the flag set.
+func sealAfterFind(tx *gorm.DB, table string, id uint, cols []sealCol, unreadable *bool) error {
 	for _, c := range cols {
 		plain, err := sealed.Open(table, c.column, id, *c.field)
 		if err != nil {
 			*c.field = ""
-			return err
+			if !readsAList(tx) {
+				return err
+			}
+			*unreadable = true
+			tx.Logger.Error(tx.Statement.Context, "sealed value cannot be opened: %s.%s row %d: %v", table, c.column, id, err)
+			continue
 		}
 		*c.field = plain
 	}
 	return nil
+}
+
+// readsAList reports whether the statement reads many rows into a slice.
+func readsAList(tx *gorm.DB) bool {
+	return reflect.Indirect(reflect.ValueOf(tx.Statement.Dest)).Kind() == reflect.Slice
 }
 
 // SealColumns replaces the plain values of the named columns in an update map with their sealed form for the given

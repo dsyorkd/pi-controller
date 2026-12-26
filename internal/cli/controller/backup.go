@@ -27,6 +27,9 @@ func databaseCopy(db *storage.Database, dataDir, prefix string, now time.Time) (
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create the backup folder: %w", err)
 	}
+	if err := os.Chmod(dir, 0o700); err != nil { // an older, looser folder is tightened too
+		return "", fmt.Errorf("protect the backup folder: %w", err)
+	}
 	// A name that is not taken: an earlier backup is never overwritten.
 	stamp := now.UTC().Format("20060102T150405Z")
 	path := filepath.Join(dir, prefix+"-"+stamp+".db")

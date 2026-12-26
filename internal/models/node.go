@@ -40,6 +40,9 @@ type Node struct {
 	AgentToken string `json:"-" gorm:"column:agent_token"`
 
 	sealing []sealPending
+	// SecretUnreadable is set on a row read in a list whose sealed token could not be opened (wrong place or key).
+	// Nothing is sent to its agent, and the shared token is not used for it.
+	SecretUnreadable bool `json:"secret_unreadable,omitempty" gorm:"-"`
 
 	// TLSOnly is set when a node's record was replaced by a confirmed re-join.
 	// Such a node is never reached in plaintext, whatever its age. It is written
@@ -115,7 +118,7 @@ func (n *Node) sealCols() []sealCol {
 
 // sealForWrite swaps the plain agent token for its sealed form while the row is written (see the sealed package).
 func (n *Node) sealForWrite(tx *gorm.DB) (err error) {
-	n.sealing, err = sealBeforeSave(tx, "nodes", n.ID, n.sealCols())
+	n.sealing, err = sealBeforeSave(tx, "nodes", n.ID, n.sealCols(), n.SecretUnreadable)
 	return err
 }
 
@@ -128,5 +131,5 @@ func (n *Node) AfterSave(tx *gorm.DB) error {
 
 // AfterFind opens the sealed token.
 func (n *Node) AfterFind(tx *gorm.DB) error {
-	return sealAfterFind("nodes", n.ID, n.sealCols())
+	return sealAfterFind(tx, "nodes", n.ID, n.sealCols(), &n.SecretUnreadable)
 }

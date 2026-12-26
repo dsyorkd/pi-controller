@@ -134,3 +134,12 @@ func TestTheSharedDefaultTokenGoesOnlyToLegacyNodes(t *testing.T) {
 	plain := New(0, time.Second, WithToken("shared-default"))
 	assert.Empty(t, tokenOf(plain, old), "without a shared-token check the shared token is never sent")
 }
+
+func TestAFlaggedNodeGetsNoTokenAtAll(t *testing.T) {
+	c := New(0, time.Second, WithToken("shared-default"), WithSharedToken(func(*models.Node) bool { return true }))
+	n := &models.Node{SecretUnreadable: true}
+	n.ID = 1
+	assert.Empty(t, tokenOf(c, n), "not the shared token either")
+	n.AgentToken = "left-over"
+	assert.Empty(t, tokenOf(c, n))
+}

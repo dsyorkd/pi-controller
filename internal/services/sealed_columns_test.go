@@ -167,3 +167,53 @@ func TestPlaintextFromBeforeSealingStillReadsAndIsSealedOnTheNextSave(t *testing
 	require.NoError(t, db.Save(&got).Error)
 	assert.True(t, sealed.IsSealed(rawColumn(t, db, "nodes", "agent_token", n.ID)))
 }
+
+func TestOneUnreadableValueDoesNotTakeTheListDown(t *testing.T) {
+	f := newK3sFixture(t)
+	sealingOn(t)
+	db := f.db.DB()
+	a := &models.Node{Name: "a", IPAddress: "10.0.0.1", MACAddress: "02:00:00:00:00:0a", AgentToken: "token-a"}
+	b := &models.Node{Name: "b", IPAddress: "10.0.0.2", MACAddress: "02:00:00:00:00:0b", AgentToken: "token-b"}
+	require.NoError(t, db.Create(a).Error)
+	require.NoError(t, db.Create(b).Error)
+	require.NoError(t, db.Exec("UPDATE nodes SET agent_token = (SELECT agent_token FROM nodes WHERE id = ?) WHERE id = ?", a.ID, b.ID).Error)
+	damaged := rawColumn(t, f.db.DB(), "nodes", "agent_token", b.ID)
+
+	var nodes []models.Node
+	require.NoError(t, db.Order("id").Find(&nodes).Error, "the list still reads")
+	require.Len(t, nodes, 2)
+	assert.Equal(t, "token-a", nodes[0].AgentToken)
+	assert.False(t, nodes[0].SecretUnreadable)
+	assert.Empty(t, nodes[1].AgentToken)
+	assert.True(t, nodes[1].SecretUnreadable, "the damaged row is flagged, not blank without a sign")
+
+	// Saving the flagged row (a rename) does not blank the stored value.
+	nodes[1].Name = "renamed"
+	require.NoError(t, db.Save(&nodes[1]).Error)
+	assert.Equal(t, damaged, rawColumn(t, db, "nodes", "agent_token", b.ID))
+
+	// The same for clusters.
+	c1 := &models.Cluster{Name: "c1", NodeToken: "t1", KubeConfig: "k1"}
+	c2 := &models.Cluster{Name: "c2", NodeToken: "t2", KubeConfig: "k2"}
+	require.NoError(t, db.Create(c1).Error)
+	require.NoError(t, db.Create(c2).Error)
+	require.NoError(t, db.Exec("UPDATE clusters SET node_token = (SELECT node_token FROM clusters WHERE id = ?) WHERE id = ?", c1.ID, c2.ID).Error)
+	var clusters []models.Cluster
+	require.NoError(t, db.Order("id").Find(&clusters).Error)
+	byName := map[string]models.Cluster{}
+	for _, c := range clusters {
+		byName[c.Name] = c
+	}
+	assert.False(t, byName["c1"].SecretUnreadable)
+	assert.True(t, byName["c2"].SecretUnreadable)
+	assert.Equal(t, "k2", byName["c2"].KubeConfig, "a value that opens still reads")
+}
+
+func TestSealedTablesKeepTheirRowID(t *testing.T) {
+	f := newK3sFixture(t)
+	for _, table := range []string{"nodes", "clusters", "join_requests"} {
+		var pk string
+		require.NoError(t, f.db.DB().Raw("SELECT type FROM pragma_table_info(?) WHERE name = 'id' AND pk = 1", table).Scan(&pk).Error)
+		assert.Equal(t, "integer", strings.ToLower(pk), "%s: id must be the table's own row id", table)
+	}
+}

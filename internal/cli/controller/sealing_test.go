@@ -3,6 +3,7 @@ package controller
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,4 +171,43 @@ func TestOldCopiesExpireAndCanBeDeleted(t *testing.T) {
 	n, err := deleteCopies(cfg.App.DataDir)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
+}
+
+func TestAWrongKeyFileStopsTheStartButOneDamagedRowDoesNot(t *testing.T) {
+	cfg, db := sealFixture(t)
+	keyPath := sealingKeyPath(cfg)
+	require.NoError(t, startSealing(cfg, db, logger.Default(), time.Now()))
+
+	// One misplaced value: the controller still starts, the row is flagged when read.
+	require.NoError(t, db.DB().Create(&models.Node{Name: "b", IPAddress: "10.0.0.2", MACAddress: "02:00:00:00:00:0c", AgentToken: "token-b"}).Error)
+	require.NoError(t, db.DB().Exec("UPDATE nodes SET agent_token = (SELECT agent_token FROM nodes WHERE id = 1) WHERE id = 2").Error)
+	sealed.Use(nil)
+	require.NoError(t, startSealing(cfg, db, logger.Default(), time.Now()))
+
+	// A key file that is there but is not the one used: refuse, naming the file and the ways out.
+	sealed.Use(nil)
+	require.NoError(t, os.WriteFile(keyPath, []byte(strings.Repeat("q", 32)), 0o600))
+	err := startSealing(cfg, db, logger.Default(), time.Now())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), keyPath)
+	assert.Contains(t, err.Error(), "does not match")
+	assert.Contains(t, err.Error(), "pi secrets reset --i-understand")
+	assert.False(t, sealed.Active(), "nothing runs with the wrong key")
+}
+
+func TestARecentCopyIsReusedAndTheBackupFolderIsTightened(t *testing.T) {
+	cfg, db := sealFixture(t)
+	dir := filepath.Join(cfg.App.DataDir, "backups")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	now := time.Now()
+	first, err := databaseCopy(db, cfg.App.DataDir, sealCopyPrefix, now)
+	require.NoError(t, err)
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	got, err := recentCopy(cfg.App.DataDir, now.Add(10*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, first, got)
+	_, err = recentCopy(cfg.App.DataDir, now.Add(2*time.Hour))
+	assert.Error(t, err, "an old copy is not reused")
 }
