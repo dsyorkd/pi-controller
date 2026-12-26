@@ -28,7 +28,7 @@ func raftOn(t *testing.T, db *storage.Database) Replicator {
 	addr := fmt.Sprintf("127.0.0.1:%d", leasePort.Add(2))
 	n, err := replicated.Start(replicated.Config{
 		ID: "a", Addr: addr, DataDir: filepath.Join(t.TempDir(), "raft"),
-		Store: replicated.NewMultiStore(db.DB()), Bootstrap: true, Fast: true,
+		Store: replicated.NewMultiStore(db.DB()), Bootstrap: true, Fast: true, PlaintextForTests: true,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })

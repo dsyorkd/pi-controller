@@ -42,7 +42,7 @@ func newMemberCfg(t *testing.T, id, addr string, bootstrap bool, tune func(*Conf
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 	store := NewMultiStore(db.DB())
-	c := Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true}
+	c := Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true, PlaintextForTests: true}
 	if tune != nil {
 		tune(&c)
 	}
@@ -175,7 +175,7 @@ func TestARestartedNodeKeepsItsState(t *testing.T) {
 	require.NoError(t, a.node.Close())
 
 	// Same data dir and database, started again without bootstrapping.
-	n, err := Start(Config{ID: a.id, Addr: a.addr, DataDir: filepath.Join(a.dir, "raft"), Store: a.store, Fast: true})
+	n, err := Start(Config{ID: a.id, Addr: a.addr, DataDir: filepath.Join(a.dir, "raft"), Store: a.store, Fast: true, PlaintextForTests: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	a.node = n
@@ -207,4 +207,11 @@ func TestInvalidConfigAndUnknownCommand(t *testing.T) {
 	a := newMember(t, "pi-03", addr(18160), true)
 	waitLeader(t, a)
 	assert.Error(t, a.node.Apply(Command{Type: "nope"}, 2*time.Second))
+}
+
+func TestAGroupWithoutTLSIsRefusedUnlessATestAsksForIt(t *testing.T) {
+	dir := t.TempDir()
+	_, err := Start(Config{ID: "a", Addr: "127.0.0.1:0", DataDir: filepath.Join(dir, "raft"), Store: NewMultiStore(nil), Bootstrap: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "TLS is required")
 }
