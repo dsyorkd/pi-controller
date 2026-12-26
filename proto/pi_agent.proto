@@ -325,6 +325,22 @@ message GetSystemInventoryResponse {
   string netboot_reason = 13;
   repeated string warnings = 14;
   google.protobuf.Timestamp timestamp = 15;
+  WatchdogInfo watchdog = 16;
+}
+
+// The node's hardware watchdog: a timer that restarts the node by itself when the system stops answering it.
+message WatchdogInfo {
+  bool present = 1;                // the kernel has a watchdog device
+  string identity = 2;
+  int32 timeout_seconds = 3;       // what the hardware runs now; 0 when not told
+  int32 min_seconds = 4;           // the hardware's limits; 0 when not told
+  int32 max_seconds = 5;
+  bool active = 6;                 // the hardware is counting down now
+  bool nowayout = 7;               // once started it cannot be stopped
+  bool ours = 8;                   // our drop-in file sets it
+  int32 set_seconds = 9;           // the timeout in our drop-in file
+  repeated string other_files = 10; // other files that set the watchdog
+  bool can_change = 11;            // systemd and a watchdog device are here
 }
 
 message ServiceActionRequest {
@@ -567,6 +583,8 @@ message SystemChange {
   int32 route_metric = 80;       // route_add: the metric, 0 for the default
   string smart_action = 81;      // start_short, start_long or abort
   string smart_dev = 82;         // the whole disk, /dev/sda or /dev/nvme0n1
+  string watchdog_action = 83;   // set or remove
+  int32 watchdog_seconds = 84;   // set: the timeout, 10 or more
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
