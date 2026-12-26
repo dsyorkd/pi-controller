@@ -12,7 +12,7 @@ import (
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
-// SELinux and AppArmor changes. The first one is the AppArmor mode of one loaded profile: complain (the profile only
+// SELinux and AppArmor changes (the SELinux ones are in sysselinux.go). The first one is the AppArmor mode of one loaded profile: complain (the profile only
 // logs what it would block) or enforce (it blocks). Both are done with AppArmor's own tools, which keep the choice
 // across restarts, and each is put back by the other, so a change that is not confirmed is rolled back by itself.
 // Not offered: writing or loading profile text, disabling AppArmor, or any profile the kernel does not list.
@@ -52,7 +52,10 @@ func aaModeOf(e sysEnv, name string) (string, bool) {
 	return "", false
 }
 
-func (macChange) plan(_ context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemChangePlan, error) {
+func (macChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemChangePlan, error) {
+	if isSelinuxAction(c.GetMacAction()) {
+		return macChange{}.planSelinux(ctx, e, c)
+	}
 	action, name, err := cleanMac(c)
 	if err != nil {
 		return nil, err
@@ -93,6 +96,9 @@ func (macChange) plan(_ context.Context, e sysEnv, c *pb.SystemChange) (*pb.Syst
 }
 
 func (macChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *stepper) error {
+	if isSelinuxAction(c.GetMacAction()) {
+		return macChange{}.applySelinux(ctx, e, c, s)
+	}
 	action, name, err := cleanMac(c)
 	if err != nil {
 		return err
@@ -113,7 +119,10 @@ func (macChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *ste
 	return s.run(ctx, []string{aaComplain, name}, aaEnforce, name)
 }
 
-func (macChange) verify(_ context.Context, e sysEnv, c *pb.SystemChange) error {
+func (macChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error {
+	if isSelinuxAction(c.GetMacAction()) {
+		return macChange{}.verifySelinux(ctx, e, c)
+	}
 	action, name, err := cleanMac(c)
 	if err != nil {
 		return err

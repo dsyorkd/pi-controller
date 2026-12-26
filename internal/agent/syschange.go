@@ -998,6 +998,9 @@ func scopeOf(ch *pb.SystemChange) string {
 	case changeKindCertificate:
 		return changeKindCertificate
 	case changeKindMac:
+		if isSelinuxAction(ch.GetMacAction()) {
+			return changeKindMac + ":selinux:" + ch.GetMacName()
+		}
 		return changeKindMac + ":" + ch.GetMacName()
 	case changeKindFirmware:
 		return changeKindFirmware

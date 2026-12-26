@@ -96,7 +96,7 @@ type SystemChangeRequest struct {
 	ModuleAction string `json:"module_action,omitempty"` // load, unload, persist or unpersist
 	ModuleName   string `json:"module_name,omitempty"`
 	// SELinux and AppArmor
-	MacAction string `json:"mac_action,omitempty"` // aa_complain or aa_enforce
+	MacAction string `json:"mac_action,omitempty"` // aa_complain or aa_enforce (AppArmor); se_enforce, se_permissive, se_bool_on or se_bool_off (SELinux, until the next restart)
 	MacName   string `json:"mac_name,omitempty"`   // the AppArmor profile
 	// firmware: the release channel of a Raspberry Pi bootloader (nothing is flashed)
 	FirmwareAction  string `json:"firmware_action,omitempty"`  // set_channel
@@ -472,6 +472,27 @@ func (s *NodeSystemService) verifyChange(ctx context.Context, node *models.Node,
 		r, err := s.agent.AccessControl(ctx, node)
 		if err != nil {
 			return fmt.Errorf("the node's SELinux and AppArmor state could not be read: %w", err)
+		}
+		if strings.HasPrefix(req.MacAction, "se_") {
+			se := r.GetSelinux()
+			switch req.MacAction {
+			case "se_enforce", "se_permissive":
+				want := map[string]string{"se_enforce": "enforcing", "se_permissive": "permissive"}[req.MacAction]
+				if se.GetMode() != want {
+					return fmt.Errorf("the node reports SELinux as %s, not %s", se.GetMode(), want)
+				}
+				return nil
+			}
+			wantOn := req.MacAction == "se_bool_on"
+			for _, b := range se.GetBooleans() {
+				if b.GetName() == req.MacName {
+					if b.GetOn() != wantOn {
+						return fmt.Errorf("the node lists %s as %t", req.MacName, b.GetOn())
+					}
+					return nil
+				}
+			}
+			return fmt.Errorf("the node does not list the boolean %s", req.MacName)
 		}
 		want := map[string]string{"aa_complain": "complain", "aa_enforce": "enforce"}[req.MacAction]
 		for _, pr := range r.GetApparmor().GetProfiles() {
