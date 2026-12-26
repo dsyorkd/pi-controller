@@ -227,6 +227,14 @@ message NetworkInterfaceInfo {
   int64 speed_mbps = 9;            // link speed when the driver reports it, else 0
 }
 
+// An IPv4 route from the kernel's table (/proc/net/route).
+message NetworkRoute {
+  string dest = 1;                 // 10.20.0.0/16, or 0.0.0.0/0 for the default route
+  string gateway = 2;              // empty for a route on the link itself
+  string interface = 3;
+  int32 metric = 4;
+}
+
 message NetworkNeighbor {
   string ip = 1;
   string mac = 2;
@@ -240,6 +248,7 @@ message GetNetworkInfoResponse {
   repeated string dns_servers = 4;
   repeated NetworkNeighbor neighbors = 5;  // ARP table entries
   google.protobuf.Timestamp timestamp = 6;
+  repeated NetworkRoute routes = 7;
 }
 
 // Read-only operating system inventory. Every collector is best effort: a part
@@ -545,6 +554,12 @@ message SystemChange {
   string journald_action = 72;   // kind "journald": set_limits or clear_limits (the size and age limits of the system journal)
   int32 journald_max_use_mb = 73; // set_limits: the most disk the journal may use, in megabytes; 0 leaves it as it is
   int32 journald_max_age_days = 74; // set_limits: the oldest entry kept, in days; 0 leaves it as it is
+  string route_action = 75;      // kind "route": mtu_set, route_add or route_del (until the node restarts)
+  string route_dev = 76;         // the interface
+  int32 route_mtu = 77;          // mtu_set: the size in bytes
+  string route_dest = 78;        // route_add and route_del: the network, for example 10.20.0.0/16
+  string route_via = 79;         // route_add: the gateway; route_del: the gateway of the route, when it must be told apart
+  int32 route_metric = 80;       // route_add: the metric, 0 for the default
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.

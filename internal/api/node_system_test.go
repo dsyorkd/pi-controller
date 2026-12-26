@@ -1562,3 +1562,20 @@ func TestAJournaldChangeCarriesItsFieldsToTheAgent(t *testing.T) {
 	assert.Equal(t, int32(512), c.JournaldMaxUseMb)
 	assert.Equal(t, int32(30), c.JournaldMaxAgeDays)
 }
+
+func TestARouteChangeCarriesItsFieldsToTheAgent(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"route","route_action":"route_add","route_dev":"eth1","route_dest":"10.20.0.0/16","route_via":"172.16.0.5","route_metric":50,"route_mtu":1400}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "route", c.Kind)
+	assert.Equal(t, "route_add", c.RouteAction)
+	assert.Equal(t, "eth1", c.RouteDev)
+	assert.Equal(t, "10.20.0.0/16", c.RouteDest)
+	assert.Equal(t, "172.16.0.5", c.RouteVia)
+	assert.Equal(t, int32(50), c.RouteMetric)
+	assert.Equal(t, int32(1400), c.RouteMtu)
+}

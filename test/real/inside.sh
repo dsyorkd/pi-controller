@@ -65,5 +65,10 @@ case "$scenario" in
     # A real profile the test writes and loads itself; PI_APPARMOR_REQUIRE makes a kernel without AppArmor a failure
     PI_APPARMOR_REAL=1 PI_APPARMOR_REQUIRE=1 /agent.test -test.run 'TestRealAppArmor' -test.v
     ;;
+  route)
+    apt-get install -y -qq --no-install-recommends iproute2 >/dev/null
+    # A dummy interface the test makes in the container's own network namespace; PI_ROUTE_REQUIRE makes a kernel without them a failure
+    PI_ROUTE_REAL=1 PI_ROUTE_REQUIRE=1 /agent.test -test.run 'TestRealMTUAndRouteChanges' -test.v
+    ;;
   *) echo "unknown scenario $scenario" >&2; exit 2 ;;
 esac
