@@ -227,7 +227,7 @@ func leaderAndFollower(t *testing.T, base int) (leader, follower *member) {
 		if boot {
 			waitLeader(t, m)
 		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
+			addVoter(t, members, m)
 		}
 		members = append(members, m)
 	}
@@ -300,7 +300,7 @@ func TestSilentConnectionsAreDroppedAndDoNotStopForwarding(t *testing.T) {
 		if boot {
 			waitLeader(t, m)
 		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
+			addVoter(t, members, m)
 		}
 		members = append(members, m)
 	}
@@ -362,7 +362,7 @@ func pair(t *testing.T, base int) (leader, follower *member, fleetCA *ca.CA) {
 		if boot {
 			waitLeader(t, m)
 		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
+			addVoter(t, members, m)
 		}
 		members = append(members, m)
 	}
@@ -582,7 +582,7 @@ func TestTheLeaderCanRefuseAForwardedWrite(t *testing.T) {
 		if boot {
 			waitLeader(t, m)
 		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
+			addVoter(t, members, m)
 		}
 		members = append(members, m)
 	}
@@ -624,7 +624,7 @@ func TestAMemberCanAskAnotherMemberToDoSomethingOnlyItCan(t *testing.T) {
 		if boot {
 			waitLeader(t, m)
 		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
+			addVoter(t, members, m)
 		}
 		members = append(members, m)
 	}

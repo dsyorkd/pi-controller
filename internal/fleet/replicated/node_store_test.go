@@ -113,6 +113,6 @@ func TestALateJoinerCatchesUpFromTheLog(t *testing.T) {
 	require.NoError(t, a.node.Apply(Command{Type: CmdNodeUpsert, Node: pi("pi-04", "aa:00:00:00:00:04", "10.0.0.4")}, 5*time.Second))
 
 	late := newMember(t, "pi-05", addr(18251), false)
-	require.NoError(t, a.node.AddVoter(late.id, late.addr))
+	addVoter(t, []*member{a}, late)
 	require.Eventually(t, func() bool { _, ok := late.nodeByMAC("aa:00:00:00:00:04"); return ok }, 5*time.Second, 50*time.Millisecond)
 }
