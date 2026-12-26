@@ -1535,3 +1535,16 @@ func TestABootloaderChannelChangeCarriesItsFieldsToTheAgent(t *testing.T) {
 	assert.Equal(t, "set_channel", c.FirmwareAction)
 	assert.Equal(t, "latest", c.FirmwareChannel)
 }
+
+func TestACPUGovernorChangeCarriesItsFieldsToTheAgent(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"cpu","cpu_action":"set_governor","cpu_governor":"powersave"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "cpu", c.Kind)
+	assert.Equal(t, "set_governor", c.CpuAction)
+	assert.Equal(t, "powersave", c.CpuGovernor)
+}

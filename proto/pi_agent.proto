@@ -540,6 +540,8 @@ message SystemChange {
   string mac_name = 67;          // kind "mac": the profile's name as the kernel lists it
   string firmware_action = 68;   // kind "firmware": set_channel (the release line of a Raspberry Pi bootloader; nothing is flashed)
   string firmware_channel = 69;  // kind "firmware": default or latest
+  string cpu_action = 70;        // kind "cpu": set_governor (the running CPU frequency governor, until the node restarts)
+  string cpu_governor = 71;      // kind "cpu": the governor's name as the kernel lists it
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -1188,6 +1190,7 @@ message CpuFreq {
   int64 min_khz = 3;
   int64 max_khz = 4;
   string governor = 5;
+  repeated string available_governors = 6; // scaling_available_governors of the first CPU
 }
 
 message PowerSupplyInfo {
