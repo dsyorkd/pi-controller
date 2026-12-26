@@ -98,10 +98,15 @@ func TestRealAnInstallerCanReadItsScriptFromAnAgentWithAPrivateTmp(t *testing.T)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	out := filepath.Join(dir, "result")
+	// The unit's /tmp is private too, so the test binary (which CI builds under /tmp) is copied to where it can run.
+	bin := filepath.Join(dir, "agent.test")
+	src, err := os.ReadFile(os.Args[0])
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(bin, src, 0o755))
 	res, err := exec.Command("systemd-run", "--unit", "pi-private-tmp-agent", "--quiet", "--collect", "--wait", "--pipe",
 		"--property", "PrivateTmp=yes",
 		"--setenv", "PI_UNIT_PTMP_HELPER=1", "--setenv", "PI_UNIT_DIR="+filepath.Join(dir, "installs"), "--setenv", "PI_UNIT_OUT="+out,
-		os.Args[0], "-test.run=^TestRealPrivateTmpHelper$", "-test.v").CombinedOutput()
+		bin, "-test.run=^TestRealPrivateTmpHelper$", "-test.v").CombinedOutput()
 	require.NoError(t, err, string(res))
 	b, err := os.ReadFile(out)
 	require.NoError(t, err, "the installer ran its script")
