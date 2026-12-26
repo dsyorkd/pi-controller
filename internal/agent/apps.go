@@ -282,7 +282,11 @@ func (m *AppManager) ensureDocker(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("Docker install script: %w", err)
 	}
-	f, err := os.CreateTemp("", "docker-install-*.sh")
+	dir, err := m.units.scriptDir("")
+	if err != nil {
+		return fmt.Errorf("write Docker install script: %w", err)
+	}
+	f, err := os.CreateTemp(dir, "docker-install-*.sh")
 	if err != nil {
 		return fmt.Errorf("write Docker install script: %w", err)
 	}

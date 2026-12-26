@@ -69,3 +69,41 @@ func TestRealAnInstallerSurvivesTheAgentBeingKilled(t *testing.T) {
 	left, _ := os.ReadDir(stateDir)
 	assert.Empty(t, left, "nothing with the token in it is left on disk")
 }
+
+// TestRealPrivateTmpHelper plays an agent that runs in its own unit with PrivateTmp=yes, as the one `pi install-server`
+// and the join script install does: it writes the installer's script where scriptDir says and starts the install.
+func TestRealPrivateTmpHelper(t *testing.T) {
+	if os.Getenv("PI_UNIT_PTMP_HELPER") != "1" {
+		t.Skip("run by TestRealAnInstallerCanReadItsScriptFromAnAgentWithAPrivateTmp")
+	}
+	u := realUnits(os.Getenv("PI_UNIT_DIR"))
+	dir, err := u.scriptDir(os.TempDir())
+	require.NoError(t, err)
+	f, err := os.CreateTemp(dir, "k3s-install-*.sh")
+	require.NoError(t, err)
+	_, err = f.WriteString("#!/bin/sh\necho ran > " + os.Getenv("PI_UNIT_OUT") + "\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	out, err := u.run(context.Background(), execRunner{}, "k3s", nil, []string{f.Name()})
+	require.NoError(t, err, string(out))
+}
+
+func TestRealAnInstallerCanReadItsScriptFromAnAgentWithAPrivateTmp(t *testing.T) {
+	if os.Getenv("PI_UNIT_REAL") != "1" {
+		t.Skip("set PI_UNIT_REAL=1 in a container with systemd to run this")
+	}
+	require.True(t, systemdRunAvailable(), "systemd is not running here")
+	// Outside /tmp: the point is what the agent's private /tmp hides, so nothing here may live under it.
+	dir, err := os.MkdirTemp("/var/lib", "pi-private-tmp-test-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	out := filepath.Join(dir, "result")
+	res, err := exec.Command("systemd-run", "--unit", "pi-private-tmp-agent", "--quiet", "--collect", "--wait", "--pipe",
+		"--property", "PrivateTmp=yes",
+		"--setenv", "PI_UNIT_PTMP_HELPER=1", "--setenv", "PI_UNIT_DIR="+filepath.Join(dir, "installs"), "--setenv", "PI_UNIT_OUT="+out,
+		os.Args[0], "-test.run=^TestRealPrivateTmpHelper$", "-test.v").CombinedOutput()
+	require.NoError(t, err, string(res))
+	b, err := os.ReadFile(out)
+	require.NoError(t, err, "the installer ran its script")
+	assert.Equal(t, "ran\n", string(b))
+}
