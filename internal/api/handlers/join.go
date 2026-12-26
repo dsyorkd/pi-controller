@@ -99,7 +99,8 @@ func (h *JoinHandler) CreateToken(c *gin.Context) {
 // target works out the address and key pin a new node should use.
 func (h *JoinHandler) target(r *http.Request, insecure bool) (server, pin, warning string, err error) {
 	raw := h.install.PublicURL
-	if raw == "" {
+	derived := raw == ""
+	if derived {
 		scheme := "http"
 		if r.TLS != nil {
 			scheme = "https"
@@ -131,6 +132,8 @@ func (h *JoinHandler) target(r *http.Request, insecure bool) (server, pin, warni
 		warning = "this command points at localhost and only works on the control plane itself; set api.public_url"
 	case strings.HasPrefix(server, "http://"):
 		warning = "the control plane is not using TLS, so the join token, agent token and binary are sent unprotected"
+	case derived:
+		warning = "no public address is set, so this command uses the address you opened this page with; set api.public_url"
 	}
 	return server, pin, warning, nil
 }

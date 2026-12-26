@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -24,9 +25,28 @@ import (
 // DefaultAdminUsername is the account created on first start.
 const DefaultAdminUsername = "admin"
 
-// dummyHash is compared against when a username does not exist, so login
-// timing does not reveal which usernames are valid.
-var dummyHash = mustHash("pi-controller-dummy")
+// lazyHash is the stand-in hash that is compared against when a username does
+// not exist, so login timing does not reveal which usernames are valid. It is
+// made on the first login of any kind (see Login), never on the first unknown
+// name, so no attempt is slower than the rest, and commands that never log
+// anyone in do not pay for hashing at start-up.
+type lazyHash struct {
+	once sync.Once
+	hash []byte
+	done atomic.Bool
+}
+
+// get makes the hash on first use and returns it.
+func (l *lazyHash) get() []byte {
+	l.once.Do(func() {
+		l.hash = mustHash("pi-controller-dummy")
+		l.done.Store(true)
+	})
+	return l.hash
+}
+
+// made reports whether the hash exists yet.
+func (l *lazyHash) made() bool { return l.done.Load() }
 
 // mustHash hashes a fixed, valid input; bcrypt only fails on over-long input or
 // an invalid cost, so a failure here is a programming error.
@@ -52,6 +72,7 @@ type AuthService struct {
 	db        *storage.Database
 	tokens    *middleware.AuthManager
 	log       logger.Interface
+	dummy     lazyHash
 }
 
 // NewAuthService creates an AuthService.
@@ -109,11 +130,14 @@ func (s *AuthService) RefreshTTL() time.Duration { return s.tokens.RefreshTokenT
 
 // Login verifies credentials and issues a token pair.
 func (s *AuthService) Login(username, password string) (*TokenPair, error) {
+	// Make the stand-in hash before looking anyone up, so the first login of any
+	// kind pays for it and a request for an unknown name is never the slow one.
+	dummy := s.dummy.get()
 	var user models.User
 	err := s.db.DB().Where("username = ?", strings.TrimSpace(username)).First(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+			_ = bcrypt.CompareHashAndPassword(dummy, []byte(password))
 			return nil, ErrUnauthorized
 		}
 		return nil, err
