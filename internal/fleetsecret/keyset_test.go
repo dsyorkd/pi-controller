@@ -131,3 +131,26 @@ func TestAKeysetFileOthersCanReadIsAWarningAndStrictRefusesIt(t *testing.T) {
 	_, err = LoadKeysetStrict(p)
 	assert.Error(t, err, "shared fleet data refuses a keyset file others can read, as it does the secret file")
 }
+
+func TestGenerationsCanBeAddedMadeCurrentAndDroppedWithoutChangingTheOriginal(t *testing.T) {
+	base := &Keyset{Gens: []Generation{{N: 0, Secret: []byte(testSecretA)}}}
+	added := base.WithGeneration(1, []byte(testSecretB))
+	assert.Len(t, base.Gens, 1, "the original is not changed")
+	assert.Equal(t, 0, added.Current().N, "a new generation only opens data until it is made current")
+	assert.True(t, added.Has(1))
+	assert.Len(t, added.WithGeneration(1, []byte("other")).Gens, 2, "adding one that is held changes nothing")
+
+	cur, err := added.MakeCurrent(1)
+	require.NoError(t, err)
+	assert.Equal(t, 1, cur.Current().N)
+	assert.Equal(t, 0, cur.Gens[1].N)
+	_, err = added.MakeCurrent(7)
+	assert.Error(t, err)
+
+	dropped := cur.Drop(func(n int) bool { return n < 1 })
+	require.Len(t, dropped.Gens, 1)
+	assert.Equal(t, 1, dropped.Current().N)
+	keep := cur.Drop(func(n int) bool { return n == 1 })
+	assert.Equal(t, 1, keep.Current().N, "the current generation is never dropped")
+	assert.Len(t, keep.Gens, 2)
+}
