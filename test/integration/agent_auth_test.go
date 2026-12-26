@@ -47,6 +47,9 @@ func TestAgentRejectsMissingOrWrongToken(t *testing.T) {
 			err := svc.Write(out.ID, 1)
 			require.Error(t, err)
 			assert.True(t, services.IsAgentUnavailable(err), "got %v", err)
+			if name == "no token" {
+				assert.Contains(t, err.Error(), "no agent token of its own", "the refusal should say what is missing")
+			}
 
 			stored, err := svc.GetByID(out.ID)
 			require.NoError(t, err)
@@ -71,7 +74,7 @@ func TestAgentOverTLS(t *testing.T) {
 
 	creds, err := credentials.NewClientTLSFromFile(certFile, "")
 	require.NoError(t, err)
-	client := agentclient.New(port, 3*time.Second, agentclient.WithToken(testAgentToken), agentclient.WithLegacy(allLegacy), agentclient.WithTLS(creds))
+	client := agentclient.New(port, 3*time.Second, agentclient.WithToken(testAgentToken), agentclient.WithSharedToken(allLegacy), agentclient.WithTLS(creds))
 	t.Cleanup(func() { _ = client.Close() })
 	svc.SetAgent(client)
 	require.NoError(t, svc.Write(out.ID, 1))

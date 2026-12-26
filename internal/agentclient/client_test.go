@@ -115,7 +115,7 @@ func tokenOf(c *Client, node *models.Node) string {
 
 func TestTheSharedDefaultTokenGoesOnlyToLegacyNodes(t *testing.T) {
 	legacyID := uint(1)
-	c := New(0, time.Second, WithToken("shared-default"), WithLegacy(func(n *models.Node) bool { return n.ID == legacyID }))
+	c := New(0, time.Second, WithToken("shared-default"), WithSharedToken(func(n *models.Node) bool { return n.ID == legacyID }))
 
 	old := &models.Node{}
 	old.ID = legacyID
@@ -132,5 +132,5 @@ func TestTheSharedDefaultTokenGoesOnlyToLegacyNodes(t *testing.T) {
 	assert.Equal(t, "its-own", tokenOf(c, own), "a node's own token always wins")
 
 	plain := New(0, time.Second, WithToken("shared-default"))
-	assert.Empty(t, tokenOf(plain, old), "without a legacy check the shared token is never sent")
+	assert.Empty(t, tokenOf(plain, old), "without a shared-token check the shared token is never sent")
 }

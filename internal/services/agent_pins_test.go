@@ -57,6 +57,28 @@ func TestLegacyCutoff(t *testing.T) {
 	})
 }
 
+// A node registered before nodes had tokens keeps being sent the shared token after the controller has reached it over
+// TLS and recorded a pin; IsLegacy (which allows plaintext) stops being true then, but the token rule must not.
+func TestSharedTokenRuleIgnoresPins(t *testing.T) {
+	f := newK3sFixture(t)
+	f.addNode(t, "existing", "10.0.0.5", "02:00:00:00:00:05")
+	pins := NewAgentPins(f.db)
+	require.NoError(t, pins.MarkLegacyCutoff())
+
+	old := &models.Node{CreatedAt: time.Now().Add(-time.Hour)}
+	old.ID = 41
+	assert.True(t, pins.UsesSharedToken(old))
+	assert.True(t, pins.IsLegacy(old))
+
+	require.NoError(t, pins.SetPin(old.ID, strings.Repeat("cd", 32)))
+	assert.False(t, pins.IsLegacy(old), "reached over TLS: plaintext is no longer allowed")
+	assert.True(t, pins.UsesSharedToken(old), "but its token must not change")
+
+	assert.False(t, pins.UsesSharedToken(&models.Node{CreatedAt: time.Now().Add(time.Hour)}), "added after the cutoff")
+	assert.False(t, pins.UsesSharedToken(&models.Node{CreatedAt: time.Now().Add(-time.Hour), TLSOnly: true}), "joined with its own token")
+	assert.False(t, pins.UsesSharedToken(&models.Node{}), "an unknown creation time is not old")
+}
+
 type refusingReplicator struct{ err error }
 
 func (r refusingReplicator) Replicate(replicated.Command) error { return r.err }

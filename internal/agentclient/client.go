@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	pb "github.com/dsyorkd/pi-controller/proto"
@@ -31,7 +33,9 @@ type Client struct {
 	creds   credentials.TransportCredentials
 	pins    PinStore
 	legacy  func(*models.Node) bool
-	warn    func(format string, args ...interface{})
+	// sharedToken says which nodes may be sent the default token (see WithSharedToken).
+	sharedToken func(*models.Node) bool
+	warn        func(format string, args ...interface{})
 
 	mu         sync.Mutex
 	conns      map[string]*agentConn
@@ -77,12 +81,17 @@ func (c *Client) authCtx(ctx context.Context, dev *models.GPIODevice) context.Co
 	return c.tokenCtx(ctx, &dev.Node)
 }
 
+// WithSharedToken says which nodes may be sent the default token when they have none of their own: those registered
+// before nodes had tokens. It is judged from the registration only, never from pins, so it does not change once a node
+// has been reached over TLS. Without it the default token is never sent.
+func WithSharedToken(f func(*models.Node) bool) Option { return func(c *Client) { c.sharedToken = f } }
+
 // tokenCtx adds a bearer token to the outgoing call: the node's own, or else the client's default token, which only
-// a node that predates its own tokens (as the legacy check says) may be sent. Any other node without a token of its
-// own gets none, so a machine someone registers by hand is never handed the shared one.
+// a node that WithSharedToken names may be sent. Any other node without a token of its own gets none, so a machine
+// someone registers by hand is never handed the shared one.
 func (c *Client) tokenCtx(ctx context.Context, node *models.Node) context.Context {
 	token := node.AgentToken
-	if token == "" && c.legacy != nil && c.legacy(node) {
+	if token == "" && c.sharedToken != nil && c.sharedToken(node) {
 		token = c.token
 	}
 	if token == "" {
@@ -266,7 +275,7 @@ func (c *Client) dial(node *models.Node, addr string) (*agentConn, error) {
 	if creds != nil {
 		opt = grpc.WithTransportCredentials(creds)
 	}
-	conn, err := grpc.NewClient(addr, opt)
+	conn, err := grpc.NewClient(addr, opt, grpc.WithChainUnaryInterceptor(explainMissingToken))
 	if err != nil {
 		return nil, fmt.Errorf("dial agent %s: %w", addr, err)
 	}
@@ -1252,4 +1261,19 @@ func (c *Client) DisableCIRunner(ctx context.Context, node *models.Node) (*pb.CI
 		return nil, fmt.Errorf("agent %s turning build jobs off: %w", node.IPAddress, err)
 	}
 	return resp, nil
+}
+
+// errNoAgentToken is what a call says when the agent refused it and the call carried no token.
+const errNoAgentToken = "this node has no agent token of its own, so the agent turned the call away. Enrol the node again (join it with a new token) to give it one"
+
+// explainMissingToken wraps an "unauthenticated" answer to a call that carried no token, so the cause is plain.
+func explainMissingToken(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+	err := invoker(ctx, method, req, reply, cc, opts...)
+	if err == nil || status.Code(err) != codes.Unauthenticated {
+		return err
+	}
+	if md, ok := metadata.FromOutgoingContext(ctx); ok && len(md.Get("authorization")) > 0 {
+		return err
+	}
+	return fmt.Errorf("%s: %w", errNoAgentToken, err)
 }

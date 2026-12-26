@@ -241,6 +241,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 			agentclient.WithToken(token),
 			agentclient.WithPins(pins),
 			agentclient.WithLegacy(pins.IsLegacy),
+			agentclient.WithSharedToken(pins.UsesSharedToken),
 			agentclient.WithWarn(func(format string, args ...interface{}) { log.Warn(fmt.Sprintf(format, args...)) }),
 		}
 		if cfg.AgentClient.CAFile != "" {

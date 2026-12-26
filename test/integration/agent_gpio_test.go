@@ -70,7 +70,7 @@ func TestControllerDrivesAgentGPIO(t *testing.T) {
 	port := freePort(t)
 	startAgent(t, port)
 
-	client := agentclient.New(port, 3*time.Second, agentclient.WithToken(testAgentToken), agentclient.WithLegacy(allLegacy))
+	client := agentclient.New(port, 3*time.Second, agentclient.WithToken(testAgentToken), agentclient.WithSharedToken(allLegacy))
 	t.Cleanup(func() { _ = client.Close() })
 	svc.SetAgent(client)
 
