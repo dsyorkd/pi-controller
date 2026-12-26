@@ -12,6 +12,18 @@ The file holds agent tokens and cluster credentials, so it is private to the acc
 
 If you copy the database somewhere (to move or inspect it), keep that mode.
 
+## Sealed secrets
+
+Agent tokens, K3s join tokens, kubeconfigs and the agent token a join request holds are stored sealed in the database, with the key in `secrets.key` beside it (mode `0600`). A copy of the database file alone does not reveal them. A copy of the whole data folder does, and so does a compromised node: this protects database copies and backups, not a machine that is already taken over.
+
+- **Back up `secrets.key` separately**, with the same care as the fleet secret. `pi backup` and the copies the controller makes never include it.
+- **The first start after upgrading** takes a checked copy of the database, `backups/pre-seal-<time>.db`, then seals what was stored in plain text. If the copy cannot be made, nothing is sealed that time. That copy holds the secrets in plain text: it is removed after 14 days (checked at start and once a day), or at once with `pi secrets delete-copies`. Older backups of the database also still hold plain text; delete them, or enrol the nodes again to get new tokens.
+- **A key that is missing or does not match** stops the controller at start, with the file named and the ways out: put the right file back, or run `pi secrets reset --i-understand`. It never makes a new key when sealed values exist. `reset` keeps every row, blanks the sealed secrets and moves the old key aside; enrol each node again (Replace) afterwards.
+- **One value that cannot be opened** (a damaged row) does not stop the controller. The node or cluster is listed with `secret_unreadable`, nothing is sent to that node's agent, and the log names the row.
+- **Going back to an older build** needs `pi secrets unseal --yes` first, with the controller stopped, because older builds cannot read sealed values.
+- While shared fleet data (replication) is on, secrets are not sealed yet, and the controller refuses to start if sealed values are present: run `pi secrets unseal --yes` first.
+- Rotating the key is not built yet.
+
 ## Journal mode and foreign keys
 
 - The database runs in WAL mode with `synchronous=NORMAL`. Readers and writers no longer block each other, and a commit costs fewer SD-card syncs. A crash can lose the last few commits but cannot corrupt the file. WAL adds `pi-controller.db-wal` and `pi-controller.db-shm` beside the database: copy all three (or stop the controller first) if you copy files by hand, or use `VACUUM INTO` for a consistent copy.

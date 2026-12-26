@@ -54,6 +54,10 @@ pinned. See [Controller-to-agent security](rest.md#controller-to-agent-security)
 Passwords are 10 to 72 characters. A refresh token works once, and every session
 ends seven days after sign-in, so people sign in again about once a week.
 
+### Stored tokens and kubeconfigs are sealed
+
+The first start takes a checked copy of the database, then seals agent tokens, K3s join tokens and kubeconfigs with `secrets.key`. Back that file up, and read [Sealed secrets](database.md#sealed-secrets) before going back to an older build.
+
 ### The database changes mode on first start
 
 The first start on a database from an older version switches it to WAL mode and
