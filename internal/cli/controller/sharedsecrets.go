@@ -49,7 +49,8 @@ type sharedSecrets struct {
 // fleetSecretBox seals shared secrets under a key derived from the fleet
 // secret file.
 func fleetSecretBox(secretFile string) (*services.SecretBox, error) {
-	secret, err := fleetsecret.LoadStrict(secretFile)
+	// Weakness was judged (and warned about) when replication started.
+	secret, _, err := fleetsecret.Load(secretFile)
 	if err != nil {
 		return nil, fmt.Errorf("fleet.secret_file is needed to share secrets: %w", err)
 	}

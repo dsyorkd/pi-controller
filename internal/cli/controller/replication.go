@@ -58,6 +58,27 @@ func replicationIdentity(cfg *config.Config) (id, addr, dir string, err error) {
 	return id, addr, dir, nil
 }
 
+// checkFleetSecret refuses a weak secret only when a new fleet is being made. A
+// fleet that already runs on a weak one keeps starting, with the warning on every
+// start, so an upgrade never locks anyone out; replace the secret on all nodes
+// when convenient (`pi fleet secret`).
+func checkFleetSecret(path string, newFleet bool, log logger.Interface) error {
+	if newFleet {
+		if _, err := fleetsecret.LoadStrict(path); err != nil {
+			return fmt.Errorf("fleet.secret_file is not good enough for a new fleet: %w (make one with `pi fleet secret`)", err)
+		}
+		return nil
+	}
+	_, warnings, err := fleetsecret.Load(path)
+	if err != nil {
+		return fmt.Errorf("fleet.secret_file: %w", err)
+	}
+	for _, w := range warnings {
+		log.Warn(w)
+	}
+	return nil
+}
+
 // startReplication joins this node to the fleet's shared state when it is
 // enabled. The first node (bootstrap) seeds the group with the data it already
 // holds. A node that joins must start empty, because its own records would
@@ -70,14 +91,14 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 	if cfg.Fleet.SecretFile == "" {
 		return nil, fmt.Errorf("fleet.secret_file is required for replication: it protects the secrets the fleet shares")
 	}
-	if _, err := fleetsecret.LoadStrict(cfg.Fleet.SecretFile); err != nil {
-		return nil, fmt.Errorf("fleet.secret_file is not good enough for replication: %w (make one with `pi fleet secret`)", err)
-	}
 	id, addr, dir, err := replicationIdentity(cfg)
 	if err != nil {
 		return nil, err
 	}
 	first := !hasRaftState(dir)
+	if err := checkFleetSecret(cfg.Fleet.SecretFile, first && rc.Bootstrap, log); err != nil {
+		return nil, err
+	}
 	if first {
 		if err := prepareFirstStart(cfg, db, log); err != nil {
 			return nil, err
