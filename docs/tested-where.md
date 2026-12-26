@@ -29,10 +29,13 @@ noted), against the real program, in a throw-away container or runner.
 
 These tests drive the real tool when asked (`PI_*_REAL=1`) and were run by hand in
 an Ubuntu container while the feature was written. CI does not run them, so a later
-change could break them unnoticed: accounts and sudoers, scheduled jobs and logs,
-Wi-Fi, swap, certificates, locale, disk formatting and file systems, security
-settings, netplan, NetworkManager, ifupdown and dhcpcd networking. Only Ubuntu was
-used, so Debian, Fedora and other systems are untested for these.
+change could break them unnoticed: Wi-Fi and the Samba file server. They need a
+Wi-Fi radio stand-in or Docker with a Samba client, which the CI jobs above do not
+provide yet.
+
+Everything the CI jobs cover was run on Ubuntu 24.04, and the account,
+certificate, systemd, NetworkManager and swap tests on Debian 12 too. Fedora and
+other systems are untested.
 
 ## Run on real boards before 22 December
 
