@@ -2,6 +2,7 @@ package agentclient
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	pb "github.com/dsyorkd/pi-controller/proto"
@@ -100,4 +102,35 @@ func TestClosingAnIdleConnectionKeepsTheSavedCertificatePin(t *testing.T) {
 	fp, ok := pins.Pin(7)
 	assert.True(t, ok, "the pin is still there")
 	assert.Equal(t, "sha256:abc", fp)
+}
+
+// tokenOf is the bearer token a call to node would carry, or "" when it would carry none.
+func tokenOf(c *Client, node *models.Node) string {
+	md, _ := metadata.FromOutgoingContext(c.tokenCtx(context.Background(), node))
+	if v := md.Get("authorization"); len(v) > 0 {
+		return strings.TrimPrefix(v[0], "Bearer ")
+	}
+	return ""
+}
+
+func TestTheSharedDefaultTokenGoesOnlyToLegacyNodes(t *testing.T) {
+	legacyID := uint(1)
+	c := New(0, time.Second, WithToken("shared-default"), WithLegacy(func(n *models.Node) bool { return n.ID == legacyID }))
+
+	old := &models.Node{}
+	old.ID = legacyID
+	assert.Equal(t, "shared-default", tokenOf(c, old), "a node from before agent tokens still gets the shared one")
+
+	added := &models.Node{}
+	added.ID = 2
+	assert.Empty(t, tokenOf(c, added), "a node added later without its own token gets none")
+
+	own := &models.Node{AgentToken: "its-own"}
+	own.ID = 2
+	assert.Equal(t, "its-own", tokenOf(c, own))
+	own.ID = legacyID
+	assert.Equal(t, "its-own", tokenOf(c, own), "a node's own token always wins")
+
+	plain := New(0, time.Second, WithToken("shared-default"))
+	assert.Empty(t, tokenOf(plain, old), "without a legacy check the shared token is never sent")
 }
