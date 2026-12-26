@@ -1263,6 +1263,17 @@ func TestASelfTestChangeCarriesItsFields(t *testing.T) {
 	assert.Equal(t, "/dev/sda", agent.lastChange.SmartDev)
 }
 
+func TestAWatchdogChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"watchdog","watchdog_action":"set","watchdog_seconds":15}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	require.NotNil(t, agent.lastChange)
+	assert.Equal(t, "set", agent.lastChange.WatchdogAction)
+	assert.EqualValues(t, 15, agent.lastChange.WatchdogSeconds)
+}
+
 func TestTheLocaleViewIsAdminOnlyAndALocaleChangeCarriesItsFields(t *testing.T) {
 	agent := &fakeSystemAgent{}
 	srv, db := systemServer(t, agent)
