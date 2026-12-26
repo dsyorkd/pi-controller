@@ -41,7 +41,7 @@ type kroute struct {
 	dest   netip.Prefix
 	gw     netip.Addr // the zero Addr for a route on the link itself
 	dev    string
-	metric int32
+	metric uint32
 }
 
 // readRoutes reads the IPv4 routing table from /proc/net/route, where addresses are little-endian hex. Routes that
@@ -64,7 +64,7 @@ func readRoutes(fs netFS) []kroute {
 		dst, err2 := strconv.ParseUint(fl[1], 16, 32)
 		gw, err3 := strconv.ParseUint(fl[2], 16, 32)
 		mask, err4 := strconv.ParseUint(fl[7], 16, 32)
-		metric, err5 := strconv.ParseInt(fl[6], 10, 32)
+		metric, err5 := strconv.ParseUint(fl[6], 10, 32)
 		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || flags&0x1 == 0 {
 			continue
 		}
@@ -75,7 +75,7 @@ func readRoutes(fs netFS) []kroute {
 		}
 		bits := net.IPMask(le(mask).AsSlice())
 		ones, _ := bits.Size()
-		r := kroute{dest: netip.PrefixFrom(le(dst), ones), dev: fl[0], metric: int32(metric)}
+		r := kroute{dest: netip.PrefixFrom(le(dst), ones), dev: fl[0], metric: uint32(metric)}
 		if flags&0x2 != 0 { // RTF_GATEWAY
 			r.gw = le(gw)
 		}
@@ -141,25 +141,157 @@ func cleanRoute(c *pb.SystemChange) (routeWanted, error) {
 		}
 		w.via = a
 	}
-	if w.action == "route_add" {
-		if !w.via.IsValid() {
-			return w, status.Error(codes.InvalidArgument, "give the gateway the route goes through")
-		}
-		if m := int(c.GetRouteMetric()); m < 0 || m > routeMaxMetric {
-			return w, status.Errorf(codes.InvalidArgument, "the metric is between 0 and %d", routeMaxMetric)
-		} else {
-			w.metric = m
-		}
+	if w.action == "route_add" && !w.via.IsValid() {
+		return w, status.Error(codes.InvalidArgument, "give the gateway the route goes through")
+	}
+	if m := int(c.GetRouteMetric()); m < 0 || m > routeMaxMetric {
+		return w, status.Errorf(codes.InvalidArgument, "the metric is between 0 and %d", routeMaxMetric)
+	} else {
+		w.metric = m
 	}
 	return w, nil
 }
 
-func ipRouteArgs(r routeWanted, verb string) []string {
-	a := []string{"ip", "route", verb, r.dest.String(), "via", r.via.String(), "dev", r.dev}
-	if r.metric > 0 {
-		a = append(a, "metric", strconv.Itoa(r.metric))
+// ipRoute is one route as `ip -o route show` prints it, with the attributes this page can put back.
+type ipRoute struct {
+	dest   netip.Prefix
+	via    netip.Addr // the zero Addr for a route on the link itself
+	dev    string
+	metric uint32
+	proto  string
+	src    string
+	onlink bool
+}
+
+// routeArgs is the ip command that adds or deletes a route. The metric is always given, so a delete never means
+// "any metric".
+func routeArgs(verb string, r ipRoute) []string {
+	a := []string{"ip", "route", verb, r.dest.String(), "via", r.via.String(), "dev", r.dev, "metric", strconv.FormatUint(uint64(r.metric), 10)}
+	if verb == "add" {
+		if r.proto != "" {
+			a = append(a, "proto", r.proto)
+		}
+		if r.src != "" {
+			a = append(a, "src", r.src)
+		}
+		if r.onlink {
+			a = append(a, "onlink")
+		}
 	}
 	return a
+}
+
+func (w routeWanted) route() ipRoute {
+	return ipRoute{dest: w.dest, via: w.via, dev: w.dev, metric: uint32(w.metric)}
+}
+
+// parseIPRoute reads one line of `ip -4 -o route show to exact <dest> dev <dev>`. unsupported names an attribute that
+// is there but could not be put back by a rollback, or "".
+func parseIPRoute(line, dev string) (r ipRoute, unsupported string) {
+	f := strings.Fields(line)
+	if len(f) == 0 {
+		return r, "an empty line"
+	}
+	p, err := netip.ParsePrefix(f[0])
+	if err != nil {
+		a, err2 := netip.ParseAddr(f[0])
+		if err2 != nil || !a.Is4() {
+			return r, f[0]
+		}
+		p = netip.PrefixFrom(a, 32)
+	}
+	r.dest, r.dev = p, dev
+	for i := 1; i < len(f); i++ {
+		switch k := f[i]; k {
+		case "onlink":
+			r.onlink = true
+		case "via", "dev", "metric", "proto", "src":
+			if i+1 >= len(f) {
+				return r, k
+			}
+			i++
+			v := f[i]
+			switch k {
+			case "via":
+				a, err := netip.ParseAddr(v)
+				if err != nil || !a.Is4() {
+					return r, "via " + v
+				}
+				r.via = a
+			case "dev":
+				if v != dev {
+					return r, "dev " + v
+				}
+			case "metric":
+				m, err := strconv.ParseUint(v, 10, 32)
+				if err != nil {
+					return r, "metric " + v
+				}
+				r.metric = uint32(m)
+			case "proto":
+				if !reDev.MatchString(v) {
+					return r, "proto " + v
+				}
+				r.proto = v
+			default:
+				if a, err := netip.ParseAddr(v); err != nil || !a.Is4() {
+					return r, "src " + v
+				}
+				r.src = v
+			}
+		default:
+			return r, k
+		}
+	}
+	return r, ""
+}
+
+// listRoutes reads the routes to exactly this network on this interface with the ip tool, which, unlike the kernel's
+// table file, shows the preferred source and the flags.
+func listRoutes(ctx context.Context, e sysEnv, dest netip.Prefix, dev string) ([]ipRoute, string, error) {
+	out, err := e.run(ctx, "ip", "-4", "-o", "route", "show", "to", "exact", dest.String(), "dev", dev)
+	if err != nil {
+		return nil, "", fmt.Errorf("ip route show: %w", err)
+	}
+	var rs []ipRoute
+	for _, l := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		r, bad := parseIPRoute(l, dev)
+		if bad != "" {
+			return nil, bad, nil
+		}
+		rs = append(rs, r)
+	}
+	return rs, "", nil
+}
+
+// routeMatches is the route a delete acts on: exactly one, or why not.
+func routeMatches(ctx context.Context, e sysEnv, w routeWanted) (ipRoute, string) {
+	rs, bad, err := listRoutes(ctx, e, w.dest, w.dev)
+	if err != nil {
+		return ipRoute{}, err.Error()
+	}
+	if bad != "" {
+		return ipRoute{}, fmt.Sprintf("a route to %s through %s carries %q, which a roll back could not put back exactly, so it is not removed from here", w.dest, w.dev, bad)
+	}
+	var hit []ipRoute
+	for _, r := range rs {
+		if (w.via.IsValid() && r.via != w.via) || (w.metric > 0 && r.metric != uint32(w.metric)) {
+			continue
+		}
+		hit = append(hit, r)
+	}
+	switch {
+	case len(hit) == 0:
+		return ipRoute{}, fmt.Sprintf("there is no route to %s through %s", w.dest, w.dev)
+	case len(hit) > 1:
+		return ipRoute{}, fmt.Sprintf("%d routes to %s through %s match, so it is not clear which one to remove. Give the gateway and a metric above 0 that tell them apart; a route with metric 0 beside another one is not removed from here", len(hit), w.dest, w.dev)
+	case !hit[0].via.IsValid():
+		return ipRoute{}, "that is the route for a network the node is directly on, which comes with its address and is not removed from here"
+	}
+	return hit[0], ""
 }
 
 func devMTU(e sysEnv, dev string) int {
@@ -186,7 +318,7 @@ func routeRefusal(ctx context.Context, e sysEnv, w routeWanted) string {
 	case "route_add":
 		return routeAddRefusal(e, w)
 	}
-	return routeDelRefusal(e, w)
+	return routeDelRefusal(ctx, e, w)
 }
 
 func mtuRefusal(e sysEnv, w routeWanted) string {
@@ -210,7 +342,7 @@ func routeAddRefusal(e sysEnv, w routeWanted) string {
 	linked := false
 	for _, r := range table {
 		if r.gw.IsValid() {
-			if r.dest == w.dest && r.dev == w.dev && r.gw == w.via && int(r.metric) == w.metric {
+			if r.dest == w.dest && r.dev == w.dev && r.gw == w.via && r.metric == uint32(w.metric) {
 				return "that route is already there"
 			}
 			continue
@@ -231,27 +363,9 @@ func routeAddRefusal(e sysEnv, w routeWanted) string {
 	return ""
 }
 
-func routeDelRefusal(e sysEnv, w routeWanted) string {
-	for _, r := range readRoutes(e.fs) {
-		if r.dest != w.dest || r.dev != w.dev || (w.via.IsValid() && r.gw != w.via) {
-			continue
-		}
-		if !r.gw.IsValid() {
-			return "that is the route for a network the node is directly on, which comes with its address and is not removed from here"
-		}
-		return ""
-	}
-	return fmt.Sprintf("there is no route to %s through %s", w.dest, w.dev)
-}
-
-// findRoute is the table entry a delete acts on.
-func findRoute(e sysEnv, w routeWanted) (kroute, bool) {
-	for _, r := range readRoutes(e.fs) {
-		if r.dest == w.dest && r.dev == w.dev && r.gw.IsValid() && (!w.via.IsValid() || r.gw == w.via) {
-			return r, true
-		}
-	}
-	return kroute{}, false
+func routeDelRefusal(ctx context.Context, e sysEnv, w routeWanted) string {
+	_, why := routeMatches(ctx, e, w)
+	return why
 }
 
 func (routeChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemChangePlan, error) {
@@ -275,14 +389,14 @@ func (routeChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.
 	case "route_add":
 		p.Summary = fmt.Sprintf("Route %s through %s on %s until the node restarts", w.dest, w.via, w.dev)
 		p.Before, p.After = "no such route", fmt.Sprintf("%s via %s dev %s", w.dest, w.via, w.dev)
-		p.Steps = []string{strings.Join(ipRouteArgs(w, "add"), " ")}
+		p.Steps = []string{strings.Join(routeArgs("add", w.route()), " ")}
 		p.Warnings = append(routeAddWarnings(e, w), lasts)
 	default:
 		p.Summary = fmt.Sprintf("Remove the route to %s on %s until the node restarts", w.dest, w.dev)
 		p.Before, p.After = "the route is there", "no route to "+w.dest.String()+" through "+w.dev
-		if r, ok := findRoute(e, w); ok {
-			p.Before = fmt.Sprintf("%s via %s dev %s", r.dest, r.gw, r.dev)
-			p.Steps = []string{strings.Join(ipRouteArgs(routeWanted{dest: r.dest, via: r.gw, dev: r.dev, metric: int(r.metric)}, "del"), " ")}
+		if r, why := routeMatches(ctx, e, w); why == "" {
+			p.Before = strings.Join(routeArgs("add", r)[3:], " ")
+			p.Steps = []string{strings.Join(routeArgs("del", r), " ")}
 		}
 		p.Warnings = []string{"Traffic to " + w.dest.String() + " then follows the default route, or has none. A network manager or DHCP lease may add the route again by itself. " + lasts}
 	}
@@ -340,14 +454,13 @@ func (routeChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *s
 		old := strconv.Itoa(devMTU(e, w.dev))
 		return s.run(ctx, []string{"ip", "link", "set", "dev", w.dev, "mtu", old}, "ip", "link", "set", "dev", w.dev, "mtu", strconv.Itoa(w.mtu))
 	case "route_add":
-		return s.run(ctx, ipRouteArgs(w, "del"), ipRouteArgs(w, "add")...)
+		return s.run(ctx, routeArgs("del", w.route()), routeArgs("add", w.route())...)
 	}
-	r, ok := findRoute(e, w)
-	if !ok {
-		return fmt.Errorf("the route is gone")
+	r, why := routeMatches(ctx, e, w)
+	if why != "" {
+		return fmt.Errorf("%s", why)
 	}
-	old := routeWanted{dest: r.dest, via: r.gw, dev: r.dev, metric: int(r.metric)}
-	return s.run(ctx, ipRouteArgs(old, "add"), ipRouteArgs(old, "del")...)
+	return s.run(ctx, routeArgs("add", r), routeArgs("del", r)...)
 }
 
 func (routeChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error {
@@ -362,14 +475,20 @@ func (routeChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) err
 		}
 	case "route_add":
 		for _, r := range readRoutes(e.fs) {
-			if r.dest == w.dest && r.dev == w.dev && r.gw == w.via {
+			if r.dest == w.dest && r.dev == w.dev && r.gw == w.via && r.metric == uint32(w.metric) {
 				return nil
 			}
 		}
 		return fmt.Errorf("the node's routing table has no route to %s through %s", w.dest, w.via)
 	default:
-		if _, ok := findRoute(e, w); ok {
-			return fmt.Errorf("the route to %s is still there", w.dest)
+		rs, _, err := listRoutes(ctx, e, w.dest, w.dev)
+		if err != nil {
+			return err
+		}
+		for _, r := range rs {
+			if (!w.via.IsValid() || r.via == w.via) && (w.metric == 0 || r.metric == uint32(w.metric)) {
+				return fmt.Errorf("the route to %s is still there", w.dest)
+			}
 		}
 	}
 	return nil

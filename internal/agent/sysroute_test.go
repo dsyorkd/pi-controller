@@ -26,8 +26,11 @@ func hexLE(a netip.Addr) string {
 // MTUs follow the ip commands the changes run.
 type routeNode struct {
 	*changeEnv
-	rows []kroute
+	rows  []kroute
+	extra map[string]string // what `ip route show` prints besides the gateway and metric, by routeKey
 }
+
+func routeKey(r kroute) string { return fmt.Sprintf("%s|%s|%s|%d", r.dest, r.dev, r.gw, r.metric) }
 
 func (n *routeNode) write(t *testing.T) {
 	var b strings.Builder
@@ -46,7 +49,7 @@ func (n *routeNode) write(t *testing.T) {
 
 func newRouteNode(t *testing.T) *routeNode {
 	t.Helper()
-	n := &routeNode{changeEnv: newChangeEnv(t, "ip")}
+	n := &routeNode{changeEnv: newChangeEnv(t, "ip"), extra: map[string]string{}}
 	pre := netip.MustParsePrefix
 	n.rows = []kroute{
 		{dest: pre("0.0.0.0/0"), gw: netip.MustParseAddr("192.168.4.1"), dev: "eth0", metric: 100},
@@ -67,20 +70,38 @@ func newRouteNode(t *testing.T) *routeNode {
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		switch {
+		case len(args) >= 9 && args[0] == "-4" && args[3] == "show":
+			var b strings.Builder
+			for _, r := range n.rows {
+				if r.dest.String() != args[6] || r.dev != args[8] {
+					continue
+				}
+				b.WriteString(r.dest.String())
+				if r.gw.IsValid() {
+					b.WriteString(" via " + r.gw.String())
+				}
+				if x := n.extra[routeKey(r)]; x != "" {
+					b.WriteString(" " + x)
+				}
+				if r.metric > 0 {
+					fmt.Fprintf(&b, " metric %d", r.metric)
+				}
+				b.WriteString(" \n")
+			}
+			return []byte(b.String()), nil
 		case len(args) >= 6 && args[0] == "link" && args[1] == "set":
 			writeFile(t, n.fs.root, "sys/class/net/"+args[3]+"/mtu", args[5]+"\n")
-		case len(args) >= 6 && args[0] == "route":
-			r := kroute{dest: netip.MustParsePrefix(args[2]), gw: netip.MustParseAddr(args[4]), dev: args[6]}
-			if len(args) >= 9 {
-				m, _ := strconv.ParseInt(args[8], 10, 32)
-				r.metric = int32(m)
-			}
+		case len(args) >= 9 && args[0] == "route":
+			m, _ := strconv.ParseUint(args[8], 10, 32)
+			r := kroute{dest: netip.MustParsePrefix(args[2]), gw: netip.MustParseAddr(args[4]), dev: args[6], metric: uint32(m)}
 			if args[1] == "add" {
 				n.rows = append(n.rows, r)
+				n.extra[routeKey(r)] = strings.Join(args[9:], " ")
 			} else {
 				for i, x := range n.rows {
 					if x == r {
 						n.rows = append(n.rows[:i:i], n.rows[i+1:]...)
+						delete(n.extra, routeKey(r))
 						break
 					}
 				}
@@ -117,7 +138,7 @@ func TestTheRoutingTableIsReadFromTheKernelAndShownInTheNetworkView(t *testing.T
 	require.NotNil(t, def)
 	assert.Equal(t, "192.168.4.1", def.Gateway)
 	assert.Equal(t, "eth0", def.Interface)
-	assert.Equal(t, int32(100), def.Metric)
+	assert.Equal(t, uint32(100), def.Metric)
 }
 
 func TestRouteRequestsAreChecked(t *testing.T) {
@@ -253,4 +274,96 @@ func TestAnUnconfirmedMTUGoesBack(t *testing.T) {
 	require.NoError(t, routeChange{}.verify(ctx, n.sysEnv, mtuSet("eth1", 1400)))
 	require.Eventually(t, func() bool { g, _ := c.get(n.sysEnv, ch.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
 	assert.Equal(t, 1500, devMTU(n.sysEnv, "eth1"))
+}
+
+func TestARouteWithTheLargestMetricIsStillSeenAndChecked(t *testing.T) {
+	ctx := context.Background()
+	n := newRouteNode(t)
+	n.rows[3].metric = 4294967295
+	n.write(t)
+	var seen bool
+	for _, r := range networkRoutes(n.fs) {
+		if r.Dest == "10.9.0.0/16" {
+			seen = true
+			assert.Equal(t, uint32(4294967295), r.Metric)
+		}
+	}
+	assert.True(t, seen, "the route is in the network view")
+	assert.Len(t, readRoutes(n.fs), 4)
+	// it is found, so it can be removed (it is the only one to that network) and is put back with its metric
+	c := newChanges(t)
+	ch, err := c.apply(ctx, n.sysEnv, routeDel("10.9.0.0/16", "", "eth1"), 1)
+	require.NoError(t, err)
+	assert.Contains(t, n.commands(), "ip route del 10.9.0.0/16 via 172.16.0.5 dev eth1 metric 4294967295")
+	require.Eventually(t, func() bool { g, _ := c.get(n.sysEnv, ch.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
+	assert.Contains(t, n.commands(), "ip route add 10.9.0.0/16 via 172.16.0.5 dev eth1 metric 4294967295")
+	var back uint32
+	for _, r := range readRoutes(n.fs) {
+		if r.dest.String() == "10.9.0.0/16" {
+			back = r.metric
+		}
+	}
+	assert.Equal(t, uint32(4294967295), back)
+}
+
+func TestARouteThatHasASourceAddressOrFlagsComesBackExactly(t *testing.T) {
+	ctx := context.Background()
+	n := newRouteNode(t)
+	key := routeKey(n.rows[3])
+	n.extra[key] = "proto static src 172.16.0.1 onlink"
+	c := newChanges(t)
+	ch, err := c.apply(ctx, n.sysEnv, routeDel("10.9.0.0/16", "", "eth1"), 1)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { g, _ := c.get(n.sysEnv, ch.ChangeId); return g != nil && g.State == changeReverted }, 10*time.Second, 20*time.Millisecond)
+	assert.Contains(t, n.commands(), "ip route add 10.9.0.0/16 via 172.16.0.5 dev eth1 metric 0 proto static src 172.16.0.1 onlink")
+	assert.Equal(t, "proto static src 172.16.0.1 onlink", n.extra[key], "the route has all it had")
+}
+
+func TestARouteWithAnAttributeThatCannotBePutBackIsNotRemoved(t *testing.T) {
+	ctx := context.Background()
+	n := newRouteNode(t)
+	for _, extra := range []string{"scope link", "realm 5", "table 100", "mtu 1400", "linkdown", "nexthop"} {
+		n.extra[routeKey(n.rows[3])] = extra
+		p, err := routeChange{}.plan(ctx, n.sysEnv, routeDel("10.9.0.0/16", "", "eth1"))
+		require.NoError(t, err)
+		assert.Contains(t, p.Refused, "could not put back exactly", extra)
+		assert.Contains(t, p.Refused, strings.Fields(extra)[0], extra)
+	}
+	for _, c := range n.commands() {
+		assert.NotContains(t, c, "route del", "nothing was removed")
+	}
+}
+
+func TestTwoRoutesThatDifferOnlyInMetricAreToldApartAndNeverGuessed(t *testing.T) {
+	ctx := context.Background()
+	n := newRouteNode(t)
+	n.rows[3].metric = 7
+	n.rows = append(n.rows, kroute{dest: n.rows[3].dest, gw: n.rows[3].gw, dev: "eth1", metric: 9})
+	n.write(t)
+	p, _ := routeChange{}.plan(ctx, n.sysEnv, routeDel("10.9.0.0/16", "", "eth1"))
+	assert.Contains(t, p.Refused, "2 routes")
+	for _, m := range []int32{7, 9} {
+		del := routeDel("10.9.0.0/16", "172.16.0.5", "eth1")
+		del.RouteMetric = m
+		p, _ = routeChange{}.plan(ctx, n.sysEnv, del)
+		require.Empty(t, p.Refused)
+		assert.Contains(t, p.Steps[0], fmt.Sprintf("metric %d", m), "the plan shows the route that will be removed")
+	}
+	c := newChanges(t)
+	del := routeDel("10.9.0.0/16", "172.16.0.5", "eth1")
+	del.RouteMetric = 9
+	st, err := c.apply(ctx, n.sysEnv, del, 60)
+	require.NoError(t, err)
+	_, err = c.confirm(n.sysEnv, st.ChangeId)
+	require.NoError(t, err)
+	assert.Contains(t, n.commands(), "ip route del 10.9.0.0/16 via 172.16.0.5 dev eth1 metric 9")
+	rest := 0
+	for _, r := range readRoutes(n.fs) {
+		if r.dest.String() == "10.9.0.0/16" {
+			rest++
+			assert.Equal(t, uint32(7), r.metric, "the other route is left alone")
+		}
+	}
+	assert.Equal(t, 1, rest)
+	require.NoError(t, routeChange{}.verify(ctx, n.sysEnv, del))
 }

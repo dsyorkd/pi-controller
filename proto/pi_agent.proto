@@ -232,7 +232,7 @@ message NetworkRoute {
   string dest = 1;                 // 10.20.0.0/16, or 0.0.0.0/0 for the default route
   string gateway = 2;              // empty for a route on the link itself
   string interface = 3;
-  int32 metric = 4;
+  uint32 metric = 4;               // the full unsigned range the kernel allows
 }
 
 message NetworkNeighbor {
