@@ -29,7 +29,7 @@ func newTestApps(t *testing.T, runner *fakeRunner) *AppManager {
 	old := primaryAddress
 	primaryAddress = func() string { return "192.168.4.20" }
 	t.Cleanup(func() { primaryAddress = old })
-	m.fetch = func(context.Context, string) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
+	m.script = func(string) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
 	return m
 }
 

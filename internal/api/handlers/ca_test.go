@@ -59,3 +59,41 @@ func TestCAHandlerFlow(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, call(r, "GET", "/ca/requests/nope", "").Code)
 	assert.Equal(t, http.StatusOK, call(r, "GET", "/ca/requests", "").Code)
 }
+
+// A body that is not valid JSON is refused instead of being read as an empty one, so a typo in ttl_days never
+// approves with the default lifetime. A body left out entirely is still fine.
+func TestCAHandlerRefusesAMalformedBody(t *testing.T) {
+	cfg := storage.DefaultConfig()
+	cfg.Path = filepath.Join(t.TempDir(), "t.db")
+	db, err := storage.New(cfg, logger.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	h := NewCAHandler(services.NewCAService(db, t.TempDir()), nil, logger.Default())
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/ca", h.Init)
+	r.POST("/ca/requests/:id/approve", h.Approve)
+	r.POST("/ca/requests/:id/deny", h.Deny)
+
+	for path, wrongType := range map[string]string{
+		"/ca":                    `{"name":5}`,
+		"/ca/requests/x/approve": `{"ttl_days":"thirty"}`,
+		"/ca/requests/x/deny":    `{"reason":5}`,
+	} {
+		w := call(r, "POST", path, `{"ttl_days":`)
+		assert.Equal(t, http.StatusBadRequest, w.Code, path)
+		assert.Contains(t, w.Body.String(), "not valid JSON", path)
+		assert.Equal(t, http.StatusBadRequest, call(r, "POST", path, wrongType).Code, path+" with the wrong type")
+	}
+	assert.Equal(t, http.StatusOK, call(r, "POST", "/ca", "").Code, "an empty body creates the CA")
+}
+
+func TestClusterCAEnableRefusesAMalformedBody(t *testing.T) {
+	h := NewClusterCAHandler(&services.ClusterCAService{}, nil, logger.Default())
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/clusters/:id/ca", h.Enable)
+
+	assert.Equal(t, http.StatusBadRequest, call(r, "POST", "/clusters/1/ca", `{"domains":`).Code)
+	assert.Equal(t, http.StatusBadRequest, call(r, "POST", "/clusters/1/ca", `{"domains":"apps.lab.home.arpa"}`).Code, "domains must be a list")
+}

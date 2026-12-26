@@ -62,21 +62,20 @@ func newTestK3s(t *testing.T, runner *fakeRunner) (*K3sManager, K3sPaths) {
 	t.Helper()
 	dir := t.TempDir()
 	paths := K3sPaths{
-		Binary:           filepath.Join(dir, "k3s"),
-		ServerUnit:       filepath.Join(dir, "k3s.service"),
-		AgentUnit:        filepath.Join(dir, "k3s-agent.service"),
-		NodeToken:        filepath.Join(dir, "node-token"),
-		Kubeconfig:       filepath.Join(dir, "k3s.yaml"),
-		UninstallServer:  filepath.Join(dir, "k3s-uninstall.sh"),
-		UninstallAgent:   filepath.Join(dir, "k3s-agent-uninstall.sh"),
-		ScriptDir:        dir,
-		InstallScriptURL: "https://example.invalid/install",
+		Binary:          filepath.Join(dir, "k3s"),
+		ServerUnit:      filepath.Join(dir, "k3s.service"),
+		AgentUnit:       filepath.Join(dir, "k3s-agent.service"),
+		NodeToken:       filepath.Join(dir, "node-token"),
+		Kubeconfig:      filepath.Join(dir, "k3s.yaml"),
+		UninstallServer: filepath.Join(dir, "k3s-uninstall.sh"),
+		UninstallAgent:  filepath.Join(dir, "k3s-agent-uninstall.sh"),
+		ScriptDir:       dir,
 	}
 	m := NewK3sManager(logger.Default())
 	m.paths = paths
 	m.runner = runner
 	m.units = installUnits{}
-	m.fetch = func(context.Context, string) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
+	m.script = func(string) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
 	return m, paths
 }
 

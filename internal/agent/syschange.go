@@ -69,12 +69,13 @@ const (
 	changeKindCertificate = "certificate"
 	changeKindMac         = "mac"
 	changeKindFirmware    = "firmware"
+	changeKindCPU         = "cpu"
 	netbootRefusedReason  = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
 // undoStep is one thing that puts a step of a change back.
 type undoStep struct {
-	Op        string   `json:"op"`                   // file, link, keyfile or cmd
+	Op        string   `json:"op"`                   // file, link, keyfile, sysfs or cmd
 	Path      string   `json:"path,omitempty"`       // file and link
 	Content   []byte   `json:"content,omitempty"`    // file: what it held
 	Absent    bool     `json:"absent,omitempty"`     // file or link: it did not exist
@@ -136,6 +137,33 @@ func (s *stepper) writeFile(p string, data []byte, mode os.FileMode) error {
 	s.rec.Undo = append(s.rec.Undo, step)
 	s.save()
 	return atomicWrite(full, data, mode)
+}
+
+// writeSysfs writes a kernel setting (a sysfs attribute) in place. Such a file is not replaced by a rename, and it is
+// never created: a setting the kernel does not have is an error.
+func writeSysfs(full string, data []byte) error {
+	f, err := os.OpenFile(full, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// setSysfs sets a kernel setting that is a file, remembering what it held. The undo is saved before the write, and
+// writing the old value back is safe to repeat.
+func (s *stepper) setSysfs(p, value string) error {
+	full := s.e.fs.path(p)
+	old, err := os.ReadFile(full)
+	if err != nil {
+		return err
+	}
+	s.rec.Undo = append(s.rec.Undo, undoStep{Op: "sysfs", Path: p, Content: old})
+	s.save()
+	return writeSysfs(full, []byte(value))
 }
 
 // setLink points a symlink somewhere else, remembering where it pointed.
@@ -298,6 +326,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return macChange{}, nil
 	case changeKindFirmware:
 		return firmwareChange{}, nil
+	case changeKindCPU:
+		return cpuChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -432,6 +462,11 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 					errs = append(errs, err)
 				}
 			} else if err := atomicWrite(full, u.Content, os.FileMode(u.Mode)); err != nil {
+				errs = append(errs, err)
+			}
+		case "sysfs":
+			// A kernel setting that is a file: written in place (it cannot be replaced by a rename), never created.
+			if err := writeSysfs(e.fs.path(u.Path), u.Content); err != nil && !errors.Is(err, os.ErrNotExist) {
 				errs = append(errs, err)
 			}
 		case "keyfile":
@@ -1004,6 +1039,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindMac + ":" + ch.GetMacName()
 	case changeKindFirmware:
 		return changeKindFirmware
+	case changeKindCPU:
+		return changeKindCPU
 	}
 	return ""
 }

@@ -165,8 +165,12 @@ type Config struct {
 	// entries) every this many entries, so a node that was away has to install
 	// one. Zero leaves Raft's defaults.
 	CompactEvery int
-	// TLS, when set, encrypts and authenticates all Raft traffic.
+	// TLS encrypts and authenticates all Raft traffic. It is required: without
+	// it anyone on the network could join the group and write to every node.
 	TLS *TLS
+	// PlaintextForTests allows a nil TLS, so tests need no certificates. Nothing
+	// outside tests may set it.
+	PlaintextForTests bool
 }
 
 // Node is a member of the replicated group.
@@ -200,6 +204,9 @@ type Node struct {
 func Start(cfg Config) (*Node, error) {
 	if cfg.ID == "" || cfg.Addr == "" || cfg.DataDir == "" || cfg.Store == nil {
 		return nil, errors.New("replicated: ID, Addr, DataDir and Store are required")
+	}
+	if cfg.TLS == nil && !cfg.PlaintextForTests {
+		return nil, errors.New("replicated: TLS is required, because Raft traffic without it is open to anyone on the network")
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, err

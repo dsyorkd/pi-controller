@@ -59,7 +59,47 @@ func TestCleanupKeepsABusyUsersLimiter(t *testing.T) {
 	for i := 0; i < 95; i++ {
 		lim.Allow()
 	}
-	rl.lastClean = time.Now().Add(-time.Hour)
 	rl.cleanup()
 	assert.Same(t, lim, rl.getLimiter("user:7"))
+}
+
+func TestRateLimitHeadersShowTheCallersOwnBudgetAndRetryTime(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	l := logrus.New()
+	l.SetLevel(logrus.PanicLevel)
+	cfg := DefaultRateLimitConfig()
+	cfg.BurstSize = 1
+	rl := NewRateLimiter(cfg, l)
+	defer rl.Stop()
+	r := gin.New()
+	r.Use(rl.RateLimit())
+	r.GET("/x", func(c *gin.Context) { c.Status(200) })
+	call := func(bearer bool) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/x", nil)
+		req.RemoteAddr = "203.0.113.9:1"
+		if bearer {
+			req.Header.Set("Authorization", "Bearer x")
+		}
+		r.ServeHTTP(w, req)
+		return w
+	}
+	assert.Equal(t, "60", call(false).Header().Get("X-RateLimit-Limit"))
+	w := call(false)
+	assert.Equal(t, 429, w.Code)
+	assert.Equal(t, "1", w.Header().Get("Retry-After"))
+	assert.Equal(t, "600", call(true).Header().Get("X-RateLimit-Limit"))
+}
+
+func TestCleanupDropsAnIdleLimiterOnTheFirstPassAndStopEndsTheLoop(t *testing.T) {
+	l := logrus.New()
+	l.SetLevel(logrus.PanicLevel)
+	cfg := DefaultRateLimitConfig()
+	cfg.CleanupInterval = time.Hour
+	rl := NewRateLimiter(cfg, l)
+	rl.getLimiter("ip:1.2.3.4")
+	rl.cleanup()
+	assert.Empty(t, rl.limiters)
+	rl.Stop()
+	rl.Stop() // a second call must not panic
 }
