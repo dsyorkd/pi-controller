@@ -511,3 +511,31 @@ func TestABackupIsNeverOverwritten(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before, after, "the earlier backup is untouched")
 }
+
+// A first start that stops before it has shared the node's records (a busy port,
+// a crash) is finished on the next start, even though the Raft log already exists.
+func TestAFirstStartThatDidNotFinishSharingIsFinishedOnTheNextStart(t *testing.T) {
+	log := logger.Default()
+	db := testDB(t)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-03", IPAddress: "10.0.0.3", MACAddress: "aa:00:00:00:00:03"}).Error)
+	cfg := replConfig(t, "pi-03", 18570, true)
+	seeded := func() int64 {
+		var n int64
+		require.NoError(t, db.DB().Model(&models.Setting{}).Where("key = ?", seededSetting).Count(&n).Error)
+		return n
+	}
+
+	node, err := startReplication(cfg, db, log)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, seeded(), "the first start records that it shared its records")
+	require.NoError(t, node.Close())
+
+	// Make it look as if the start had stopped just before the record was written.
+	require.NoError(t, db.DB().Where("key = ?", seededSetting).Delete(&models.Setting{}).Error)
+	require.Zero(t, seeded())
+
+	node, err = startReplication(cfg, db, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = node.Close() })
+	assert.EqualValues(t, 1, seeded(), "the next start shared them after all")
+}

@@ -29,7 +29,7 @@ func TestTheSurvivorOfALostMajorityCanBeRecovered(t *testing.T) {
 	raftDir := filepath.Join(survivor.dir, "raft")
 	require.NoError(t, Recover(raftDir, survivor.id, survivor.addr, survivor.store))
 
-	n, err := Start(Config{ID: survivor.id, Addr: survivor.addr, DataDir: raftDir, Store: survivor.store, Fast: true})
+	n, err := Start(Config{ID: survivor.id, Addr: survivor.addr, DataDir: raftDir, Store: survivor.store, Fast: true, PlaintextForTests: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	survivor.node = n
