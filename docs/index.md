@@ -4,6 +4,12 @@ Pi Controller turns a handful of Linux machines, Raspberry Pi boards included,
 into a fleet you manage from one web page: approve new nodes, look after each
 node's disks, services and network, build a K3s cluster, and deploy apps.
 
+## Start here
+
+*   [Getting started](getting-started.md): from a blank machine to your first node and first project.
+*   [Upgrading](upgrading.md): what changes people notice from one version to the next.
+*   [What is tested where](tested-where.md): what runs in CI only and has not been tried on real hardware.
+
 ## How it works
 
 *   [System overview](overview.md)
