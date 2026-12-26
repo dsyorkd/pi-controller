@@ -1381,6 +1381,76 @@ func (x *NetworkInterfaceInfo) GetSpeedMbps() int64 {
 	return 0
 }
 
+// An IPv4 route from the kernel's table (/proc/net/route).
+type NetworkRoute struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	Dest      string `protobuf:"bytes,1,opt,name=dest,proto3" json:"dest,omitempty"`       // 10.20.0.0/16, or 0.0.0.0/0 for the default route
+	Gateway   string `protobuf:"bytes,2,opt,name=gateway,proto3" json:"gateway,omitempty"` // empty for a route on the link itself
+	Interface string `protobuf:"bytes,3,opt,name=interface,proto3" json:"interface,omitempty"`
+	Metric    uint32 `protobuf:"varint,4,opt,name=metric,proto3" json:"metric,omitempty"` // the full unsigned range the kernel allows
+}
+
+func (x *NetworkRoute) Reset() {
+	*x = NetworkRoute{}
+	mi := &file_pi_agent_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NetworkRoute) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NetworkRoute) ProtoMessage() {}
+
+func (x *NetworkRoute) ProtoReflect() protoreflect.Message {
+	mi := &file_pi_agent_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NetworkRoute.ProtoReflect.Descriptor instead.
+func (*NetworkRoute) Descriptor() ([]byte, []int) {
+	return file_pi_agent_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *NetworkRoute) GetDest() string {
+	if x != nil {
+		return x.Dest
+	}
+	return ""
+}
+
+func (x *NetworkRoute) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *NetworkRoute) GetInterface() string {
+	if x != nil {
+		return x.Interface
+	}
+	return ""
+}
+
+func (x *NetworkRoute) GetMetric() uint32 {
+	if x != nil {
+		return x.Metric
+	}
+	return 0
+}
+
 type NetworkNeighbor struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache
@@ -1393,7 +1463,7 @@ type NetworkNeighbor struct {
 
 func (x *NetworkNeighbor) Reset() {
 	*x = NetworkNeighbor{}
-	mi := &file_pi_agent_proto_msgTypes[17]
+	mi := &file_pi_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1405,7 +1475,7 @@ func (x *NetworkNeighbor) String() string {
 func (*NetworkNeighbor) ProtoMessage() {}
 
 func (x *NetworkNeighbor) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[17]
+	mi := &file_pi_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1418,7 +1488,7 @@ func (x *NetworkNeighbor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkNeighbor.ProtoReflect.Descriptor instead.
 func (*NetworkNeighbor) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{17}
+	return file_pi_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *NetworkNeighbor) GetIp() string {
@@ -1453,11 +1523,12 @@ type GetNetworkInfoResponse struct {
 	DnsServers              []string                `protobuf:"bytes,4,rep,name=dns_servers,json=dnsServers,proto3" json:"dns_servers,omitempty"`
 	Neighbors               []*NetworkNeighbor      `protobuf:"bytes,5,rep,name=neighbors,proto3" json:"neighbors,omitempty"` // ARP table entries
 	Timestamp               *timestamppb.Timestamp  `protobuf:"bytes,6,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	Routes                  []*NetworkRoute         `protobuf:"bytes,7,rep,name=routes,proto3" json:"routes,omitempty"`
 }
 
 func (x *GetNetworkInfoResponse) Reset() {
 	*x = GetNetworkInfoResponse{}
-	mi := &file_pi_agent_proto_msgTypes[18]
+	mi := &file_pi_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1469,7 +1540,7 @@ func (x *GetNetworkInfoResponse) String() string {
 func (*GetNetworkInfoResponse) ProtoMessage() {}
 
 func (x *GetNetworkInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[18]
+	mi := &file_pi_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1482,7 +1553,7 @@ func (x *GetNetworkInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetNetworkInfoResponse.ProtoReflect.Descriptor instead.
 func (*GetNetworkInfoResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{18}
+	return file_pi_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GetNetworkInfoResponse) GetInterfaces() []*NetworkInterfaceInfo {
@@ -1527,6 +1598,13 @@ func (x *GetNetworkInfoResponse) GetTimestamp() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *GetNetworkInfoResponse) GetRoutes() []*NetworkRoute {
+	if x != nil {
+		return x.Routes
+	}
+	return nil
+}
+
 // Read-only operating system inventory. Every collector is best effort: a part
 // that cannot be read leaves its field empty and adds a line to warnings.
 type GetSystemInventoryRequest struct {
@@ -1537,7 +1615,7 @@ type GetSystemInventoryRequest struct {
 
 func (x *GetSystemInventoryRequest) Reset() {
 	*x = GetSystemInventoryRequest{}
-	mi := &file_pi_agent_proto_msgTypes[19]
+	mi := &file_pi_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1549,7 +1627,7 @@ func (x *GetSystemInventoryRequest) String() string {
 func (*GetSystemInventoryRequest) ProtoMessage() {}
 
 func (x *GetSystemInventoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[19]
+	mi := &file_pi_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1562,7 +1640,7 @@ func (x *GetSystemInventoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSystemInventoryRequest.ProtoReflect.Descriptor instead.
 func (*GetSystemInventoryRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{19}
+	return file_pi_agent_proto_rawDescGZIP(), []int{20}
 }
 
 type BlockDeviceInfo struct {
@@ -1585,7 +1663,7 @@ type BlockDeviceInfo struct {
 
 func (x *BlockDeviceInfo) Reset() {
 	*x = BlockDeviceInfo{}
-	mi := &file_pi_agent_proto_msgTypes[20]
+	mi := &file_pi_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1597,7 +1675,7 @@ func (x *BlockDeviceInfo) String() string {
 func (*BlockDeviceInfo) ProtoMessage() {}
 
 func (x *BlockDeviceInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[20]
+	mi := &file_pi_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1610,7 +1688,7 @@ func (x *BlockDeviceInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlockDeviceInfo.ProtoReflect.Descriptor instead.
 func (*BlockDeviceInfo) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{20}
+	return file_pi_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *BlockDeviceInfo) GetName() string {
@@ -1707,7 +1785,7 @@ type MountInfo struct {
 
 func (x *MountInfo) Reset() {
 	*x = MountInfo{}
-	mi := &file_pi_agent_proto_msgTypes[21]
+	mi := &file_pi_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1719,7 +1797,7 @@ func (x *MountInfo) String() string {
 func (*MountInfo) ProtoMessage() {}
 
 func (x *MountInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[21]
+	mi := &file_pi_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1732,7 +1810,7 @@ func (x *MountInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MountInfo.ProtoReflect.Descriptor instead.
 func (*MountInfo) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{21}
+	return file_pi_agent_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *MountInfo) GetSource() string {
@@ -1806,7 +1884,7 @@ type ServiceInfo struct {
 
 func (x *ServiceInfo) Reset() {
 	*x = ServiceInfo{}
-	mi := &file_pi_agent_proto_msgTypes[22]
+	mi := &file_pi_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1818,7 +1896,7 @@ func (x *ServiceInfo) String() string {
 func (*ServiceInfo) ProtoMessage() {}
 
 func (x *ServiceInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[22]
+	mi := &file_pi_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1831,7 +1909,7 @@ func (x *ServiceInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceInfo.ProtoReflect.Descriptor instead.
 func (*ServiceInfo) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{22}
+	return file_pi_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ServiceInfo) GetName() string {
@@ -1888,7 +1966,7 @@ type PackageUpdateInfo struct {
 
 func (x *PackageUpdateInfo) Reset() {
 	*x = PackageUpdateInfo{}
-	mi := &file_pi_agent_proto_msgTypes[23]
+	mi := &file_pi_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1900,7 +1978,7 @@ func (x *PackageUpdateInfo) String() string {
 func (*PackageUpdateInfo) ProtoMessage() {}
 
 func (x *PackageUpdateInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[23]
+	mi := &file_pi_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1913,7 +1991,7 @@ func (x *PackageUpdateInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PackageUpdateInfo.ProtoReflect.Descriptor instead.
 func (*PackageUpdateInfo) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{23}
+	return file_pi_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *PackageUpdateInfo) GetName() string {
@@ -1951,7 +2029,7 @@ type TimeInfo struct {
 
 func (x *TimeInfo) Reset() {
 	*x = TimeInfo{}
-	mi := &file_pi_agent_proto_msgTypes[24]
+	mi := &file_pi_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1963,7 +2041,7 @@ func (x *TimeInfo) String() string {
 func (*TimeInfo) ProtoMessage() {}
 
 func (x *TimeInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[24]
+	mi := &file_pi_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1976,7 +2054,7 @@ func (x *TimeInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TimeInfo.ProtoReflect.Descriptor instead.
 func (*TimeInfo) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{24}
+	return file_pi_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *TimeInfo) GetTimezone() string {
@@ -2026,7 +2104,7 @@ type DNSInfo struct {
 
 func (x *DNSInfo) Reset() {
 	*x = DNSInfo{}
-	mi := &file_pi_agent_proto_msgTypes[25]
+	mi := &file_pi_agent_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2038,7 +2116,7 @@ func (x *DNSInfo) String() string {
 func (*DNSInfo) ProtoMessage() {}
 
 func (x *DNSInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[25]
+	mi := &file_pi_agent_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2051,7 +2129,7 @@ func (x *DNSInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DNSInfo.ProtoReflect.Descriptor instead.
 func (*DNSInfo) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{25}
+	return file_pi_agent_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *DNSInfo) GetServers() []string {
@@ -2099,7 +2177,7 @@ type GetSystemInventoryResponse struct {
 
 func (x *GetSystemInventoryResponse) Reset() {
 	*x = GetSystemInventoryResponse{}
-	mi := &file_pi_agent_proto_msgTypes[26]
+	mi := &file_pi_agent_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2111,7 +2189,7 @@ func (x *GetSystemInventoryResponse) String() string {
 func (*GetSystemInventoryResponse) ProtoMessage() {}
 
 func (x *GetSystemInventoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[26]
+	mi := &file_pi_agent_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2124,7 +2202,7 @@ func (x *GetSystemInventoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSystemInventoryResponse.ProtoReflect.Descriptor instead.
 func (*GetSystemInventoryResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{26}
+	return file_pi_agent_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *GetSystemInventoryResponse) GetHostname() string {
@@ -2243,7 +2321,7 @@ type ServiceActionRequest struct {
 
 func (x *ServiceActionRequest) Reset() {
 	*x = ServiceActionRequest{}
-	mi := &file_pi_agent_proto_msgTypes[27]
+	mi := &file_pi_agent_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2255,7 +2333,7 @@ func (x *ServiceActionRequest) String() string {
 func (*ServiceActionRequest) ProtoMessage() {}
 
 func (x *ServiceActionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[27]
+	mi := &file_pi_agent_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2268,7 +2346,7 @@ func (x *ServiceActionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceActionRequest.ProtoReflect.Descriptor instead.
 func (*ServiceActionRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{27}
+	return file_pi_agent_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ServiceActionRequest) GetUnit() string {
@@ -2295,7 +2373,7 @@ type ServiceActionResponse struct {
 
 func (x *ServiceActionResponse) Reset() {
 	*x = ServiceActionResponse{}
-	mi := &file_pi_agent_proto_msgTypes[28]
+	mi := &file_pi_agent_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2307,7 +2385,7 @@ func (x *ServiceActionResponse) String() string {
 func (*ServiceActionResponse) ProtoMessage() {}
 
 func (x *ServiceActionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[28]
+	mi := &file_pi_agent_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2320,7 +2398,7 @@ func (x *ServiceActionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceActionResponse.ProtoReflect.Descriptor instead.
 func (*ServiceActionResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{28}
+	return file_pi_agent_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ServiceActionResponse) GetService() *ServiceInfo {
@@ -2341,7 +2419,7 @@ type GetServiceLogsRequest struct {
 
 func (x *GetServiceLogsRequest) Reset() {
 	*x = GetServiceLogsRequest{}
-	mi := &file_pi_agent_proto_msgTypes[29]
+	mi := &file_pi_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2353,7 +2431,7 @@ func (x *GetServiceLogsRequest) String() string {
 func (*GetServiceLogsRequest) ProtoMessage() {}
 
 func (x *GetServiceLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[29]
+	mi := &file_pi_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2366,7 +2444,7 @@ func (x *GetServiceLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetServiceLogsRequest.ProtoReflect.Descriptor instead.
 func (*GetServiceLogsRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{29}
+	return file_pi_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetServiceLogsRequest) GetUnit() string {
@@ -2393,7 +2471,7 @@ type GetServiceLogsResponse struct {
 
 func (x *GetServiceLogsResponse) Reset() {
 	*x = GetServiceLogsResponse{}
-	mi := &file_pi_agent_proto_msgTypes[30]
+	mi := &file_pi_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2405,7 +2483,7 @@ func (x *GetServiceLogsResponse) String() string {
 func (*GetServiceLogsResponse) ProtoMessage() {}
 
 func (x *GetServiceLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[30]
+	mi := &file_pi_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2418,7 +2496,7 @@ func (x *GetServiceLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetServiceLogsResponse.ProtoReflect.Descriptor instead.
 func (*GetServiceLogsResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{30}
+	return file_pi_agent_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *GetServiceLogsResponse) GetLines() []string {
@@ -2436,7 +2514,7 @@ type GetFirewallRequest struct {
 
 func (x *GetFirewallRequest) Reset() {
 	*x = GetFirewallRequest{}
-	mi := &file_pi_agent_proto_msgTypes[31]
+	mi := &file_pi_agent_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2448,7 +2526,7 @@ func (x *GetFirewallRequest) String() string {
 func (*GetFirewallRequest) ProtoMessage() {}
 
 func (x *GetFirewallRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[31]
+	mi := &file_pi_agent_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2461,7 +2539,7 @@ func (x *GetFirewallRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFirewallRequest.ProtoReflect.Descriptor instead.
 func (*GetFirewallRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{31}
+	return file_pi_agent_proto_rawDescGZIP(), []int{32}
 }
 
 // FirewallRule is one rule a person wrote, in the plainest terms the node's firewall tool allows.
@@ -2482,7 +2560,7 @@ type FirewallRule struct {
 
 func (x *FirewallRule) Reset() {
 	*x = FirewallRule{}
-	mi := &file_pi_agent_proto_msgTypes[32]
+	mi := &file_pi_agent_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2494,7 +2572,7 @@ func (x *FirewallRule) String() string {
 func (*FirewallRule) ProtoMessage() {}
 
 func (x *FirewallRule) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[32]
+	mi := &file_pi_agent_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2507,7 +2585,7 @@ func (x *FirewallRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FirewallRule.ProtoReflect.Descriptor instead.
 func (*FirewallRule) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{32}
+	return file_pi_agent_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *FirewallRule) GetText() string {
@@ -2580,7 +2658,7 @@ type ListeningPort struct {
 
 func (x *ListeningPort) Reset() {
 	*x = ListeningPort{}
-	mi := &file_pi_agent_proto_msgTypes[33]
+	mi := &file_pi_agent_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2592,7 +2670,7 @@ func (x *ListeningPort) String() string {
 func (*ListeningPort) ProtoMessage() {}
 
 func (x *ListeningPort) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[33]
+	mi := &file_pi_agent_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2605,7 +2683,7 @@ func (x *ListeningPort) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListeningPort.ProtoReflect.Descriptor instead.
 func (*ListeningPort) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{33}
+	return file_pi_agent_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ListeningPort) GetProtocol() string {
@@ -2659,7 +2737,7 @@ type GetFirewallResponse struct {
 
 func (x *GetFirewallResponse) Reset() {
 	*x = GetFirewallResponse{}
-	mi := &file_pi_agent_proto_msgTypes[34]
+	mi := &file_pi_agent_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2671,7 +2749,7 @@ func (x *GetFirewallResponse) String() string {
 func (*GetFirewallResponse) ProtoMessage() {}
 
 func (x *GetFirewallResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[34]
+	mi := &file_pi_agent_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2684,7 +2762,7 @@ func (x *GetFirewallResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFirewallResponse.ProtoReflect.Descriptor instead.
 func (*GetFirewallResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{34}
+	return file_pi_agent_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *GetFirewallResponse) GetBackend() string {
@@ -2801,7 +2879,7 @@ type FirewallFamily struct {
 
 func (x *FirewallFamily) Reset() {
 	*x = FirewallFamily{}
-	mi := &file_pi_agent_proto_msgTypes[35]
+	mi := &file_pi_agent_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2813,7 +2891,7 @@ func (x *FirewallFamily) String() string {
 func (*FirewallFamily) ProtoMessage() {}
 
 func (x *FirewallFamily) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[35]
+	mi := &file_pi_agent_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2826,7 +2904,7 @@ func (x *FirewallFamily) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FirewallFamily.ProtoReflect.Descriptor instead.
 func (*FirewallFamily) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{35}
+	return file_pi_agent_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *FirewallFamily) GetFamily() string {
@@ -2883,7 +2961,7 @@ type ExposedPort struct {
 
 func (x *ExposedPort) Reset() {
 	*x = ExposedPort{}
-	mi := &file_pi_agent_proto_msgTypes[36]
+	mi := &file_pi_agent_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2895,7 +2973,7 @@ func (x *ExposedPort) String() string {
 func (*ExposedPort) ProtoMessage() {}
 
 func (x *ExposedPort) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[36]
+	mi := &file_pi_agent_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2908,7 +2986,7 @@ func (x *ExposedPort) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExposedPort.ProtoReflect.Descriptor instead.
 func (*ExposedPort) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{36}
+	return file_pi_agent_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ExposedPort) GetProtocol() string {
@@ -2970,7 +3048,7 @@ type GetDiskHealthRequest struct {
 
 func (x *GetDiskHealthRequest) Reset() {
 	*x = GetDiskHealthRequest{}
-	mi := &file_pi_agent_proto_msgTypes[37]
+	mi := &file_pi_agent_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2982,7 +3060,7 @@ func (x *GetDiskHealthRequest) String() string {
 func (*GetDiskHealthRequest) ProtoMessage() {}
 
 func (x *GetDiskHealthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[37]
+	mi := &file_pi_agent_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2995,7 +3073,7 @@ func (x *GetDiskHealthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDiskHealthRequest.ProtoReflect.Descriptor instead.
 func (*GetDiskHealthRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{37}
+	return file_pi_agent_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *GetDiskHealthRequest) GetRefresh() bool {
@@ -3028,7 +3106,7 @@ type DiskHealth struct {
 
 func (x *DiskHealth) Reset() {
 	*x = DiskHealth{}
-	mi := &file_pi_agent_proto_msgTypes[38]
+	mi := &file_pi_agent_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3040,7 +3118,7 @@ func (x *DiskHealth) String() string {
 func (*DiskHealth) ProtoMessage() {}
 
 func (x *DiskHealth) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[38]
+	mi := &file_pi_agent_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3053,7 +3131,7 @@ func (x *DiskHealth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiskHealth.ProtoReflect.Descriptor instead.
 func (*DiskHealth) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{38}
+	return file_pi_agent_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *DiskHealth) GetDevice() string {
@@ -3153,7 +3231,7 @@ type GetDiskHealthResponse struct {
 
 func (x *GetDiskHealthResponse) Reset() {
 	*x = GetDiskHealthResponse{}
-	mi := &file_pi_agent_proto_msgTypes[39]
+	mi := &file_pi_agent_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3165,7 +3243,7 @@ func (x *GetDiskHealthResponse) String() string {
 func (*GetDiskHealthResponse) ProtoMessage() {}
 
 func (x *GetDiskHealthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[39]
+	mi := &file_pi_agent_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3178,7 +3256,7 @@ func (x *GetDiskHealthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDiskHealthResponse.ProtoReflect.Descriptor instead.
 func (*GetDiskHealthResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{39}
+	return file_pi_agent_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *GetDiskHealthResponse) GetDisks() []*DiskHealth {
@@ -3221,7 +3299,7 @@ type StartPackageJobRequest struct {
 
 func (x *StartPackageJobRequest) Reset() {
 	*x = StartPackageJobRequest{}
-	mi := &file_pi_agent_proto_msgTypes[40]
+	mi := &file_pi_agent_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3233,7 +3311,7 @@ func (x *StartPackageJobRequest) String() string {
 func (*StartPackageJobRequest) ProtoMessage() {}
 
 func (x *StartPackageJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[40]
+	mi := &file_pi_agent_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3246,7 +3324,7 @@ func (x *StartPackageJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartPackageJobRequest.ProtoReflect.Descriptor instead.
 func (*StartPackageJobRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{40}
+	return file_pi_agent_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *StartPackageJobRequest) GetAction() string {
@@ -3280,7 +3358,7 @@ type StartPackageJobResponse struct {
 
 func (x *StartPackageJobResponse) Reset() {
 	*x = StartPackageJobResponse{}
-	mi := &file_pi_agent_proto_msgTypes[41]
+	mi := &file_pi_agent_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3292,7 +3370,7 @@ func (x *StartPackageJobResponse) String() string {
 func (*StartPackageJobResponse) ProtoMessage() {}
 
 func (x *StartPackageJobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[41]
+	mi := &file_pi_agent_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3305,7 +3383,7 @@ func (x *StartPackageJobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartPackageJobResponse.ProtoReflect.Descriptor instead.
 func (*StartPackageJobResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{41}
+	return file_pi_agent_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *StartPackageJobResponse) GetJobId() string {
@@ -3326,7 +3404,7 @@ type GetPackageJobRequest struct {
 
 func (x *GetPackageJobRequest) Reset() {
 	*x = GetPackageJobRequest{}
-	mi := &file_pi_agent_proto_msgTypes[42]
+	mi := &file_pi_agent_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3338,7 +3416,7 @@ func (x *GetPackageJobRequest) String() string {
 func (*GetPackageJobRequest) ProtoMessage() {}
 
 func (x *GetPackageJobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[42]
+	mi := &file_pi_agent_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3351,7 +3429,7 @@ func (x *GetPackageJobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPackageJobRequest.ProtoReflect.Descriptor instead.
 func (*GetPackageJobRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{42}
+	return file_pi_agent_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *GetPackageJobRequest) GetJobId() string {
@@ -3387,7 +3465,7 @@ type PackageJobStatus struct {
 
 func (x *PackageJobStatus) Reset() {
 	*x = PackageJobStatus{}
-	mi := &file_pi_agent_proto_msgTypes[43]
+	mi := &file_pi_agent_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3399,7 +3477,7 @@ func (x *PackageJobStatus) String() string {
 func (*PackageJobStatus) ProtoMessage() {}
 
 func (x *PackageJobStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[43]
+	mi := &file_pi_agent_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3412,7 +3490,7 @@ func (x *PackageJobStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PackageJobStatus.ProtoReflect.Descriptor instead.
 func (*PackageJobStatus) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{43}
+	return file_pi_agent_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *PackageJobStatus) GetJobId() string {
@@ -3500,7 +3578,7 @@ type PackagePreview struct {
 
 func (x *PackagePreview) Reset() {
 	*x = PackagePreview{}
-	mi := &file_pi_agent_proto_msgTypes[44]
+	mi := &file_pi_agent_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3512,7 +3590,7 @@ func (x *PackagePreview) String() string {
 func (*PackagePreview) ProtoMessage() {}
 
 func (x *PackagePreview) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[44]
+	mi := &file_pi_agent_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3525,7 +3603,7 @@ func (x *PackagePreview) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PackagePreview.ProtoReflect.Descriptor instead.
 func (*PackagePreview) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{44}
+	return file_pi_agent_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *PackagePreview) GetSimulated() bool {
@@ -3568,7 +3646,7 @@ type PackageRemoval struct {
 
 func (x *PackageRemoval) Reset() {
 	*x = PackageRemoval{}
-	mi := &file_pi_agent_proto_msgTypes[45]
+	mi := &file_pi_agent_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3580,7 +3658,7 @@ func (x *PackageRemoval) String() string {
 func (*PackageRemoval) ProtoMessage() {}
 
 func (x *PackageRemoval) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[45]
+	mi := &file_pi_agent_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3593,7 +3671,7 @@ func (x *PackageRemoval) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PackageRemoval.ProtoReflect.Descriptor instead.
 func (*PackageRemoval) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{45}
+	return file_pi_agent_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *PackageRemoval) GetName() string {
@@ -3697,11 +3775,17 @@ type SystemChange struct {
 	JournaldAction     string   `protobuf:"bytes,72,opt,name=journald_action,json=journaldAction,proto3" json:"journald_action,omitempty"`                  // kind "journald": set_limits or clear_limits (the size and age limits of the system journal)
 	JournaldMaxUseMb   int32    `protobuf:"varint,73,opt,name=journald_max_use_mb,json=journaldMaxUseMb,proto3" json:"journald_max_use_mb,omitempty"`       // set_limits: the most disk the journal may use, in megabytes; 0 leaves it as it is
 	JournaldMaxAgeDays int32    `protobuf:"varint,74,opt,name=journald_max_age_days,json=journaldMaxAgeDays,proto3" json:"journald_max_age_days,omitempty"` // set_limits: the oldest entry kept, in days; 0 leaves it as it is
+	RouteAction        string   `protobuf:"bytes,75,opt,name=route_action,json=routeAction,proto3" json:"route_action,omitempty"`                           // kind "route": mtu_set, route_add or route_del (until the node restarts)
+	RouteDev           string   `protobuf:"bytes,76,opt,name=route_dev,json=routeDev,proto3" json:"route_dev,omitempty"`                                    // the interface
+	RouteMtu           int32    `protobuf:"varint,77,opt,name=route_mtu,json=routeMtu,proto3" json:"route_mtu,omitempty"`                                   // mtu_set: the size in bytes
+	RouteDest          string   `protobuf:"bytes,78,opt,name=route_dest,json=routeDest,proto3" json:"route_dest,omitempty"`                                 // route_add and route_del: the network, for example 10.20.0.0/16
+	RouteVia           string   `protobuf:"bytes,79,opt,name=route_via,json=routeVia,proto3" json:"route_via,omitempty"`                                    // route_add: the gateway; route_del: the gateway of the route, when it must be told apart
+	RouteMetric        int32    `protobuf:"varint,80,opt,name=route_metric,json=routeMetric,proto3" json:"route_metric,omitempty"`                          // route_add: the metric, 0 for the default
 }
 
 func (x *SystemChange) Reset() {
 	*x = SystemChange{}
-	mi := &file_pi_agent_proto_msgTypes[46]
+	mi := &file_pi_agent_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3713,7 +3797,7 @@ func (x *SystemChange) String() string {
 func (*SystemChange) ProtoMessage() {}
 
 func (x *SystemChange) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[46]
+	mi := &file_pi_agent_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3726,7 +3810,7 @@ func (x *SystemChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SystemChange.ProtoReflect.Descriptor instead.
 func (*SystemChange) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{46}
+	return file_pi_agent_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *SystemChange) GetKind() string {
@@ -4247,6 +4331,48 @@ func (x *SystemChange) GetJournaldMaxAgeDays() int32 {
 	return 0
 }
 
+func (x *SystemChange) GetRouteAction() string {
+	if x != nil {
+		return x.RouteAction
+	}
+	return ""
+}
+
+func (x *SystemChange) GetRouteDev() string {
+	if x != nil {
+		return x.RouteDev
+	}
+	return ""
+}
+
+func (x *SystemChange) GetRouteMtu() int32 {
+	if x != nil {
+		return x.RouteMtu
+	}
+	return 0
+}
+
+func (x *SystemChange) GetRouteDest() string {
+	if x != nil {
+		return x.RouteDest
+	}
+	return ""
+}
+
+func (x *SystemChange) GetRouteVia() string {
+	if x != nil {
+		return x.RouteVia
+	}
+	return ""
+}
+
+func (x *SystemChange) GetRouteMetric() int32 {
+	if x != nil {
+		return x.RouteMetric
+	}
+	return 0
+}
+
 // SystemChangePlan is what a change would do, worked out without doing it.
 type SystemChangePlan struct {
 	state         protoimpl.MessageState
@@ -4267,7 +4393,7 @@ type SystemChangePlan struct {
 
 func (x *SystemChangePlan) Reset() {
 	*x = SystemChangePlan{}
-	mi := &file_pi_agent_proto_msgTypes[47]
+	mi := &file_pi_agent_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4279,7 +4405,7 @@ func (x *SystemChangePlan) String() string {
 func (*SystemChangePlan) ProtoMessage() {}
 
 func (x *SystemChangePlan) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[47]
+	mi := &file_pi_agent_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4292,7 +4418,7 @@ func (x *SystemChangePlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SystemChangePlan.ProtoReflect.Descriptor instead.
 func (*SystemChangePlan) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{47}
+	return file_pi_agent_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *SystemChangePlan) GetSummary() string {
@@ -4376,7 +4502,7 @@ type ApplySystemChangeRequest struct {
 
 func (x *ApplySystemChangeRequest) Reset() {
 	*x = ApplySystemChangeRequest{}
-	mi := &file_pi_agent_proto_msgTypes[48]
+	mi := &file_pi_agent_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4388,7 +4514,7 @@ func (x *ApplySystemChangeRequest) String() string {
 func (*ApplySystemChangeRequest) ProtoMessage() {}
 
 func (x *ApplySystemChangeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[48]
+	mi := &file_pi_agent_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4401,7 +4527,7 @@ func (x *ApplySystemChangeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplySystemChangeRequest.ProtoReflect.Descriptor instead.
 func (*ApplySystemChangeRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{48}
+	return file_pi_agent_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ApplySystemChangeRequest) GetChange() *SystemChange {
@@ -4428,7 +4554,7 @@ type ConfirmSystemChangeRequest struct {
 
 func (x *ConfirmSystemChangeRequest) Reset() {
 	*x = ConfirmSystemChangeRequest{}
-	mi := &file_pi_agent_proto_msgTypes[49]
+	mi := &file_pi_agent_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4440,7 +4566,7 @@ func (x *ConfirmSystemChangeRequest) String() string {
 func (*ConfirmSystemChangeRequest) ProtoMessage() {}
 
 func (x *ConfirmSystemChangeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[49]
+	mi := &file_pi_agent_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4453,7 +4579,7 @@ func (x *ConfirmSystemChangeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfirmSystemChangeRequest.ProtoReflect.Descriptor instead.
 func (*ConfirmSystemChangeRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{49}
+	return file_pi_agent_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ConfirmSystemChangeRequest) GetChangeId() string {
@@ -4473,7 +4599,7 @@ type GetSystemChangeRequest struct {
 
 func (x *GetSystemChangeRequest) Reset() {
 	*x = GetSystemChangeRequest{}
-	mi := &file_pi_agent_proto_msgTypes[50]
+	mi := &file_pi_agent_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4485,7 +4611,7 @@ func (x *GetSystemChangeRequest) String() string {
 func (*GetSystemChangeRequest) ProtoMessage() {}
 
 func (x *GetSystemChangeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[50]
+	mi := &file_pi_agent_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4498,7 +4624,7 @@ func (x *GetSystemChangeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSystemChangeRequest.ProtoReflect.Descriptor instead.
 func (*GetSystemChangeRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{50}
+	return file_pi_agent_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *GetSystemChangeRequest) GetChangeId() string {
@@ -4524,7 +4650,7 @@ type PowerRequest struct {
 
 func (x *PowerRequest) Reset() {
 	*x = PowerRequest{}
-	mi := &file_pi_agent_proto_msgTypes[51]
+	mi := &file_pi_agent_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4536,7 +4662,7 @@ func (x *PowerRequest) String() string {
 func (*PowerRequest) ProtoMessage() {}
 
 func (x *PowerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[51]
+	mi := &file_pi_agent_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4549,7 +4675,7 @@ func (x *PowerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PowerRequest.ProtoReflect.Descriptor instead.
 func (*PowerRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{51}
+	return file_pi_agent_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *PowerRequest) GetAction() string {
@@ -4607,7 +4733,7 @@ type PowerPlan struct {
 
 func (x *PowerPlan) Reset() {
 	*x = PowerPlan{}
-	mi := &file_pi_agent_proto_msgTypes[52]
+	mi := &file_pi_agent_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4619,7 +4745,7 @@ func (x *PowerPlan) String() string {
 func (*PowerPlan) ProtoMessage() {}
 
 func (x *PowerPlan) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[52]
+	mi := &file_pi_agent_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4632,7 +4758,7 @@ func (x *PowerPlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PowerPlan.ProtoReflect.Descriptor instead.
 func (*PowerPlan) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{52}
+	return file_pi_agent_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *PowerPlan) GetAction() string {
@@ -4718,7 +4844,7 @@ type PowerStatus struct {
 
 func (x *PowerStatus) Reset() {
 	*x = PowerStatus{}
-	mi := &file_pi_agent_proto_msgTypes[53]
+	mi := &file_pi_agent_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4730,7 +4856,7 @@ func (x *PowerStatus) String() string {
 func (*PowerStatus) ProtoMessage() {}
 
 func (x *PowerStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[53]
+	mi := &file_pi_agent_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4743,7 +4869,7 @@ func (x *PowerStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PowerStatus.ProtoReflect.Descriptor instead.
 func (*PowerStatus) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{53}
+	return file_pi_agent_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *PowerStatus) GetAction() string {
@@ -4787,7 +4913,7 @@ type SystemChangeStatus struct {
 
 func (x *SystemChangeStatus) Reset() {
 	*x = SystemChangeStatus{}
-	mi := &file_pi_agent_proto_msgTypes[54]
+	mi := &file_pi_agent_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4799,7 +4925,7 @@ func (x *SystemChangeStatus) String() string {
 func (*SystemChangeStatus) ProtoMessage() {}
 
 func (x *SystemChangeStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[54]
+	mi := &file_pi_agent_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4812,7 +4938,7 @@ func (x *SystemChangeStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SystemChangeStatus.ProtoReflect.Descriptor instead.
 func (*SystemChangeStatus) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{54}
+	return file_pi_agent_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *SystemChangeStatus) GetChangeId() string {
@@ -4887,7 +5013,7 @@ type GetSystemMetricsRequest struct {
 
 func (x *GetSystemMetricsRequest) Reset() {
 	*x = GetSystemMetricsRequest{}
-	mi := &file_pi_agent_proto_msgTypes[55]
+	mi := &file_pi_agent_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4899,7 +5025,7 @@ func (x *GetSystemMetricsRequest) String() string {
 func (*GetSystemMetricsRequest) ProtoMessage() {}
 
 func (x *GetSystemMetricsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[55]
+	mi := &file_pi_agent_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4912,7 +5038,7 @@ func (x *GetSystemMetricsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSystemMetricsRequest.ProtoReflect.Descriptor instead.
 func (*GetSystemMetricsRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{55}
+	return file_pi_agent_proto_rawDescGZIP(), []int{56}
 }
 
 type GetSystemMetricsResponse struct {
@@ -4926,7 +5052,7 @@ type GetSystemMetricsResponse struct {
 
 func (x *GetSystemMetricsResponse) Reset() {
 	*x = GetSystemMetricsResponse{}
-	mi := &file_pi_agent_proto_msgTypes[56]
+	mi := &file_pi_agent_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4938,7 +5064,7 @@ func (x *GetSystemMetricsResponse) String() string {
 func (*GetSystemMetricsResponse) ProtoMessage() {}
 
 func (x *GetSystemMetricsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[56]
+	mi := &file_pi_agent_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4951,7 +5077,7 @@ func (x *GetSystemMetricsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSystemMetricsResponse.ProtoReflect.Descriptor instead.
 func (*GetSystemMetricsResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{56}
+	return file_pi_agent_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *GetSystemMetricsResponse) GetMetrics() *SystemMetrics {
@@ -4978,7 +5104,7 @@ type StreamSystemMetricsRequest struct {
 
 func (x *StreamSystemMetricsRequest) Reset() {
 	*x = StreamSystemMetricsRequest{}
-	mi := &file_pi_agent_proto_msgTypes[57]
+	mi := &file_pi_agent_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4990,7 +5116,7 @@ func (x *StreamSystemMetricsRequest) String() string {
 func (*StreamSystemMetricsRequest) ProtoMessage() {}
 
 func (x *StreamSystemMetricsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[57]
+	mi := &file_pi_agent_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5003,7 +5129,7 @@ func (x *StreamSystemMetricsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamSystemMetricsRequest.ProtoReflect.Descriptor instead.
 func (*StreamSystemMetricsRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{57}
+	return file_pi_agent_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *StreamSystemMetricsRequest) GetIntervalSeconds() int32 {
@@ -5024,7 +5150,7 @@ type SystemMetricsResponse struct {
 
 func (x *SystemMetricsResponse) Reset() {
 	*x = SystemMetricsResponse{}
-	mi := &file_pi_agent_proto_msgTypes[58]
+	mi := &file_pi_agent_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5036,7 +5162,7 @@ func (x *SystemMetricsResponse) String() string {
 func (*SystemMetricsResponse) ProtoMessage() {}
 
 func (x *SystemMetricsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[58]
+	mi := &file_pi_agent_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5049,7 +5175,7 @@ func (x *SystemMetricsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SystemMetricsResponse.ProtoReflect.Descriptor instead.
 func (*SystemMetricsResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{58}
+	return file_pi_agent_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *SystemMetricsResponse) GetMetrics() *SystemMetrics {
@@ -5090,7 +5216,7 @@ type SystemMetrics struct {
 
 func (x *SystemMetrics) Reset() {
 	*x = SystemMetrics{}
-	mi := &file_pi_agent_proto_msgTypes[59]
+	mi := &file_pi_agent_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5102,7 +5228,7 @@ func (x *SystemMetrics) String() string {
 func (*SystemMetrics) ProtoMessage() {}
 
 func (x *SystemMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[59]
+	mi := &file_pi_agent_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5115,7 +5241,7 @@ func (x *SystemMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SystemMetrics.ProtoReflect.Descriptor instead.
 func (*SystemMetrics) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{59}
+	return file_pi_agent_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *SystemMetrics) GetCpu() *CPUMetrics {
@@ -5182,7 +5308,7 @@ type CPUMetrics struct {
 
 func (x *CPUMetrics) Reset() {
 	*x = CPUMetrics{}
-	mi := &file_pi_agent_proto_msgTypes[60]
+	mi := &file_pi_agent_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5194,7 +5320,7 @@ func (x *CPUMetrics) String() string {
 func (*CPUMetrics) ProtoMessage() {}
 
 func (x *CPUMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[60]
+	mi := &file_pi_agent_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5207,7 +5333,7 @@ func (x *CPUMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CPUMetrics.ProtoReflect.Descriptor instead.
 func (*CPUMetrics) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{60}
+	return file_pi_agent_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *CPUMetrics) GetUsagePercent() float64 {
@@ -5271,7 +5397,7 @@ type MemoryMetrics struct {
 
 func (x *MemoryMetrics) Reset() {
 	*x = MemoryMetrics{}
-	mi := &file_pi_agent_proto_msgTypes[61]
+	mi := &file_pi_agent_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5283,7 +5409,7 @@ func (x *MemoryMetrics) String() string {
 func (*MemoryMetrics) ProtoMessage() {}
 
 func (x *MemoryMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[61]
+	mi := &file_pi_agent_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5296,7 +5422,7 @@ func (x *MemoryMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MemoryMetrics.ProtoReflect.Descriptor instead.
 func (*MemoryMetrics) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{61}
+	return file_pi_agent_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *MemoryMetrics) GetTotalBytes() uint64 {
@@ -5389,7 +5515,7 @@ type DiskMetrics struct {
 
 func (x *DiskMetrics) Reset() {
 	*x = DiskMetrics{}
-	mi := &file_pi_agent_proto_msgTypes[62]
+	mi := &file_pi_agent_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5401,7 +5527,7 @@ func (x *DiskMetrics) String() string {
 func (*DiskMetrics) ProtoMessage() {}
 
 func (x *DiskMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[62]
+	mi := &file_pi_agent_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5414,7 +5540,7 @@ func (x *DiskMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiskMetrics.ProtoReflect.Descriptor instead.
 func (*DiskMetrics) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{62}
+	return file_pi_agent_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *DiskMetrics) GetDevice() string {
@@ -5512,7 +5638,7 @@ type NetworkMetrics struct {
 
 func (x *NetworkMetrics) Reset() {
 	*x = NetworkMetrics{}
-	mi := &file_pi_agent_proto_msgTypes[63]
+	mi := &file_pi_agent_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5524,7 +5650,7 @@ func (x *NetworkMetrics) String() string {
 func (*NetworkMetrics) ProtoMessage() {}
 
 func (x *NetworkMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[63]
+	mi := &file_pi_agent_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5537,7 +5663,7 @@ func (x *NetworkMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkMetrics.ProtoReflect.Descriptor instead.
 func (*NetworkMetrics) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{63}
+	return file_pi_agent_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *NetworkMetrics) GetInterface() string {
@@ -5613,7 +5739,7 @@ type ThermalMetrics struct {
 
 func (x *ThermalMetrics) Reset() {
 	*x = ThermalMetrics{}
-	mi := &file_pi_agent_proto_msgTypes[64]
+	mi := &file_pi_agent_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5625,7 +5751,7 @@ func (x *ThermalMetrics) String() string {
 func (*ThermalMetrics) ProtoMessage() {}
 
 func (x *ThermalMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[64]
+	mi := &file_pi_agent_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5638,7 +5764,7 @@ func (x *ThermalMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ThermalMetrics.ProtoReflect.Descriptor instead.
 func (*ThermalMetrics) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{64}
+	return file_pi_agent_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *ThermalMetrics) GetZones() []*ThermalZone {
@@ -5661,7 +5787,7 @@ type ThermalZone struct {
 
 func (x *ThermalZone) Reset() {
 	*x = ThermalZone{}
-	mi := &file_pi_agent_proto_msgTypes[65]
+	mi := &file_pi_agent_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5673,7 +5799,7 @@ func (x *ThermalZone) String() string {
 func (*ThermalZone) ProtoMessage() {}
 
 func (x *ThermalZone) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[65]
+	mi := &file_pi_agent_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5686,7 +5812,7 @@ func (x *ThermalZone) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ThermalZone.ProtoReflect.Descriptor instead.
 func (*ThermalZone) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{65}
+	return file_pi_agent_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *ThermalZone) GetName() string {
@@ -5729,7 +5855,7 @@ type LoadMetrics struct {
 
 func (x *LoadMetrics) Reset() {
 	*x = LoadMetrics{}
-	mi := &file_pi_agent_proto_msgTypes[66]
+	mi := &file_pi_agent_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5741,7 +5867,7 @@ func (x *LoadMetrics) String() string {
 func (*LoadMetrics) ProtoMessage() {}
 
 func (x *LoadMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[66]
+	mi := &file_pi_agent_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5754,7 +5880,7 @@ func (x *LoadMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoadMetrics.ProtoReflect.Descriptor instead.
 func (*LoadMetrics) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{66}
+	return file_pi_agent_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *LoadMetrics) GetLoad1() float64 {
@@ -5792,7 +5918,7 @@ type ProcessMetrics struct {
 
 func (x *ProcessMetrics) Reset() {
 	*x = ProcessMetrics{}
-	mi := &file_pi_agent_proto_msgTypes[67]
+	mi := &file_pi_agent_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5804,7 +5930,7 @@ func (x *ProcessMetrics) String() string {
 func (*ProcessMetrics) ProtoMessage() {}
 
 func (x *ProcessMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[67]
+	mi := &file_pi_agent_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5817,7 +5943,7 @@ func (x *ProcessMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessMetrics.ProtoReflect.Descriptor instead.
 func (*ProcessMetrics) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{67}
+	return file_pi_agent_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *ProcessMetrics) GetTotal() uint32 {
@@ -5879,7 +6005,7 @@ type InstallK3SRequest struct {
 
 func (x *InstallK3SRequest) Reset() {
 	*x = InstallK3SRequest{}
-	mi := &file_pi_agent_proto_msgTypes[68]
+	mi := &file_pi_agent_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5891,7 +6017,7 @@ func (x *InstallK3SRequest) String() string {
 func (*InstallK3SRequest) ProtoMessage() {}
 
 func (x *InstallK3SRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[68]
+	mi := &file_pi_agent_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5904,7 +6030,7 @@ func (x *InstallK3SRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstallK3SRequest.ProtoReflect.Descriptor instead.
 func (*InstallK3SRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{68}
+	return file_pi_agent_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *InstallK3SRequest) GetRole() K3SRole {
@@ -5988,7 +6114,7 @@ type InstallK3SResponse struct {
 
 func (x *InstallK3SResponse) Reset() {
 	*x = InstallK3SResponse{}
-	mi := &file_pi_agent_proto_msgTypes[69]
+	mi := &file_pi_agent_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6000,7 +6126,7 @@ func (x *InstallK3SResponse) String() string {
 func (*InstallK3SResponse) ProtoMessage() {}
 
 func (x *InstallK3SResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[69]
+	mi := &file_pi_agent_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6013,7 +6139,7 @@ func (x *InstallK3SResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstallK3SResponse.ProtoReflect.Descriptor instead.
 func (*InstallK3SResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{69}
+	return file_pi_agent_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *InstallK3SResponse) GetAccepted() bool {
@@ -6038,7 +6164,7 @@ type UninstallK3SRequest struct {
 
 func (x *UninstallK3SRequest) Reset() {
 	*x = UninstallK3SRequest{}
-	mi := &file_pi_agent_proto_msgTypes[70]
+	mi := &file_pi_agent_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6050,7 +6176,7 @@ func (x *UninstallK3SRequest) String() string {
 func (*UninstallK3SRequest) ProtoMessage() {}
 
 func (x *UninstallK3SRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[70]
+	mi := &file_pi_agent_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6063,7 +6189,7 @@ func (x *UninstallK3SRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UninstallK3SRequest.ProtoReflect.Descriptor instead.
 func (*UninstallK3SRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{70}
+	return file_pi_agent_proto_rawDescGZIP(), []int{71}
 }
 
 type UninstallK3SResponse struct {
@@ -6077,7 +6203,7 @@ type UninstallK3SResponse struct {
 
 func (x *UninstallK3SResponse) Reset() {
 	*x = UninstallK3SResponse{}
-	mi := &file_pi_agent_proto_msgTypes[71]
+	mi := &file_pi_agent_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6089,7 +6215,7 @@ func (x *UninstallK3SResponse) String() string {
 func (*UninstallK3SResponse) ProtoMessage() {}
 
 func (x *UninstallK3SResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[71]
+	mi := &file_pi_agent_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6102,7 +6228,7 @@ func (x *UninstallK3SResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UninstallK3SResponse.ProtoReflect.Descriptor instead.
 func (*UninstallK3SResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{71}
+	return file_pi_agent_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *UninstallK3SResponse) GetAccepted() bool {
@@ -6132,7 +6258,7 @@ type GetK3SStatusRequest struct {
 
 func (x *GetK3SStatusRequest) Reset() {
 	*x = GetK3SStatusRequest{}
-	mi := &file_pi_agent_proto_msgTypes[72]
+	mi := &file_pi_agent_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6144,7 +6270,7 @@ func (x *GetK3SStatusRequest) String() string {
 func (*GetK3SStatusRequest) ProtoMessage() {}
 
 func (x *GetK3SStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[72]
+	mi := &file_pi_agent_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6157,7 +6283,7 @@ func (x *GetK3SStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetK3SStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetK3SStatusRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{72}
+	return file_pi_agent_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *GetK3SStatusRequest) GetIncludeCredentials() bool {
@@ -6182,7 +6308,7 @@ type GetK3SStatusResponse struct {
 
 func (x *GetK3SStatusResponse) Reset() {
 	*x = GetK3SStatusResponse{}
-	mi := &file_pi_agent_proto_msgTypes[73]
+	mi := &file_pi_agent_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6194,7 +6320,7 @@ func (x *GetK3SStatusResponse) String() string {
 func (*GetK3SStatusResponse) ProtoMessage() {}
 
 func (x *GetK3SStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[73]
+	mi := &file_pi_agent_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6207,7 +6333,7 @@ func (x *GetK3SStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetK3SStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetK3SStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{73}
+	return file_pi_agent_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *GetK3SStatusResponse) GetPhase() K3SPhase {
@@ -6263,7 +6389,7 @@ type DeployAppRequest struct {
 
 func (x *DeployAppRequest) Reset() {
 	*x = DeployAppRequest{}
-	mi := &file_pi_agent_proto_msgTypes[74]
+	mi := &file_pi_agent_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6275,7 +6401,7 @@ func (x *DeployAppRequest) String() string {
 func (*DeployAppRequest) ProtoMessage() {}
 
 func (x *DeployAppRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[74]
+	mi := &file_pi_agent_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6288,7 +6414,7 @@ func (x *DeployAppRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeployAppRequest.ProtoReflect.Descriptor instead.
 func (*DeployAppRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{74}
+	return file_pi_agent_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *DeployAppRequest) GetApp() string {
@@ -6316,7 +6442,7 @@ type DeployAppResponse struct {
 
 func (x *DeployAppResponse) Reset() {
 	*x = DeployAppResponse{}
-	mi := &file_pi_agent_proto_msgTypes[75]
+	mi := &file_pi_agent_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6328,7 +6454,7 @@ func (x *DeployAppResponse) String() string {
 func (*DeployAppResponse) ProtoMessage() {}
 
 func (x *DeployAppResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[75]
+	mi := &file_pi_agent_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6341,7 +6467,7 @@ func (x *DeployAppResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeployAppResponse.ProtoReflect.Descriptor instead.
 func (*DeployAppResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{75}
+	return file_pi_agent_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *DeployAppResponse) GetAccepted() bool {
@@ -6369,7 +6495,7 @@ type RemoveAppRequest struct {
 
 func (x *RemoveAppRequest) Reset() {
 	*x = RemoveAppRequest{}
-	mi := &file_pi_agent_proto_msgTypes[76]
+	mi := &file_pi_agent_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6381,7 +6507,7 @@ func (x *RemoveAppRequest) String() string {
 func (*RemoveAppRequest) ProtoMessage() {}
 
 func (x *RemoveAppRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[76]
+	mi := &file_pi_agent_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6394,7 +6520,7 @@ func (x *RemoveAppRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveAppRequest.ProtoReflect.Descriptor instead.
 func (*RemoveAppRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{76}
+	return file_pi_agent_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *RemoveAppRequest) GetApp() string {
@@ -6422,7 +6548,7 @@ type RemoveAppResponse struct {
 
 func (x *RemoveAppResponse) Reset() {
 	*x = RemoveAppResponse{}
-	mi := &file_pi_agent_proto_msgTypes[77]
+	mi := &file_pi_agent_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6434,7 +6560,7 @@ func (x *RemoveAppResponse) String() string {
 func (*RemoveAppResponse) ProtoMessage() {}
 
 func (x *RemoveAppResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[77]
+	mi := &file_pi_agent_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6447,7 +6573,7 @@ func (x *RemoveAppResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveAppResponse.ProtoReflect.Descriptor instead.
 func (*RemoveAppResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{77}
+	return file_pi_agent_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *RemoveAppResponse) GetAccepted() bool {
@@ -6474,7 +6600,7 @@ type GetAppStatusRequest struct {
 
 func (x *GetAppStatusRequest) Reset() {
 	*x = GetAppStatusRequest{}
-	mi := &file_pi_agent_proto_msgTypes[78]
+	mi := &file_pi_agent_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6486,7 +6612,7 @@ func (x *GetAppStatusRequest) String() string {
 func (*GetAppStatusRequest) ProtoMessage() {}
 
 func (x *GetAppStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[78]
+	mi := &file_pi_agent_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6499,7 +6625,7 @@ func (x *GetAppStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAppStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetAppStatusRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{78}
+	return file_pi_agent_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *GetAppStatusRequest) GetApp() string {
@@ -6521,7 +6647,7 @@ type AppEndpoint struct {
 
 func (x *AppEndpoint) Reset() {
 	*x = AppEndpoint{}
-	mi := &file_pi_agent_proto_msgTypes[79]
+	mi := &file_pi_agent_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6533,7 +6659,7 @@ func (x *AppEndpoint) String() string {
 func (*AppEndpoint) ProtoMessage() {}
 
 func (x *AppEndpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[79]
+	mi := &file_pi_agent_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6546,7 +6672,7 @@ func (x *AppEndpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppEndpoint.ProtoReflect.Descriptor instead.
 func (*AppEndpoint) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{79}
+	return file_pi_agent_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *AppEndpoint) GetName() string {
@@ -6583,7 +6709,7 @@ type GetAppStatusResponse struct {
 
 func (x *GetAppStatusResponse) Reset() {
 	*x = GetAppStatusResponse{}
-	mi := &file_pi_agent_proto_msgTypes[80]
+	mi := &file_pi_agent_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6595,7 +6721,7 @@ func (x *GetAppStatusResponse) String() string {
 func (*GetAppStatusResponse) ProtoMessage() {}
 
 func (x *GetAppStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[80]
+	mi := &file_pi_agent_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6608,7 +6734,7 @@ func (x *GetAppStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAppStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetAppStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{80}
+	return file_pi_agent_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *GetAppStatusResponse) GetPhase() AppPhase {
@@ -6647,7 +6773,7 @@ type GetSSHRequest struct {
 
 func (x *GetSSHRequest) Reset() {
 	*x = GetSSHRequest{}
-	mi := &file_pi_agent_proto_msgTypes[81]
+	mi := &file_pi_agent_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6659,7 +6785,7 @@ func (x *GetSSHRequest) String() string {
 func (*GetSSHRequest) ProtoMessage() {}
 
 func (x *GetSSHRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[81]
+	mi := &file_pi_agent_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6672,7 +6798,7 @@ func (x *GetSSHRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSSHRequest.ProtoReflect.Descriptor instead.
 func (*GetSSHRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{81}
+	return file_pi_agent_proto_rawDescGZIP(), []int{82}
 }
 
 // SSHSetting is one effective sshd setting and where it comes from.
@@ -6689,7 +6815,7 @@ type SSHSetting struct {
 
 func (x *SSHSetting) Reset() {
 	*x = SSHSetting{}
-	mi := &file_pi_agent_proto_msgTypes[82]
+	mi := &file_pi_agent_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6701,7 +6827,7 @@ func (x *SSHSetting) String() string {
 func (*SSHSetting) ProtoMessage() {}
 
 func (x *SSHSetting) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[82]
+	mi := &file_pi_agent_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6714,7 +6840,7 @@ func (x *SSHSetting) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHSetting.ProtoReflect.Descriptor instead.
 func (*SSHSetting) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{82}
+	return file_pi_agent_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *SSHSetting) GetName() string {
@@ -6760,7 +6886,7 @@ type SSHKey struct {
 
 func (x *SSHKey) Reset() {
 	*x = SSHKey{}
-	mi := &file_pi_agent_proto_msgTypes[83]
+	mi := &file_pi_agent_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6772,7 +6898,7 @@ func (x *SSHKey) String() string {
 func (*SSHKey) ProtoMessage() {}
 
 func (x *SSHKey) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[83]
+	mi := &file_pi_agent_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6785,7 +6911,7 @@ func (x *SSHKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHKey.ProtoReflect.Descriptor instead.
 func (*SSHKey) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{83}
+	return file_pi_agent_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *SSHKey) GetType() string {
@@ -6854,7 +6980,7 @@ type SSHUser struct {
 
 func (x *SSHUser) Reset() {
 	*x = SSHUser{}
-	mi := &file_pi_agent_proto_msgTypes[84]
+	mi := &file_pi_agent_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6866,7 +6992,7 @@ func (x *SSHUser) String() string {
 func (*SSHUser) ProtoMessage() {}
 
 func (x *SSHUser) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[84]
+	mi := &file_pi_agent_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6879,7 +7005,7 @@ func (x *SSHUser) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHUser.ProtoReflect.Descriptor instead.
 func (*SSHUser) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{84}
+	return file_pi_agent_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *SSHUser) GetName() string {
@@ -6999,7 +7125,7 @@ type SSHHostKey struct {
 
 func (x *SSHHostKey) Reset() {
 	*x = SSHHostKey{}
-	mi := &file_pi_agent_proto_msgTypes[85]
+	mi := &file_pi_agent_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7011,7 +7137,7 @@ func (x *SSHHostKey) String() string {
 func (*SSHHostKey) ProtoMessage() {}
 
 func (x *SSHHostKey) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[85]
+	mi := &file_pi_agent_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7024,7 +7150,7 @@ func (x *SSHHostKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHHostKey.ProtoReflect.Descriptor instead.
 func (*SSHHostKey) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{85}
+	return file_pi_agent_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *SSHHostKey) GetType() string {
@@ -7081,7 +7207,7 @@ type GetSSHResponse struct {
 
 func (x *GetSSHResponse) Reset() {
 	*x = GetSSHResponse{}
-	mi := &file_pi_agent_proto_msgTypes[86]
+	mi := &file_pi_agent_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7093,7 +7219,7 @@ func (x *GetSSHResponse) String() string {
 func (*GetSSHResponse) ProtoMessage() {}
 
 func (x *GetSSHResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[86]
+	mi := &file_pi_agent_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7106,7 +7232,7 @@ func (x *GetSSHResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSSHResponse.ProtoReflect.Descriptor instead.
 func (*GetSSHResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{86}
+	return file_pi_agent_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *GetSSHResponse) GetInstalled() bool {
@@ -7286,7 +7412,7 @@ type GetSecurityRequest struct {
 
 func (x *GetSecurityRequest) Reset() {
 	*x = GetSecurityRequest{}
-	mi := &file_pi_agent_proto_msgTypes[87]
+	mi := &file_pi_agent_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7298,7 +7424,7 @@ func (x *GetSecurityRequest) String() string {
 func (*GetSecurityRequest) ProtoMessage() {}
 
 func (x *GetSecurityRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[87]
+	mi := &file_pi_agent_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7311,7 +7437,7 @@ func (x *GetSecurityRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSecurityRequest.ProtoReflect.Descriptor instead.
 func (*GetSecurityRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{87}
+	return file_pi_agent_proto_rawDescGZIP(), []int{88}
 }
 
 type SecurityAutoUpdates struct {
@@ -7330,7 +7456,7 @@ type SecurityAutoUpdates struct {
 
 func (x *SecurityAutoUpdates) Reset() {
 	*x = SecurityAutoUpdates{}
-	mi := &file_pi_agent_proto_msgTypes[88]
+	mi := &file_pi_agent_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7342,7 +7468,7 @@ func (x *SecurityAutoUpdates) String() string {
 func (*SecurityAutoUpdates) ProtoMessage() {}
 
 func (x *SecurityAutoUpdates) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[88]
+	mi := &file_pi_agent_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7355,7 +7481,7 @@ func (x *SecurityAutoUpdates) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecurityAutoUpdates.ProtoReflect.Descriptor instead.
 func (*SecurityAutoUpdates) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{88}
+	return file_pi_agent_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *SecurityAutoUpdates) GetTool() string {
@@ -7427,7 +7553,7 @@ type SecurityJail struct {
 
 func (x *SecurityJail) Reset() {
 	*x = SecurityJail{}
-	mi := &file_pi_agent_proto_msgTypes[89]
+	mi := &file_pi_agent_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7439,7 +7565,7 @@ func (x *SecurityJail) String() string {
 func (*SecurityJail) ProtoMessage() {}
 
 func (x *SecurityJail) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[89]
+	mi := &file_pi_agent_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7452,7 +7578,7 @@ func (x *SecurityJail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecurityJail.ProtoReflect.Descriptor instead.
 func (*SecurityJail) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{89}
+	return file_pi_agent_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *SecurityJail) GetName() string {
@@ -7547,7 +7673,7 @@ type SecurityFail2Ban struct {
 
 func (x *SecurityFail2Ban) Reset() {
 	*x = SecurityFail2Ban{}
-	mi := &file_pi_agent_proto_msgTypes[90]
+	mi := &file_pi_agent_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7559,7 +7685,7 @@ func (x *SecurityFail2Ban) String() string {
 func (*SecurityFail2Ban) ProtoMessage() {}
 
 func (x *SecurityFail2Ban) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[90]
+	mi := &file_pi_agent_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7572,7 +7698,7 @@ func (x *SecurityFail2Ban) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecurityFail2Ban.ProtoReflect.Descriptor instead.
 func (*SecurityFail2Ban) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{90}
+	return file_pi_agent_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *SecurityFail2Ban) GetInstalled() bool {
@@ -7632,7 +7758,7 @@ type SecurityMAC struct {
 
 func (x *SecurityMAC) Reset() {
 	*x = SecurityMAC{}
-	mi := &file_pi_agent_proto_msgTypes[91]
+	mi := &file_pi_agent_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7644,7 +7770,7 @@ func (x *SecurityMAC) String() string {
 func (*SecurityMAC) ProtoMessage() {}
 
 func (x *SecurityMAC) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[91]
+	mi := &file_pi_agent_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7657,7 +7783,7 @@ func (x *SecurityMAC) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecurityMAC.ProtoReflect.Descriptor instead.
 func (*SecurityMAC) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{91}
+	return file_pi_agent_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *SecurityMAC) GetSystem() string {
@@ -7715,7 +7841,7 @@ type SecurityFailedLogin struct {
 
 func (x *SecurityFailedLogin) Reset() {
 	*x = SecurityFailedLogin{}
-	mi := &file_pi_agent_proto_msgTypes[92]
+	mi := &file_pi_agent_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7727,7 +7853,7 @@ func (x *SecurityFailedLogin) String() string {
 func (*SecurityFailedLogin) ProtoMessage() {}
 
 func (x *SecurityFailedLogin) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[92]
+	mi := &file_pi_agent_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7740,7 +7866,7 @@ func (x *SecurityFailedLogin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecurityFailedLogin.ProtoReflect.Descriptor instead.
 func (*SecurityFailedLogin) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{92}
+	return file_pi_agent_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *SecurityFailedLogin) GetUser() string {
@@ -7785,7 +7911,7 @@ type SecurityLogins struct {
 
 func (x *SecurityLogins) Reset() {
 	*x = SecurityLogins{}
-	mi := &file_pi_agent_proto_msgTypes[93]
+	mi := &file_pi_agent_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7797,7 +7923,7 @@ func (x *SecurityLogins) String() string {
 func (*SecurityLogins) ProtoMessage() {}
 
 func (x *SecurityLogins) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[93]
+	mi := &file_pi_agent_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7810,7 +7936,7 @@ func (x *SecurityLogins) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecurityLogins.ProtoReflect.Descriptor instead.
 func (*SecurityLogins) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{93}
+	return file_pi_agent_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *SecurityLogins) GetKnown() bool {
@@ -7864,7 +7990,7 @@ type SecuritySudoRule struct {
 
 func (x *SecuritySudoRule) Reset() {
 	*x = SecuritySudoRule{}
-	mi := &file_pi_agent_proto_msgTypes[94]
+	mi := &file_pi_agent_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7876,7 +8002,7 @@ func (x *SecuritySudoRule) String() string {
 func (*SecuritySudoRule) ProtoMessage() {}
 
 func (x *SecuritySudoRule) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[94]
+	mi := &file_pi_agent_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7889,7 +8015,7 @@ func (x *SecuritySudoRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecuritySudoRule.ProtoReflect.Descriptor instead.
 func (*SecuritySudoRule) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{94}
+	return file_pi_agent_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *SecuritySudoRule) GetWho() string {
@@ -7959,7 +8085,7 @@ type SecurityAccount struct {
 
 func (x *SecurityAccount) Reset() {
 	*x = SecurityAccount{}
-	mi := &file_pi_agent_proto_msgTypes[95]
+	mi := &file_pi_agent_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7971,7 +8097,7 @@ func (x *SecurityAccount) String() string {
 func (*SecurityAccount) ProtoMessage() {}
 
 func (x *SecurityAccount) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[95]
+	mi := &file_pi_agent_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7984,7 +8110,7 @@ func (x *SecurityAccount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecurityAccount.ProtoReflect.Descriptor instead.
 func (*SecurityAccount) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{95}
+	return file_pi_agent_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *SecurityAccount) GetName() string {
@@ -8070,7 +8196,7 @@ type GetSecurityResponse struct {
 
 func (x *GetSecurityResponse) Reset() {
 	*x = GetSecurityResponse{}
-	mi := &file_pi_agent_proto_msgTypes[96]
+	mi := &file_pi_agent_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8082,7 +8208,7 @@ func (x *GetSecurityResponse) String() string {
 func (*GetSecurityResponse) ProtoMessage() {}
 
 func (x *GetSecurityResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[96]
+	mi := &file_pi_agent_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8095,7 +8221,7 @@ func (x *GetSecurityResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSecurityResponse.ProtoReflect.Descriptor instead.
 func (*GetSecurityResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{96}
+	return file_pi_agent_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *GetSecurityResponse) GetAutoUpdates() *SecurityAutoUpdates {
@@ -8184,7 +8310,7 @@ type GetBootLineRequest struct {
 
 func (x *GetBootLineRequest) Reset() {
 	*x = GetBootLineRequest{}
-	mi := &file_pi_agent_proto_msgTypes[97]
+	mi := &file_pi_agent_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8196,7 +8322,7 @@ func (x *GetBootLineRequest) String() string {
 func (*GetBootLineRequest) ProtoMessage() {}
 
 func (x *GetBootLineRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[97]
+	mi := &file_pi_agent_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8209,7 +8335,7 @@ func (x *GetBootLineRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBootLineRequest.ProtoReflect.Descriptor instead.
 func (*GetBootLineRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{97}
+	return file_pi_agent_proto_rawDescGZIP(), []int{98}
 }
 
 type BootLineRequest struct {
@@ -8227,7 +8353,7 @@ type BootLineRequest struct {
 
 func (x *BootLineRequest) Reset() {
 	*x = BootLineRequest{}
-	mi := &file_pi_agent_proto_msgTypes[98]
+	mi := &file_pi_agent_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8239,7 +8365,7 @@ func (x *BootLineRequest) String() string {
 func (*BootLineRequest) ProtoMessage() {}
 
 func (x *BootLineRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[98]
+	mi := &file_pi_agent_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8252,7 +8378,7 @@ func (x *BootLineRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BootLineRequest.ProtoReflect.Descriptor instead.
 func (*BootLineRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{98}
+	return file_pi_agent_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *BootLineRequest) GetAction() string {
@@ -8315,7 +8441,7 @@ type BootSetting struct {
 
 func (x *BootSetting) Reset() {
 	*x = BootSetting{}
-	mi := &file_pi_agent_proto_msgTypes[99]
+	mi := &file_pi_agent_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8327,7 +8453,7 @@ func (x *BootSetting) String() string {
 func (*BootSetting) ProtoMessage() {}
 
 func (x *BootSetting) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[99]
+	mi := &file_pi_agent_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8340,7 +8466,7 @@ func (x *BootSetting) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BootSetting.ProtoReflect.Descriptor instead.
 func (*BootSetting) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{99}
+	return file_pi_agent_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *BootSetting) GetId() string {
@@ -8431,7 +8557,7 @@ type BootLineView struct {
 
 func (x *BootLineView) Reset() {
 	*x = BootLineView{}
-	mi := &file_pi_agent_proto_msgTypes[100]
+	mi := &file_pi_agent_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8443,7 +8569,7 @@ func (x *BootLineView) String() string {
 func (*BootLineView) ProtoMessage() {}
 
 func (x *BootLineView) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[100]
+	mi := &file_pi_agent_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8456,7 +8582,7 @@ func (x *BootLineView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BootLineView.ProtoReflect.Descriptor instead.
 func (*BootLineView) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{100}
+	return file_pi_agent_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *BootLineView) GetLoader() string {
@@ -8579,7 +8705,7 @@ type GetSysctlRequest struct {
 
 func (x *GetSysctlRequest) Reset() {
 	*x = GetSysctlRequest{}
-	mi := &file_pi_agent_proto_msgTypes[101]
+	mi := &file_pi_agent_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8591,7 +8717,7 @@ func (x *GetSysctlRequest) String() string {
 func (*GetSysctlRequest) ProtoMessage() {}
 
 func (x *GetSysctlRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[101]
+	mi := &file_pi_agent_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8604,7 +8730,7 @@ func (x *GetSysctlRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSysctlRequest.ProtoReflect.Descriptor instead.
 func (*GetSysctlRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{101}
+	return file_pi_agent_proto_rawDescGZIP(), []int{102}
 }
 
 // SysctlKey is one kernel setting the page offers, with its running value and where it comes from.
@@ -8626,7 +8752,7 @@ type SysctlKey struct {
 
 func (x *SysctlKey) Reset() {
 	*x = SysctlKey{}
-	mi := &file_pi_agent_proto_msgTypes[102]
+	mi := &file_pi_agent_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8638,7 +8764,7 @@ func (x *SysctlKey) String() string {
 func (*SysctlKey) ProtoMessage() {}
 
 func (x *SysctlKey) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[102]
+	mi := &file_pi_agent_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8651,7 +8777,7 @@ func (x *SysctlKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SysctlKey.ProtoReflect.Descriptor instead.
 func (*SysctlKey) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{102}
+	return file_pi_agent_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *SysctlKey) GetKey() string {
@@ -8730,7 +8856,7 @@ type SysctlFile struct {
 
 func (x *SysctlFile) Reset() {
 	*x = SysctlFile{}
-	mi := &file_pi_agent_proto_msgTypes[103]
+	mi := &file_pi_agent_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8742,7 +8868,7 @@ func (x *SysctlFile) String() string {
 func (*SysctlFile) ProtoMessage() {}
 
 func (x *SysctlFile) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[103]
+	mi := &file_pi_agent_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8755,7 +8881,7 @@ func (x *SysctlFile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SysctlFile.ProtoReflect.Descriptor instead.
 func (*SysctlFile) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{103}
+	return file_pi_agent_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *SysctlFile) GetPath() string {
@@ -8793,7 +8919,7 @@ type GetSysctlResponse struct {
 
 func (x *GetSysctlResponse) Reset() {
 	*x = GetSysctlResponse{}
-	mi := &file_pi_agent_proto_msgTypes[104]
+	mi := &file_pi_agent_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8805,7 +8931,7 @@ func (x *GetSysctlResponse) String() string {
 func (*GetSysctlResponse) ProtoMessage() {}
 
 func (x *GetSysctlResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[104]
+	mi := &file_pi_agent_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8818,7 +8944,7 @@ func (x *GetSysctlResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSysctlResponse.ProtoReflect.Descriptor instead.
 func (*GetSysctlResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{104}
+	return file_pi_agent_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *GetSysctlResponse) GetKeys() []*SysctlKey {
@@ -8874,7 +9000,7 @@ type FormatRequest struct {
 
 func (x *FormatRequest) Reset() {
 	*x = FormatRequest{}
-	mi := &file_pi_agent_proto_msgTypes[105]
+	mi := &file_pi_agent_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8886,7 +9012,7 @@ func (x *FormatRequest) String() string {
 func (*FormatRequest) ProtoMessage() {}
 
 func (x *FormatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[105]
+	mi := &file_pi_agent_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8899,7 +9025,7 @@ func (x *FormatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FormatRequest.ProtoReflect.Descriptor instead.
 func (*FormatRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{105}
+	return file_pi_agent_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *FormatRequest) GetDevice() string {
@@ -8978,7 +9104,7 @@ type FormatPlan struct {
 
 func (x *FormatPlan) Reset() {
 	*x = FormatPlan{}
-	mi := &file_pi_agent_proto_msgTypes[106]
+	mi := &file_pi_agent_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8990,7 +9116,7 @@ func (x *FormatPlan) String() string {
 func (*FormatPlan) ProtoMessage() {}
 
 func (x *FormatPlan) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[106]
+	mi := &file_pi_agent_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9003,7 +9129,7 @@ func (x *FormatPlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FormatPlan.ProtoReflect.Descriptor instead.
 func (*FormatPlan) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{106}
+	return file_pi_agent_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *FormatPlan) GetDevice() string {
@@ -9140,7 +9266,7 @@ type FormatResult struct {
 
 func (x *FormatResult) Reset() {
 	*x = FormatResult{}
-	mi := &file_pi_agent_proto_msgTypes[107]
+	mi := &file_pi_agent_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9152,7 +9278,7 @@ func (x *FormatResult) String() string {
 func (*FormatResult) ProtoMessage() {}
 
 func (x *FormatResult) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[107]
+	mi := &file_pi_agent_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9165,7 +9291,7 @@ func (x *FormatResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FormatResult.ProtoReflect.Descriptor instead.
 func (*FormatResult) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{107}
+	return file_pi_agent_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *FormatResult) GetDevice() string {
@@ -9211,7 +9337,7 @@ type GetPiConfigRequest struct {
 
 func (x *GetPiConfigRequest) Reset() {
 	*x = GetPiConfigRequest{}
-	mi := &file_pi_agent_proto_msgTypes[108]
+	mi := &file_pi_agent_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9223,7 +9349,7 @@ func (x *GetPiConfigRequest) String() string {
 func (*GetPiConfigRequest) ProtoMessage() {}
 
 func (x *GetPiConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[108]
+	mi := &file_pi_agent_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9236,7 +9362,7 @@ func (x *GetPiConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPiConfigRequest.ProtoReflect.Descriptor instead.
 func (*GetPiConfigRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{108}
+	return file_pi_agent_proto_rawDescGZIP(), []int{109}
 }
 
 type PiConfigRequest struct {
@@ -9253,7 +9379,7 @@ type PiConfigRequest struct {
 
 func (x *PiConfigRequest) Reset() {
 	*x = PiConfigRequest{}
-	mi := &file_pi_agent_proto_msgTypes[109]
+	mi := &file_pi_agent_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9265,7 +9391,7 @@ func (x *PiConfigRequest) String() string {
 func (*PiConfigRequest) ProtoMessage() {}
 
 func (x *PiConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[109]
+	mi := &file_pi_agent_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9278,7 +9404,7 @@ func (x *PiConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PiConfigRequest.ProtoReflect.Descriptor instead.
 func (*PiConfigRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{109}
+	return file_pi_agent_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *PiConfigRequest) GetAction() string {
@@ -9331,7 +9457,7 @@ type PiConfigSetting struct {
 
 func (x *PiConfigSetting) Reset() {
 	*x = PiConfigSetting{}
-	mi := &file_pi_agent_proto_msgTypes[110]
+	mi := &file_pi_agent_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9343,7 +9469,7 @@ func (x *PiConfigSetting) String() string {
 func (*PiConfigSetting) ProtoMessage() {}
 
 func (x *PiConfigSetting) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[110]
+	mi := &file_pi_agent_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9356,7 +9482,7 @@ func (x *PiConfigSetting) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PiConfigSetting.ProtoReflect.Descriptor instead.
 func (*PiConfigSetting) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{110}
+	return file_pi_agent_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *PiConfigSetting) GetId() string {
@@ -9423,7 +9549,7 @@ type PiConfigView struct {
 
 func (x *PiConfigView) Reset() {
 	*x = PiConfigView{}
-	mi := &file_pi_agent_proto_msgTypes[111]
+	mi := &file_pi_agent_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9435,7 +9561,7 @@ func (x *PiConfigView) String() string {
 func (*PiConfigView) ProtoMessage() {}
 
 func (x *PiConfigView) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[111]
+	mi := &file_pi_agent_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9448,7 +9574,7 @@ func (x *PiConfigView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PiConfigView.ProtoReflect.Descriptor instead.
 func (*PiConfigView) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{111}
+	return file_pi_agent_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *PiConfigView) GetSupported() bool {
@@ -9550,7 +9676,7 @@ type GetSensorsRequest struct {
 
 func (x *GetSensorsRequest) Reset() {
 	*x = GetSensorsRequest{}
-	mi := &file_pi_agent_proto_msgTypes[112]
+	mi := &file_pi_agent_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9562,7 +9688,7 @@ func (x *GetSensorsRequest) String() string {
 func (*GetSensorsRequest) ProtoMessage() {}
 
 func (x *GetSensorsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[112]
+	mi := &file_pi_agent_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9575,7 +9701,7 @@ func (x *GetSensorsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSensorsRequest.ProtoReflect.Descriptor instead.
 func (*GetSensorsRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{112}
+	return file_pi_agent_proto_rawDescGZIP(), []int{113}
 }
 
 // SensorReading is one number the hardware reports.
@@ -9595,7 +9721,7 @@ type SensorReading struct {
 
 func (x *SensorReading) Reset() {
 	*x = SensorReading{}
-	mi := &file_pi_agent_proto_msgTypes[113]
+	mi := &file_pi_agent_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9607,7 +9733,7 @@ func (x *SensorReading) String() string {
 func (*SensorReading) ProtoMessage() {}
 
 func (x *SensorReading) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[113]
+	mi := &file_pi_agent_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9620,7 +9746,7 @@ func (x *SensorReading) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SensorReading.ProtoReflect.Descriptor instead.
 func (*SensorReading) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{113}
+	return file_pi_agent_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *SensorReading) GetSource() string {
@@ -9687,7 +9813,7 @@ type ThrottleState struct {
 
 func (x *ThrottleState) Reset() {
 	*x = ThrottleState{}
-	mi := &file_pi_agent_proto_msgTypes[114]
+	mi := &file_pi_agent_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9699,7 +9825,7 @@ func (x *ThrottleState) String() string {
 func (*ThrottleState) ProtoMessage() {}
 
 func (x *ThrottleState) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[114]
+	mi := &file_pi_agent_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9712,7 +9838,7 @@ func (x *ThrottleState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ThrottleState.ProtoReflect.Descriptor instead.
 func (*ThrottleState) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{114}
+	return file_pi_agent_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *ThrottleState) GetKnown() bool {
@@ -9765,7 +9891,7 @@ type CpuFreq struct {
 
 func (x *CpuFreq) Reset() {
 	*x = CpuFreq{}
-	mi := &file_pi_agent_proto_msgTypes[115]
+	mi := &file_pi_agent_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9777,7 +9903,7 @@ func (x *CpuFreq) String() string {
 func (*CpuFreq) ProtoMessage() {}
 
 func (x *CpuFreq) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[115]
+	mi := &file_pi_agent_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9790,7 +9916,7 @@ func (x *CpuFreq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CpuFreq.ProtoReflect.Descriptor instead.
 func (*CpuFreq) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{115}
+	return file_pi_agent_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *CpuFreq) GetKnown() bool {
@@ -9850,7 +9976,7 @@ type PowerSupplyInfo struct {
 
 func (x *PowerSupplyInfo) Reset() {
 	*x = PowerSupplyInfo{}
-	mi := &file_pi_agent_proto_msgTypes[116]
+	mi := &file_pi_agent_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9862,7 +9988,7 @@ func (x *PowerSupplyInfo) String() string {
 func (*PowerSupplyInfo) ProtoMessage() {}
 
 func (x *PowerSupplyInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[116]
+	mi := &file_pi_agent_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9875,7 +10001,7 @@ func (x *PowerSupplyInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PowerSupplyInfo.ProtoReflect.Descriptor instead.
 func (*PowerSupplyInfo) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{116}
+	return file_pi_agent_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *PowerSupplyInfo) GetName() string {
@@ -9936,7 +10062,7 @@ type GetSensorsResponse struct {
 
 func (x *GetSensorsResponse) Reset() {
 	*x = GetSensorsResponse{}
-	mi := &file_pi_agent_proto_msgTypes[117]
+	mi := &file_pi_agent_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9948,7 +10074,7 @@ func (x *GetSensorsResponse) String() string {
 func (*GetSensorsResponse) ProtoMessage() {}
 
 func (x *GetSensorsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[117]
+	mi := &file_pi_agent_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9961,7 +10087,7 @@ func (x *GetSensorsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSensorsResponse.ProtoReflect.Descriptor instead.
 func (*GetSensorsResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{117}
+	return file_pi_agent_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *GetSensorsResponse) GetReadings() []*SensorReading {
@@ -10021,7 +10147,7 @@ type GetWifiRequest struct {
 
 func (x *GetWifiRequest) Reset() {
 	*x = GetWifiRequest{}
-	mi := &file_pi_agent_proto_msgTypes[118]
+	mi := &file_pi_agent_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10033,7 +10159,7 @@ func (x *GetWifiRequest) String() string {
 func (*GetWifiRequest) ProtoMessage() {}
 
 func (x *GetWifiRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[118]
+	mi := &file_pi_agent_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10046,7 +10172,7 @@ func (x *GetWifiRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWifiRequest.ProtoReflect.Descriptor instead.
 func (*GetWifiRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{118}
+	return file_pi_agent_proto_rawDescGZIP(), []int{119}
 }
 
 type WifiDevice struct {
@@ -10062,7 +10188,7 @@ type WifiDevice struct {
 
 func (x *WifiDevice) Reset() {
 	*x = WifiDevice{}
-	mi := &file_pi_agent_proto_msgTypes[119]
+	mi := &file_pi_agent_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10074,7 +10200,7 @@ func (x *WifiDevice) String() string {
 func (*WifiDevice) ProtoMessage() {}
 
 func (x *WifiDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[119]
+	mi := &file_pi_agent_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10087,7 +10213,7 @@ func (x *WifiDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WifiDevice.ProtoReflect.Descriptor instead.
 func (*WifiDevice) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{119}
+	return file_pi_agent_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *WifiDevice) GetName() string {
@@ -10135,7 +10261,7 @@ type WifiProfile struct {
 
 func (x *WifiProfile) Reset() {
 	*x = WifiProfile{}
-	mi := &file_pi_agent_proto_msgTypes[120]
+	mi := &file_pi_agent_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10147,7 +10273,7 @@ func (x *WifiProfile) String() string {
 func (*WifiProfile) ProtoMessage() {}
 
 func (x *WifiProfile) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[120]
+	mi := &file_pi_agent_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10160,7 +10286,7 @@ func (x *WifiProfile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WifiProfile.ProtoReflect.Descriptor instead.
 func (*WifiProfile) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{120}
+	return file_pi_agent_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *WifiProfile) GetName() string {
@@ -10234,7 +10360,7 @@ type WifiNetwork struct {
 
 func (x *WifiNetwork) Reset() {
 	*x = WifiNetwork{}
-	mi := &file_pi_agent_proto_msgTypes[121]
+	mi := &file_pi_agent_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10246,7 +10372,7 @@ func (x *WifiNetwork) String() string {
 func (*WifiNetwork) ProtoMessage() {}
 
 func (x *WifiNetwork) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[121]
+	mi := &file_pi_agent_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10259,7 +10385,7 @@ func (x *WifiNetwork) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WifiNetwork.ProtoReflect.Descriptor instead.
 func (*WifiNetwork) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{121}
+	return file_pi_agent_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *WifiNetwork) GetSsid() string {
@@ -10321,7 +10447,7 @@ type WifiView struct {
 
 func (x *WifiView) Reset() {
 	*x = WifiView{}
-	mi := &file_pi_agent_proto_msgTypes[122]
+	mi := &file_pi_agent_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10333,7 +10459,7 @@ func (x *WifiView) String() string {
 func (*WifiView) ProtoMessage() {}
 
 func (x *WifiView) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[122]
+	mi := &file_pi_agent_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10346,7 +10472,7 @@ func (x *WifiView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WifiView.ProtoReflect.Descriptor instead.
 func (*WifiView) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{122}
+	return file_pi_agent_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *WifiView) GetSupported() bool {
@@ -10414,7 +10540,7 @@ type GetAccountsRequest struct {
 
 func (x *GetAccountsRequest) Reset() {
 	*x = GetAccountsRequest{}
-	mi := &file_pi_agent_proto_msgTypes[123]
+	mi := &file_pi_agent_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10426,7 +10552,7 @@ func (x *GetAccountsRequest) String() string {
 func (*GetAccountsRequest) ProtoMessage() {}
 
 func (x *GetAccountsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[123]
+	mi := &file_pi_agent_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10439,7 +10565,7 @@ func (x *GetAccountsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAccountsRequest.ProtoReflect.Descriptor instead.
 func (*GetAccountsRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{123}
+	return file_pi_agent_proto_rawDescGZIP(), []int{124}
 }
 
 type AccountUser struct {
@@ -10465,7 +10591,7 @@ type AccountUser struct {
 
 func (x *AccountUser) Reset() {
 	*x = AccountUser{}
-	mi := &file_pi_agent_proto_msgTypes[124]
+	mi := &file_pi_agent_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10477,7 +10603,7 @@ func (x *AccountUser) String() string {
 func (*AccountUser) ProtoMessage() {}
 
 func (x *AccountUser) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[124]
+	mi := &file_pi_agent_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10490,7 +10616,7 @@ func (x *AccountUser) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountUser.ProtoReflect.Descriptor instead.
 func (*AccountUser) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{124}
+	return file_pi_agent_proto_rawDescGZIP(), []int{125}
 }
 
 func (x *AccountUser) GetName() string {
@@ -10605,7 +10731,7 @@ type AccountGroup struct {
 
 func (x *AccountGroup) Reset() {
 	*x = AccountGroup{}
-	mi := &file_pi_agent_proto_msgTypes[125]
+	mi := &file_pi_agent_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10617,7 +10743,7 @@ func (x *AccountGroup) String() string {
 func (*AccountGroup) ProtoMessage() {}
 
 func (x *AccountGroup) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[125]
+	mi := &file_pi_agent_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10630,7 +10756,7 @@ func (x *AccountGroup) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountGroup.ProtoReflect.Descriptor instead.
 func (*AccountGroup) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{125}
+	return file_pi_agent_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *AccountGroup) GetName() string {
@@ -10685,7 +10811,7 @@ type GetAccountsResponse struct {
 
 func (x *GetAccountsResponse) Reset() {
 	*x = GetAccountsResponse{}
-	mi := &file_pi_agent_proto_msgTypes[126]
+	mi := &file_pi_agent_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10697,7 +10823,7 @@ func (x *GetAccountsResponse) String() string {
 func (*GetAccountsResponse) ProtoMessage() {}
 
 func (x *GetAccountsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[126]
+	mi := &file_pi_agent_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10710,7 +10836,7 @@ func (x *GetAccountsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAccountsResponse.ProtoReflect.Descriptor instead.
 func (*GetAccountsResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{126}
+	return file_pi_agent_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *GetAccountsResponse) GetKnown() bool {
@@ -10778,7 +10904,7 @@ type GetJobsRequest struct {
 
 func (x *GetJobsRequest) Reset() {
 	*x = GetJobsRequest{}
-	mi := &file_pi_agent_proto_msgTypes[127]
+	mi := &file_pi_agent_proto_msgTypes[128]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10790,7 +10916,7 @@ func (x *GetJobsRequest) String() string {
 func (*GetJobsRequest) ProtoMessage() {}
 
 func (x *GetJobsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[127]
+	mi := &file_pi_agent_proto_msgTypes[128]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10803,7 +10929,7 @@ func (x *GetJobsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobsRequest.ProtoReflect.Descriptor instead.
 func (*GetJobsRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{127}
+	return file_pi_agent_proto_rawDescGZIP(), []int{128}
 }
 
 type JobTimer struct {
@@ -10822,7 +10948,7 @@ type JobTimer struct {
 
 func (x *JobTimer) Reset() {
 	*x = JobTimer{}
-	mi := &file_pi_agent_proto_msgTypes[128]
+	mi := &file_pi_agent_proto_msgTypes[129]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10834,7 +10960,7 @@ func (x *JobTimer) String() string {
 func (*JobTimer) ProtoMessage() {}
 
 func (x *JobTimer) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[128]
+	mi := &file_pi_agent_proto_msgTypes[129]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10847,7 +10973,7 @@ func (x *JobTimer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobTimer.ProtoReflect.Descriptor instead.
 func (*JobTimer) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{128}
+	return file_pi_agent_proto_rawDescGZIP(), []int{129}
 }
 
 func (x *JobTimer) GetUnit() string {
@@ -10914,7 +11040,7 @@ type JobCron struct {
 
 func (x *JobCron) Reset() {
 	*x = JobCron{}
-	mi := &file_pi_agent_proto_msgTypes[129]
+	mi := &file_pi_agent_proto_msgTypes[130]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10926,7 +11052,7 @@ func (x *JobCron) String() string {
 func (*JobCron) ProtoMessage() {}
 
 func (x *JobCron) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[129]
+	mi := &file_pi_agent_proto_msgTypes[130]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10939,7 +11065,7 @@ func (x *JobCron) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobCron.ProtoReflect.Descriptor instead.
 func (*JobCron) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{129}
+	return file_pi_agent_proto_rawDescGZIP(), []int{130}
 }
 
 func (x *JobCron) GetSchedule() string {
@@ -10995,7 +11121,7 @@ type JobPeriodic struct {
 
 func (x *JobPeriodic) Reset() {
 	*x = JobPeriodic{}
-	mi := &file_pi_agent_proto_msgTypes[130]
+	mi := &file_pi_agent_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11007,7 +11133,7 @@ func (x *JobPeriodic) String() string {
 func (*JobPeriodic) ProtoMessage() {}
 
 func (x *JobPeriodic) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[130]
+	mi := &file_pi_agent_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11020,7 +11146,7 @@ func (x *JobPeriodic) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobPeriodic.ProtoReflect.Descriptor instead.
 func (*JobPeriodic) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{130}
+	return file_pi_agent_proto_rawDescGZIP(), []int{131}
 }
 
 func (x *JobPeriodic) GetFolder() string {
@@ -11054,7 +11180,7 @@ type GetJobsResponse struct {
 
 func (x *GetJobsResponse) Reset() {
 	*x = GetJobsResponse{}
-	mi := &file_pi_agent_proto_msgTypes[131]
+	mi := &file_pi_agent_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11066,7 +11192,7 @@ func (x *GetJobsResponse) String() string {
 func (*GetJobsResponse) ProtoMessage() {}
 
 func (x *GetJobsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[131]
+	mi := &file_pi_agent_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11079,7 +11205,7 @@ func (x *GetJobsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetJobsResponse.ProtoReflect.Descriptor instead.
 func (*GetJobsResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{131}
+	return file_pi_agent_proto_rawDescGZIP(), []int{132}
 }
 
 func (x *GetJobsResponse) GetTimersKnown() bool {
@@ -11156,7 +11282,7 @@ type JournalInfo struct {
 
 func (x *JournalInfo) Reset() {
 	*x = JournalInfo{}
-	mi := &file_pi_agent_proto_msgTypes[132]
+	mi := &file_pi_agent_proto_msgTypes[133]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11168,7 +11294,7 @@ func (x *JournalInfo) String() string {
 func (*JournalInfo) ProtoMessage() {}
 
 func (x *JournalInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[132]
+	mi := &file_pi_agent_proto_msgTypes[133]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11181,7 +11307,7 @@ func (x *JournalInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JournalInfo.ProtoReflect.Descriptor instead.
 func (*JournalInfo) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{132}
+	return file_pi_agent_proto_rawDescGZIP(), []int{133}
 }
 
 func (x *JournalInfo) GetKnown() bool {
@@ -11257,7 +11383,7 @@ type GetLogsRequest struct {
 
 func (x *GetLogsRequest) Reset() {
 	*x = GetLogsRequest{}
-	mi := &file_pi_agent_proto_msgTypes[133]
+	mi := &file_pi_agent_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11269,7 +11395,7 @@ func (x *GetLogsRequest) String() string {
 func (*GetLogsRequest) ProtoMessage() {}
 
 func (x *GetLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[133]
+	mi := &file_pi_agent_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11282,7 +11408,7 @@ func (x *GetLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetLogsRequest.ProtoReflect.Descriptor instead.
 func (*GetLogsRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{133}
+	return file_pi_agent_proto_rawDescGZIP(), []int{134}
 }
 
 func (x *GetLogsRequest) GetUnit() string {
@@ -11347,7 +11473,7 @@ type LogEntry struct {
 
 func (x *LogEntry) Reset() {
 	*x = LogEntry{}
-	mi := &file_pi_agent_proto_msgTypes[134]
+	mi := &file_pi_agent_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11359,7 +11485,7 @@ func (x *LogEntry) String() string {
 func (*LogEntry) ProtoMessage() {}
 
 func (x *LogEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[134]
+	mi := &file_pi_agent_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11372,7 +11498,7 @@ func (x *LogEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogEntry.ProtoReflect.Descriptor instead.
 func (*LogEntry) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{134}
+	return file_pi_agent_proto_rawDescGZIP(), []int{135}
 }
 
 func (x *LogEntry) GetTimeMs() int64 {
@@ -11415,7 +11541,7 @@ type GetLogsResponse struct {
 
 func (x *GetLogsResponse) Reset() {
 	*x = GetLogsResponse{}
-	mi := &file_pi_agent_proto_msgTypes[135]
+	mi := &file_pi_agent_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11427,7 +11553,7 @@ func (x *GetLogsResponse) String() string {
 func (*GetLogsResponse) ProtoMessage() {}
 
 func (x *GetLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[135]
+	mi := &file_pi_agent_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11440,7 +11566,7 @@ func (x *GetLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetLogsResponse.ProtoReflect.Descriptor instead.
 func (*GetLogsResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{135}
+	return file_pi_agent_proto_rawDescGZIP(), []int{136}
 }
 
 func (x *GetLogsResponse) GetEntries() []*LogEntry {
@@ -11474,7 +11600,7 @@ type GetHostsRequest struct {
 
 func (x *GetHostsRequest) Reset() {
 	*x = GetHostsRequest{}
-	mi := &file_pi_agent_proto_msgTypes[136]
+	mi := &file_pi_agent_proto_msgTypes[137]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11486,7 +11612,7 @@ func (x *GetHostsRequest) String() string {
 func (*GetHostsRequest) ProtoMessage() {}
 
 func (x *GetHostsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[136]
+	mi := &file_pi_agent_proto_msgTypes[137]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11499,7 +11625,7 @@ func (x *GetHostsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetHostsRequest.ProtoReflect.Descriptor instead.
 func (*GetHostsRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{136}
+	return file_pi_agent_proto_rawDescGZIP(), []int{137}
 }
 
 type HostsEntry struct {
@@ -11517,7 +11643,7 @@ type HostsEntry struct {
 
 func (x *HostsEntry) Reset() {
 	*x = HostsEntry{}
-	mi := &file_pi_agent_proto_msgTypes[137]
+	mi := &file_pi_agent_proto_msgTypes[138]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11529,7 +11655,7 @@ func (x *HostsEntry) String() string {
 func (*HostsEntry) ProtoMessage() {}
 
 func (x *HostsEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[137]
+	mi := &file_pi_agent_proto_msgTypes[138]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11542,7 +11668,7 @@ func (x *HostsEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostsEntry.ProtoReflect.Descriptor instead.
 func (*HostsEntry) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{137}
+	return file_pi_agent_proto_rawDescGZIP(), []int{138}
 }
 
 func (x *HostsEntry) GetIp() string {
@@ -11602,7 +11728,7 @@ type GetHostsResponse struct {
 
 func (x *GetHostsResponse) Reset() {
 	*x = GetHostsResponse{}
-	mi := &file_pi_agent_proto_msgTypes[138]
+	mi := &file_pi_agent_proto_msgTypes[139]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11614,7 +11740,7 @@ func (x *GetHostsResponse) String() string {
 func (*GetHostsResponse) ProtoMessage() {}
 
 func (x *GetHostsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[138]
+	mi := &file_pi_agent_proto_msgTypes[139]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11627,7 +11753,7 @@ func (x *GetHostsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetHostsResponse.ProtoReflect.Descriptor instead.
 func (*GetHostsResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{138}
+	return file_pi_agent_proto_rawDescGZIP(), []int{139}
 }
 
 func (x *GetHostsResponse) GetKnown() bool {
@@ -11681,7 +11807,7 @@ type GetSwapRequest struct {
 
 func (x *GetSwapRequest) Reset() {
 	*x = GetSwapRequest{}
-	mi := &file_pi_agent_proto_msgTypes[139]
+	mi := &file_pi_agent_proto_msgTypes[140]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11693,7 +11819,7 @@ func (x *GetSwapRequest) String() string {
 func (*GetSwapRequest) ProtoMessage() {}
 
 func (x *GetSwapRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[139]
+	mi := &file_pi_agent_proto_msgTypes[140]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11706,7 +11832,7 @@ func (x *GetSwapRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSwapRequest.ProtoReflect.Descriptor instead.
 func (*GetSwapRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{139}
+	return file_pi_agent_proto_rawDescGZIP(), []int{140}
 }
 
 type SwapDevice struct {
@@ -11725,7 +11851,7 @@ type SwapDevice struct {
 
 func (x *SwapDevice) Reset() {
 	*x = SwapDevice{}
-	mi := &file_pi_agent_proto_msgTypes[140]
+	mi := &file_pi_agent_proto_msgTypes[141]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11737,7 +11863,7 @@ func (x *SwapDevice) String() string {
 func (*SwapDevice) ProtoMessage() {}
 
 func (x *SwapDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[140]
+	mi := &file_pi_agent_proto_msgTypes[141]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11750,7 +11876,7 @@ func (x *SwapDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SwapDevice.ProtoReflect.Descriptor instead.
 func (*SwapDevice) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{140}
+	return file_pi_agent_proto_rawDescGZIP(), []int{141}
 }
 
 func (x *SwapDevice) GetName() string {
@@ -11813,7 +11939,7 @@ type SwapSaved struct {
 
 func (x *SwapSaved) Reset() {
 	*x = SwapSaved{}
-	mi := &file_pi_agent_proto_msgTypes[141]
+	mi := &file_pi_agent_proto_msgTypes[142]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11825,7 +11951,7 @@ func (x *SwapSaved) String() string {
 func (*SwapSaved) ProtoMessage() {}
 
 func (x *SwapSaved) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[141]
+	mi := &file_pi_agent_proto_msgTypes[142]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11838,7 +11964,7 @@ func (x *SwapSaved) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SwapSaved.ProtoReflect.Descriptor instead.
 func (*SwapSaved) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{141}
+	return file_pi_agent_proto_rawDescGZIP(), []int{142}
 }
 
 func (x *SwapSaved) GetSpec() string {
@@ -11874,7 +12000,7 @@ type GetSwapResponse struct {
 
 func (x *GetSwapResponse) Reset() {
 	*x = GetSwapResponse{}
-	mi := &file_pi_agent_proto_msgTypes[142]
+	mi := &file_pi_agent_proto_msgTypes[143]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11886,7 +12012,7 @@ func (x *GetSwapResponse) String() string {
 func (*GetSwapResponse) ProtoMessage() {}
 
 func (x *GetSwapResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[142]
+	mi := &file_pi_agent_proto_msgTypes[143]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11899,7 +12025,7 @@ func (x *GetSwapResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSwapResponse.ProtoReflect.Descriptor instead.
 func (*GetSwapResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{142}
+	return file_pi_agent_proto_rawDescGZIP(), []int{143}
 }
 
 func (x *GetSwapResponse) GetMemoryKb() int64 {
@@ -11981,7 +12107,7 @@ type GetLocaleRequest struct {
 
 func (x *GetLocaleRequest) Reset() {
 	*x = GetLocaleRequest{}
-	mi := &file_pi_agent_proto_msgTypes[143]
+	mi := &file_pi_agent_proto_msgTypes[144]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11993,7 +12119,7 @@ func (x *GetLocaleRequest) String() string {
 func (*GetLocaleRequest) ProtoMessage() {}
 
 func (x *GetLocaleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[143]
+	mi := &file_pi_agent_proto_msgTypes[144]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12006,7 +12132,7 @@ func (x *GetLocaleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetLocaleRequest.ProtoReflect.Descriptor instead.
 func (*GetLocaleRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{143}
+	return file_pi_agent_proto_rawDescGZIP(), []int{144}
 }
 
 type GetLocaleResponse struct {
@@ -12028,7 +12154,7 @@ type GetLocaleResponse struct {
 
 func (x *GetLocaleResponse) Reset() {
 	*x = GetLocaleResponse{}
-	mi := &file_pi_agent_proto_msgTypes[144]
+	mi := &file_pi_agent_proto_msgTypes[145]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12040,7 +12166,7 @@ func (x *GetLocaleResponse) String() string {
 func (*GetLocaleResponse) ProtoMessage() {}
 
 func (x *GetLocaleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[144]
+	mi := &file_pi_agent_proto_msgTypes[145]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12053,7 +12179,7 @@ func (x *GetLocaleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetLocaleResponse.ProtoReflect.Descriptor instead.
 func (*GetLocaleResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{144}
+	return file_pi_agent_proto_rawDescGZIP(), []int{145}
 }
 
 func (x *GetLocaleResponse) GetKnown() bool {
@@ -12135,7 +12261,7 @@ type GetModulesRequest struct {
 
 func (x *GetModulesRequest) Reset() {
 	*x = GetModulesRequest{}
-	mi := &file_pi_agent_proto_msgTypes[145]
+	mi := &file_pi_agent_proto_msgTypes[146]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12147,7 +12273,7 @@ func (x *GetModulesRequest) String() string {
 func (*GetModulesRequest) ProtoMessage() {}
 
 func (x *GetModulesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[145]
+	mi := &file_pi_agent_proto_msgTypes[146]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12160,7 +12286,7 @@ func (x *GetModulesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetModulesRequest.ProtoReflect.Descriptor instead.
 func (*GetModulesRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{145}
+	return file_pi_agent_proto_rawDescGZIP(), []int{146}
 }
 
 type ModuleInfo struct {
@@ -12177,7 +12303,7 @@ type ModuleInfo struct {
 
 func (x *ModuleInfo) Reset() {
 	*x = ModuleInfo{}
-	mi := &file_pi_agent_proto_msgTypes[146]
+	mi := &file_pi_agent_proto_msgTypes[147]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12189,7 +12315,7 @@ func (x *ModuleInfo) String() string {
 func (*ModuleInfo) ProtoMessage() {}
 
 func (x *ModuleInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[146]
+	mi := &file_pi_agent_proto_msgTypes[147]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12202,7 +12328,7 @@ func (x *ModuleInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ModuleInfo.ProtoReflect.Descriptor instead.
 func (*ModuleInfo) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{146}
+	return file_pi_agent_proto_rawDescGZIP(), []int{147}
 }
 
 func (x *ModuleInfo) GetName() string {
@@ -12252,7 +12378,7 @@ type ModulePersisted struct {
 
 func (x *ModulePersisted) Reset() {
 	*x = ModulePersisted{}
-	mi := &file_pi_agent_proto_msgTypes[147]
+	mi := &file_pi_agent_proto_msgTypes[148]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12264,7 +12390,7 @@ func (x *ModulePersisted) String() string {
 func (*ModulePersisted) ProtoMessage() {}
 
 func (x *ModulePersisted) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[147]
+	mi := &file_pi_agent_proto_msgTypes[148]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12277,7 +12403,7 @@ func (x *ModulePersisted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ModulePersisted.ProtoReflect.Descriptor instead.
 func (*ModulePersisted) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{147}
+	return file_pi_agent_proto_rawDescGZIP(), []int{148}
 }
 
 func (x *ModulePersisted) GetName() string {
@@ -12317,7 +12443,7 @@ type GetModulesResponse struct {
 
 func (x *GetModulesResponse) Reset() {
 	*x = GetModulesResponse{}
-	mi := &file_pi_agent_proto_msgTypes[148]
+	mi := &file_pi_agent_proto_msgTypes[149]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12329,7 +12455,7 @@ func (x *GetModulesResponse) String() string {
 func (*GetModulesResponse) ProtoMessage() {}
 
 func (x *GetModulesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[148]
+	mi := &file_pi_agent_proto_msgTypes[149]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12342,7 +12468,7 @@ func (x *GetModulesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetModulesResponse.ProtoReflect.Descriptor instead.
 func (*GetModulesResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{148}
+	return file_pi_agent_proto_rawDescGZIP(), []int{149}
 }
 
 func (x *GetModulesResponse) GetKnown() bool {
@@ -12404,7 +12530,7 @@ type GetProcessesRequest struct {
 
 func (x *GetProcessesRequest) Reset() {
 	*x = GetProcessesRequest{}
-	mi := &file_pi_agent_proto_msgTypes[149]
+	mi := &file_pi_agent_proto_msgTypes[150]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12416,7 +12542,7 @@ func (x *GetProcessesRequest) String() string {
 func (*GetProcessesRequest) ProtoMessage() {}
 
 func (x *GetProcessesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[149]
+	mi := &file_pi_agent_proto_msgTypes[150]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12429,7 +12555,7 @@ func (x *GetProcessesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProcessesRequest.ProtoReflect.Descriptor instead.
 func (*GetProcessesRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{149}
+	return file_pi_agent_proto_rawDescGZIP(), []int{150}
 }
 
 type ProcessInfo struct {
@@ -12450,7 +12576,7 @@ type ProcessInfo struct {
 
 func (x *ProcessInfo) Reset() {
 	*x = ProcessInfo{}
-	mi := &file_pi_agent_proto_msgTypes[150]
+	mi := &file_pi_agent_proto_msgTypes[151]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12462,7 +12588,7 @@ func (x *ProcessInfo) String() string {
 func (*ProcessInfo) ProtoMessage() {}
 
 func (x *ProcessInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[150]
+	mi := &file_pi_agent_proto_msgTypes[151]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12475,7 +12601,7 @@ func (x *ProcessInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessInfo.ProtoReflect.Descriptor instead.
 func (*ProcessInfo) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{150}
+	return file_pi_agent_proto_rawDescGZIP(), []int{151}
 }
 
 func (x *ProcessInfo) GetPid() int64 {
@@ -12557,7 +12683,7 @@ type GetProcessesResponse struct {
 
 func (x *GetProcessesResponse) Reset() {
 	*x = GetProcessesResponse{}
-	mi := &file_pi_agent_proto_msgTypes[151]
+	mi := &file_pi_agent_proto_msgTypes[152]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12569,7 +12695,7 @@ func (x *GetProcessesResponse) String() string {
 func (*GetProcessesResponse) ProtoMessage() {}
 
 func (x *GetProcessesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[151]
+	mi := &file_pi_agent_proto_msgTypes[152]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12582,7 +12708,7 @@ func (x *GetProcessesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProcessesResponse.ProtoReflect.Descriptor instead.
 func (*GetProcessesResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{151}
+	return file_pi_agent_proto_rawDescGZIP(), []int{152}
 }
 
 func (x *GetProcessesResponse) GetKnown() bool {
@@ -12643,7 +12769,7 @@ type GetDevicesRequest struct {
 
 func (x *GetDevicesRequest) Reset() {
 	*x = GetDevicesRequest{}
-	mi := &file_pi_agent_proto_msgTypes[152]
+	mi := &file_pi_agent_proto_msgTypes[153]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12655,7 +12781,7 @@ func (x *GetDevicesRequest) String() string {
 func (*GetDevicesRequest) ProtoMessage() {}
 
 func (x *GetDevicesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[152]
+	mi := &file_pi_agent_proto_msgTypes[153]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12668,7 +12794,7 @@ func (x *GetDevicesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDevicesRequest.ProtoReflect.Descriptor instead.
 func (*GetDevicesRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{152}
+	return file_pi_agent_proto_rawDescGZIP(), []int{153}
 }
 
 type UsbDevice struct {
@@ -12688,7 +12814,7 @@ type UsbDevice struct {
 
 func (x *UsbDevice) Reset() {
 	*x = UsbDevice{}
-	mi := &file_pi_agent_proto_msgTypes[153]
+	mi := &file_pi_agent_proto_msgTypes[154]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12700,7 +12826,7 @@ func (x *UsbDevice) String() string {
 func (*UsbDevice) ProtoMessage() {}
 
 func (x *UsbDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[153]
+	mi := &file_pi_agent_proto_msgTypes[154]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12713,7 +12839,7 @@ func (x *UsbDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsbDevice.ProtoReflect.Descriptor instead.
 func (*UsbDevice) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{153}
+	return file_pi_agent_proto_rawDescGZIP(), []int{154}
 }
 
 func (x *UsbDevice) GetPath() string {
@@ -12789,7 +12915,7 @@ type PciDevice struct {
 
 func (x *PciDevice) Reset() {
 	*x = PciDevice{}
-	mi := &file_pi_agent_proto_msgTypes[154]
+	mi := &file_pi_agent_proto_msgTypes[155]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12801,7 +12927,7 @@ func (x *PciDevice) String() string {
 func (*PciDevice) ProtoMessage() {}
 
 func (x *PciDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[154]
+	mi := &file_pi_agent_proto_msgTypes[155]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12814,7 +12940,7 @@ func (x *PciDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PciDevice.ProtoReflect.Descriptor instead.
 func (*PciDevice) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{154}
+	return file_pi_agent_proto_rawDescGZIP(), []int{155}
 }
 
 func (x *PciDevice) GetAddress() string {
@@ -12888,7 +13014,7 @@ type GetDevicesResponse struct {
 
 func (x *GetDevicesResponse) Reset() {
 	*x = GetDevicesResponse{}
-	mi := &file_pi_agent_proto_msgTypes[155]
+	mi := &file_pi_agent_proto_msgTypes[156]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12900,7 +13026,7 @@ func (x *GetDevicesResponse) String() string {
 func (*GetDevicesResponse) ProtoMessage() {}
 
 func (x *GetDevicesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[155]
+	mi := &file_pi_agent_proto_msgTypes[156]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12913,7 +13039,7 @@ func (x *GetDevicesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDevicesResponse.ProtoReflect.Descriptor instead.
 func (*GetDevicesResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{155}
+	return file_pi_agent_proto_rawDescGZIP(), []int{156}
 }
 
 func (x *GetDevicesResponse) GetUsbKnown() bool {
@@ -12968,7 +13094,7 @@ type GetCertificatesRequest struct {
 
 func (x *GetCertificatesRequest) Reset() {
 	*x = GetCertificatesRequest{}
-	mi := &file_pi_agent_proto_msgTypes[156]
+	mi := &file_pi_agent_proto_msgTypes[157]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12980,7 +13106,7 @@ func (x *GetCertificatesRequest) String() string {
 func (*GetCertificatesRequest) ProtoMessage() {}
 
 func (x *GetCertificatesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[156]
+	mi := &file_pi_agent_proto_msgTypes[157]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12993,7 +13119,7 @@ func (x *GetCertificatesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCertificatesRequest.ProtoReflect.Descriptor instead.
 func (*GetCertificatesRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{156}
+	return file_pi_agent_proto_rawDescGZIP(), []int{157}
 }
 
 type CertAnchor struct {
@@ -13015,7 +13141,7 @@ type CertAnchor struct {
 
 func (x *CertAnchor) Reset() {
 	*x = CertAnchor{}
-	mi := &file_pi_agent_proto_msgTypes[157]
+	mi := &file_pi_agent_proto_msgTypes[158]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13027,7 +13153,7 @@ func (x *CertAnchor) String() string {
 func (*CertAnchor) ProtoMessage() {}
 
 func (x *CertAnchor) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[157]
+	mi := &file_pi_agent_proto_msgTypes[158]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13040,7 +13166,7 @@ func (x *CertAnchor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CertAnchor.ProtoReflect.Descriptor instead.
 func (*CertAnchor) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{157}
+	return file_pi_agent_proto_rawDescGZIP(), []int{158}
 }
 
 func (x *CertAnchor) GetFile() string {
@@ -13130,7 +13256,7 @@ type GetCertificatesResponse struct {
 
 func (x *GetCertificatesResponse) Reset() {
 	*x = GetCertificatesResponse{}
-	mi := &file_pi_agent_proto_msgTypes[158]
+	mi := &file_pi_agent_proto_msgTypes[159]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13142,7 +13268,7 @@ func (x *GetCertificatesResponse) String() string {
 func (*GetCertificatesResponse) ProtoMessage() {}
 
 func (x *GetCertificatesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[158]
+	mi := &file_pi_agent_proto_msgTypes[159]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13155,7 +13281,7 @@ func (x *GetCertificatesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCertificatesResponse.ProtoReflect.Descriptor instead.
 func (*GetCertificatesResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{158}
+	return file_pi_agent_proto_rawDescGZIP(), []int{159}
 }
 
 func (x *GetCertificatesResponse) GetKnown() bool {
@@ -13223,7 +13349,7 @@ type GetStorageLayoutRequest struct {
 
 func (x *GetStorageLayoutRequest) Reset() {
 	*x = GetStorageLayoutRequest{}
-	mi := &file_pi_agent_proto_msgTypes[159]
+	mi := &file_pi_agent_proto_msgTypes[160]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13235,7 +13361,7 @@ func (x *GetStorageLayoutRequest) String() string {
 func (*GetStorageLayoutRequest) ProtoMessage() {}
 
 func (x *GetStorageLayoutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[159]
+	mi := &file_pi_agent_proto_msgTypes[160]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13248,7 +13374,7 @@ func (x *GetStorageLayoutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStorageLayoutRequest.ProtoReflect.Descriptor instead.
 func (*GetStorageLayoutRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{159}
+	return file_pi_agent_proto_rawDescGZIP(), []int{160}
 }
 
 type StoragePartition struct {
@@ -13272,7 +13398,7 @@ type StoragePartition struct {
 
 func (x *StoragePartition) Reset() {
 	*x = StoragePartition{}
-	mi := &file_pi_agent_proto_msgTypes[160]
+	mi := &file_pi_agent_proto_msgTypes[161]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13284,7 +13410,7 @@ func (x *StoragePartition) String() string {
 func (*StoragePartition) ProtoMessage() {}
 
 func (x *StoragePartition) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[160]
+	mi := &file_pi_agent_proto_msgTypes[161]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13297,7 +13423,7 @@ func (x *StoragePartition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StoragePartition.ProtoReflect.Descriptor instead.
 func (*StoragePartition) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{160}
+	return file_pi_agent_proto_rawDescGZIP(), []int{161}
 }
 
 func (x *StoragePartition) GetPath() string {
@@ -13395,7 +13521,7 @@ type StorageGap struct {
 
 func (x *StorageGap) Reset() {
 	*x = StorageGap{}
-	mi := &file_pi_agent_proto_msgTypes[161]
+	mi := &file_pi_agent_proto_msgTypes[162]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13407,7 +13533,7 @@ func (x *StorageGap) String() string {
 func (*StorageGap) ProtoMessage() {}
 
 func (x *StorageGap) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[161]
+	mi := &file_pi_agent_proto_msgTypes[162]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13420,7 +13546,7 @@ func (x *StorageGap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageGap.ProtoReflect.Descriptor instead.
 func (*StorageGap) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{161}
+	return file_pi_agent_proto_rawDescGZIP(), []int{162}
 }
 
 func (x *StorageGap) GetStartBytes() int64 {
@@ -13456,7 +13582,7 @@ type StorageDisk struct {
 
 func (x *StorageDisk) Reset() {
 	*x = StorageDisk{}
-	mi := &file_pi_agent_proto_msgTypes[162]
+	mi := &file_pi_agent_proto_msgTypes[163]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13468,7 +13594,7 @@ func (x *StorageDisk) String() string {
 func (*StorageDisk) ProtoMessage() {}
 
 func (x *StorageDisk) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[162]
+	mi := &file_pi_agent_proto_msgTypes[163]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13481,7 +13607,7 @@ func (x *StorageDisk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageDisk.ProtoReflect.Descriptor instead.
 func (*StorageDisk) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{162}
+	return file_pi_agent_proto_rawDescGZIP(), []int{163}
 }
 
 func (x *StorageDisk) GetPath() string {
@@ -13567,7 +13693,7 @@ type LvmPv struct {
 
 func (x *LvmPv) Reset() {
 	*x = LvmPv{}
-	mi := &file_pi_agent_proto_msgTypes[163]
+	mi := &file_pi_agent_proto_msgTypes[164]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13579,7 +13705,7 @@ func (x *LvmPv) String() string {
 func (*LvmPv) ProtoMessage() {}
 
 func (x *LvmPv) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[163]
+	mi := &file_pi_agent_proto_msgTypes[164]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13592,7 +13718,7 @@ func (x *LvmPv) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LvmPv.ProtoReflect.Descriptor instead.
 func (*LvmPv) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{163}
+	return file_pi_agent_proto_rawDescGZIP(), []int{164}
 }
 
 func (x *LvmPv) GetName() string {
@@ -13637,7 +13763,7 @@ type LvmVg struct {
 
 func (x *LvmVg) Reset() {
 	*x = LvmVg{}
-	mi := &file_pi_agent_proto_msgTypes[164]
+	mi := &file_pi_agent_proto_msgTypes[165]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13649,7 +13775,7 @@ func (x *LvmVg) String() string {
 func (*LvmVg) ProtoMessage() {}
 
 func (x *LvmVg) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[164]
+	mi := &file_pi_agent_proto_msgTypes[165]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13662,7 +13788,7 @@ func (x *LvmVg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LvmVg.ProtoReflect.Descriptor instead.
 func (*LvmVg) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{164}
+	return file_pi_agent_proto_rawDescGZIP(), []int{165}
 }
 
 func (x *LvmVg) GetName() string {
@@ -13718,7 +13844,7 @@ type LvmLv struct {
 
 func (x *LvmLv) Reset() {
 	*x = LvmLv{}
-	mi := &file_pi_agent_proto_msgTypes[165]
+	mi := &file_pi_agent_proto_msgTypes[166]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13730,7 +13856,7 @@ func (x *LvmLv) String() string {
 func (*LvmLv) ProtoMessage() {}
 
 func (x *LvmLv) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[165]
+	mi := &file_pi_agent_proto_msgTypes[166]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13743,7 +13869,7 @@ func (x *LvmLv) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LvmLv.ProtoReflect.Descriptor instead.
 func (*LvmLv) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{165}
+	return file_pi_agent_proto_rawDescGZIP(), []int{166}
 }
 
 func (x *LvmLv) GetName() string {
@@ -13821,7 +13947,7 @@ type RaidMember struct {
 
 func (x *RaidMember) Reset() {
 	*x = RaidMember{}
-	mi := &file_pi_agent_proto_msgTypes[166]
+	mi := &file_pi_agent_proto_msgTypes[167]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13833,7 +13959,7 @@ func (x *RaidMember) String() string {
 func (*RaidMember) ProtoMessage() {}
 
 func (x *RaidMember) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[166]
+	mi := &file_pi_agent_proto_msgTypes[167]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13846,7 +13972,7 @@ func (x *RaidMember) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RaidMember.ProtoReflect.Descriptor instead.
 func (*RaidMember) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{166}
+	return file_pi_agent_proto_rawDescGZIP(), []int{167}
 }
 
 func (x *RaidMember) GetDevice() string {
@@ -13888,7 +14014,7 @@ type RaidArray struct {
 
 func (x *RaidArray) Reset() {
 	*x = RaidArray{}
-	mi := &file_pi_agent_proto_msgTypes[167]
+	mi := &file_pi_agent_proto_msgTypes[168]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13900,7 +14026,7 @@ func (x *RaidArray) String() string {
 func (*RaidArray) ProtoMessage() {}
 
 func (x *RaidArray) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[167]
+	mi := &file_pi_agent_proto_msgTypes[168]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13913,7 +14039,7 @@ func (x *RaidArray) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RaidArray.ProtoReflect.Descriptor instead.
 func (*RaidArray) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{167}
+	return file_pi_agent_proto_rawDescGZIP(), []int{168}
 }
 
 func (x *RaidArray) GetName() string {
@@ -14001,7 +14127,7 @@ type GetStorageLayoutResponse struct {
 
 func (x *GetStorageLayoutResponse) Reset() {
 	*x = GetStorageLayoutResponse{}
-	mi := &file_pi_agent_proto_msgTypes[168]
+	mi := &file_pi_agent_proto_msgTypes[169]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14013,7 +14139,7 @@ func (x *GetStorageLayoutResponse) String() string {
 func (*GetStorageLayoutResponse) ProtoMessage() {}
 
 func (x *GetStorageLayoutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[168]
+	mi := &file_pi_agent_proto_msgTypes[169]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14026,7 +14152,7 @@ func (x *GetStorageLayoutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStorageLayoutResponse.ProtoReflect.Descriptor instead.
 func (*GetStorageLayoutResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{168}
+	return file_pi_agent_proto_rawDescGZIP(), []int{169}
 }
 
 func (x *GetStorageLayoutResponse) GetDisks() []*StorageDisk {
@@ -14129,7 +14255,7 @@ type GetFirmwareRequest struct {
 
 func (x *GetFirmwareRequest) Reset() {
 	*x = GetFirmwareRequest{}
-	mi := &file_pi_agent_proto_msgTypes[169]
+	mi := &file_pi_agent_proto_msgTypes[170]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14141,7 +14267,7 @@ func (x *GetFirmwareRequest) String() string {
 func (*GetFirmwareRequest) ProtoMessage() {}
 
 func (x *GetFirmwareRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[169]
+	mi := &file_pi_agent_proto_msgTypes[170]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14154,7 +14280,7 @@ func (x *GetFirmwareRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFirmwareRequest.ProtoReflect.Descriptor instead.
 func (*GetFirmwareRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{169}
+	return file_pi_agent_proto_rawDescGZIP(), []int{170}
 }
 
 type PiBootloader struct {
@@ -14176,7 +14302,7 @@ type PiBootloader struct {
 
 func (x *PiBootloader) Reset() {
 	*x = PiBootloader{}
-	mi := &file_pi_agent_proto_msgTypes[170]
+	mi := &file_pi_agent_proto_msgTypes[171]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14188,7 +14314,7 @@ func (x *PiBootloader) String() string {
 func (*PiBootloader) ProtoMessage() {}
 
 func (x *PiBootloader) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[170]
+	mi := &file_pi_agent_proto_msgTypes[171]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14201,7 +14327,7 @@ func (x *PiBootloader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PiBootloader.ProtoReflect.Descriptor instead.
 func (*PiBootloader) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{170}
+	return file_pi_agent_proto_rawDescGZIP(), []int{171}
 }
 
 func (x *PiBootloader) GetInstalled() bool {
@@ -14290,7 +14416,7 @@ type FirmwareDevice struct {
 
 func (x *FirmwareDevice) Reset() {
 	*x = FirmwareDevice{}
-	mi := &file_pi_agent_proto_msgTypes[171]
+	mi := &file_pi_agent_proto_msgTypes[172]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14302,7 +14428,7 @@ func (x *FirmwareDevice) String() string {
 func (*FirmwareDevice) ProtoMessage() {}
 
 func (x *FirmwareDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[171]
+	mi := &file_pi_agent_proto_msgTypes[172]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14315,7 +14441,7 @@ func (x *FirmwareDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FirmwareDevice.ProtoReflect.Descriptor instead.
 func (*FirmwareDevice) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{171}
+	return file_pi_agent_proto_rawDescGZIP(), []int{172}
 }
 
 func (x *FirmwareDevice) GetName() string {
@@ -14393,7 +14519,7 @@ type GetFirmwareResponse struct {
 
 func (x *GetFirmwareResponse) Reset() {
 	*x = GetFirmwareResponse{}
-	mi := &file_pi_agent_proto_msgTypes[172]
+	mi := &file_pi_agent_proto_msgTypes[173]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14405,7 +14531,7 @@ func (x *GetFirmwareResponse) String() string {
 func (*GetFirmwareResponse) ProtoMessage() {}
 
 func (x *GetFirmwareResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[172]
+	mi := &file_pi_agent_proto_msgTypes[173]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14418,7 +14544,7 @@ func (x *GetFirmwareResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFirmwareResponse.ProtoReflect.Descriptor instead.
 func (*GetFirmwareResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{172}
+	return file_pi_agent_proto_rawDescGZIP(), []int{173}
 }
 
 func (x *GetFirmwareResponse) GetPlatform() string {
@@ -14549,7 +14675,7 @@ type GetAccessControlRequest struct {
 
 func (x *GetAccessControlRequest) Reset() {
 	*x = GetAccessControlRequest{}
-	mi := &file_pi_agent_proto_msgTypes[173]
+	mi := &file_pi_agent_proto_msgTypes[174]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14561,7 +14687,7 @@ func (x *GetAccessControlRequest) String() string {
 func (*GetAccessControlRequest) ProtoMessage() {}
 
 func (x *GetAccessControlRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[173]
+	mi := &file_pi_agent_proto_msgTypes[174]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14574,7 +14700,7 @@ func (x *GetAccessControlRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAccessControlRequest.ProtoReflect.Descriptor instead.
 func (*GetAccessControlRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{173}
+	return file_pi_agent_proto_rawDescGZIP(), []int{174}
 }
 
 type SeBoolean struct {
@@ -14588,7 +14714,7 @@ type SeBoolean struct {
 
 func (x *SeBoolean) Reset() {
 	*x = SeBoolean{}
-	mi := &file_pi_agent_proto_msgTypes[174]
+	mi := &file_pi_agent_proto_msgTypes[175]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14600,7 +14726,7 @@ func (x *SeBoolean) String() string {
 func (*SeBoolean) ProtoMessage() {}
 
 func (x *SeBoolean) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[174]
+	mi := &file_pi_agent_proto_msgTypes[175]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14613,7 +14739,7 @@ func (x *SeBoolean) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SeBoolean.ProtoReflect.Descriptor instead.
 func (*SeBoolean) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{174}
+	return file_pi_agent_proto_rawDescGZIP(), []int{175}
 }
 
 func (x *SeBoolean) GetName() string {
@@ -14642,7 +14768,7 @@ type SePortLabel struct {
 
 func (x *SePortLabel) Reset() {
 	*x = SePortLabel{}
-	mi := &file_pi_agent_proto_msgTypes[175]
+	mi := &file_pi_agent_proto_msgTypes[176]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14654,7 +14780,7 @@ func (x *SePortLabel) String() string {
 func (*SePortLabel) ProtoMessage() {}
 
 func (x *SePortLabel) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[175]
+	mi := &file_pi_agent_proto_msgTypes[176]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14667,7 +14793,7 @@ func (x *SePortLabel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SePortLabel.ProtoReflect.Descriptor instead.
 func (*SePortLabel) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{175}
+	return file_pi_agent_proto_rawDescGZIP(), []int{176}
 }
 
 func (x *SePortLabel) GetLabel() string {
@@ -14712,7 +14838,7 @@ type SelinuxState struct {
 
 func (x *SelinuxState) Reset() {
 	*x = SelinuxState{}
-	mi := &file_pi_agent_proto_msgTypes[176]
+	mi := &file_pi_agent_proto_msgTypes[177]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14724,7 +14850,7 @@ func (x *SelinuxState) String() string {
 func (*SelinuxState) ProtoMessage() {}
 
 func (x *SelinuxState) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[176]
+	mi := &file_pi_agent_proto_msgTypes[177]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14737,7 +14863,7 @@ func (x *SelinuxState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SelinuxState.ProtoReflect.Descriptor instead.
 func (*SelinuxState) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{176}
+	return file_pi_agent_proto_rawDescGZIP(), []int{177}
 }
 
 func (x *SelinuxState) GetPresent() bool {
@@ -14835,7 +14961,7 @@ type AppArmorProfile struct {
 
 func (x *AppArmorProfile) Reset() {
 	*x = AppArmorProfile{}
-	mi := &file_pi_agent_proto_msgTypes[177]
+	mi := &file_pi_agent_proto_msgTypes[178]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14847,7 +14973,7 @@ func (x *AppArmorProfile) String() string {
 func (*AppArmorProfile) ProtoMessage() {}
 
 func (x *AppArmorProfile) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[177]
+	mi := &file_pi_agent_proto_msgTypes[178]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14860,7 +14986,7 @@ func (x *AppArmorProfile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppArmorProfile.ProtoReflect.Descriptor instead.
 func (*AppArmorProfile) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{177}
+	return file_pi_agent_proto_rawDescGZIP(), []int{178}
 }
 
 func (x *AppArmorProfile) GetName() string {
@@ -14893,7 +15019,7 @@ type AppArmorState struct {
 
 func (x *AppArmorState) Reset() {
 	*x = AppArmorState{}
-	mi := &file_pi_agent_proto_msgTypes[178]
+	mi := &file_pi_agent_proto_msgTypes[179]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14905,7 +15031,7 @@ func (x *AppArmorState) String() string {
 func (*AppArmorState) ProtoMessage() {}
 
 func (x *AppArmorState) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[178]
+	mi := &file_pi_agent_proto_msgTypes[179]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14918,7 +15044,7 @@ func (x *AppArmorState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppArmorState.ProtoReflect.Descriptor instead.
 func (*AppArmorState) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{178}
+	return file_pi_agent_proto_rawDescGZIP(), []int{179}
 }
 
 func (x *AppArmorState) GetPresent() bool {
@@ -14985,7 +15111,7 @@ type GetAccessControlResponse struct {
 
 func (x *GetAccessControlResponse) Reset() {
 	*x = GetAccessControlResponse{}
-	mi := &file_pi_agent_proto_msgTypes[179]
+	mi := &file_pi_agent_proto_msgTypes[180]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14997,7 +15123,7 @@ func (x *GetAccessControlResponse) String() string {
 func (*GetAccessControlResponse) ProtoMessage() {}
 
 func (x *GetAccessControlResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[179]
+	mi := &file_pi_agent_proto_msgTypes[180]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15010,7 +15136,7 @@ func (x *GetAccessControlResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAccessControlResponse.ProtoReflect.Descriptor instead.
 func (*GetAccessControlResponse) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{179}
+	return file_pi_agent_proto_rawDescGZIP(), []int{180}
 }
 
 func (x *GetAccessControlResponse) GetLsms() []string {
@@ -15075,7 +15201,7 @@ type PartitionRequest struct {
 
 func (x *PartitionRequest) Reset() {
 	*x = PartitionRequest{}
-	mi := &file_pi_agent_proto_msgTypes[180]
+	mi := &file_pi_agent_proto_msgTypes[181]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15087,7 +15213,7 @@ func (x *PartitionRequest) String() string {
 func (*PartitionRequest) ProtoMessage() {}
 
 func (x *PartitionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[180]
+	mi := &file_pi_agent_proto_msgTypes[181]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15100,7 +15226,7 @@ func (x *PartitionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionRequest.ProtoReflect.Descriptor instead.
 func (*PartitionRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{180}
+	return file_pi_agent_proto_rawDescGZIP(), []int{181}
 }
 
 func (x *PartitionRequest) GetAction() string {
@@ -15209,7 +15335,7 @@ type PartitionPlan struct {
 
 func (x *PartitionPlan) Reset() {
 	*x = PartitionPlan{}
-	mi := &file_pi_agent_proto_msgTypes[181]
+	mi := &file_pi_agent_proto_msgTypes[182]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15221,7 +15347,7 @@ func (x *PartitionPlan) String() string {
 func (*PartitionPlan) ProtoMessage() {}
 
 func (x *PartitionPlan) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[181]
+	mi := &file_pi_agent_proto_msgTypes[182]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15234,7 +15360,7 @@ func (x *PartitionPlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionPlan.ProtoReflect.Descriptor instead.
 func (*PartitionPlan) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{181}
+	return file_pi_agent_proto_rawDescGZIP(), []int{182}
 }
 
 func (x *PartitionPlan) GetAction() string {
@@ -15392,7 +15518,7 @@ type PartitionResult struct {
 
 func (x *PartitionResult) Reset() {
 	*x = PartitionResult{}
-	mi := &file_pi_agent_proto_msgTypes[182]
+	mi := &file_pi_agent_proto_msgTypes[183]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15404,7 +15530,7 @@ func (x *PartitionResult) String() string {
 func (*PartitionResult) ProtoMessage() {}
 
 func (x *PartitionResult) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[182]
+	mi := &file_pi_agent_proto_msgTypes[183]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15417,7 +15543,7 @@ func (x *PartitionResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PartitionResult.ProtoReflect.Descriptor instead.
 func (*PartitionResult) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{182}
+	return file_pi_agent_proto_rawDescGZIP(), []int{183}
 }
 
 func (x *PartitionResult) GetDisk() string {
@@ -15481,7 +15607,7 @@ type LvmRequest struct {
 
 func (x *LvmRequest) Reset() {
 	*x = LvmRequest{}
-	mi := &file_pi_agent_proto_msgTypes[183]
+	mi := &file_pi_agent_proto_msgTypes[184]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15493,7 +15619,7 @@ func (x *LvmRequest) String() string {
 func (*LvmRequest) ProtoMessage() {}
 
 func (x *LvmRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[183]
+	mi := &file_pi_agent_proto_msgTypes[184]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15506,7 +15632,7 @@ func (x *LvmRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LvmRequest.ProtoReflect.Descriptor instead.
 func (*LvmRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{183}
+	return file_pi_agent_proto_rawDescGZIP(), []int{184}
 }
 
 func (x *LvmRequest) GetAction() string {
@@ -15601,7 +15727,7 @@ type LvmPlan struct {
 
 func (x *LvmPlan) Reset() {
 	*x = LvmPlan{}
-	mi := &file_pi_agent_proto_msgTypes[184]
+	mi := &file_pi_agent_proto_msgTypes[185]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15613,7 +15739,7 @@ func (x *LvmPlan) String() string {
 func (*LvmPlan) ProtoMessage() {}
 
 func (x *LvmPlan) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[184]
+	mi := &file_pi_agent_proto_msgTypes[185]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15626,7 +15752,7 @@ func (x *LvmPlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LvmPlan.ProtoReflect.Descriptor instead.
 func (*LvmPlan) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{184}
+	return file_pi_agent_proto_rawDescGZIP(), []int{185}
 }
 
 func (x *LvmPlan) GetAction() string {
@@ -15735,7 +15861,7 @@ type LvmResult struct {
 
 func (x *LvmResult) Reset() {
 	*x = LvmResult{}
-	mi := &file_pi_agent_proto_msgTypes[185]
+	mi := &file_pi_agent_proto_msgTypes[186]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15747,7 +15873,7 @@ func (x *LvmResult) String() string {
 func (*LvmResult) ProtoMessage() {}
 
 func (x *LvmResult) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[185]
+	mi := &file_pi_agent_proto_msgTypes[186]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15760,7 +15886,7 @@ func (x *LvmResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LvmResult.ProtoReflect.Descriptor instead.
 func (*LvmResult) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{185}
+	return file_pi_agent_proto_rawDescGZIP(), []int{186}
 }
 
 func (x *LvmResult) GetAction() string {
@@ -15822,7 +15948,7 @@ type RaidRequest struct {
 
 func (x *RaidRequest) Reset() {
 	*x = RaidRequest{}
-	mi := &file_pi_agent_proto_msgTypes[186]
+	mi := &file_pi_agent_proto_msgTypes[187]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15834,7 +15960,7 @@ func (x *RaidRequest) String() string {
 func (*RaidRequest) ProtoMessage() {}
 
 func (x *RaidRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[186]
+	mi := &file_pi_agent_proto_msgTypes[187]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15847,7 +15973,7 @@ func (x *RaidRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RaidRequest.ProtoReflect.Descriptor instead.
 func (*RaidRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{186}
+	return file_pi_agent_proto_rawDescGZIP(), []int{187}
 }
 
 func (x *RaidRequest) GetAction() string {
@@ -15926,7 +16052,7 @@ type RaidPlan struct {
 
 func (x *RaidPlan) Reset() {
 	*x = RaidPlan{}
-	mi := &file_pi_agent_proto_msgTypes[187]
+	mi := &file_pi_agent_proto_msgTypes[188]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15938,7 +16064,7 @@ func (x *RaidPlan) String() string {
 func (*RaidPlan) ProtoMessage() {}
 
 func (x *RaidPlan) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[187]
+	mi := &file_pi_agent_proto_msgTypes[188]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15951,7 +16077,7 @@ func (x *RaidPlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RaidPlan.ProtoReflect.Descriptor instead.
 func (*RaidPlan) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{187}
+	return file_pi_agent_proto_rawDescGZIP(), []int{188}
 }
 
 func (x *RaidPlan) GetAction() string {
@@ -16045,7 +16171,7 @@ type RaidResult struct {
 
 func (x *RaidResult) Reset() {
 	*x = RaidResult{}
-	mi := &file_pi_agent_proto_msgTypes[188]
+	mi := &file_pi_agent_proto_msgTypes[189]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16057,7 +16183,7 @@ func (x *RaidResult) String() string {
 func (*RaidResult) ProtoMessage() {}
 
 func (x *RaidResult) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[188]
+	mi := &file_pi_agent_proto_msgTypes[189]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16070,7 +16196,7 @@ func (x *RaidResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RaidResult.ProtoReflect.Descriptor instead.
 func (*RaidResult) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{188}
+	return file_pi_agent_proto_rawDescGZIP(), []int{189}
 }
 
 func (x *RaidResult) GetAction() string {
@@ -16116,7 +16242,7 @@ type GetCIRunnerRequest struct {
 
 func (x *GetCIRunnerRequest) Reset() {
 	*x = GetCIRunnerRequest{}
-	mi := &file_pi_agent_proto_msgTypes[189]
+	mi := &file_pi_agent_proto_msgTypes[190]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16128,7 +16254,7 @@ func (x *GetCIRunnerRequest) String() string {
 func (*GetCIRunnerRequest) ProtoMessage() {}
 
 func (x *GetCIRunnerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[189]
+	mi := &file_pi_agent_proto_msgTypes[190]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16141,7 +16267,7 @@ func (x *GetCIRunnerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCIRunnerRequest.ProtoReflect.Descriptor instead.
 func (*GetCIRunnerRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{189}
+	return file_pi_agent_proto_rawDescGZIP(), []int{190}
 }
 
 type DisableCIRunnerRequest struct {
@@ -16152,7 +16278,7 @@ type DisableCIRunnerRequest struct {
 
 func (x *DisableCIRunnerRequest) Reset() {
 	*x = DisableCIRunnerRequest{}
-	mi := &file_pi_agent_proto_msgTypes[190]
+	mi := &file_pi_agent_proto_msgTypes[191]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16164,7 +16290,7 @@ func (x *DisableCIRunnerRequest) String() string {
 func (*DisableCIRunnerRequest) ProtoMessage() {}
 
 func (x *DisableCIRunnerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[190]
+	mi := &file_pi_agent_proto_msgTypes[191]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16177,7 +16303,7 @@ func (x *DisableCIRunnerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisableCIRunnerRequest.ProtoReflect.Descriptor instead.
 func (*DisableCIRunnerRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{190}
+	return file_pi_agent_proto_rawDescGZIP(), []int{191}
 }
 
 // EnableCIRunnerRequest turns build jobs on. The token is the Git server's registration token: a secret that the node
@@ -16195,7 +16321,7 @@ type EnableCIRunnerRequest struct {
 
 func (x *EnableCIRunnerRequest) Reset() {
 	*x = EnableCIRunnerRequest{}
-	mi := &file_pi_agent_proto_msgTypes[191]
+	mi := &file_pi_agent_proto_msgTypes[192]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16207,7 +16333,7 @@ func (x *EnableCIRunnerRequest) String() string {
 func (*EnableCIRunnerRequest) ProtoMessage() {}
 
 func (x *EnableCIRunnerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[191]
+	mi := &file_pi_agent_proto_msgTypes[192]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16220,7 +16346,7 @@ func (x *EnableCIRunnerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnableCIRunnerRequest.ProtoReflect.Descriptor instead.
 func (*EnableCIRunnerRequest) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{191}
+	return file_pi_agent_proto_rawDescGZIP(), []int{192}
 }
 
 func (x *EnableCIRunnerRequest) GetGitUrl() string {
@@ -16274,7 +16400,7 @@ type CIRunnerStatus struct {
 
 func (x *CIRunnerStatus) Reset() {
 	*x = CIRunnerStatus{}
-	mi := &file_pi_agent_proto_msgTypes[192]
+	mi := &file_pi_agent_proto_msgTypes[193]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16286,7 +16412,7 @@ func (x *CIRunnerStatus) String() string {
 func (*CIRunnerStatus) ProtoMessage() {}
 
 func (x *CIRunnerStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_pi_agent_proto_msgTypes[192]
+	mi := &file_pi_agent_proto_msgTypes[193]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16299,7 +16425,7 @@ func (x *CIRunnerStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CIRunnerStatus.ProtoReflect.Descriptor instead.
 func (*CIRunnerStatus) Descriptor() ([]byte, []int) {
-	return file_pi_agent_proto_rawDescGZIP(), []int{192}
+	return file_pi_agent_proto_rawDescGZIP(), []int{193}
 }
 
 func (x *CIRunnerStatus) GetEnabled() bool {
@@ -16524,491 +16650,513 @@ var file_pi_agent_proto_rawDesc = []byte{
 	0x70, 0x61, 0x72, 0x65, 0x6e, 0x74, 0x18, 0x08, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x70, 0x61,
 	0x72, 0x65, 0x6e, 0x74, 0x12, 0x1d, 0x0a, 0x0a, 0x73, 0x70, 0x65, 0x65, 0x64, 0x5f, 0x6d, 0x62,
 	0x70, 0x73, 0x18, 0x09, 0x20, 0x01, 0x28, 0x03, 0x52, 0x09, 0x73, 0x70, 0x65, 0x65, 0x64, 0x4d,
-	0x62, 0x70, 0x73, 0x22, 0x51, 0x0a, 0x0f, 0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x4e, 0x65,
-	0x69, 0x67, 0x68, 0x62, 0x6f, 0x72, 0x12, 0x0e, 0x0a, 0x02, 0x69, 0x70, 0x18, 0x01, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x02, 0x69, 0x70, 0x12, 0x10, 0x0a, 0x03, 0x6d, 0x61, 0x63, 0x18, 0x02, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x03, 0x6d, 0x61, 0x63, 0x12, 0x1c, 0x0a, 0x09, 0x69, 0x6e, 0x74, 0x65,
-	0x72, 0x66, 0x61, 0x63, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x69, 0x6e, 0x74,
-	0x65, 0x72, 0x66, 0x61, 0x63, 0x65, 0x22, 0xd1, 0x02, 0x0a, 0x16, 0x47, 0x65, 0x74, 0x4e, 0x65,
-	0x74, 0x77, 0x6f, 0x72, 0x6b, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73,
-	0x65, 0x12, 0x3e, 0x0a, 0x0a, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61, 0x63, 0x65, 0x73, 0x18,
-	0x01, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x1e, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74,
-	0x2e, 0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x49, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61, 0x63,
-	0x65, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x0a, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61, 0x63, 0x65,
-	0x73, 0x12, 0x27, 0x0a, 0x0f, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x5f, 0x67, 0x61, 0x74,
-	0x65, 0x77, 0x61, 0x79, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x64, 0x65, 0x66, 0x61,
-	0x75, 0x6c, 0x74, 0x47, 0x61, 0x74, 0x65, 0x77, 0x61, 0x79, 0x12, 0x3a, 0x0a, 0x19, 0x64, 0x65,
-	0x66, 0x61, 0x75, 0x6c, 0x74, 0x5f, 0x67, 0x61, 0x74, 0x65, 0x77, 0x61, 0x79, 0x5f, 0x69, 0x6e,
-	0x74, 0x65, 0x72, 0x66, 0x61, 0x63, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x17, 0x64,
-	0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x47, 0x61, 0x74, 0x65, 0x77, 0x61, 0x79, 0x49, 0x6e, 0x74,
-	0x65, 0x72, 0x66, 0x61, 0x63, 0x65, 0x12, 0x1f, 0x0a, 0x0b, 0x64, 0x6e, 0x73, 0x5f, 0x73, 0x65,
-	0x72, 0x76, 0x65, 0x72, 0x73, 0x18, 0x04, 0x20, 0x03, 0x28, 0x09, 0x52, 0x0a, 0x64, 0x6e, 0x73,
-	0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x12, 0x37, 0x0a, 0x09, 0x6e, 0x65, 0x69, 0x67, 0x68,
-	0x62, 0x6f, 0x72, 0x73, 0x18, 0x05, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x19, 0x2e, 0x70, 0x69, 0x5f,
-	0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x4e, 0x65, 0x69,
-	0x67, 0x68, 0x62, 0x6f, 0x72, 0x52, 0x09, 0x6e, 0x65, 0x69, 0x67, 0x68, 0x62, 0x6f, 0x72, 0x73,
-	0x12, 0x38, 0x0a, 0x09, 0x74, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x18, 0x06, 0x20,
-	0x01, 0x28, 0x0b, 0x32, 0x1a, 0x2e, 0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70, 0x72, 0x6f,
-	0x74, 0x6f, 0x62, 0x75, 0x66, 0x2e, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x52,
-	0x09, 0x74, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x22, 0x1b, 0x0a, 0x19, 0x47, 0x65,
-	0x74, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x49, 0x6e, 0x76, 0x65, 0x6e, 0x74, 0x6f, 0x72, 0x79,
-	0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x22, 0xc2, 0x02, 0x0a, 0x0f, 0x42, 0x6c, 0x6f, 0x63,
-	0x6b, 0x44, 0x65, 0x76, 0x69, 0x63, 0x65, 0x49, 0x6e, 0x66, 0x6f, 0x12, 0x12, 0x0a, 0x04, 0x6e,
-	0x61, 0x6d, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x12,
-	0x12, 0x0a, 0x04, 0x70, 0x61, 0x74, 0x68, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x70,
-	0x61, 0x74, 0x68, 0x12, 0x12, 0x0a, 0x04, 0x74, 0x79, 0x70, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28,
-	0x09, 0x52, 0x04, 0x74, 0x79, 0x70, 0x65, 0x12, 0x1d, 0x0a, 0x0a, 0x73, 0x69, 0x7a, 0x65, 0x5f,
-	0x62, 0x79, 0x74, 0x65, 0x73, 0x18, 0x04, 0x20, 0x01, 0x28, 0x03, 0x52, 0x09, 0x73, 0x69, 0x7a,
-	0x65, 0x42, 0x79, 0x74, 0x65, 0x73, 0x12, 0x14, 0x0a, 0x05, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x18,
-	0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x12, 0x16, 0x0a, 0x06,
-	0x66, 0x73, 0x74, 0x79, 0x70, 0x65, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x66, 0x73,
-	0x74, 0x79, 0x70, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x6c, 0x61, 0x62, 0x65, 0x6c, 0x18, 0x07, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x05, 0x6c, 0x61, 0x62, 0x65, 0x6c, 0x12, 0x1e, 0x0a, 0x0a, 0x6d, 0x6f,
-	0x75, 0x6e, 0x74, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x18, 0x08, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a,
-	0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x12, 0x1b, 0x0a, 0x09, 0x72, 0x65,
-	0x61, 0x64, 0x5f, 0x6f, 0x6e, 0x6c, 0x79, 0x18, 0x09, 0x20, 0x01, 0x28, 0x08, 0x52, 0x08, 0x72,
-	0x65, 0x61, 0x64, 0x4f, 0x6e, 0x6c, 0x79, 0x12, 0x1c, 0x0a, 0x09, 0x72, 0x65, 0x6d, 0x6f, 0x76,
-	0x61, 0x62, 0x6c, 0x65, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x08, 0x52, 0x09, 0x72, 0x65, 0x6d, 0x6f,
-	0x76, 0x61, 0x62, 0x6c, 0x65, 0x12, 0x35, 0x0a, 0x08, 0x63, 0x68, 0x69, 0x6c, 0x64, 0x72, 0x65,
-	0x6e, 0x18, 0x0b, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x19, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65,
-	0x6e, 0x74, 0x2e, 0x42, 0x6c, 0x6f, 0x63, 0x6b, 0x44, 0x65, 0x76, 0x69, 0x63, 0x65, 0x49, 0x6e,
-	0x66, 0x6f, 0x52, 0x08, 0x63, 0x68, 0x69, 0x6c, 0x64, 0x72, 0x65, 0x6e, 0x22, 0xe8, 0x01, 0x0a,
-	0x09, 0x4d, 0x6f, 0x75, 0x6e, 0x74, 0x49, 0x6e, 0x66, 0x6f, 0x12, 0x16, 0x0a, 0x06, 0x73, 0x6f,
-	0x75, 0x72, 0x63, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x73, 0x6f, 0x75, 0x72,
-	0x63, 0x65, 0x12, 0x16, 0x0a, 0x06, 0x74, 0x61, 0x72, 0x67, 0x65, 0x74, 0x18, 0x02, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x06, 0x74, 0x61, 0x72, 0x67, 0x65, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x66, 0x73,
-	0x74, 0x79, 0x70, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x66, 0x73, 0x74, 0x79,
-	0x70, 0x65, 0x12, 0x18, 0x0a, 0x07, 0x6f, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x04, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x07, 0x6f, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x12, 0x1f, 0x0a, 0x0b,
-	0x74, 0x6f, 0x74, 0x61, 0x6c, 0x5f, 0x62, 0x79, 0x74, 0x65, 0x73, 0x18, 0x05, 0x20, 0x01, 0x28,
-	0x03, 0x52, 0x0a, 0x74, 0x6f, 0x74, 0x61, 0x6c, 0x42, 0x79, 0x74, 0x65, 0x73, 0x12, 0x1d, 0x0a,
-	0x0a, 0x75, 0x73, 0x65, 0x64, 0x5f, 0x62, 0x79, 0x74, 0x65, 0x73, 0x18, 0x06, 0x20, 0x01, 0x28,
-	0x03, 0x52, 0x09, 0x75, 0x73, 0x65, 0x64, 0x42, 0x79, 0x74, 0x65, 0x73, 0x12, 0x1f, 0x0a, 0x0b,
-	0x61, 0x76, 0x61, 0x69, 0x6c, 0x5f, 0x62, 0x79, 0x74, 0x65, 0x73, 0x18, 0x07, 0x20, 0x01, 0x28,
-	0x03, 0x52, 0x0a, 0x61, 0x76, 0x61, 0x69, 0x6c, 0x42, 0x79, 0x74, 0x65, 0x73, 0x12, 0x18, 0x0a,
-	0x07, 0x6e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x18, 0x08, 0x20, 0x01, 0x28, 0x08, 0x52, 0x07,
-	0x6e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x22, 0xc7, 0x01, 0x0a, 0x0b, 0x53, 0x65, 0x72, 0x76,
-	0x69, 0x63, 0x65, 0x49, 0x6e, 0x66, 0x6f, 0x12, 0x12, 0x0a, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x18,
-	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x12, 0x20, 0x0a, 0x0b, 0x64,
-	0x65, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x0b, 0x64, 0x65, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1d, 0x0a,
-	0x0a, 0x6c, 0x6f, 0x61, 0x64, 0x5f, 0x73, 0x74, 0x61, 0x74, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28,
-	0x09, 0x52, 0x09, 0x6c, 0x6f, 0x61, 0x64, 0x53, 0x74, 0x61, 0x74, 0x65, 0x12, 0x21, 0x0a, 0x0c,
-	0x61, 0x63, 0x74, 0x69, 0x76, 0x65, 0x5f, 0x73, 0x74, 0x61, 0x74, 0x65, 0x18, 0x04, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x0b, 0x61, 0x63, 0x74, 0x69, 0x76, 0x65, 0x53, 0x74, 0x61, 0x74, 0x65, 0x12,
-	0x1b, 0x0a, 0x09, 0x73, 0x75, 0x62, 0x5f, 0x73, 0x74, 0x61, 0x74, 0x65, 0x18, 0x05, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x08, 0x73, 0x75, 0x62, 0x53, 0x74, 0x61, 0x74, 0x65, 0x12, 0x23, 0x0a, 0x0d,
-	0x65, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64, 0x5f, 0x73, 0x74, 0x61, 0x74, 0x65, 0x18, 0x06, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x0c, 0x65, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64, 0x53, 0x74, 0x61, 0x74,
-	0x65, 0x22, 0x71, 0x0a, 0x11, 0x50, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x55, 0x70, 0x64, 0x61,
-	0x74, 0x65, 0x49, 0x6e, 0x66, 0x6f, 0x12, 0x12, 0x0a, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x01,
-	0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x12, 0x27, 0x0a, 0x0f, 0x63, 0x75,
-	0x72, 0x72, 0x65, 0x6e, 0x74, 0x5f, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x18, 0x02, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x0e, 0x63, 0x75, 0x72, 0x72, 0x65, 0x6e, 0x74, 0x56, 0x65, 0x72, 0x73,
-	0x69, 0x6f, 0x6e, 0x12, 0x1f, 0x0a, 0x0b, 0x6e, 0x65, 0x77, 0x5f, 0x76, 0x65, 0x72, 0x73, 0x69,
-	0x6f, 0x6e, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x6e, 0x65, 0x77, 0x56, 0x65, 0x72,
-	0x73, 0x69, 0x6f, 0x6e, 0x22, 0x9f, 0x01, 0x0a, 0x08, 0x54, 0x69, 0x6d, 0x65, 0x49, 0x6e, 0x66,
-	0x6f, 0x12, 0x1a, 0x0a, 0x08, 0x74, 0x69, 0x6d, 0x65, 0x7a, 0x6f, 0x6e, 0x65, 0x18, 0x01, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x08, 0x74, 0x69, 0x6d, 0x65, 0x7a, 0x6f, 0x6e, 0x65, 0x12, 0x1f, 0x0a,
-	0x0b, 0x6e, 0x74, 0x70, 0x5f, 0x65, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64, 0x18, 0x02, 0x20, 0x01,
-	0x28, 0x08, 0x52, 0x0a, 0x6e, 0x74, 0x70, 0x45, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64, 0x12, 0x22,
-	0x0a, 0x0c, 0x73, 0x79, 0x6e, 0x63, 0x68, 0x72, 0x6f, 0x6e, 0x69, 0x7a, 0x65, 0x64, 0x18, 0x03,
-	0x20, 0x01, 0x28, 0x08, 0x52, 0x0c, 0x73, 0x79, 0x6e, 0x63, 0x68, 0x72, 0x6f, 0x6e, 0x69, 0x7a,
-	0x65, 0x64, 0x12, 0x18, 0x0a, 0x07, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x18, 0x04, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x07, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x12, 0x18, 0x0a, 0x07,
-	0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x18, 0x05, 0x20, 0x03, 0x28, 0x09, 0x52, 0x07, 0x73,
-	0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x22, 0x57, 0x0a, 0x07, 0x44, 0x4e, 0x53, 0x49, 0x6e, 0x66,
-	0x6f, 0x12, 0x18, 0x0a, 0x07, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x18, 0x01, 0x20, 0x03,
-	0x28, 0x09, 0x52, 0x07, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x12, 0x16, 0x0a, 0x06, 0x73,
-	0x65, 0x61, 0x72, 0x63, 0x68, 0x18, 0x02, 0x20, 0x03, 0x28, 0x09, 0x52, 0x06, 0x73, 0x65, 0x61,
-	0x72, 0x63, 0x68, 0x12, 0x1a, 0x0a, 0x08, 0x72, 0x65, 0x73, 0x6f, 0x6c, 0x76, 0x65, 0x72, 0x18,
-	0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x72, 0x65, 0x73, 0x6f, 0x6c, 0x76, 0x65, 0x72, 0x22,
-	0xfa, 0x04, 0x0a, 0x1a, 0x47, 0x65, 0x74, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x49, 0x6e, 0x76,
-	0x65, 0x6e, 0x74, 0x6f, 0x72, 0x79, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x1a,
-	0x0a, 0x08, 0x68, 0x6f, 0x73, 0x74, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x08, 0x68, 0x6f, 0x73, 0x74, 0x6e, 0x61, 0x6d, 0x65, 0x12, 0x17, 0x0a, 0x07, 0x6f, 0x73,
-	0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x6f, 0x73, 0x4e,
-	0x61, 0x6d, 0x65, 0x12, 0x22, 0x0a, 0x0c, 0x61, 0x72, 0x63, 0x68, 0x69, 0x74, 0x65, 0x63, 0x74,
-	0x75, 0x72, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x61, 0x72, 0x63, 0x68, 0x69,
-	0x74, 0x65, 0x63, 0x74, 0x75, 0x72, 0x65, 0x12, 0x27, 0x0a, 0x0f, 0x70, 0x61, 0x63, 0x6b, 0x61,
-	0x67, 0x65, 0x5f, 0x6d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x72, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x0e, 0x70, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x4d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x72,
-	0x12, 0x1f, 0x0a, 0x0b, 0x69, 0x6e, 0x69, 0x74, 0x5f, 0x73, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x18,
-	0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x69, 0x6e, 0x69, 0x74, 0x53, 0x79, 0x73, 0x74, 0x65,
-	0x6d, 0x12, 0x26, 0x0a, 0x04, 0x74, 0x69, 0x6d, 0x65, 0x18, 0x06, 0x20, 0x01, 0x28, 0x0b, 0x32,
-	0x12, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x54, 0x69, 0x6d, 0x65, 0x49,
-	0x6e, 0x66, 0x6f, 0x52, 0x04, 0x74, 0x69, 0x6d, 0x65, 0x12, 0x23, 0x0a, 0x03, 0x64, 0x6e, 0x73,
-	0x18, 0x07, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x11, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e,
-	0x74, 0x2e, 0x44, 0x4e, 0x53, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x03, 0x64, 0x6e, 0x73, 0x12, 0x3e,
-	0x0a, 0x0d, 0x62, 0x6c, 0x6f, 0x63, 0x6b, 0x5f, 0x64, 0x65, 0x76, 0x69, 0x63, 0x65, 0x73, 0x18,
-	0x08, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x19, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74,
-	0x2e, 0x42, 0x6c, 0x6f, 0x63, 0x6b, 0x44, 0x65, 0x76, 0x69, 0x63, 0x65, 0x49, 0x6e, 0x66, 0x6f,
-	0x52, 0x0c, 0x62, 0x6c, 0x6f, 0x63, 0x6b, 0x44, 0x65, 0x76, 0x69, 0x63, 0x65, 0x73, 0x12, 0x2b,
-	0x0a, 0x06, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x73, 0x18, 0x09, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x13,
-	0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x4d, 0x6f, 0x75, 0x6e, 0x74, 0x49,
-	0x6e, 0x66, 0x6f, 0x52, 0x06, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x73, 0x12, 0x31, 0x0a, 0x08, 0x73,
-	0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x73, 0x18, 0x0a, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x15, 0x2e,
-	0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65,
-	0x49, 0x6e, 0x66, 0x6f, 0x52, 0x08, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x73, 0x12, 0x35,
-	0x0a, 0x07, 0x75, 0x70, 0x64, 0x61, 0x74, 0x65, 0x73, 0x18, 0x0b, 0x20, 0x03, 0x28, 0x0b, 0x32,
-	0x1b, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x50, 0x61, 0x63, 0x6b, 0x61,
-	0x67, 0x65, 0x55, 0x70, 0x64, 0x61, 0x74, 0x65, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x07, 0x75, 0x70,
-	0x64, 0x61, 0x74, 0x65, 0x73, 0x12, 0x18, 0x0a, 0x07, 0x6e, 0x65, 0x74, 0x62, 0x6f, 0x6f, 0x74,
-	0x18, 0x0c, 0x20, 0x01, 0x28, 0x08, 0x52, 0x07, 0x6e, 0x65, 0x74, 0x62, 0x6f, 0x6f, 0x74, 0x12,
-	0x25, 0x0a, 0x0e, 0x6e, 0x65, 0x74, 0x62, 0x6f, 0x6f, 0x74, 0x5f, 0x72, 0x65, 0x61, 0x73, 0x6f,
-	0x6e, 0x18, 0x0d, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0d, 0x6e, 0x65, 0x74, 0x62, 0x6f, 0x6f, 0x74,
-	0x52, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x12, 0x1a, 0x0a, 0x08, 0x77, 0x61, 0x72, 0x6e, 0x69, 0x6e,
-	0x67, 0x73, 0x18, 0x0e, 0x20, 0x03, 0x28, 0x09, 0x52, 0x08, 0x77, 0x61, 0x72, 0x6e, 0x69, 0x6e,
-	0x67, 0x73, 0x12, 0x38, 0x0a, 0x09, 0x74, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x18,
-	0x0f, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1a, 0x2e, 0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70,
-	0x72, 0x6f, 0x74, 0x6f, 0x62, 0x75, 0x66, 0x2e, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d,
-	0x70, 0x52, 0x09, 0x74, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x22, 0x42, 0x0a, 0x14,
-	0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x71,
-	0x75, 0x65, 0x73, 0x74, 0x12, 0x12, 0x0a, 0x04, 0x75, 0x6e, 0x69, 0x74, 0x18, 0x01, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x04, 0x75, 0x6e, 0x69, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x69,
-	0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e,
-	0x22, 0x48, 0x0a, 0x15, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f,
-	0x6e, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2f, 0x0a, 0x07, 0x73, 0x65, 0x72,
-	0x76, 0x69, 0x63, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x15, 0x2e, 0x70, 0x69, 0x5f,
-	0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x49, 0x6e, 0x66,
-	0x6f, 0x52, 0x07, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x22, 0x41, 0x0a, 0x15, 0x47, 0x65,
-	0x74, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x4c, 0x6f, 0x67, 0x73, 0x52, 0x65, 0x71, 0x75,
-	0x65, 0x73, 0x74, 0x12, 0x12, 0x0a, 0x04, 0x75, 0x6e, 0x69, 0x74, 0x18, 0x01, 0x20, 0x01, 0x28,
-	0x09, 0x52, 0x04, 0x75, 0x6e, 0x69, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x6c, 0x69, 0x6e, 0x65, 0x73,
-	0x18, 0x02, 0x20, 0x01, 0x28, 0x05, 0x52, 0x05, 0x6c, 0x69, 0x6e, 0x65, 0x73, 0x22, 0x2e, 0x0a,
-	0x16, 0x47, 0x65, 0x74, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x4c, 0x6f, 0x67, 0x73, 0x52,
-	0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x6c, 0x69, 0x6e, 0x65, 0x73,
-	0x18, 0x01, 0x20, 0x03, 0x28, 0x09, 0x52, 0x05, 0x6c, 0x69, 0x6e, 0x65, 0x73, 0x22, 0x14, 0x0a,
-	0x12, 0x47, 0x65, 0x74, 0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x52, 0x65, 0x71, 0x75,
-	0x65, 0x73, 0x74, 0x22, 0xcc, 0x01, 0x0a, 0x0c, 0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c,
-	0x52, 0x75, 0x6c, 0x65, 0x12, 0x12, 0x0a, 0x04, 0x74, 0x65, 0x78, 0x74, 0x18, 0x01, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x04, 0x74, 0x65, 0x78, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x69,
-	0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e,
-	0x12, 0x12, 0x0a, 0x04, 0x70, 0x6f, 0x72, 0x74, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04,
-	0x70, 0x6f, 0x72, 0x74, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c,
-	0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c,
-	0x12, 0x16, 0x0a, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x18, 0x05, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x12, 0x1c, 0x0a, 0x09, 0x64, 0x69, 0x72, 0x65,
-	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x64, 0x69, 0x72,
-	0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x16, 0x0a, 0x06, 0x66, 0x61, 0x6d, 0x69, 0x6c, 0x79,
-	0x18, 0x07, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x66, 0x61, 0x6d, 0x69, 0x6c, 0x79, 0x12, 0x12,
-	0x0a, 0x04, 0x7a, 0x6f, 0x6e, 0x65, 0x18, 0x08, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x7a, 0x6f,
-	0x6e, 0x65, 0x22, 0x73, 0x0a, 0x0d, 0x4c, 0x69, 0x73, 0x74, 0x65, 0x6e, 0x69, 0x6e, 0x67, 0x50,
-	0x6f, 0x72, 0x74, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x18,
-	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x12,
-	0x18, 0x0a, 0x07, 0x61, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x07, 0x61, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x12, 0x12, 0x0a, 0x04, 0x70, 0x6f, 0x72,
-	0x74, 0x18, 0x03, 0x20, 0x01, 0x28, 0x05, 0x52, 0x04, 0x70, 0x6f, 0x72, 0x74, 0x12, 0x18, 0x0a,
-	0x07, 0x70, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07,
-	0x70, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x22, 0x90, 0x04, 0x0a, 0x13, 0x47, 0x65, 0x74, 0x46,
-	0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12,
-	0x18, 0x0a, 0x07, 0x62, 0x61, 0x63, 0x6b, 0x65, 0x6e, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x07, 0x62, 0x61, 0x63, 0x6b, 0x65, 0x6e, 0x64, 0x12, 0x16, 0x0a, 0x06, 0x61, 0x63, 0x74,
-	0x69, 0x76, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x08, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x76,
-	0x65, 0x12, 0x1c, 0x0a, 0x09, 0x69, 0x6e, 0x73, 0x74, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x18, 0x03,
-	0x20, 0x03, 0x28, 0x09, 0x52, 0x09, 0x69, 0x6e, 0x73, 0x74, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x12,
-	0x29, 0x0a, 0x10, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x5f, 0x69, 0x6e, 0x63, 0x6f, 0x6d,
-	0x69, 0x6e, 0x67, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x64, 0x65, 0x66, 0x61, 0x75,
-	0x6c, 0x74, 0x49, 0x6e, 0x63, 0x6f, 0x6d, 0x69, 0x6e, 0x67, 0x12, 0x29, 0x0a, 0x10, 0x64, 0x65,
-	0x66, 0x61, 0x75, 0x6c, 0x74, 0x5f, 0x6f, 0x75, 0x74, 0x67, 0x6f, 0x69, 0x6e, 0x67, 0x18, 0x05,
-	0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x4f, 0x75, 0x74,
-	0x67, 0x6f, 0x69, 0x6e, 0x67, 0x12, 0x2c, 0x0a, 0x05, 0x72, 0x75, 0x6c, 0x65, 0x73, 0x18, 0x06,
-	0x20, 0x03, 0x28, 0x0b, 0x32, 0x16, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e,
-	0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x52, 0x75, 0x6c, 0x65, 0x52, 0x05, 0x72, 0x75,
-	0x6c, 0x65, 0x73, 0x12, 0x10, 0x0a, 0x03, 0x72, 0x61, 0x77, 0x18, 0x07, 0x20, 0x03, 0x28, 0x09,
-	0x52, 0x03, 0x72, 0x61, 0x77, 0x12, 0x35, 0x0a, 0x09, 0x6c, 0x69, 0x73, 0x74, 0x65, 0x6e, 0x69,
-	0x6e, 0x67, 0x18, 0x08, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x17, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67,
-	0x65, 0x6e, 0x74, 0x2e, 0x4c, 0x69, 0x73, 0x74, 0x65, 0x6e, 0x69, 0x6e, 0x67, 0x50, 0x6f, 0x72,
-	0x74, 0x52, 0x09, 0x6c, 0x69, 0x73, 0x74, 0x65, 0x6e, 0x69, 0x6e, 0x67, 0x12, 0x1a, 0x0a, 0x08,
-	0x77, 0x61, 0x72, 0x6e, 0x69, 0x6e, 0x67, 0x73, 0x18, 0x09, 0x20, 0x03, 0x28, 0x09, 0x52, 0x08,
-	0x77, 0x61, 0x72, 0x6e, 0x69, 0x6e, 0x67, 0x73, 0x12, 0x1c, 0x0a, 0x09, 0x74, 0x72, 0x75, 0x6e,
-	0x63, 0x61, 0x74, 0x65, 0x64, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x08, 0x52, 0x09, 0x74, 0x72, 0x75,
-	0x6e, 0x63, 0x61, 0x74, 0x65, 0x64, 0x12, 0x34, 0x0a, 0x08, 0x66, 0x61, 0x6d, 0x69, 0x6c, 0x69,
-	0x65, 0x73, 0x18, 0x0b, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x18, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67,
-	0x65, 0x6e, 0x74, 0x2e, 0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x46, 0x61, 0x6d, 0x69,
-	0x6c, 0x79, 0x52, 0x08, 0x66, 0x61, 0x6d, 0x69, 0x6c, 0x69, 0x65, 0x73, 0x12, 0x18, 0x0a, 0x07,
-	0x76, 0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x18, 0x0c, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x76,
-	0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x12, 0x2f, 0x0a, 0x07, 0x65, 0x78, 0x70, 0x6f, 0x73, 0x65,
-	0x64, 0x18, 0x0d, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x15, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65,
-	0x6e, 0x74, 0x2e, 0x45, 0x78, 0x70, 0x6f, 0x73, 0x65, 0x64, 0x50, 0x6f, 0x72, 0x74, 0x52, 0x07,
-	0x65, 0x78, 0x70, 0x6f, 0x73, 0x65, 0x64, 0x12, 0x21, 0x0a, 0x0c, 0x68, 0x69, 0x64, 0x64, 0x65,
-	0x6e, 0x5f, 0x72, 0x75, 0x6c, 0x65, 0x73, 0x18, 0x0e, 0x20, 0x01, 0x28, 0x05, 0x52, 0x0b, 0x68,
-	0x69, 0x64, 0x64, 0x65, 0x6e, 0x52, 0x75, 0x6c, 0x65, 0x73, 0x22, 0x99, 0x01, 0x0a, 0x0e, 0x46,
-	0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x46, 0x61, 0x6d, 0x69, 0x6c, 0x79, 0x12, 0x16, 0x0a,
-	0x06, 0x66, 0x61, 0x6d, 0x69, 0x6c, 0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x66,
-	0x61, 0x6d, 0x69, 0x6c, 0x79, 0x12, 0x14, 0x0a, 0x05, 0x73, 0x74, 0x61, 0x74, 0x65, 0x18, 0x02,
-	0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x73, 0x74, 0x61, 0x74, 0x65, 0x12, 0x29, 0x0a, 0x10, 0x64,
-	0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x5f, 0x69, 0x6e, 0x63, 0x6f, 0x6d, 0x69, 0x6e, 0x67, 0x18,
-	0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x49, 0x6e,
-	0x63, 0x6f, 0x6d, 0x69, 0x6e, 0x67, 0x12, 0x16, 0x0a, 0x06, 0x64, 0x65, 0x74, 0x61, 0x69, 0x6c,
-	0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x64, 0x65, 0x74, 0x61, 0x69, 0x6c, 0x12, 0x16,
-	0x0a, 0x06, 0x6c, 0x61, 0x79, 0x65, 0x72, 0x73, 0x18, 0x05, 0x20, 0x03, 0x28, 0x09, 0x52, 0x06,
-	0x6c, 0x61, 0x79, 0x65, 0x72, 0x73, 0x22, 0xab, 0x01, 0x0a, 0x0b, 0x45, 0x78, 0x70, 0x6f, 0x73,
-	0x65, 0x64, 0x50, 0x6f, 0x72, 0x74, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63,
-	0x6f, 0x6c, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63,
-	0x6f, 0x6c, 0x12, 0x12, 0x0a, 0x04, 0x70, 0x6f, 0x72, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x04, 0x70, 0x6f, 0x72, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x74, 0x61, 0x72, 0x67, 0x65, 0x74,
-	0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x74, 0x61, 0x72, 0x67, 0x65, 0x74, 0x12, 0x16,
-	0x0a, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06,
-	0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x12, 0x12, 0x0a, 0x04, 0x62, 0x69, 0x6e, 0x64, 0x18, 0x05,
-	0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x62, 0x69, 0x6e, 0x64, 0x12, 0x10, 0x0a, 0x03, 0x76, 0x69,
-	0x61, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x76, 0x69, 0x61, 0x12, 0x16, 0x0a, 0x06,
-	0x66, 0x61, 0x6d, 0x69, 0x6c, 0x79, 0x18, 0x07, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x66, 0x61,
-	0x6d, 0x69, 0x6c, 0x79, 0x22, 0x30, 0x0a, 0x14, 0x47, 0x65, 0x74, 0x44, 0x69, 0x73, 0x6b, 0x48,
-	0x65, 0x61, 0x6c, 0x74, 0x68, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x18, 0x0a, 0x07,
-	0x72, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x18, 0x01, 0x20, 0x01, 0x28, 0x08, 0x52, 0x07, 0x72,
-	0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x22, 0xa6, 0x03, 0x0a, 0x0a, 0x44, 0x69, 0x73, 0x6b, 0x48,
-	0x65, 0x61, 0x6c, 0x74, 0x68, 0x12, 0x16, 0x0a, 0x06, 0x64, 0x65, 0x76, 0x69, 0x63, 0x65, 0x18,
-	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x64, 0x65, 0x76, 0x69, 0x63, 0x65, 0x12, 0x14, 0x0a,
-	0x05, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x6d, 0x6f,
-	0x64, 0x65, 0x6c, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x18,
-	0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x12,
-	0x18, 0x0a, 0x07, 0x76, 0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x07, 0x76, 0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x12, 0x23, 0x0a, 0x0d, 0x74, 0x65, 0x6d,
-	0x70, 0x65, 0x72, 0x61, 0x74, 0x75, 0x72, 0x65, 0x5f, 0x63, 0x18, 0x05, 0x20, 0x01, 0x28, 0x05,
-	0x52, 0x0c, 0x74, 0x65, 0x6d, 0x70, 0x65, 0x72, 0x61, 0x74, 0x75, 0x72, 0x65, 0x43, 0x12, 0x24,
-	0x0a, 0x0e, 0x70, 0x6f, 0x77, 0x65, 0x72, 0x5f, 0x6f, 0x6e, 0x5f, 0x68, 0x6f, 0x75, 0x72, 0x73,
-	0x18, 0x06, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0c, 0x70, 0x6f, 0x77, 0x65, 0x72, 0x4f, 0x6e, 0x48,
-	0x6f, 0x75, 0x72, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x70, 0x65, 0x72, 0x63, 0x65, 0x6e, 0x74, 0x5f,
-	0x75, 0x73, 0x65, 0x64, 0x18, 0x07, 0x20, 0x01, 0x28, 0x05, 0x52, 0x0b, 0x70, 0x65, 0x72, 0x63,
-	0x65, 0x6e, 0x74, 0x55, 0x73, 0x65, 0x64, 0x12, 0x2f, 0x0a, 0x13, 0x72, 0x65, 0x61, 0x6c, 0x6c,
-	0x6f, 0x63, 0x61, 0x74, 0x65, 0x64, 0x5f, 0x73, 0x65, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x18, 0x08,
-	0x20, 0x01, 0x28, 0x03, 0x52, 0x12, 0x72, 0x65, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x61, 0x74, 0x65,
-	0x64, 0x53, 0x65, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x12, 0x27, 0x0a, 0x0f, 0x70, 0x65, 0x6e, 0x64,
-	0x69, 0x6e, 0x67, 0x5f, 0x73, 0x65, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x18, 0x09, 0x20, 0x01, 0x28,
-	0x03, 0x52, 0x0e, 0x70, 0x65, 0x6e, 0x64, 0x69, 0x6e, 0x67, 0x53, 0x65, 0x63, 0x74, 0x6f, 0x72,
-	0x73, 0x12, 0x33, 0x0a, 0x15, 0x75, 0x6e, 0x63, 0x6f, 0x72, 0x72, 0x65, 0x63, 0x74, 0x61, 0x62,
-	0x6c, 0x65, 0x5f, 0x73, 0x65, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x03,
-	0x52, 0x14, 0x75, 0x6e, 0x63, 0x6f, 0x72, 0x72, 0x65, 0x63, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x53,
-	0x65, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x6d, 0x65, 0x64, 0x69, 0x61, 0x5f,
-	0x65, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x18, 0x0b, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0b, 0x6d, 0x65,
-	0x64, 0x69, 0x61, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x12, 0x14, 0x0a, 0x05, 0x6e, 0x6f, 0x74,
-	0x65, 0x73, 0x18, 0x0c, 0x20, 0x03, 0x28, 0x09, 0x52, 0x05, 0x6e, 0x6f, 0x74, 0x65, 0x73, 0x22,
-	0xad, 0x01, 0x0a, 0x15, 0x47, 0x65, 0x74, 0x44, 0x69, 0x73, 0x6b, 0x48, 0x65, 0x61, 0x6c, 0x74,
-	0x68, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2a, 0x0a, 0x05, 0x64, 0x69, 0x73,
-	0x6b, 0x73, 0x18, 0x01, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x14, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67,
-	0x65, 0x6e, 0x74, 0x2e, 0x44, 0x69, 0x73, 0x6b, 0x48, 0x65, 0x61, 0x6c, 0x74, 0x68, 0x52, 0x05,
-	0x64, 0x69, 0x73, 0x6b, 0x73, 0x12, 0x2d, 0x0a, 0x12, 0x73, 0x6d, 0x61, 0x72, 0x74, 0x63, 0x74,
-	0x6c, 0x5f, 0x69, 0x6e, 0x73, 0x74, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28,
-	0x08, 0x52, 0x11, 0x73, 0x6d, 0x61, 0x72, 0x74, 0x63, 0x74, 0x6c, 0x49, 0x6e, 0x73, 0x74, 0x61,
-	0x6c, 0x6c, 0x65, 0x64, 0x12, 0x18, 0x0a, 0x07, 0x6d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65, 0x18,
-	0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x6d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65, 0x12, 0x1f,
-	0x0a, 0x0b, 0x61, 0x67, 0x65, 0x5f, 0x73, 0x65, 0x63, 0x6f, 0x6e, 0x64, 0x73, 0x18, 0x04, 0x20,
-	0x01, 0x28, 0x03, 0x52, 0x0a, 0x61, 0x67, 0x65, 0x53, 0x65, 0x63, 0x6f, 0x6e, 0x64, 0x73, 0x22,
-	0x71, 0x0a, 0x16, 0x53, 0x74, 0x61, 0x72, 0x74, 0x50, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x4a,
-	0x6f, 0x62, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x61, 0x63, 0x74,
-	0x69, 0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f,
-	0x6e, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x73, 0x18, 0x02, 0x20,
-	0x03, 0x28, 0x09, 0x52, 0x08, 0x70, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x73, 0x12, 0x23, 0x0a,
-	0x0d, 0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x5f, 0x6e, 0x65, 0x74, 0x62, 0x6f, 0x6f, 0x74, 0x18, 0x03,
-	0x20, 0x01, 0x28, 0x08, 0x52, 0x0c, 0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x4e, 0x65, 0x74, 0x62, 0x6f,
-	0x6f, 0x74, 0x22, 0x30, 0x0a, 0x17, 0x53, 0x74, 0x61, 0x72, 0x74, 0x50, 0x61, 0x63, 0x6b, 0x61,
-	0x67, 0x65, 0x4a, 0x6f, 0x62, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x15, 0x0a,
-	0x06, 0x6a, 0x6f, 0x62, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x6a,
-	0x6f, 0x62, 0x49, 0x64, 0x22, 0x4a, 0x0a, 0x14, 0x47, 0x65, 0x74, 0x50, 0x61, 0x63, 0x6b, 0x61,
-	0x67, 0x65, 0x4a, 0x6f, 0x62, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x15, 0x0a, 0x06,
-	0x6a, 0x6f, 0x62, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x6a, 0x6f,
-	0x62, 0x49, 0x64, 0x12, 0x1b, 0x0a, 0x09, 0x66, 0x72, 0x6f, 0x6d, 0x5f, 0x6c, 0x69, 0x6e, 0x65,
-	0x18, 0x02, 0x20, 0x01, 0x28, 0x05, 0x52, 0x08, 0x66, 0x72, 0x6f, 0x6d, 0x4c, 0x69, 0x6e, 0x65,
-	0x22, 0xd1, 0x02, 0x0a, 0x10, 0x50, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x4a, 0x6f, 0x62, 0x53,
-	0x74, 0x61, 0x74, 0x75, 0x73, 0x12, 0x15, 0x0a, 0x06, 0x6a, 0x6f, 0x62, 0x5f, 0x69, 0x64, 0x18,
-	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x6a, 0x6f, 0x62, 0x49, 0x64, 0x12, 0x16, 0x0a, 0x06,
-	0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x61, 0x63,
-	0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x73,
-	0x18, 0x03, 0x20, 0x03, 0x28, 0x09, 0x52, 0x08, 0x70, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x73,
-	0x12, 0x14, 0x0a, 0x05, 0x73, 0x74, 0x61, 0x74, 0x65, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52,
-	0x05, 0x73, 0x74, 0x61, 0x74, 0x65, 0x12, 0x1b, 0x0a, 0x09, 0x65, 0x78, 0x69, 0x74, 0x5f, 0x63,
-	0x6f, 0x64, 0x65, 0x18, 0x05, 0x20, 0x01, 0x28, 0x05, 0x52, 0x08, 0x65, 0x78, 0x69, 0x74, 0x43,
-	0x6f, 0x64, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x6c, 0x69, 0x6e, 0x65, 0x73, 0x18, 0x06, 0x20, 0x03,
-	0x28, 0x09, 0x52, 0x05, 0x6c, 0x69, 0x6e, 0x65, 0x73, 0x12, 0x1b, 0x0a, 0x09, 0x6e, 0x65, 0x78,
-	0x74, 0x5f, 0x6c, 0x69, 0x6e, 0x65, 0x18, 0x07, 0x20, 0x01, 0x28, 0x05, 0x52, 0x08, 0x6e, 0x65,
-	0x78, 0x74, 0x4c, 0x69, 0x6e, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x18,
-	0x08, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x12, 0x39, 0x0a, 0x0a,
-	0x73, 0x74, 0x61, 0x72, 0x74, 0x65, 0x64, 0x5f, 0x61, 0x74, 0x18, 0x09, 0x20, 0x01, 0x28, 0x0b,
-	0x32, 0x1a, 0x2e, 0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x62,
-	0x75, 0x66, 0x2e, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x52, 0x09, 0x73, 0x74,
-	0x61, 0x72, 0x74, 0x65, 0x64, 0x41, 0x74, 0x12, 0x3b, 0x0a, 0x0b, 0x66, 0x69, 0x6e, 0x69, 0x73,
-	0x68, 0x65, 0x64, 0x5f, 0x61, 0x74, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1a, 0x2e, 0x67,
-	0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x62, 0x75, 0x66, 0x2e, 0x54,
-	0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x52, 0x0a, 0x66, 0x69, 0x6e, 0x69, 0x73, 0x68,
-	0x65, 0x64, 0x41, 0x74, 0x22, 0x96, 0x01, 0x0a, 0x0e, 0x50, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65,
-	0x50, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x12, 0x1c, 0x0a, 0x09, 0x73, 0x69, 0x6d, 0x75, 0x6c,
-	0x61, 0x74, 0x65, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x08, 0x52, 0x09, 0x73, 0x69, 0x6d, 0x75,
-	0x6c, 0x61, 0x74, 0x65, 0x64, 0x12, 0x34, 0x0a, 0x08, 0x72, 0x65, 0x6d, 0x6f, 0x76, 0x61, 0x6c,
-	0x73, 0x18, 0x02, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x18, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65,
-	0x6e, 0x74, 0x2e, 0x50, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x52, 0x65, 0x6d, 0x6f, 0x76, 0x61,
-	0x6c, 0x52, 0x08, 0x72, 0x65, 0x6d, 0x6f, 0x76, 0x61, 0x6c, 0x73, 0x12, 0x16, 0x0a, 0x06, 0x6f,
-	0x75, 0x74, 0x70, 0x75, 0x74, 0x18, 0x03, 0x20, 0x03, 0x28, 0x09, 0x52, 0x06, 0x6f, 0x75, 0x74,
-	0x70, 0x75, 0x74, 0x12, 0x18, 0x0a, 0x07, 0x72, 0x65, 0x66, 0x75, 0x73, 0x65, 0x64, 0x18, 0x04,
-	0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x72, 0x65, 0x66, 0x75, 0x73, 0x65, 0x64, 0x22, 0x5f, 0x0a,
-	0x0e, 0x50, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x52, 0x65, 0x6d, 0x6f, 0x76, 0x61, 0x6c, 0x12,
-	0x12, 0x0a, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e,
-	0x61, 0x6d, 0x65, 0x12, 0x18, 0x0a, 0x07, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x18, 0x02,
-	0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x12, 0x1f, 0x0a,
-	0x0b, 0x6b, 0x65, 0x70, 0x74, 0x5f, 0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x18, 0x03, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x0a, 0x6b, 0x65, 0x70, 0x74, 0x52, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x22, 0x91,
-	0x14, 0x0a, 0x0c, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x43, 0x68, 0x61, 0x6e, 0x67, 0x65, 0x12,
-	0x12, 0x0a, 0x04, 0x6b, 0x69, 0x6e, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6b,
-	0x69, 0x6e, 0x64, 0x12, 0x1a, 0x0a, 0x08, 0x68, 0x6f, 0x73, 0x74, 0x6e, 0x61, 0x6d, 0x65, 0x18,
-	0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x68, 0x6f, 0x73, 0x74, 0x6e, 0x61, 0x6d, 0x65, 0x12,
-	0x1a, 0x0a, 0x08, 0x74, 0x69, 0x6d, 0x65, 0x7a, 0x6f, 0x6e, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28,
-	0x09, 0x52, 0x08, 0x74, 0x69, 0x6d, 0x65, 0x7a, 0x6f, 0x6e, 0x65, 0x12, 0x1f, 0x0a, 0x0b, 0x6e,
-	0x74, 0x70, 0x5f, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x18, 0x04, 0x20, 0x03, 0x28, 0x09,
-	0x52, 0x0a, 0x6e, 0x74, 0x70, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x12, 0x1f, 0x0a, 0x0b,
-	0x64, 0x6e, 0x73, 0x5f, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x18, 0x05, 0x20, 0x03, 0x28,
-	0x09, 0x52, 0x0a, 0x64, 0x6e, 0x73, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x12, 0x1d, 0x0a,
-	0x0a, 0x64, 0x6e, 0x73, 0x5f, 0x73, 0x65, 0x61, 0x72, 0x63, 0x68, 0x18, 0x06, 0x20, 0x03, 0x28,
-	0x09, 0x52, 0x09, 0x64, 0x6e, 0x73, 0x53, 0x65, 0x61, 0x72, 0x63, 0x68, 0x12, 0x23, 0x0a, 0x0d,
-	0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x5f, 0x6e, 0x65, 0x74, 0x62, 0x6f, 0x6f, 0x74, 0x18, 0x07, 0x20,
-	0x01, 0x28, 0x08, 0x52, 0x0c, 0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x4e, 0x65, 0x74, 0x62, 0x6f, 0x6f,
-	0x74, 0x12, 0x1c, 0x0a, 0x09, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61, 0x63, 0x65, 0x18, 0x08,
+	0x62, 0x70, 0x73, 0x22, 0x72, 0x0a, 0x0c, 0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x52, 0x6f,
+	0x75, 0x74, 0x65, 0x12, 0x12, 0x0a, 0x04, 0x64, 0x65, 0x73, 0x74, 0x18, 0x01, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x04, 0x64, 0x65, 0x73, 0x74, 0x12, 0x18, 0x0a, 0x07, 0x67, 0x61, 0x74, 0x65, 0x77,
+	0x61, 0x79, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x67, 0x61, 0x74, 0x65, 0x77, 0x61,
+	0x79, 0x12, 0x1c, 0x0a, 0x09, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61, 0x63, 0x65, 0x18, 0x03,
 	0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61, 0x63, 0x65, 0x12,
-	0x1f, 0x0a, 0x0b, 0x69, 0x70, 0x76, 0x34, 0x5f, 0x6d, 0x65, 0x74, 0x68, 0x6f, 0x64, 0x18, 0x09,
-	0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x69, 0x70, 0x76, 0x34, 0x4d, 0x65, 0x74, 0x68, 0x6f, 0x64,
-	0x12, 0x21, 0x0a, 0x0c, 0x69, 0x70, 0x76, 0x34, 0x5f, 0x61, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73,
-	0x18, 0x0a, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x69, 0x70, 0x76, 0x34, 0x41, 0x64, 0x64, 0x72,
-	0x65, 0x73, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x69, 0x70, 0x76, 0x34, 0x5f, 0x67, 0x61, 0x74, 0x65,
-	0x77, 0x61, 0x79, 0x18, 0x0b, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x69, 0x70, 0x76, 0x34, 0x47,
-	0x61, 0x74, 0x65, 0x77, 0x61, 0x79, 0x12, 0x1d, 0x0a, 0x0a, 0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x5f,
-	0x70, 0x61, 0x74, 0x68, 0x18, 0x0c, 0x20, 0x01, 0x28, 0x08, 0x52, 0x09, 0x61, 0x6c, 0x6c, 0x6f,
-	0x77, 0x50, 0x61, 0x74, 0x68, 0x12, 0x25, 0x0a, 0x0e, 0x73, 0x74, 0x6f, 0x72, 0x61, 0x67, 0x65,
-	0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x0d, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0d, 0x73,
-	0x74, 0x6f, 0x72, 0x61, 0x67, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x16, 0x0a, 0x06,
-	0x64, 0x65, 0x76, 0x69, 0x63, 0x65, 0x18, 0x0e, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x64, 0x65,
-	0x76, 0x69, 0x63, 0x65, 0x12, 0x1e, 0x0a, 0x0a, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x70, 0x6f, 0x69,
-	0x6e, 0x74, 0x18, 0x0f, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x70,
-	0x6f, 0x69, 0x6e, 0x74, 0x12, 0x18, 0x0a, 0x07, 0x70, 0x65, 0x72, 0x73, 0x69, 0x73, 0x74, 0x18,
-	0x10, 0x20, 0x01, 0x28, 0x08, 0x52, 0x07, 0x70, 0x65, 0x72, 0x73, 0x69, 0x73, 0x74, 0x12, 0x1b,
-	0x0a, 0x09, 0x72, 0x65, 0x61, 0x64, 0x5f, 0x6f, 0x6e, 0x6c, 0x79, 0x18, 0x11, 0x20, 0x01, 0x28,
-	0x08, 0x52, 0x08, 0x72, 0x65, 0x61, 0x64, 0x4f, 0x6e, 0x6c, 0x79, 0x12, 0x21, 0x0a, 0x0c, 0x61,
-	0x6c, 0x6c, 0x6f, 0x77, 0x5f, 0x73, 0x68, 0x61, 0x72, 0x65, 0x64, 0x18, 0x12, 0x20, 0x01, 0x28,
-	0x08, 0x52, 0x0b, 0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x53, 0x68, 0x61, 0x72, 0x65, 0x64, 0x12, 0x27,
-	0x0a, 0x0f, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f,
-	0x6e, 0x18, 0x13, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c,
-	0x6c, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x23, 0x0a, 0x0d, 0x66, 0x69, 0x72, 0x65, 0x77,
-	0x61, 0x6c, 0x6c, 0x5f, 0x70, 0x6f, 0x72, 0x74, 0x18, 0x14, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c,
-	0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x50, 0x6f, 0x72, 0x74, 0x12, 0x2b, 0x0a, 0x11,
-	0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x5f, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f,
-	0x6c, 0x18, 0x15, 0x20, 0x01, 0x28, 0x09, 0x52, 0x10, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c,
-	0x6c, 0x50, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x12, 0x27, 0x0a, 0x0f, 0x66, 0x69, 0x72,
-	0x65, 0x77, 0x61, 0x6c, 0x6c, 0x5f, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x18, 0x16, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x0e, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x53, 0x6f, 0x75, 0x72,
-	0x63, 0x65, 0x12, 0x29, 0x0a, 0x10, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x5f, 0x62,
-	0x61, 0x63, 0x6b, 0x65, 0x6e, 0x64, 0x18, 0x17, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x66, 0x69,
-	0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x42, 0x61, 0x63, 0x6b, 0x65, 0x6e, 0x64, 0x12, 0x1d, 0x0a,
-	0x0a, 0x73, 0x73, 0x68, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x18, 0x20, 0x01, 0x28,
-	0x09, 0x52, 0x09, 0x73, 0x73, 0x68, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x2a, 0x0a, 0x11,
-	0x73, 0x73, 0x68, 0x5f, 0x70, 0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x5f, 0x61, 0x75, 0x74,
-	0x68, 0x18, 0x19, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x73, 0x73, 0x68, 0x50, 0x61, 0x73, 0x73,
-	0x77, 0x6f, 0x72, 0x64, 0x41, 0x75, 0x74, 0x68, 0x12, 0x24, 0x0a, 0x0e, 0x73, 0x73, 0x68, 0x5f,
-	0x72, 0x6f, 0x6f, 0x74, 0x5f, 0x6c, 0x6f, 0x67, 0x69, 0x6e, 0x18, 0x1a, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x0c, 0x73, 0x73, 0x68, 0x52, 0x6f, 0x6f, 0x74, 0x4c, 0x6f, 0x67, 0x69, 0x6e, 0x12, 0x19,
-	0x0a, 0x08, 0x73, 0x73, 0x68, 0x5f, 0x70, 0x6f, 0x72, 0x74, 0x18, 0x1b, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x07, 0x73, 0x73, 0x68, 0x50, 0x6f, 0x72, 0x74, 0x12, 0x19, 0x0a, 0x08, 0x73, 0x73, 0x68,
-	0x5f, 0x75, 0x73, 0x65, 0x72, 0x18, 0x1c, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x73, 0x73, 0x68,
-	0x55, 0x73, 0x65, 0x72, 0x12, 0x17, 0x0a, 0x07, 0x73, 0x73, 0x68, 0x5f, 0x6b, 0x65, 0x79, 0x18,
-	0x1d, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x73, 0x73, 0x68, 0x4b, 0x65, 0x79, 0x12, 0x27, 0x0a,
-	0x0f, 0x73, 0x73, 0x68, 0x5f, 0x66, 0x69, 0x6e, 0x67, 0x65, 0x72, 0x70, 0x72, 0x69, 0x6e, 0x74,
-	0x18, 0x1e, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x73, 0x73, 0x68, 0x46, 0x69, 0x6e, 0x67, 0x65,
-	0x72, 0x70, 0x72, 0x69, 0x6e, 0x74, 0x12, 0x27, 0x0a, 0x0f, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69,
-	0x74, 0x79, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x1f, 0x20, 0x01, 0x28, 0x09, 0x52,
-	0x0e, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12,
-	0x29, 0x0a, 0x10, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x5f, 0x65, 0x6e, 0x61, 0x62,
-	0x6c, 0x65, 0x64, 0x18, 0x20, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x73, 0x65, 0x63, 0x75, 0x72,
-	0x69, 0x74, 0x79, 0x45, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64, 0x12, 0x23, 0x0a, 0x0d, 0x73, 0x65,
-	0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x5f, 0x6a, 0x61, 0x69, 0x6c, 0x18, 0x25, 0x20, 0x01, 0x28,
-	0x09, 0x52, 0x0c, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x4a, 0x61, 0x69, 0x6c, 0x12,
-	0x1f, 0x0a, 0x0b, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x5f, 0x69, 0x70, 0x18, 0x26,
-	0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x49, 0x70,
-	0x12, 0x23, 0x0a, 0x0d, 0x73, 0x79, 0x73, 0x63, 0x74, 0x6c, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f,
-	0x6e, 0x18, 0x21, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x73, 0x79, 0x73, 0x63, 0x74, 0x6c, 0x41,
-	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1d, 0x0a, 0x0a, 0x73, 0x79, 0x73, 0x63, 0x74, 0x6c, 0x5f,
-	0x6b, 0x65, 0x79, 0x18, 0x22, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x73, 0x79, 0x73, 0x63, 0x74,
-	0x6c, 0x4b, 0x65, 0x79, 0x12, 0x21, 0x0a, 0x0c, 0x73, 0x79, 0x73, 0x63, 0x74, 0x6c, 0x5f, 0x76,
-	0x61, 0x6c, 0x75, 0x65, 0x18, 0x23, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x73, 0x79, 0x73, 0x63,
-	0x74, 0x6c, 0x56, 0x61, 0x6c, 0x75, 0x65, 0x12, 0x19, 0x0a, 0x08, 0x61, 0x63, 0x6b, 0x5f, 0x72,
-	0x69, 0x73, 0x6b, 0x18, 0x24, 0x20, 0x01, 0x28, 0x08, 0x52, 0x07, 0x61, 0x63, 0x6b, 0x52, 0x69,
-	0x73, 0x6b, 0x12, 0x1f, 0x0a, 0x0b, 0x77, 0x69, 0x66, 0x69, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f,
-	0x6e, 0x18, 0x27, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x77, 0x69, 0x66, 0x69, 0x41, 0x63, 0x74,
-	0x69, 0x6f, 0x6e, 0x12, 0x1b, 0x0a, 0x09, 0x77, 0x69, 0x66, 0x69, 0x5f, 0x73, 0x73, 0x69, 0x64,
-	0x18, 0x28, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x77, 0x69, 0x66, 0x69, 0x53, 0x73, 0x69, 0x64,
-	0x12, 0x27, 0x0a, 0x0f, 0x77, 0x69, 0x66, 0x69, 0x5f, 0x70, 0x61, 0x73, 0x73, 0x70, 0x68, 0x72,
-	0x61, 0x73, 0x65, 0x18, 0x29, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x77, 0x69, 0x66, 0x69, 0x50,
-	0x61, 0x73, 0x73, 0x70, 0x68, 0x72, 0x61, 0x73, 0x65, 0x12, 0x23, 0x0a, 0x0d, 0x77, 0x69, 0x66,
-	0x69, 0x5f, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x18, 0x2a, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x0c, 0x77, 0x69, 0x66, 0x69, 0x53, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x12, 0x1f,
-	0x0a, 0x0b, 0x77, 0x69, 0x66, 0x69, 0x5f, 0x68, 0x69, 0x64, 0x64, 0x65, 0x6e, 0x18, 0x2b, 0x20,
-	0x01, 0x28, 0x08, 0x52, 0x0a, 0x77, 0x69, 0x66, 0x69, 0x48, 0x69, 0x64, 0x64, 0x65, 0x6e, 0x12,
-	0x21, 0x0a, 0x0c, 0x77, 0x69, 0x66, 0x69, 0x5f, 0x70, 0x72, 0x6f, 0x66, 0x69, 0x6c, 0x65, 0x18,
-	0x2c, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x77, 0x69, 0x66, 0x69, 0x50, 0x72, 0x6f, 0x66, 0x69,
-	0x6c, 0x65, 0x12, 0x25, 0x0a, 0x0e, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x61, 0x63,
-	0x74, 0x69, 0x6f, 0x6e, 0x18, 0x2d, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0d, 0x61, 0x63, 0x63, 0x6f,
-	0x75, 0x6e, 0x74, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x21, 0x0a, 0x0c, 0x61, 0x63, 0x63,
-	0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x2e, 0x20, 0x01, 0x28, 0x09, 0x52,
-	0x0b, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x4e, 0x61, 0x6d, 0x65, 0x12, 0x23, 0x0a, 0x0d,
-	0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x67, 0x72, 0x6f, 0x75, 0x70, 0x18, 0x2f, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x0c, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x47, 0x72, 0x6f, 0x75,
-	0x70, 0x12, 0x23, 0x0a, 0x0d, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x73, 0x68, 0x65,
-	0x6c, 0x6c, 0x18, 0x30, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e,
-	0x74, 0x53, 0x68, 0x65, 0x6c, 0x6c, 0x12, 0x27, 0x0a, 0x0f, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e,
-	0x74, 0x5f, 0x63, 0x6f, 0x6d, 0x6d, 0x65, 0x6e, 0x74, 0x18, 0x31, 0x20, 0x01, 0x28, 0x09, 0x52,
-	0x0e, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x43, 0x6f, 0x6d, 0x6d, 0x65, 0x6e, 0x74, 0x12,
-	0x25, 0x0a, 0x0e, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x67, 0x72, 0x6f, 0x75, 0x70,
-	0x73, 0x18, 0x32, 0x20, 0x03, 0x28, 0x09, 0x52, 0x0d, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74,
-	0x47, 0x72, 0x6f, 0x75, 0x70, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e,
-	0x74, 0x5f, 0x73, 0x75, 0x64, 0x6f, 0x18, 0x33, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x61, 0x63,
-	0x63, 0x6f, 0x75, 0x6e, 0x74, 0x53, 0x75, 0x64, 0x6f, 0x12, 0x21, 0x0a, 0x0c, 0x68, 0x6f, 0x73,
-	0x74, 0x73, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x34, 0x20, 0x01, 0x28, 0x09, 0x52,
-	0x0b, 0x68, 0x6f, 0x73, 0x74, 0x73, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x19, 0x0a, 0x08,
-	0x68, 0x6f, 0x73, 0x74, 0x73, 0x5f, 0x69, 0x70, 0x18, 0x35, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07,
-	0x68, 0x6f, 0x73, 0x74, 0x73, 0x49, 0x70, 0x12, 0x1f, 0x0a, 0x0b, 0x68, 0x6f, 0x73, 0x74, 0x73,
-	0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x73, 0x18, 0x36, 0x20, 0x03, 0x28, 0x09, 0x52, 0x0a, 0x68, 0x6f,
-	0x73, 0x74, 0x73, 0x4e, 0x61, 0x6d, 0x65, 0x73, 0x12, 0x1f, 0x0a, 0x0b, 0x73, 0x77, 0x61, 0x70,
-	0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x37, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x73,
-	0x77, 0x61, 0x70, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x17, 0x0a, 0x07, 0x73, 0x77, 0x61,
-	0x70, 0x5f, 0x6d, 0x62, 0x18, 0x38, 0x20, 0x01, 0x28, 0x05, 0x52, 0x06, 0x73, 0x77, 0x61, 0x70,
-	0x4d, 0x62, 0x12, 0x23, 0x0a, 0x0d, 0x6c, 0x6f, 0x63, 0x61, 0x6c, 0x65, 0x5f, 0x61, 0x63, 0x74,
-	0x69, 0x6f, 0x6e, 0x18, 0x39, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x6c, 0x6f, 0x63, 0x61, 0x6c,
-	0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1f, 0x0a, 0x0b, 0x6c, 0x6f, 0x63, 0x61, 0x6c,
-	0x65, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x3a, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x6c, 0x6f,
-	0x63, 0x61, 0x6c, 0x65, 0x4e, 0x61, 0x6d, 0x65, 0x12, 0x23, 0x0a, 0x0d, 0x6d, 0x6f, 0x64, 0x75,
-	0x6c, 0x65, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x3b, 0x20, 0x01, 0x28, 0x09, 0x52,
-	0x0c, 0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1f, 0x0a,
-	0x0b, 0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x3c, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x0a, 0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65, 0x4e, 0x61, 0x6d, 0x65, 0x12, 0x1f,
-	0x0a, 0x0b, 0x63, 0x65, 0x72, 0x74, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x3d, 0x20,
-	0x01, 0x28, 0x09, 0x52, 0x0a, 0x63, 0x65, 0x72, 0x74, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12,
-	0x19, 0x0a, 0x08, 0x63, 0x65, 0x72, 0x74, 0x5f, 0x70, 0x65, 0x6d, 0x18, 0x3e, 0x20, 0x01, 0x28,
-	0x09, 0x52, 0x07, 0x63, 0x65, 0x72, 0x74, 0x50, 0x65, 0x6d, 0x12, 0x29, 0x0a, 0x10, 0x63, 0x65,
-	0x72, 0x74, 0x5f, 0x66, 0x69, 0x6e, 0x67, 0x65, 0x72, 0x70, 0x72, 0x69, 0x6e, 0x74, 0x18, 0x3f,
-	0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x63, 0x65, 0x72, 0x74, 0x46, 0x69, 0x6e, 0x67, 0x65, 0x72,
-	0x70, 0x72, 0x69, 0x6e, 0x74, 0x12, 0x21, 0x0a, 0x0c, 0x6a, 0x61, 0x69, 0x6c, 0x5f, 0x73, 0x65,
-	0x74, 0x74, 0x69, 0x6e, 0x67, 0x18, 0x40, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x6a, 0x61, 0x69,
-	0x6c, 0x53, 0x65, 0x74, 0x74, 0x69, 0x6e, 0x67, 0x12, 0x1d, 0x0a, 0x0a, 0x6a, 0x61, 0x69, 0x6c,
-	0x5f, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x41, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x6a, 0x61,
-	0x69, 0x6c, 0x56, 0x61, 0x6c, 0x75, 0x65, 0x12, 0x1d, 0x0a, 0x0a, 0x6d, 0x61, 0x63, 0x5f, 0x61,
-	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x42, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x6d, 0x61, 0x63,
-	0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x19, 0x0a, 0x08, 0x6d, 0x61, 0x63, 0x5f, 0x6e, 0x61,
-	0x6d, 0x65, 0x18, 0x43, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x6d, 0x61, 0x63, 0x4e, 0x61, 0x6d,
-	0x65, 0x12, 0x27, 0x0a, 0x0f, 0x66, 0x69, 0x72, 0x6d, 0x77, 0x61, 0x72, 0x65, 0x5f, 0x61, 0x63,
-	0x74, 0x69, 0x6f, 0x6e, 0x18, 0x44, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x66, 0x69, 0x72, 0x6d,
-	0x77, 0x61, 0x72, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x29, 0x0a, 0x10, 0x66, 0x69,
-	0x72, 0x6d, 0x77, 0x61, 0x72, 0x65, 0x5f, 0x63, 0x68, 0x61, 0x6e, 0x6e, 0x65, 0x6c, 0x18, 0x45,
-	0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x66, 0x69, 0x72, 0x6d, 0x77, 0x61, 0x72, 0x65, 0x43, 0x68,
-	0x61, 0x6e, 0x6e, 0x65, 0x6c, 0x12, 0x1d, 0x0a, 0x0a, 0x63, 0x70, 0x75, 0x5f, 0x61, 0x63, 0x74,
-	0x69, 0x6f, 0x6e, 0x18, 0x46, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x63, 0x70, 0x75, 0x41, 0x63,
-	0x74, 0x69, 0x6f, 0x6e, 0x12, 0x21, 0x0a, 0x0c, 0x63, 0x70, 0x75, 0x5f, 0x67, 0x6f, 0x76, 0x65,
-	0x72, 0x6e, 0x6f, 0x72, 0x18, 0x47, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x63, 0x70, 0x75, 0x47,
-	0x6f, 0x76, 0x65, 0x72, 0x6e, 0x6f, 0x72, 0x12, 0x27, 0x0a, 0x0f, 0x6a, 0x6f, 0x75, 0x72, 0x6e,
-	0x61, 0x6c, 0x64, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x48, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x0e, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x64, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e,
-	0x12, 0x2d, 0x0a, 0x13, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x64, 0x5f, 0x6d, 0x61, 0x78,
-	0x5f, 0x75, 0x73, 0x65, 0x5f, 0x6d, 0x62, 0x18, 0x49, 0x20, 0x01, 0x28, 0x05, 0x52, 0x10, 0x6a,
-	0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x64, 0x4d, 0x61, 0x78, 0x55, 0x73, 0x65, 0x4d, 0x62, 0x12,
-	0x31, 0x0a, 0x15, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x64, 0x5f, 0x6d, 0x61, 0x78, 0x5f,
-	0x61, 0x67, 0x65, 0x5f, 0x64, 0x61, 0x79, 0x73, 0x18, 0x4a, 0x20, 0x01, 0x28, 0x05, 0x52, 0x12,
-	0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x64, 0x4d, 0x61, 0x78, 0x41, 0x67, 0x65, 0x44, 0x61,
-	0x79, 0x73, 0x22, 0x9c, 0x02, 0x0a, 0x10, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x43, 0x68, 0x61,
+	0x16, 0x0a, 0x06, 0x6d, 0x65, 0x74, 0x72, 0x69, 0x63, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0d, 0x52,
+	0x06, 0x6d, 0x65, 0x74, 0x72, 0x69, 0x63, 0x22, 0x51, 0x0a, 0x0f, 0x4e, 0x65, 0x74, 0x77, 0x6f,
+	0x72, 0x6b, 0x4e, 0x65, 0x69, 0x67, 0x68, 0x62, 0x6f, 0x72, 0x12, 0x0e, 0x0a, 0x02, 0x69, 0x70,
+	0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x02, 0x69, 0x70, 0x12, 0x10, 0x0a, 0x03, 0x6d, 0x61,
+	0x63, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x6d, 0x61, 0x63, 0x12, 0x1c, 0x0a, 0x09,
+	0x69, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61, 0x63, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52,
+	0x09, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61, 0x63, 0x65, 0x22, 0x81, 0x03, 0x0a, 0x16, 0x47,
+	0x65, 0x74, 0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x65, 0x73,
+	0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x3e, 0x0a, 0x0a, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61,
+	0x63, 0x65, 0x73, 0x18, 0x01, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x1e, 0x2e, 0x70, 0x69, 0x5f, 0x61,
+	0x67, 0x65, 0x6e, 0x74, 0x2e, 0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x49, 0x6e, 0x74, 0x65,
+	0x72, 0x66, 0x61, 0x63, 0x65, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x0a, 0x69, 0x6e, 0x74, 0x65, 0x72,
+	0x66, 0x61, 0x63, 0x65, 0x73, 0x12, 0x27, 0x0a, 0x0f, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74,
+	0x5f, 0x67, 0x61, 0x74, 0x65, 0x77, 0x61, 0x79, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e,
+	0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x47, 0x61, 0x74, 0x65, 0x77, 0x61, 0x79, 0x12, 0x3a,
+	0x0a, 0x19, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x5f, 0x67, 0x61, 0x74, 0x65, 0x77, 0x61,
+	0x79, 0x5f, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61, 0x63, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x17, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x47, 0x61, 0x74, 0x65, 0x77, 0x61,
+	0x79, 0x49, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61, 0x63, 0x65, 0x12, 0x1f, 0x0a, 0x0b, 0x64, 0x6e,
+	0x73, 0x5f, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x18, 0x04, 0x20, 0x03, 0x28, 0x09, 0x52,
+	0x0a, 0x64, 0x6e, 0x73, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x12, 0x37, 0x0a, 0x09, 0x6e,
+	0x65, 0x69, 0x67, 0x68, 0x62, 0x6f, 0x72, 0x73, 0x18, 0x05, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x19,
+	0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72,
+	0x6b, 0x4e, 0x65, 0x69, 0x67, 0x68, 0x62, 0x6f, 0x72, 0x52, 0x09, 0x6e, 0x65, 0x69, 0x67, 0x68,
+	0x62, 0x6f, 0x72, 0x73, 0x12, 0x38, 0x0a, 0x09, 0x74, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d,
+	0x70, 0x18, 0x06, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1a, 0x2e, 0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65,
+	0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x62, 0x75, 0x66, 0x2e, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74,
+	0x61, 0x6d, 0x70, 0x52, 0x09, 0x74, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x12, 0x2e,
+	0x0a, 0x06, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x73, 0x18, 0x07, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x16,
+	0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72,
+	0x6b, 0x52, 0x6f, 0x75, 0x74, 0x65, 0x52, 0x06, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x73, 0x22, 0x1b,
+	0x0a, 0x19, 0x47, 0x65, 0x74, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x49, 0x6e, 0x76, 0x65, 0x6e,
+	0x74, 0x6f, 0x72, 0x79, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x22, 0xc2, 0x02, 0x0a, 0x0f,
+	0x42, 0x6c, 0x6f, 0x63, 0x6b, 0x44, 0x65, 0x76, 0x69, 0x63, 0x65, 0x49, 0x6e, 0x66, 0x6f, 0x12,
+	0x12, 0x0a, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e,
+	0x61, 0x6d, 0x65, 0x12, 0x12, 0x0a, 0x04, 0x70, 0x61, 0x74, 0x68, 0x18, 0x02, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x04, 0x70, 0x61, 0x74, 0x68, 0x12, 0x12, 0x0a, 0x04, 0x74, 0x79, 0x70, 0x65, 0x18,
+	0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x74, 0x79, 0x70, 0x65, 0x12, 0x1d, 0x0a, 0x0a, 0x73,
+	0x69, 0x7a, 0x65, 0x5f, 0x62, 0x79, 0x74, 0x65, 0x73, 0x18, 0x04, 0x20, 0x01, 0x28, 0x03, 0x52,
+	0x09, 0x73, 0x69, 0x7a, 0x65, 0x42, 0x79, 0x74, 0x65, 0x73, 0x12, 0x14, 0x0a, 0x05, 0x6d, 0x6f,
+	0x64, 0x65, 0x6c, 0x18, 0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x6d, 0x6f, 0x64, 0x65, 0x6c,
+	0x12, 0x16, 0x0a, 0x06, 0x66, 0x73, 0x74, 0x79, 0x70, 0x65, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x06, 0x66, 0x73, 0x74, 0x79, 0x70, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x6c, 0x61, 0x62, 0x65,
+	0x6c, 0x18, 0x07, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x6c, 0x61, 0x62, 0x65, 0x6c, 0x12, 0x1e,
+	0x0a, 0x0a, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x18, 0x08, 0x20, 0x01,
+	0x28, 0x09, 0x52, 0x0a, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x12, 0x1b,
+	0x0a, 0x09, 0x72, 0x65, 0x61, 0x64, 0x5f, 0x6f, 0x6e, 0x6c, 0x79, 0x18, 0x09, 0x20, 0x01, 0x28,
+	0x08, 0x52, 0x08, 0x72, 0x65, 0x61, 0x64, 0x4f, 0x6e, 0x6c, 0x79, 0x12, 0x1c, 0x0a, 0x09, 0x72,
+	0x65, 0x6d, 0x6f, 0x76, 0x61, 0x62, 0x6c, 0x65, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x08, 0x52, 0x09,
+	0x72, 0x65, 0x6d, 0x6f, 0x76, 0x61, 0x62, 0x6c, 0x65, 0x12, 0x35, 0x0a, 0x08, 0x63, 0x68, 0x69,
+	0x6c, 0x64, 0x72, 0x65, 0x6e, 0x18, 0x0b, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x19, 0x2e, 0x70, 0x69,
+	0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x42, 0x6c, 0x6f, 0x63, 0x6b, 0x44, 0x65, 0x76, 0x69,
+	0x63, 0x65, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x08, 0x63, 0x68, 0x69, 0x6c, 0x64, 0x72, 0x65, 0x6e,
+	0x22, 0xe8, 0x01, 0x0a, 0x09, 0x4d, 0x6f, 0x75, 0x6e, 0x74, 0x49, 0x6e, 0x66, 0x6f, 0x12, 0x16,
+	0x0a, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06,
+	0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x12, 0x16, 0x0a, 0x06, 0x74, 0x61, 0x72, 0x67, 0x65, 0x74,
+	0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x74, 0x61, 0x72, 0x67, 0x65, 0x74, 0x12, 0x16,
+	0x0a, 0x06, 0x66, 0x73, 0x74, 0x79, 0x70, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06,
+	0x66, 0x73, 0x74, 0x79, 0x70, 0x65, 0x12, 0x18, 0x0a, 0x07, 0x6f, 0x70, 0x74, 0x69, 0x6f, 0x6e,
+	0x73, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x6f, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x73,
+	0x12, 0x1f, 0x0a, 0x0b, 0x74, 0x6f, 0x74, 0x61, 0x6c, 0x5f, 0x62, 0x79, 0x74, 0x65, 0x73, 0x18,
+	0x05, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0a, 0x74, 0x6f, 0x74, 0x61, 0x6c, 0x42, 0x79, 0x74, 0x65,
+	0x73, 0x12, 0x1d, 0x0a, 0x0a, 0x75, 0x73, 0x65, 0x64, 0x5f, 0x62, 0x79, 0x74, 0x65, 0x73, 0x18,
+	0x06, 0x20, 0x01, 0x28, 0x03, 0x52, 0x09, 0x75, 0x73, 0x65, 0x64, 0x42, 0x79, 0x74, 0x65, 0x73,
+	0x12, 0x1f, 0x0a, 0x0b, 0x61, 0x76, 0x61, 0x69, 0x6c, 0x5f, 0x62, 0x79, 0x74, 0x65, 0x73, 0x18,
+	0x07, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0a, 0x61, 0x76, 0x61, 0x69, 0x6c, 0x42, 0x79, 0x74, 0x65,
+	0x73, 0x12, 0x18, 0x0a, 0x07, 0x6e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x18, 0x08, 0x20, 0x01,
+	0x28, 0x08, 0x52, 0x07, 0x6e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x22, 0xc7, 0x01, 0x0a, 0x0b,
+	0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x49, 0x6e, 0x66, 0x6f, 0x12, 0x12, 0x0a, 0x04, 0x6e,
+	0x61, 0x6d, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x12,
+	0x20, 0x0a, 0x0b, 0x64, 0x65, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x02,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x64, 0x65, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74, 0x69, 0x6f,
+	0x6e, 0x12, 0x1d, 0x0a, 0x0a, 0x6c, 0x6f, 0x61, 0x64, 0x5f, 0x73, 0x74, 0x61, 0x74, 0x65, 0x18,
+	0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x6c, 0x6f, 0x61, 0x64, 0x53, 0x74, 0x61, 0x74, 0x65,
+	0x12, 0x21, 0x0a, 0x0c, 0x61, 0x63, 0x74, 0x69, 0x76, 0x65, 0x5f, 0x73, 0x74, 0x61, 0x74, 0x65,
+	0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x61, 0x63, 0x74, 0x69, 0x76, 0x65, 0x53, 0x74,
+	0x61, 0x74, 0x65, 0x12, 0x1b, 0x0a, 0x09, 0x73, 0x75, 0x62, 0x5f, 0x73, 0x74, 0x61, 0x74, 0x65,
+	0x18, 0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x73, 0x75, 0x62, 0x53, 0x74, 0x61, 0x74, 0x65,
+	0x12, 0x23, 0x0a, 0x0d, 0x65, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64, 0x5f, 0x73, 0x74, 0x61, 0x74,
+	0x65, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x65, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64,
+	0x53, 0x74, 0x61, 0x74, 0x65, 0x22, 0x71, 0x0a, 0x11, 0x50, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65,
+	0x55, 0x70, 0x64, 0x61, 0x74, 0x65, 0x49, 0x6e, 0x66, 0x6f, 0x12, 0x12, 0x0a, 0x04, 0x6e, 0x61,
+	0x6d, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x12, 0x27,
+	0x0a, 0x0f, 0x63, 0x75, 0x72, 0x72, 0x65, 0x6e, 0x74, 0x5f, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6f,
+	0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x63, 0x75, 0x72, 0x72, 0x65, 0x6e, 0x74,
+	0x56, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x12, 0x1f, 0x0a, 0x0b, 0x6e, 0x65, 0x77, 0x5f, 0x76,
+	0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x6e, 0x65,
+	0x77, 0x56, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x22, 0x9f, 0x01, 0x0a, 0x08, 0x54, 0x69, 0x6d,
+	0x65, 0x49, 0x6e, 0x66, 0x6f, 0x12, 0x1a, 0x0a, 0x08, 0x74, 0x69, 0x6d, 0x65, 0x7a, 0x6f, 0x6e,
+	0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x74, 0x69, 0x6d, 0x65, 0x7a, 0x6f, 0x6e,
+	0x65, 0x12, 0x1f, 0x0a, 0x0b, 0x6e, 0x74, 0x70, 0x5f, 0x65, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64,
+	0x18, 0x02, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0a, 0x6e, 0x74, 0x70, 0x45, 0x6e, 0x61, 0x62, 0x6c,
+	0x65, 0x64, 0x12, 0x22, 0x0a, 0x0c, 0x73, 0x79, 0x6e, 0x63, 0x68, 0x72, 0x6f, 0x6e, 0x69, 0x7a,
+	0x65, 0x64, 0x18, 0x03, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0c, 0x73, 0x79, 0x6e, 0x63, 0x68, 0x72,
+	0x6f, 0x6e, 0x69, 0x7a, 0x65, 0x64, 0x12, 0x18, 0x0a, 0x07, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63,
+	0x65, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65,
+	0x12, 0x18, 0x0a, 0x07, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x18, 0x05, 0x20, 0x03, 0x28,
+	0x09, 0x52, 0x07, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x22, 0x57, 0x0a, 0x07, 0x44, 0x4e,
+	0x53, 0x49, 0x6e, 0x66, 0x6f, 0x12, 0x18, 0x0a, 0x07, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73,
+	0x18, 0x01, 0x20, 0x03, 0x28, 0x09, 0x52, 0x07, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x12,
+	0x16, 0x0a, 0x06, 0x73, 0x65, 0x61, 0x72, 0x63, 0x68, 0x18, 0x02, 0x20, 0x03, 0x28, 0x09, 0x52,
+	0x06, 0x73, 0x65, 0x61, 0x72, 0x63, 0x68, 0x12, 0x1a, 0x0a, 0x08, 0x72, 0x65, 0x73, 0x6f, 0x6c,
+	0x76, 0x65, 0x72, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x72, 0x65, 0x73, 0x6f, 0x6c,
+	0x76, 0x65, 0x72, 0x22, 0xfa, 0x04, 0x0a, 0x1a, 0x47, 0x65, 0x74, 0x53, 0x79, 0x73, 0x74, 0x65,
+	0x6d, 0x49, 0x6e, 0x76, 0x65, 0x6e, 0x74, 0x6f, 0x72, 0x79, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e,
+	0x73, 0x65, 0x12, 0x1a, 0x0a, 0x08, 0x68, 0x6f, 0x73, 0x74, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x01,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x68, 0x6f, 0x73, 0x74, 0x6e, 0x61, 0x6d, 0x65, 0x12, 0x17,
+	0x0a, 0x07, 0x6f, 0x73, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52,
+	0x06, 0x6f, 0x73, 0x4e, 0x61, 0x6d, 0x65, 0x12, 0x22, 0x0a, 0x0c, 0x61, 0x72, 0x63, 0x68, 0x69,
+	0x74, 0x65, 0x63, 0x74, 0x75, 0x72, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x61,
+	0x72, 0x63, 0x68, 0x69, 0x74, 0x65, 0x63, 0x74, 0x75, 0x72, 0x65, 0x12, 0x27, 0x0a, 0x0f, 0x70,
+	0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x5f, 0x6d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x72, 0x18, 0x04,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x70, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x4d, 0x61, 0x6e,
+	0x61, 0x67, 0x65, 0x72, 0x12, 0x1f, 0x0a, 0x0b, 0x69, 0x6e, 0x69, 0x74, 0x5f, 0x73, 0x79, 0x73,
+	0x74, 0x65, 0x6d, 0x18, 0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x69, 0x6e, 0x69, 0x74, 0x53,
+	0x79, 0x73, 0x74, 0x65, 0x6d, 0x12, 0x26, 0x0a, 0x04, 0x74, 0x69, 0x6d, 0x65, 0x18, 0x06, 0x20,
+	0x01, 0x28, 0x0b, 0x32, 0x12, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x54,
+	0x69, 0x6d, 0x65, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x04, 0x74, 0x69, 0x6d, 0x65, 0x12, 0x23, 0x0a,
+	0x03, 0x64, 0x6e, 0x73, 0x18, 0x07, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x11, 0x2e, 0x70, 0x69, 0x5f,
+	0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x44, 0x4e, 0x53, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x03, 0x64,
+	0x6e, 0x73, 0x12, 0x3e, 0x0a, 0x0d, 0x62, 0x6c, 0x6f, 0x63, 0x6b, 0x5f, 0x64, 0x65, 0x76, 0x69,
+	0x63, 0x65, 0x73, 0x18, 0x08, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x19, 0x2e, 0x70, 0x69, 0x5f, 0x61,
+	0x67, 0x65, 0x6e, 0x74, 0x2e, 0x42, 0x6c, 0x6f, 0x63, 0x6b, 0x44, 0x65, 0x76, 0x69, 0x63, 0x65,
+	0x49, 0x6e, 0x66, 0x6f, 0x52, 0x0c, 0x62, 0x6c, 0x6f, 0x63, 0x6b, 0x44, 0x65, 0x76, 0x69, 0x63,
+	0x65, 0x73, 0x12, 0x2b, 0x0a, 0x06, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x73, 0x18, 0x09, 0x20, 0x03,
+	0x28, 0x0b, 0x32, 0x13, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x4d, 0x6f,
+	0x75, 0x6e, 0x74, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x06, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x73, 0x12,
+	0x31, 0x0a, 0x08, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x73, 0x18, 0x0a, 0x20, 0x03, 0x28,
+	0x0b, 0x32, 0x15, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x53, 0x65, 0x72,
+	0x76, 0x69, 0x63, 0x65, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x08, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63,
+	0x65, 0x73, 0x12, 0x35, 0x0a, 0x07, 0x75, 0x70, 0x64, 0x61, 0x74, 0x65, 0x73, 0x18, 0x0b, 0x20,
+	0x03, 0x28, 0x0b, 0x32, 0x1b, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x50,
+	0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x55, 0x70, 0x64, 0x61, 0x74, 0x65, 0x49, 0x6e, 0x66, 0x6f,
+	0x52, 0x07, 0x75, 0x70, 0x64, 0x61, 0x74, 0x65, 0x73, 0x12, 0x18, 0x0a, 0x07, 0x6e, 0x65, 0x74,
+	0x62, 0x6f, 0x6f, 0x74, 0x18, 0x0c, 0x20, 0x01, 0x28, 0x08, 0x52, 0x07, 0x6e, 0x65, 0x74, 0x62,
+	0x6f, 0x6f, 0x74, 0x12, 0x25, 0x0a, 0x0e, 0x6e, 0x65, 0x74, 0x62, 0x6f, 0x6f, 0x74, 0x5f, 0x72,
+	0x65, 0x61, 0x73, 0x6f, 0x6e, 0x18, 0x0d, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0d, 0x6e, 0x65, 0x74,
+	0x62, 0x6f, 0x6f, 0x74, 0x52, 0x65, 0x61, 0x73, 0x6f, 0x6e, 0x12, 0x1a, 0x0a, 0x08, 0x77, 0x61,
+	0x72, 0x6e, 0x69, 0x6e, 0x67, 0x73, 0x18, 0x0e, 0x20, 0x03, 0x28, 0x09, 0x52, 0x08, 0x77, 0x61,
+	0x72, 0x6e, 0x69, 0x6e, 0x67, 0x73, 0x12, 0x38, 0x0a, 0x09, 0x74, 0x69, 0x6d, 0x65, 0x73, 0x74,
+	0x61, 0x6d, 0x70, 0x18, 0x0f, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1a, 0x2e, 0x67, 0x6f, 0x6f, 0x67,
+	0x6c, 0x65, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x62, 0x75, 0x66, 0x2e, 0x54, 0x69, 0x6d, 0x65,
+	0x73, 0x74, 0x61, 0x6d, 0x70, 0x52, 0x09, 0x74, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70,
+	0x22, 0x42, 0x0a, 0x14, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f,
+	0x6e, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x12, 0x0a, 0x04, 0x75, 0x6e, 0x69, 0x74,
+	0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x75, 0x6e, 0x69, 0x74, 0x12, 0x16, 0x0a, 0x06,
+	0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x61, 0x63,
+	0x74, 0x69, 0x6f, 0x6e, 0x22, 0x48, 0x0a, 0x15, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x41,
+	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2f, 0x0a,
+	0x07, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x15,
+	0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63,
+	0x65, 0x49, 0x6e, 0x66, 0x6f, 0x52, 0x07, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x22, 0x41,
+	0x0a, 0x15, 0x47, 0x65, 0x74, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x4c, 0x6f, 0x67, 0x73,
+	0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x12, 0x0a, 0x04, 0x75, 0x6e, 0x69, 0x74, 0x18,
+	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x75, 0x6e, 0x69, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x6c,
+	0x69, 0x6e, 0x65, 0x73, 0x18, 0x02, 0x20, 0x01, 0x28, 0x05, 0x52, 0x05, 0x6c, 0x69, 0x6e, 0x65,
+	0x73, 0x22, 0x2e, 0x0a, 0x16, 0x47, 0x65, 0x74, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x4c,
+	0x6f, 0x67, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x6c,
+	0x69, 0x6e, 0x65, 0x73, 0x18, 0x01, 0x20, 0x03, 0x28, 0x09, 0x52, 0x05, 0x6c, 0x69, 0x6e, 0x65,
+	0x73, 0x22, 0x14, 0x0a, 0x12, 0x47, 0x65, 0x74, 0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c,
+	0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x22, 0xcc, 0x01, 0x0a, 0x0c, 0x46, 0x69, 0x72, 0x65,
+	0x77, 0x61, 0x6c, 0x6c, 0x52, 0x75, 0x6c, 0x65, 0x12, 0x12, 0x0a, 0x04, 0x74, 0x65, 0x78, 0x74,
+	0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x74, 0x65, 0x78, 0x74, 0x12, 0x16, 0x0a, 0x06,
+	0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x61, 0x63,
+	0x74, 0x69, 0x6f, 0x6e, 0x12, 0x12, 0x0a, 0x04, 0x70, 0x6f, 0x72, 0x74, 0x18, 0x03, 0x20, 0x01,
+	0x28, 0x09, 0x52, 0x04, 0x70, 0x6f, 0x72, 0x74, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x72, 0x6f, 0x74,
+	0x6f, 0x63, 0x6f, 0x6c, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x70, 0x72, 0x6f, 0x74,
+	0x6f, 0x63, 0x6f, 0x6c, 0x12, 0x16, 0x0a, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x18, 0x05,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x12, 0x1c, 0x0a, 0x09,
+	0x64, 0x69, 0x72, 0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52,
+	0x09, 0x64, 0x69, 0x72, 0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x16, 0x0a, 0x06, 0x66, 0x61,
+	0x6d, 0x69, 0x6c, 0x79, 0x18, 0x07, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x66, 0x61, 0x6d, 0x69,
+	0x6c, 0x79, 0x12, 0x12, 0x0a, 0x04, 0x7a, 0x6f, 0x6e, 0x65, 0x18, 0x08, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x04, 0x7a, 0x6f, 0x6e, 0x65, 0x22, 0x73, 0x0a, 0x0d, 0x4c, 0x69, 0x73, 0x74, 0x65, 0x6e,
+	0x69, 0x6e, 0x67, 0x50, 0x6f, 0x72, 0x74, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f,
+	0x63, 0x6f, 0x6c, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f,
+	0x63, 0x6f, 0x6c, 0x12, 0x18, 0x0a, 0x07, 0x61, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x18, 0x02,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x61, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x12, 0x12, 0x0a,
+	0x04, 0x70, 0x6f, 0x72, 0x74, 0x18, 0x03, 0x20, 0x01, 0x28, 0x05, 0x52, 0x04, 0x70, 0x6f, 0x72,
+	0x74, 0x12, 0x18, 0x0a, 0x07, 0x70, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x18, 0x04, 0x20, 0x01,
+	0x28, 0x09, 0x52, 0x07, 0x70, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x22, 0x90, 0x04, 0x0a, 0x13,
+	0x47, 0x65, 0x74, 0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x52, 0x65, 0x73, 0x70, 0x6f,
+	0x6e, 0x73, 0x65, 0x12, 0x18, 0x0a, 0x07, 0x62, 0x61, 0x63, 0x6b, 0x65, 0x6e, 0x64, 0x18, 0x01,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x62, 0x61, 0x63, 0x6b, 0x65, 0x6e, 0x64, 0x12, 0x16, 0x0a,
+	0x06, 0x61, 0x63, 0x74, 0x69, 0x76, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x08, 0x52, 0x06, 0x61,
+	0x63, 0x74, 0x69, 0x76, 0x65, 0x12, 0x1c, 0x0a, 0x09, 0x69, 0x6e, 0x73, 0x74, 0x61, 0x6c, 0x6c,
+	0x65, 0x64, 0x18, 0x03, 0x20, 0x03, 0x28, 0x09, 0x52, 0x09, 0x69, 0x6e, 0x73, 0x74, 0x61, 0x6c,
+	0x6c, 0x65, 0x64, 0x12, 0x29, 0x0a, 0x10, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x5f, 0x69,
+	0x6e, 0x63, 0x6f, 0x6d, 0x69, 0x6e, 0x67, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x64,
+	0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x49, 0x6e, 0x63, 0x6f, 0x6d, 0x69, 0x6e, 0x67, 0x12, 0x29,
+	0x0a, 0x10, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x5f, 0x6f, 0x75, 0x74, 0x67, 0x6f, 0x69,
+	0x6e, 0x67, 0x18, 0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c,
+	0x74, 0x4f, 0x75, 0x74, 0x67, 0x6f, 0x69, 0x6e, 0x67, 0x12, 0x2c, 0x0a, 0x05, 0x72, 0x75, 0x6c,
+	0x65, 0x73, 0x18, 0x06, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x16, 0x2e, 0x70, 0x69, 0x5f, 0x61, 0x67,
+	0x65, 0x6e, 0x74, 0x2e, 0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x52, 0x75, 0x6c, 0x65,
+	0x52, 0x05, 0x72, 0x75, 0x6c, 0x65, 0x73, 0x12, 0x10, 0x0a, 0x03, 0x72, 0x61, 0x77, 0x18, 0x07,
+	0x20, 0x03, 0x28, 0x09, 0x52, 0x03, 0x72, 0x61, 0x77, 0x12, 0x35, 0x0a, 0x09, 0x6c, 0x69, 0x73,
+	0x74, 0x65, 0x6e, 0x69, 0x6e, 0x67, 0x18, 0x08, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x17, 0x2e, 0x70,
+	0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x4c, 0x69, 0x73, 0x74, 0x65, 0x6e, 0x69, 0x6e,
+	0x67, 0x50, 0x6f, 0x72, 0x74, 0x52, 0x09, 0x6c, 0x69, 0x73, 0x74, 0x65, 0x6e, 0x69, 0x6e, 0x67,
+	0x12, 0x1a, 0x0a, 0x08, 0x77, 0x61, 0x72, 0x6e, 0x69, 0x6e, 0x67, 0x73, 0x18, 0x09, 0x20, 0x03,
+	0x28, 0x09, 0x52, 0x08, 0x77, 0x61, 0x72, 0x6e, 0x69, 0x6e, 0x67, 0x73, 0x12, 0x1c, 0x0a, 0x09,
+	0x74, 0x72, 0x75, 0x6e, 0x63, 0x61, 0x74, 0x65, 0x64, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x08, 0x52,
+	0x09, 0x74, 0x72, 0x75, 0x6e, 0x63, 0x61, 0x74, 0x65, 0x64, 0x12, 0x34, 0x0a, 0x08, 0x66, 0x61,
+	0x6d, 0x69, 0x6c, 0x69, 0x65, 0x73, 0x18, 0x0b, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x18, 0x2e, 0x70,
+	0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c,
+	0x46, 0x61, 0x6d, 0x69, 0x6c, 0x79, 0x52, 0x08, 0x66, 0x61, 0x6d, 0x69, 0x6c, 0x69, 0x65, 0x73,
+	0x12, 0x18, 0x0a, 0x07, 0x76, 0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x18, 0x0c, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x07, 0x76, 0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x12, 0x2f, 0x0a, 0x07, 0x65, 0x78,
+	0x70, 0x6f, 0x73, 0x65, 0x64, 0x18, 0x0d, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x15, 0x2e, 0x70, 0x69,
+	0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x45, 0x78, 0x70, 0x6f, 0x73, 0x65, 0x64, 0x50, 0x6f,
+	0x72, 0x74, 0x52, 0x07, 0x65, 0x78, 0x70, 0x6f, 0x73, 0x65, 0x64, 0x12, 0x21, 0x0a, 0x0c, 0x68,
+	0x69, 0x64, 0x64, 0x65, 0x6e, 0x5f, 0x72, 0x75, 0x6c, 0x65, 0x73, 0x18, 0x0e, 0x20, 0x01, 0x28,
+	0x05, 0x52, 0x0b, 0x68, 0x69, 0x64, 0x64, 0x65, 0x6e, 0x52, 0x75, 0x6c, 0x65, 0x73, 0x22, 0x99,
+	0x01, 0x0a, 0x0e, 0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x46, 0x61, 0x6d, 0x69, 0x6c,
+	0x79, 0x12, 0x16, 0x0a, 0x06, 0x66, 0x61, 0x6d, 0x69, 0x6c, 0x79, 0x18, 0x01, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x06, 0x66, 0x61, 0x6d, 0x69, 0x6c, 0x79, 0x12, 0x14, 0x0a, 0x05, 0x73, 0x74, 0x61,
+	0x74, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x73, 0x74, 0x61, 0x74, 0x65, 0x12,
+	0x29, 0x0a, 0x10, 0x64, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x5f, 0x69, 0x6e, 0x63, 0x6f, 0x6d,
+	0x69, 0x6e, 0x67, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x64, 0x65, 0x66, 0x61, 0x75,
+	0x6c, 0x74, 0x49, 0x6e, 0x63, 0x6f, 0x6d, 0x69, 0x6e, 0x67, 0x12, 0x16, 0x0a, 0x06, 0x64, 0x65,
+	0x74, 0x61, 0x69, 0x6c, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x64, 0x65, 0x74, 0x61,
+	0x69, 0x6c, 0x12, 0x16, 0x0a, 0x06, 0x6c, 0x61, 0x79, 0x65, 0x72, 0x73, 0x18, 0x05, 0x20, 0x03,
+	0x28, 0x09, 0x52, 0x06, 0x6c, 0x61, 0x79, 0x65, 0x72, 0x73, 0x22, 0xab, 0x01, 0x0a, 0x0b, 0x45,
+	0x78, 0x70, 0x6f, 0x73, 0x65, 0x64, 0x50, 0x6f, 0x72, 0x74, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x72,
+	0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x70, 0x72,
+	0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x12, 0x12, 0x0a, 0x04, 0x70, 0x6f, 0x72, 0x74, 0x18, 0x02,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x70, 0x6f, 0x72, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x74, 0x61,
+	0x72, 0x67, 0x65, 0x74, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x74, 0x61, 0x72, 0x67,
+	0x65, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x18, 0x04, 0x20, 0x01,
+	0x28, 0x09, 0x52, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x12, 0x12, 0x0a, 0x04, 0x62, 0x69,
+	0x6e, 0x64, 0x18, 0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x62, 0x69, 0x6e, 0x64, 0x12, 0x10,
+	0x0a, 0x03, 0x76, 0x69, 0x61, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x76, 0x69, 0x61,
+	0x12, 0x16, 0x0a, 0x06, 0x66, 0x61, 0x6d, 0x69, 0x6c, 0x79, 0x18, 0x07, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x06, 0x66, 0x61, 0x6d, 0x69, 0x6c, 0x79, 0x22, 0x30, 0x0a, 0x14, 0x47, 0x65, 0x74, 0x44,
+	0x69, 0x73, 0x6b, 0x48, 0x65, 0x61, 0x6c, 0x74, 0x68, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74,
+	0x12, 0x18, 0x0a, 0x07, 0x72, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x18, 0x01, 0x20, 0x01, 0x28,
+	0x08, 0x52, 0x07, 0x72, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x22, 0xa6, 0x03, 0x0a, 0x0a, 0x44,
+	0x69, 0x73, 0x6b, 0x48, 0x65, 0x61, 0x6c, 0x74, 0x68, 0x12, 0x16, 0x0a, 0x06, 0x64, 0x65, 0x76,
+	0x69, 0x63, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x64, 0x65, 0x76, 0x69, 0x63,
+	0x65, 0x12, 0x14, 0x0a, 0x05, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x05, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f,
+	0x63, 0x6f, 0x6c, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x70, 0x72, 0x6f, 0x74, 0x6f,
+	0x63, 0x6f, 0x6c, 0x12, 0x18, 0x0a, 0x07, 0x76, 0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x18, 0x04,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x76, 0x65, 0x72, 0x64, 0x69, 0x63, 0x74, 0x12, 0x23, 0x0a,
+	0x0d, 0x74, 0x65, 0x6d, 0x70, 0x65, 0x72, 0x61, 0x74, 0x75, 0x72, 0x65, 0x5f, 0x63, 0x18, 0x05,
+	0x20, 0x01, 0x28, 0x05, 0x52, 0x0c, 0x74, 0x65, 0x6d, 0x70, 0x65, 0x72, 0x61, 0x74, 0x75, 0x72,
+	0x65, 0x43, 0x12, 0x24, 0x0a, 0x0e, 0x70, 0x6f, 0x77, 0x65, 0x72, 0x5f, 0x6f, 0x6e, 0x5f, 0x68,
+	0x6f, 0x75, 0x72, 0x73, 0x18, 0x06, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0c, 0x70, 0x6f, 0x77, 0x65,
+	0x72, 0x4f, 0x6e, 0x48, 0x6f, 0x75, 0x72, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x70, 0x65, 0x72, 0x63,
+	0x65, 0x6e, 0x74, 0x5f, 0x75, 0x73, 0x65, 0x64, 0x18, 0x07, 0x20, 0x01, 0x28, 0x05, 0x52, 0x0b,
+	0x70, 0x65, 0x72, 0x63, 0x65, 0x6e, 0x74, 0x55, 0x73, 0x65, 0x64, 0x12, 0x2f, 0x0a, 0x13, 0x72,
+	0x65, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x61, 0x74, 0x65, 0x64, 0x5f, 0x73, 0x65, 0x63, 0x74, 0x6f,
+	0x72, 0x73, 0x18, 0x08, 0x20, 0x01, 0x28, 0x03, 0x52, 0x12, 0x72, 0x65, 0x61, 0x6c, 0x6c, 0x6f,
+	0x63, 0x61, 0x74, 0x65, 0x64, 0x53, 0x65, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x12, 0x27, 0x0a, 0x0f,
+	0x70, 0x65, 0x6e, 0x64, 0x69, 0x6e, 0x67, 0x5f, 0x73, 0x65, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x18,
+	0x09, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0e, 0x70, 0x65, 0x6e, 0x64, 0x69, 0x6e, 0x67, 0x53, 0x65,
+	0x63, 0x74, 0x6f, 0x72, 0x73, 0x12, 0x33, 0x0a, 0x15, 0x75, 0x6e, 0x63, 0x6f, 0x72, 0x72, 0x65,
+	0x63, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x5f, 0x73, 0x65, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x18, 0x0a,
+	0x20, 0x01, 0x28, 0x03, 0x52, 0x14, 0x75, 0x6e, 0x63, 0x6f, 0x72, 0x72, 0x65, 0x63, 0x74, 0x61,
+	0x62, 0x6c, 0x65, 0x53, 0x65, 0x63, 0x74, 0x6f, 0x72, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x6d, 0x65,
+	0x64, 0x69, 0x61, 0x5f, 0x65, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x18, 0x0b, 0x20, 0x01, 0x28, 0x03,
+	0x52, 0x0b, 0x6d, 0x65, 0x64, 0x69, 0x61, 0x45, 0x72, 0x72, 0x6f, 0x72, 0x73, 0x12, 0x14, 0x0a,
+	0x05, 0x6e, 0x6f, 0x74, 0x65, 0x73, 0x18, 0x0c, 0x20, 0x03, 0x28, 0x09, 0x52, 0x05, 0x6e, 0x6f,
+	0x74, 0x65, 0x73, 0x22, 0xad, 0x01, 0x0a, 0x15, 0x47, 0x65, 0x74, 0x44, 0x69, 0x73, 0x6b, 0x48,
+	0x65, 0x61, 0x6c, 0x74, 0x68, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x2a, 0x0a,
+	0x05, 0x64, 0x69, 0x73, 0x6b, 0x73, 0x18, 0x01, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x14, 0x2e, 0x70,
+	0x69, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x44, 0x69, 0x73, 0x6b, 0x48, 0x65, 0x61, 0x6c,
+	0x74, 0x68, 0x52, 0x05, 0x64, 0x69, 0x73, 0x6b, 0x73, 0x12, 0x2d, 0x0a, 0x12, 0x73, 0x6d, 0x61,
+	0x72, 0x74, 0x63, 0x74, 0x6c, 0x5f, 0x69, 0x6e, 0x73, 0x74, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x18,
+	0x02, 0x20, 0x01, 0x28, 0x08, 0x52, 0x11, 0x73, 0x6d, 0x61, 0x72, 0x74, 0x63, 0x74, 0x6c, 0x49,
+	0x6e, 0x73, 0x74, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x12, 0x18, 0x0a, 0x07, 0x6d, 0x65, 0x73, 0x73,
+	0x61, 0x67, 0x65, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x6d, 0x65, 0x73, 0x73, 0x61,
+	0x67, 0x65, 0x12, 0x1f, 0x0a, 0x0b, 0x61, 0x67, 0x65, 0x5f, 0x73, 0x65, 0x63, 0x6f, 0x6e, 0x64,
+	0x73, 0x18, 0x04, 0x20, 0x01, 0x28, 0x03, 0x52, 0x0a, 0x61, 0x67, 0x65, 0x53, 0x65, 0x63, 0x6f,
+	0x6e, 0x64, 0x73, 0x22, 0x71, 0x0a, 0x16, 0x53, 0x74, 0x61, 0x72, 0x74, 0x50, 0x61, 0x63, 0x6b,
+	0x61, 0x67, 0x65, 0x4a, 0x6f, 0x62, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x16, 0x0a,
+	0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x61,
+	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65,
+	0x73, 0x18, 0x02, 0x20, 0x03, 0x28, 0x09, 0x52, 0x08, 0x70, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65,
+	0x73, 0x12, 0x23, 0x0a, 0x0d, 0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x5f, 0x6e, 0x65, 0x74, 0x62, 0x6f,
+	0x6f, 0x74, 0x18, 0x03, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0c, 0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x4e,
+	0x65, 0x74, 0x62, 0x6f, 0x6f, 0x74, 0x22, 0x30, 0x0a, 0x17, 0x53, 0x74, 0x61, 0x72, 0x74, 0x50,
+	0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x4a, 0x6f, 0x62, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73,
+	0x65, 0x12, 0x15, 0x0a, 0x06, 0x6a, 0x6f, 0x62, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x05, 0x6a, 0x6f, 0x62, 0x49, 0x64, 0x22, 0x4a, 0x0a, 0x14, 0x47, 0x65, 0x74, 0x50,
+	0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x4a, 0x6f, 0x62, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74,
+	0x12, 0x15, 0x0a, 0x06, 0x6a, 0x6f, 0x62, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x05, 0x6a, 0x6f, 0x62, 0x49, 0x64, 0x12, 0x1b, 0x0a, 0x09, 0x66, 0x72, 0x6f, 0x6d, 0x5f,
+	0x6c, 0x69, 0x6e, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x05, 0x52, 0x08, 0x66, 0x72, 0x6f, 0x6d,
+	0x4c, 0x69, 0x6e, 0x65, 0x22, 0xd1, 0x02, 0x0a, 0x10, 0x50, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65,
+	0x4a, 0x6f, 0x62, 0x53, 0x74, 0x61, 0x74, 0x75, 0x73, 0x12, 0x15, 0x0a, 0x06, 0x6a, 0x6f, 0x62,
+	0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x6a, 0x6f, 0x62, 0x49, 0x64,
+	0x12, 0x16, 0x0a, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x06, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x61, 0x63, 0x6b,
+	0x61, 0x67, 0x65, 0x73, 0x18, 0x03, 0x20, 0x03, 0x28, 0x09, 0x52, 0x08, 0x70, 0x61, 0x63, 0x6b,
+	0x61, 0x67, 0x65, 0x73, 0x12, 0x14, 0x0a, 0x05, 0x73, 0x74, 0x61, 0x74, 0x65, 0x18, 0x04, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x05, 0x73, 0x74, 0x61, 0x74, 0x65, 0x12, 0x1b, 0x0a, 0x09, 0x65, 0x78,
+	0x69, 0x74, 0x5f, 0x63, 0x6f, 0x64, 0x65, 0x18, 0x05, 0x20, 0x01, 0x28, 0x05, 0x52, 0x08, 0x65,
+	0x78, 0x69, 0x74, 0x43, 0x6f, 0x64, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x6c, 0x69, 0x6e, 0x65, 0x73,
+	0x18, 0x06, 0x20, 0x03, 0x28, 0x09, 0x52, 0x05, 0x6c, 0x69, 0x6e, 0x65, 0x73, 0x12, 0x1b, 0x0a,
+	0x09, 0x6e, 0x65, 0x78, 0x74, 0x5f, 0x6c, 0x69, 0x6e, 0x65, 0x18, 0x07, 0x20, 0x01, 0x28, 0x05,
+	0x52, 0x08, 0x6e, 0x65, 0x78, 0x74, 0x4c, 0x69, 0x6e, 0x65, 0x12, 0x14, 0x0a, 0x05, 0x65, 0x72,
+	0x72, 0x6f, 0x72, 0x18, 0x08, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x65, 0x72, 0x72, 0x6f, 0x72,
+	0x12, 0x39, 0x0a, 0x0a, 0x73, 0x74, 0x61, 0x72, 0x74, 0x65, 0x64, 0x5f, 0x61, 0x74, 0x18, 0x09,
+	0x20, 0x01, 0x28, 0x0b, 0x32, 0x1a, 0x2e, 0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70, 0x72,
+	0x6f, 0x74, 0x6f, 0x62, 0x75, 0x66, 0x2e, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70,
+	0x52, 0x09, 0x73, 0x74, 0x61, 0x72, 0x74, 0x65, 0x64, 0x41, 0x74, 0x12, 0x3b, 0x0a, 0x0b, 0x66,
+	0x69, 0x6e, 0x69, 0x73, 0x68, 0x65, 0x64, 0x5f, 0x61, 0x74, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x0b,
+	0x32, 0x1a, 0x2e, 0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x62,
+	0x75, 0x66, 0x2e, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x52, 0x0a, 0x66, 0x69,
+	0x6e, 0x69, 0x73, 0x68, 0x65, 0x64, 0x41, 0x74, 0x22, 0x96, 0x01, 0x0a, 0x0e, 0x50, 0x61, 0x63,
+	0x6b, 0x61, 0x67, 0x65, 0x50, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x12, 0x1c, 0x0a, 0x09, 0x73,
+	0x69, 0x6d, 0x75, 0x6c, 0x61, 0x74, 0x65, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x08, 0x52, 0x09,
+	0x73, 0x69, 0x6d, 0x75, 0x6c, 0x61, 0x74, 0x65, 0x64, 0x12, 0x34, 0x0a, 0x08, 0x72, 0x65, 0x6d,
+	0x6f, 0x76, 0x61, 0x6c, 0x73, 0x18, 0x02, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x18, 0x2e, 0x70, 0x69,
+	0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x50, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x52, 0x65,
+	0x6d, 0x6f, 0x76, 0x61, 0x6c, 0x52, 0x08, 0x72, 0x65, 0x6d, 0x6f, 0x76, 0x61, 0x6c, 0x73, 0x12,
+	0x16, 0x0a, 0x06, 0x6f, 0x75, 0x74, 0x70, 0x75, 0x74, 0x18, 0x03, 0x20, 0x03, 0x28, 0x09, 0x52,
+	0x06, 0x6f, 0x75, 0x74, 0x70, 0x75, 0x74, 0x12, 0x18, 0x0a, 0x07, 0x72, 0x65, 0x66, 0x75, 0x73,
+	0x65, 0x64, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x72, 0x65, 0x66, 0x75, 0x73, 0x65,
+	0x64, 0x22, 0x5f, 0x0a, 0x0e, 0x50, 0x61, 0x63, 0x6b, 0x61, 0x67, 0x65, 0x52, 0x65, 0x6d, 0x6f,
+	0x76, 0x61, 0x6c, 0x12, 0x12, 0x0a, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x12, 0x18, 0x0a, 0x07, 0x76, 0x65, 0x72, 0x73, 0x69,
+	0x6f, 0x6e, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6f,
+	0x6e, 0x12, 0x1f, 0x0a, 0x0b, 0x6b, 0x65, 0x70, 0x74, 0x5f, 0x72, 0x65, 0x61, 0x73, 0x6f, 0x6e,
+	0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x6b, 0x65, 0x70, 0x74, 0x52, 0x65, 0x61, 0x73,
+	0x6f, 0x6e, 0x22, 0xcd, 0x15, 0x0a, 0x0c, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x43, 0x68, 0x61,
+	0x6e, 0x67, 0x65, 0x12, 0x12, 0x0a, 0x04, 0x6b, 0x69, 0x6e, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x04, 0x6b, 0x69, 0x6e, 0x64, 0x12, 0x1a, 0x0a, 0x08, 0x68, 0x6f, 0x73, 0x74, 0x6e,
+	0x61, 0x6d, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x68, 0x6f, 0x73, 0x74, 0x6e,
+	0x61, 0x6d, 0x65, 0x12, 0x1a, 0x0a, 0x08, 0x74, 0x69, 0x6d, 0x65, 0x7a, 0x6f, 0x6e, 0x65, 0x18,
+	0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x74, 0x69, 0x6d, 0x65, 0x7a, 0x6f, 0x6e, 0x65, 0x12,
+	0x1f, 0x0a, 0x0b, 0x6e, 0x74, 0x70, 0x5f, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x18, 0x04,
+	0x20, 0x03, 0x28, 0x09, 0x52, 0x0a, 0x6e, 0x74, 0x70, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73,
+	0x12, 0x1f, 0x0a, 0x0b, 0x64, 0x6e, 0x73, 0x5f, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73, 0x18,
+	0x05, 0x20, 0x03, 0x28, 0x09, 0x52, 0x0a, 0x64, 0x6e, 0x73, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72,
+	0x73, 0x12, 0x1d, 0x0a, 0x0a, 0x64, 0x6e, 0x73, 0x5f, 0x73, 0x65, 0x61, 0x72, 0x63, 0x68, 0x18,
+	0x06, 0x20, 0x03, 0x28, 0x09, 0x52, 0x09, 0x64, 0x6e, 0x73, 0x53, 0x65, 0x61, 0x72, 0x63, 0x68,
+	0x12, 0x23, 0x0a, 0x0d, 0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x5f, 0x6e, 0x65, 0x74, 0x62, 0x6f, 0x6f,
+	0x74, 0x18, 0x07, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0c, 0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x4e, 0x65,
+	0x74, 0x62, 0x6f, 0x6f, 0x74, 0x12, 0x1c, 0x0a, 0x09, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x66, 0x61,
+	0x63, 0x65, 0x18, 0x08, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x66,
+	0x61, 0x63, 0x65, 0x12, 0x1f, 0x0a, 0x0b, 0x69, 0x70, 0x76, 0x34, 0x5f, 0x6d, 0x65, 0x74, 0x68,
+	0x6f, 0x64, 0x18, 0x09, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x69, 0x70, 0x76, 0x34, 0x4d, 0x65,
+	0x74, 0x68, 0x6f, 0x64, 0x12, 0x21, 0x0a, 0x0c, 0x69, 0x70, 0x76, 0x34, 0x5f, 0x61, 0x64, 0x64,
+	0x72, 0x65, 0x73, 0x73, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x69, 0x70, 0x76, 0x34,
+	0x41, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x69, 0x70, 0x76, 0x34, 0x5f,
+	0x67, 0x61, 0x74, 0x65, 0x77, 0x61, 0x79, 0x18, 0x0b, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x69,
+	0x70, 0x76, 0x34, 0x47, 0x61, 0x74, 0x65, 0x77, 0x61, 0x79, 0x12, 0x1d, 0x0a, 0x0a, 0x61, 0x6c,
+	0x6c, 0x6f, 0x77, 0x5f, 0x70, 0x61, 0x74, 0x68, 0x18, 0x0c, 0x20, 0x01, 0x28, 0x08, 0x52, 0x09,
+	0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x50, 0x61, 0x74, 0x68, 0x12, 0x25, 0x0a, 0x0e, 0x73, 0x74, 0x6f,
+	0x72, 0x61, 0x67, 0x65, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x0d, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x0d, 0x73, 0x74, 0x6f, 0x72, 0x61, 0x67, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e,
+	0x12, 0x16, 0x0a, 0x06, 0x64, 0x65, 0x76, 0x69, 0x63, 0x65, 0x18, 0x0e, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x06, 0x64, 0x65, 0x76, 0x69, 0x63, 0x65, 0x12, 0x1e, 0x0a, 0x0a, 0x6d, 0x6f, 0x75, 0x6e,
+	0x74, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x18, 0x0f, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x6d, 0x6f,
+	0x75, 0x6e, 0x74, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x12, 0x18, 0x0a, 0x07, 0x70, 0x65, 0x72, 0x73,
+	0x69, 0x73, 0x74, 0x18, 0x10, 0x20, 0x01, 0x28, 0x08, 0x52, 0x07, 0x70, 0x65, 0x72, 0x73, 0x69,
+	0x73, 0x74, 0x12, 0x1b, 0x0a, 0x09, 0x72, 0x65, 0x61, 0x64, 0x5f, 0x6f, 0x6e, 0x6c, 0x79, 0x18,
+	0x11, 0x20, 0x01, 0x28, 0x08, 0x52, 0x08, 0x72, 0x65, 0x61, 0x64, 0x4f, 0x6e, 0x6c, 0x79, 0x12,
+	0x21, 0x0a, 0x0c, 0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x5f, 0x73, 0x68, 0x61, 0x72, 0x65, 0x64, 0x18,
+	0x12, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0b, 0x61, 0x6c, 0x6c, 0x6f, 0x77, 0x53, 0x68, 0x61, 0x72,
+	0x65, 0x64, 0x12, 0x27, 0x0a, 0x0f, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x5f, 0x61,
+	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x13, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x66, 0x69, 0x72,
+	0x65, 0x77, 0x61, 0x6c, 0x6c, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x23, 0x0a, 0x0d, 0x66,
+	0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x5f, 0x70, 0x6f, 0x72, 0x74, 0x18, 0x14, 0x20, 0x01,
+	0x28, 0x09, 0x52, 0x0c, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x50, 0x6f, 0x72, 0x74,
+	0x12, 0x2b, 0x0a, 0x11, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x5f, 0x70, 0x72, 0x6f,
+	0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x18, 0x15, 0x20, 0x01, 0x28, 0x09, 0x52, 0x10, 0x66, 0x69, 0x72,
+	0x65, 0x77, 0x61, 0x6c, 0x6c, 0x50, 0x72, 0x6f, 0x74, 0x6f, 0x63, 0x6f, 0x6c, 0x12, 0x27, 0x0a,
+	0x0f, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x5f, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65,
+	0x18, 0x16, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c,
+	0x53, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x12, 0x29, 0x0a, 0x10, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61,
+	0x6c, 0x6c, 0x5f, 0x62, 0x61, 0x63, 0x6b, 0x65, 0x6e, 0x64, 0x18, 0x17, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x0f, 0x66, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x42, 0x61, 0x63, 0x6b, 0x65, 0x6e,
+	0x64, 0x12, 0x1d, 0x0a, 0x0a, 0x73, 0x73, 0x68, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18,
+	0x18, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x73, 0x73, 0x68, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e,
+	0x12, 0x2a, 0x0a, 0x11, 0x73, 0x73, 0x68, 0x5f, 0x70, 0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64,
+	0x5f, 0x61, 0x75, 0x74, 0x68, 0x18, 0x19, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x73, 0x73, 0x68,
+	0x50, 0x61, 0x73, 0x73, 0x77, 0x6f, 0x72, 0x64, 0x41, 0x75, 0x74, 0x68, 0x12, 0x24, 0x0a, 0x0e,
+	0x73, 0x73, 0x68, 0x5f, 0x72, 0x6f, 0x6f, 0x74, 0x5f, 0x6c, 0x6f, 0x67, 0x69, 0x6e, 0x18, 0x1a,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x73, 0x73, 0x68, 0x52, 0x6f, 0x6f, 0x74, 0x4c, 0x6f, 0x67,
+	0x69, 0x6e, 0x12, 0x19, 0x0a, 0x08, 0x73, 0x73, 0x68, 0x5f, 0x70, 0x6f, 0x72, 0x74, 0x18, 0x1b,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x73, 0x73, 0x68, 0x50, 0x6f, 0x72, 0x74, 0x12, 0x19, 0x0a,
+	0x08, 0x73, 0x73, 0x68, 0x5f, 0x75, 0x73, 0x65, 0x72, 0x18, 0x1c, 0x20, 0x01, 0x28, 0x09, 0x52,
+	0x07, 0x73, 0x73, 0x68, 0x55, 0x73, 0x65, 0x72, 0x12, 0x17, 0x0a, 0x07, 0x73, 0x73, 0x68, 0x5f,
+	0x6b, 0x65, 0x79, 0x18, 0x1d, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x73, 0x73, 0x68, 0x4b, 0x65,
+	0x79, 0x12, 0x27, 0x0a, 0x0f, 0x73, 0x73, 0x68, 0x5f, 0x66, 0x69, 0x6e, 0x67, 0x65, 0x72, 0x70,
+	0x72, 0x69, 0x6e, 0x74, 0x18, 0x1e, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x73, 0x73, 0x68, 0x46,
+	0x69, 0x6e, 0x67, 0x65, 0x72, 0x70, 0x72, 0x69, 0x6e, 0x74, 0x12, 0x27, 0x0a, 0x0f, 0x73, 0x65,
+	0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x1f, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x0e, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x41, 0x63, 0x74,
+	0x69, 0x6f, 0x6e, 0x12, 0x29, 0x0a, 0x10, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x5f,
+	0x65, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64, 0x18, 0x20, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x73,
+	0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x45, 0x6e, 0x61, 0x62, 0x6c, 0x65, 0x64, 0x12, 0x23,
+	0x0a, 0x0d, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x5f, 0x6a, 0x61, 0x69, 0x6c, 0x18,
+	0x25, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x4a,
+	0x61, 0x69, 0x6c, 0x12, 0x1f, 0x0a, 0x0b, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x5f,
+	0x69, 0x70, 0x18, 0x26, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69,
+	0x74, 0x79, 0x49, 0x70, 0x12, 0x23, 0x0a, 0x0d, 0x73, 0x79, 0x73, 0x63, 0x74, 0x6c, 0x5f, 0x61,
+	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x21, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x73, 0x79, 0x73,
+	0x63, 0x74, 0x6c, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1d, 0x0a, 0x0a, 0x73, 0x79, 0x73,
+	0x63, 0x74, 0x6c, 0x5f, 0x6b, 0x65, 0x79, 0x18, 0x22, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x73,
+	0x79, 0x73, 0x63, 0x74, 0x6c, 0x4b, 0x65, 0x79, 0x12, 0x21, 0x0a, 0x0c, 0x73, 0x79, 0x73, 0x63,
+	0x74, 0x6c, 0x5f, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x23, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b,
+	0x73, 0x79, 0x73, 0x63, 0x74, 0x6c, 0x56, 0x61, 0x6c, 0x75, 0x65, 0x12, 0x19, 0x0a, 0x08, 0x61,
+	0x63, 0x6b, 0x5f, 0x72, 0x69, 0x73, 0x6b, 0x18, 0x24, 0x20, 0x01, 0x28, 0x08, 0x52, 0x07, 0x61,
+	0x63, 0x6b, 0x52, 0x69, 0x73, 0x6b, 0x12, 0x1f, 0x0a, 0x0b, 0x77, 0x69, 0x66, 0x69, 0x5f, 0x61,
+	0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x27, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x77, 0x69, 0x66,
+	0x69, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1b, 0x0a, 0x09, 0x77, 0x69, 0x66, 0x69, 0x5f,
+	0x73, 0x73, 0x69, 0x64, 0x18, 0x28, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x77, 0x69, 0x66, 0x69,
+	0x53, 0x73, 0x69, 0x64, 0x12, 0x27, 0x0a, 0x0f, 0x77, 0x69, 0x66, 0x69, 0x5f, 0x70, 0x61, 0x73,
+	0x73, 0x70, 0x68, 0x72, 0x61, 0x73, 0x65, 0x18, 0x29, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x77,
+	0x69, 0x66, 0x69, 0x50, 0x61, 0x73, 0x73, 0x70, 0x68, 0x72, 0x61, 0x73, 0x65, 0x12, 0x23, 0x0a,
+	0x0d, 0x77, 0x69, 0x66, 0x69, 0x5f, 0x73, 0x65, 0x63, 0x75, 0x72, 0x69, 0x74, 0x79, 0x18, 0x2a,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x77, 0x69, 0x66, 0x69, 0x53, 0x65, 0x63, 0x75, 0x72, 0x69,
+	0x74, 0x79, 0x12, 0x1f, 0x0a, 0x0b, 0x77, 0x69, 0x66, 0x69, 0x5f, 0x68, 0x69, 0x64, 0x64, 0x65,
+	0x6e, 0x18, 0x2b, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0a, 0x77, 0x69, 0x66, 0x69, 0x48, 0x69, 0x64,
+	0x64, 0x65, 0x6e, 0x12, 0x21, 0x0a, 0x0c, 0x77, 0x69, 0x66, 0x69, 0x5f, 0x70, 0x72, 0x6f, 0x66,
+	0x69, 0x6c, 0x65, 0x18, 0x2c, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x77, 0x69, 0x66, 0x69, 0x50,
+	0x72, 0x6f, 0x66, 0x69, 0x6c, 0x65, 0x12, 0x25, 0x0a, 0x0e, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e,
+	0x74, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x2d, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0d,
+	0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x21, 0x0a,
+	0x0c, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x2e, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x0b, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x4e, 0x61, 0x6d, 0x65,
+	0x12, 0x23, 0x0a, 0x0d, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x67, 0x72, 0x6f, 0x75,
+	0x70, 0x18, 0x2f, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74,
+	0x47, 0x72, 0x6f, 0x75, 0x70, 0x12, 0x23, 0x0a, 0x0d, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74,
+	0x5f, 0x73, 0x68, 0x65, 0x6c, 0x6c, 0x18, 0x30, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x61, 0x63,
+	0x63, 0x6f, 0x75, 0x6e, 0x74, 0x53, 0x68, 0x65, 0x6c, 0x6c, 0x12, 0x27, 0x0a, 0x0f, 0x61, 0x63,
+	0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x63, 0x6f, 0x6d, 0x6d, 0x65, 0x6e, 0x74, 0x18, 0x31, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x0e, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x43, 0x6f, 0x6d, 0x6d,
+	0x65, 0x6e, 0x74, 0x12, 0x25, 0x0a, 0x0e, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x67,
+	0x72, 0x6f, 0x75, 0x70, 0x73, 0x18, 0x32, 0x20, 0x03, 0x28, 0x09, 0x52, 0x0d, 0x61, 0x63, 0x63,
+	0x6f, 0x75, 0x6e, 0x74, 0x47, 0x72, 0x6f, 0x75, 0x70, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x61, 0x63,
+	0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x73, 0x75, 0x64, 0x6f, 0x18, 0x33, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x0b, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x53, 0x75, 0x64, 0x6f, 0x12, 0x21, 0x0a,
+	0x0c, 0x68, 0x6f, 0x73, 0x74, 0x73, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x34, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x0b, 0x68, 0x6f, 0x73, 0x74, 0x73, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e,
+	0x12, 0x19, 0x0a, 0x08, 0x68, 0x6f, 0x73, 0x74, 0x73, 0x5f, 0x69, 0x70, 0x18, 0x35, 0x20, 0x01,
+	0x28, 0x09, 0x52, 0x07, 0x68, 0x6f, 0x73, 0x74, 0x73, 0x49, 0x70, 0x12, 0x1f, 0x0a, 0x0b, 0x68,
+	0x6f, 0x73, 0x74, 0x73, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x73, 0x18, 0x36, 0x20, 0x03, 0x28, 0x09,
+	0x52, 0x0a, 0x68, 0x6f, 0x73, 0x74, 0x73, 0x4e, 0x61, 0x6d, 0x65, 0x73, 0x12, 0x1f, 0x0a, 0x0b,
+	0x73, 0x77, 0x61, 0x70, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x37, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x0a, 0x73, 0x77, 0x61, 0x70, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x17, 0x0a,
+	0x07, 0x73, 0x77, 0x61, 0x70, 0x5f, 0x6d, 0x62, 0x18, 0x38, 0x20, 0x01, 0x28, 0x05, 0x52, 0x06,
+	0x73, 0x77, 0x61, 0x70, 0x4d, 0x62, 0x12, 0x23, 0x0a, 0x0d, 0x6c, 0x6f, 0x63, 0x61, 0x6c, 0x65,
+	0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x39, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x6c,
+	0x6f, 0x63, 0x61, 0x6c, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1f, 0x0a, 0x0b, 0x6c,
+	0x6f, 0x63, 0x61, 0x6c, 0x65, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x3a, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x0a, 0x6c, 0x6f, 0x63, 0x61, 0x6c, 0x65, 0x4e, 0x61, 0x6d, 0x65, 0x12, 0x23, 0x0a, 0x0d,
+	0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x3b, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x0c, 0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f,
+	0x6e, 0x12, 0x1f, 0x0a, 0x0b, 0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65, 0x5f, 0x6e, 0x61, 0x6d, 0x65,
+	0x18, 0x3c, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65, 0x4e, 0x61,
+	0x6d, 0x65, 0x12, 0x1f, 0x0a, 0x0b, 0x63, 0x65, 0x72, 0x74, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f,
+	0x6e, 0x18, 0x3d, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x63, 0x65, 0x72, 0x74, 0x41, 0x63, 0x74,
+	0x69, 0x6f, 0x6e, 0x12, 0x19, 0x0a, 0x08, 0x63, 0x65, 0x72, 0x74, 0x5f, 0x70, 0x65, 0x6d, 0x18,
+	0x3e, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x63, 0x65, 0x72, 0x74, 0x50, 0x65, 0x6d, 0x12, 0x29,
+	0x0a, 0x10, 0x63, 0x65, 0x72, 0x74, 0x5f, 0x66, 0x69, 0x6e, 0x67, 0x65, 0x72, 0x70, 0x72, 0x69,
+	0x6e, 0x74, 0x18, 0x3f, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x63, 0x65, 0x72, 0x74, 0x46, 0x69,
+	0x6e, 0x67, 0x65, 0x72, 0x70, 0x72, 0x69, 0x6e, 0x74, 0x12, 0x21, 0x0a, 0x0c, 0x6a, 0x61, 0x69,
+	0x6c, 0x5f, 0x73, 0x65, 0x74, 0x74, 0x69, 0x6e, 0x67, 0x18, 0x40, 0x20, 0x01, 0x28, 0x09, 0x52,
+	0x0b, 0x6a, 0x61, 0x69, 0x6c, 0x53, 0x65, 0x74, 0x74, 0x69, 0x6e, 0x67, 0x12, 0x1d, 0x0a, 0x0a,
+	0x6a, 0x61, 0x69, 0x6c, 0x5f, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x41, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x09, 0x6a, 0x61, 0x69, 0x6c, 0x56, 0x61, 0x6c, 0x75, 0x65, 0x12, 0x1d, 0x0a, 0x0a, 0x6d,
+	0x61, 0x63, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x42, 0x20, 0x01, 0x28, 0x09, 0x52,
+	0x09, 0x6d, 0x61, 0x63, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x19, 0x0a, 0x08, 0x6d, 0x61,
+	0x63, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x43, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x6d, 0x61,
+	0x63, 0x4e, 0x61, 0x6d, 0x65, 0x12, 0x27, 0x0a, 0x0f, 0x66, 0x69, 0x72, 0x6d, 0x77, 0x61, 0x72,
+	0x65, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x44, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e,
+	0x66, 0x69, 0x72, 0x6d, 0x77, 0x61, 0x72, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x29,
+	0x0a, 0x10, 0x66, 0x69, 0x72, 0x6d, 0x77, 0x61, 0x72, 0x65, 0x5f, 0x63, 0x68, 0x61, 0x6e, 0x6e,
+	0x65, 0x6c, 0x18, 0x45, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0f, 0x66, 0x69, 0x72, 0x6d, 0x77, 0x61,
+	0x72, 0x65, 0x43, 0x68, 0x61, 0x6e, 0x6e, 0x65, 0x6c, 0x12, 0x1d, 0x0a, 0x0a, 0x63, 0x70, 0x75,
+	0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x46, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x63,
+	0x70, 0x75, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x21, 0x0a, 0x0c, 0x63, 0x70, 0x75, 0x5f,
+	0x67, 0x6f, 0x76, 0x65, 0x72, 0x6e, 0x6f, 0x72, 0x18, 0x47, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b,
+	0x63, 0x70, 0x75, 0x47, 0x6f, 0x76, 0x65, 0x72, 0x6e, 0x6f, 0x72, 0x12, 0x27, 0x0a, 0x0f, 0x6a,
+	0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x64, 0x5f, 0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x48,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x64, 0x41, 0x63,
+	0x74, 0x69, 0x6f, 0x6e, 0x12, 0x2d, 0x0a, 0x13, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x64,
+	0x5f, 0x6d, 0x61, 0x78, 0x5f, 0x75, 0x73, 0x65, 0x5f, 0x6d, 0x62, 0x18, 0x49, 0x20, 0x01, 0x28,
+	0x05, 0x52, 0x10, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x64, 0x4d, 0x61, 0x78, 0x55, 0x73,
+	0x65, 0x4d, 0x62, 0x12, 0x31, 0x0a, 0x15, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x64, 0x5f,
+	0x6d, 0x61, 0x78, 0x5f, 0x61, 0x67, 0x65, 0x5f, 0x64, 0x61, 0x79, 0x73, 0x18, 0x4a, 0x20, 0x01,
+	0x28, 0x05, 0x52, 0x12, 0x6a, 0x6f, 0x75, 0x72, 0x6e, 0x61, 0x6c, 0x64, 0x4d, 0x61, 0x78, 0x41,
+	0x67, 0x65, 0x44, 0x61, 0x79, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x5f,
+	0x61, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x18, 0x4b, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x72, 0x6f,
+	0x75, 0x74, 0x65, 0x41, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x12, 0x1b, 0x0a, 0x09, 0x72, 0x6f, 0x75,
+	0x74, 0x65, 0x5f, 0x64, 0x65, 0x76, 0x18, 0x4c, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x72, 0x6f,
+	0x75, 0x74, 0x65, 0x44, 0x65, 0x76, 0x12, 0x1b, 0x0a, 0x09, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x5f,
+	0x6d, 0x74, 0x75, 0x18, 0x4d, 0x20, 0x01, 0x28, 0x05, 0x52, 0x08, 0x72, 0x6f, 0x75, 0x74, 0x65,
+	0x4d, 0x74, 0x75, 0x12, 0x1d, 0x0a, 0x0a, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x5f, 0x64, 0x65, 0x73,
+	0x74, 0x18, 0x4e, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x44, 0x65,
+	0x73, 0x74, 0x12, 0x1b, 0x0a, 0x09, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x5f, 0x76, 0x69, 0x61, 0x18,
+	0x4f, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x56, 0x69, 0x61, 0x12,
+	0x21, 0x0a, 0x0c, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x5f, 0x6d, 0x65, 0x74, 0x72, 0x69, 0x63, 0x18,
+	0x50, 0x20, 0x01, 0x28, 0x05, 0x52, 0x0b, 0x72, 0x6f, 0x75, 0x74, 0x65, 0x4d, 0x65, 0x74, 0x72,
+	0x69, 0x63, 0x22, 0x9c, 0x02, 0x0a, 0x10, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x43, 0x68, 0x61,
 	0x6e, 0x67, 0x65, 0x50, 0x6c, 0x61, 0x6e, 0x12, 0x18, 0x0a, 0x07, 0x73, 0x75, 0x6d, 0x6d, 0x61,
 	0x72, 0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x73, 0x75, 0x6d, 0x6d, 0x61, 0x72,
 	0x79, 0x12, 0x16, 0x0a, 0x06, 0x62, 0x65, 0x66, 0x6f, 0x72, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28,
@@ -19075,7 +19223,7 @@ func file_pi_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_pi_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_pi_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 194)
+var file_pi_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 195)
 var file_pi_agent_proto_goTypes = []any{
 	(AgentGPIODirection)(0),            // 0: pi_agent.AgentGPIODirection
 	(AgentGPIOPullMode)(0),             // 1: pi_agent.AgentGPIOPullMode
@@ -19099,427 +19247,429 @@ var file_pi_agent_proto_goTypes = []any{
 	(*GetSystemInfoResponse)(nil),      // 19: pi_agent.GetSystemInfoResponse
 	(*GetNetworkInfoRequest)(nil),      // 20: pi_agent.GetNetworkInfoRequest
 	(*NetworkInterfaceInfo)(nil),       // 21: pi_agent.NetworkInterfaceInfo
-	(*NetworkNeighbor)(nil),            // 22: pi_agent.NetworkNeighbor
-	(*GetNetworkInfoResponse)(nil),     // 23: pi_agent.GetNetworkInfoResponse
-	(*GetSystemInventoryRequest)(nil),  // 24: pi_agent.GetSystemInventoryRequest
-	(*BlockDeviceInfo)(nil),            // 25: pi_agent.BlockDeviceInfo
-	(*MountInfo)(nil),                  // 26: pi_agent.MountInfo
-	(*ServiceInfo)(nil),                // 27: pi_agent.ServiceInfo
-	(*PackageUpdateInfo)(nil),          // 28: pi_agent.PackageUpdateInfo
-	(*TimeInfo)(nil),                   // 29: pi_agent.TimeInfo
-	(*DNSInfo)(nil),                    // 30: pi_agent.DNSInfo
-	(*GetSystemInventoryResponse)(nil), // 31: pi_agent.GetSystemInventoryResponse
-	(*ServiceActionRequest)(nil),       // 32: pi_agent.ServiceActionRequest
-	(*ServiceActionResponse)(nil),      // 33: pi_agent.ServiceActionResponse
-	(*GetServiceLogsRequest)(nil),      // 34: pi_agent.GetServiceLogsRequest
-	(*GetServiceLogsResponse)(nil),     // 35: pi_agent.GetServiceLogsResponse
-	(*GetFirewallRequest)(nil),         // 36: pi_agent.GetFirewallRequest
-	(*FirewallRule)(nil),               // 37: pi_agent.FirewallRule
-	(*ListeningPort)(nil),              // 38: pi_agent.ListeningPort
-	(*GetFirewallResponse)(nil),        // 39: pi_agent.GetFirewallResponse
-	(*FirewallFamily)(nil),             // 40: pi_agent.FirewallFamily
-	(*ExposedPort)(nil),                // 41: pi_agent.ExposedPort
-	(*GetDiskHealthRequest)(nil),       // 42: pi_agent.GetDiskHealthRequest
-	(*DiskHealth)(nil),                 // 43: pi_agent.DiskHealth
-	(*GetDiskHealthResponse)(nil),      // 44: pi_agent.GetDiskHealthResponse
-	(*StartPackageJobRequest)(nil),     // 45: pi_agent.StartPackageJobRequest
-	(*StartPackageJobResponse)(nil),    // 46: pi_agent.StartPackageJobResponse
-	(*GetPackageJobRequest)(nil),       // 47: pi_agent.GetPackageJobRequest
-	(*PackageJobStatus)(nil),           // 48: pi_agent.PackageJobStatus
-	(*PackagePreview)(nil),             // 49: pi_agent.PackagePreview
-	(*PackageRemoval)(nil),             // 50: pi_agent.PackageRemoval
-	(*SystemChange)(nil),               // 51: pi_agent.SystemChange
-	(*SystemChangePlan)(nil),           // 52: pi_agent.SystemChangePlan
-	(*ApplySystemChangeRequest)(nil),   // 53: pi_agent.ApplySystemChangeRequest
-	(*ConfirmSystemChangeRequest)(nil), // 54: pi_agent.ConfirmSystemChangeRequest
-	(*GetSystemChangeRequest)(nil),     // 55: pi_agent.GetSystemChangeRequest
-	(*PowerRequest)(nil),               // 56: pi_agent.PowerRequest
-	(*PowerPlan)(nil),                  // 57: pi_agent.PowerPlan
-	(*PowerStatus)(nil),                // 58: pi_agent.PowerStatus
-	(*SystemChangeStatus)(nil),         // 59: pi_agent.SystemChangeStatus
-	(*GetSystemMetricsRequest)(nil),    // 60: pi_agent.GetSystemMetricsRequest
-	(*GetSystemMetricsResponse)(nil),   // 61: pi_agent.GetSystemMetricsResponse
-	(*StreamSystemMetricsRequest)(nil), // 62: pi_agent.StreamSystemMetricsRequest
-	(*SystemMetricsResponse)(nil),      // 63: pi_agent.SystemMetricsResponse
-	(*SystemMetrics)(nil),              // 64: pi_agent.SystemMetrics
-	(*CPUMetrics)(nil),                 // 65: pi_agent.CPUMetrics
-	(*MemoryMetrics)(nil),              // 66: pi_agent.MemoryMetrics
-	(*DiskMetrics)(nil),                // 67: pi_agent.DiskMetrics
-	(*NetworkMetrics)(nil),             // 68: pi_agent.NetworkMetrics
-	(*ThermalMetrics)(nil),             // 69: pi_agent.ThermalMetrics
-	(*ThermalZone)(nil),                // 70: pi_agent.ThermalZone
-	(*LoadMetrics)(nil),                // 71: pi_agent.LoadMetrics
-	(*ProcessMetrics)(nil),             // 72: pi_agent.ProcessMetrics
-	(*InstallK3SRequest)(nil),          // 73: pi_agent.InstallK3sRequest
-	(*InstallK3SResponse)(nil),         // 74: pi_agent.InstallK3sResponse
-	(*UninstallK3SRequest)(nil),        // 75: pi_agent.UninstallK3sRequest
-	(*UninstallK3SResponse)(nil),       // 76: pi_agent.UninstallK3sResponse
-	(*GetK3SStatusRequest)(nil),        // 77: pi_agent.GetK3sStatusRequest
-	(*GetK3SStatusResponse)(nil),       // 78: pi_agent.GetK3sStatusResponse
-	(*DeployAppRequest)(nil),           // 79: pi_agent.DeployAppRequest
-	(*DeployAppResponse)(nil),          // 80: pi_agent.DeployAppResponse
-	(*RemoveAppRequest)(nil),           // 81: pi_agent.RemoveAppRequest
-	(*RemoveAppResponse)(nil),          // 82: pi_agent.RemoveAppResponse
-	(*GetAppStatusRequest)(nil),        // 83: pi_agent.GetAppStatusRequest
-	(*AppEndpoint)(nil),                // 84: pi_agent.AppEndpoint
-	(*GetAppStatusResponse)(nil),       // 85: pi_agent.GetAppStatusResponse
-	(*GetSSHRequest)(nil),              // 86: pi_agent.GetSSHRequest
-	(*SSHSetting)(nil),                 // 87: pi_agent.SSHSetting
-	(*SSHKey)(nil),                     // 88: pi_agent.SSHKey
-	(*SSHUser)(nil),                    // 89: pi_agent.SSHUser
-	(*SSHHostKey)(nil),                 // 90: pi_agent.SSHHostKey
-	(*GetSSHResponse)(nil),             // 91: pi_agent.GetSSHResponse
-	(*GetSecurityRequest)(nil),         // 92: pi_agent.GetSecurityRequest
-	(*SecurityAutoUpdates)(nil),        // 93: pi_agent.SecurityAutoUpdates
-	(*SecurityJail)(nil),               // 94: pi_agent.SecurityJail
-	(*SecurityFail2Ban)(nil),           // 95: pi_agent.SecurityFail2ban
-	(*SecurityMAC)(nil),                // 96: pi_agent.SecurityMAC
-	(*SecurityFailedLogin)(nil),        // 97: pi_agent.SecurityFailedLogin
-	(*SecurityLogins)(nil),             // 98: pi_agent.SecurityLogins
-	(*SecuritySudoRule)(nil),           // 99: pi_agent.SecuritySudoRule
-	(*SecurityAccount)(nil),            // 100: pi_agent.SecurityAccount
-	(*GetSecurityResponse)(nil),        // 101: pi_agent.GetSecurityResponse
-	(*GetBootLineRequest)(nil),         // 102: pi_agent.GetBootLineRequest
-	(*BootLineRequest)(nil),            // 103: pi_agent.BootLineRequest
-	(*BootSetting)(nil),                // 104: pi_agent.BootSetting
-	(*BootLineView)(nil),               // 105: pi_agent.BootLineView
-	(*GetSysctlRequest)(nil),           // 106: pi_agent.GetSysctlRequest
-	(*SysctlKey)(nil),                  // 107: pi_agent.SysctlKey
-	(*SysctlFile)(nil),                 // 108: pi_agent.SysctlFile
-	(*GetSysctlResponse)(nil),          // 109: pi_agent.GetSysctlResponse
-	(*FormatRequest)(nil),              // 110: pi_agent.FormatRequest
-	(*FormatPlan)(nil),                 // 111: pi_agent.FormatPlan
-	(*FormatResult)(nil),               // 112: pi_agent.FormatResult
-	(*GetPiConfigRequest)(nil),         // 113: pi_agent.GetPiConfigRequest
-	(*PiConfigRequest)(nil),            // 114: pi_agent.PiConfigRequest
-	(*PiConfigSetting)(nil),            // 115: pi_agent.PiConfigSetting
-	(*PiConfigView)(nil),               // 116: pi_agent.PiConfigView
-	(*GetSensorsRequest)(nil),          // 117: pi_agent.GetSensorsRequest
-	(*SensorReading)(nil),              // 118: pi_agent.SensorReading
-	(*ThrottleState)(nil),              // 119: pi_agent.ThrottleState
-	(*CpuFreq)(nil),                    // 120: pi_agent.CpuFreq
-	(*PowerSupplyInfo)(nil),            // 121: pi_agent.PowerSupplyInfo
-	(*GetSensorsResponse)(nil),         // 122: pi_agent.GetSensorsResponse
-	(*GetWifiRequest)(nil),             // 123: pi_agent.GetWifiRequest
-	(*WifiDevice)(nil),                 // 124: pi_agent.WifiDevice
-	(*WifiProfile)(nil),                // 125: pi_agent.WifiProfile
-	(*WifiNetwork)(nil),                // 126: pi_agent.WifiNetwork
-	(*WifiView)(nil),                   // 127: pi_agent.WifiView
-	(*GetAccountsRequest)(nil),         // 128: pi_agent.GetAccountsRequest
-	(*AccountUser)(nil),                // 129: pi_agent.AccountUser
-	(*AccountGroup)(nil),               // 130: pi_agent.AccountGroup
-	(*GetAccountsResponse)(nil),        // 131: pi_agent.GetAccountsResponse
-	(*GetJobsRequest)(nil),             // 132: pi_agent.GetJobsRequest
-	(*JobTimer)(nil),                   // 133: pi_agent.JobTimer
-	(*JobCron)(nil),                    // 134: pi_agent.JobCron
-	(*JobPeriodic)(nil),                // 135: pi_agent.JobPeriodic
-	(*GetJobsResponse)(nil),            // 136: pi_agent.GetJobsResponse
-	(*JournalInfo)(nil),                // 137: pi_agent.JournalInfo
-	(*GetLogsRequest)(nil),             // 138: pi_agent.GetLogsRequest
-	(*LogEntry)(nil),                   // 139: pi_agent.LogEntry
-	(*GetLogsResponse)(nil),            // 140: pi_agent.GetLogsResponse
-	(*GetHostsRequest)(nil),            // 141: pi_agent.GetHostsRequest
-	(*HostsEntry)(nil),                 // 142: pi_agent.HostsEntry
-	(*GetHostsResponse)(nil),           // 143: pi_agent.GetHostsResponse
-	(*GetSwapRequest)(nil),             // 144: pi_agent.GetSwapRequest
-	(*SwapDevice)(nil),                 // 145: pi_agent.SwapDevice
-	(*SwapSaved)(nil),                  // 146: pi_agent.SwapSaved
-	(*GetSwapResponse)(nil),            // 147: pi_agent.GetSwapResponse
-	(*GetLocaleRequest)(nil),           // 148: pi_agent.GetLocaleRequest
-	(*GetLocaleResponse)(nil),          // 149: pi_agent.GetLocaleResponse
-	(*GetModulesRequest)(nil),          // 150: pi_agent.GetModulesRequest
-	(*ModuleInfo)(nil),                 // 151: pi_agent.ModuleInfo
-	(*ModulePersisted)(nil),            // 152: pi_agent.ModulePersisted
-	(*GetModulesResponse)(nil),         // 153: pi_agent.GetModulesResponse
-	(*GetProcessesRequest)(nil),        // 154: pi_agent.GetProcessesRequest
-	(*ProcessInfo)(nil),                // 155: pi_agent.ProcessInfo
-	(*GetProcessesResponse)(nil),       // 156: pi_agent.GetProcessesResponse
-	(*GetDevicesRequest)(nil),          // 157: pi_agent.GetDevicesRequest
-	(*UsbDevice)(nil),                  // 158: pi_agent.UsbDevice
-	(*PciDevice)(nil),                  // 159: pi_agent.PciDevice
-	(*GetDevicesResponse)(nil),         // 160: pi_agent.GetDevicesResponse
-	(*GetCertificatesRequest)(nil),     // 161: pi_agent.GetCertificatesRequest
-	(*CertAnchor)(nil),                 // 162: pi_agent.CertAnchor
-	(*GetCertificatesResponse)(nil),    // 163: pi_agent.GetCertificatesResponse
-	(*GetStorageLayoutRequest)(nil),    // 164: pi_agent.GetStorageLayoutRequest
-	(*StoragePartition)(nil),           // 165: pi_agent.StoragePartition
-	(*StorageGap)(nil),                 // 166: pi_agent.StorageGap
-	(*StorageDisk)(nil),                // 167: pi_agent.StorageDisk
-	(*LvmPv)(nil),                      // 168: pi_agent.LvmPv
-	(*LvmVg)(nil),                      // 169: pi_agent.LvmVg
-	(*LvmLv)(nil),                      // 170: pi_agent.LvmLv
-	(*RaidMember)(nil),                 // 171: pi_agent.RaidMember
-	(*RaidArray)(nil),                  // 172: pi_agent.RaidArray
-	(*GetStorageLayoutResponse)(nil),   // 173: pi_agent.GetStorageLayoutResponse
-	(*GetFirmwareRequest)(nil),         // 174: pi_agent.GetFirmwareRequest
-	(*PiBootloader)(nil),               // 175: pi_agent.PiBootloader
-	(*FirmwareDevice)(nil),             // 176: pi_agent.FirmwareDevice
-	(*GetFirmwareResponse)(nil),        // 177: pi_agent.GetFirmwareResponse
-	(*GetAccessControlRequest)(nil),    // 178: pi_agent.GetAccessControlRequest
-	(*SeBoolean)(nil),                  // 179: pi_agent.SeBoolean
-	(*SePortLabel)(nil),                // 180: pi_agent.SePortLabel
-	(*SelinuxState)(nil),               // 181: pi_agent.SelinuxState
-	(*AppArmorProfile)(nil),            // 182: pi_agent.AppArmorProfile
-	(*AppArmorState)(nil),              // 183: pi_agent.AppArmorState
-	(*GetAccessControlResponse)(nil),   // 184: pi_agent.GetAccessControlResponse
-	(*PartitionRequest)(nil),           // 185: pi_agent.PartitionRequest
-	(*PartitionPlan)(nil),              // 186: pi_agent.PartitionPlan
-	(*PartitionResult)(nil),            // 187: pi_agent.PartitionResult
-	(*LvmRequest)(nil),                 // 188: pi_agent.LvmRequest
-	(*LvmPlan)(nil),                    // 189: pi_agent.LvmPlan
-	(*LvmResult)(nil),                  // 190: pi_agent.LvmResult
-	(*RaidRequest)(nil),                // 191: pi_agent.RaidRequest
-	(*RaidPlan)(nil),                   // 192: pi_agent.RaidPlan
-	(*RaidResult)(nil),                 // 193: pi_agent.RaidResult
-	(*GetCIRunnerRequest)(nil),         // 194: pi_agent.GetCIRunnerRequest
-	(*DisableCIRunnerRequest)(nil),     // 195: pi_agent.DisableCIRunnerRequest
-	(*EnableCIRunnerRequest)(nil),      // 196: pi_agent.EnableCIRunnerRequest
-	(*CIRunnerStatus)(nil),             // 197: pi_agent.CIRunnerStatus
-	nil,                                // 198: pi_agent.DeployAppRequest.SettingsEntry
-	(*timestamppb.Timestamp)(nil),      // 199: google.protobuf.Timestamp
+	(*NetworkRoute)(nil),               // 22: pi_agent.NetworkRoute
+	(*NetworkNeighbor)(nil),            // 23: pi_agent.NetworkNeighbor
+	(*GetNetworkInfoResponse)(nil),     // 24: pi_agent.GetNetworkInfoResponse
+	(*GetSystemInventoryRequest)(nil),  // 25: pi_agent.GetSystemInventoryRequest
+	(*BlockDeviceInfo)(nil),            // 26: pi_agent.BlockDeviceInfo
+	(*MountInfo)(nil),                  // 27: pi_agent.MountInfo
+	(*ServiceInfo)(nil),                // 28: pi_agent.ServiceInfo
+	(*PackageUpdateInfo)(nil),          // 29: pi_agent.PackageUpdateInfo
+	(*TimeInfo)(nil),                   // 30: pi_agent.TimeInfo
+	(*DNSInfo)(nil),                    // 31: pi_agent.DNSInfo
+	(*GetSystemInventoryResponse)(nil), // 32: pi_agent.GetSystemInventoryResponse
+	(*ServiceActionRequest)(nil),       // 33: pi_agent.ServiceActionRequest
+	(*ServiceActionResponse)(nil),      // 34: pi_agent.ServiceActionResponse
+	(*GetServiceLogsRequest)(nil),      // 35: pi_agent.GetServiceLogsRequest
+	(*GetServiceLogsResponse)(nil),     // 36: pi_agent.GetServiceLogsResponse
+	(*GetFirewallRequest)(nil),         // 37: pi_agent.GetFirewallRequest
+	(*FirewallRule)(nil),               // 38: pi_agent.FirewallRule
+	(*ListeningPort)(nil),              // 39: pi_agent.ListeningPort
+	(*GetFirewallResponse)(nil),        // 40: pi_agent.GetFirewallResponse
+	(*FirewallFamily)(nil),             // 41: pi_agent.FirewallFamily
+	(*ExposedPort)(nil),                // 42: pi_agent.ExposedPort
+	(*GetDiskHealthRequest)(nil),       // 43: pi_agent.GetDiskHealthRequest
+	(*DiskHealth)(nil),                 // 44: pi_agent.DiskHealth
+	(*GetDiskHealthResponse)(nil),      // 45: pi_agent.GetDiskHealthResponse
+	(*StartPackageJobRequest)(nil),     // 46: pi_agent.StartPackageJobRequest
+	(*StartPackageJobResponse)(nil),    // 47: pi_agent.StartPackageJobResponse
+	(*GetPackageJobRequest)(nil),       // 48: pi_agent.GetPackageJobRequest
+	(*PackageJobStatus)(nil),           // 49: pi_agent.PackageJobStatus
+	(*PackagePreview)(nil),             // 50: pi_agent.PackagePreview
+	(*PackageRemoval)(nil),             // 51: pi_agent.PackageRemoval
+	(*SystemChange)(nil),               // 52: pi_agent.SystemChange
+	(*SystemChangePlan)(nil),           // 53: pi_agent.SystemChangePlan
+	(*ApplySystemChangeRequest)(nil),   // 54: pi_agent.ApplySystemChangeRequest
+	(*ConfirmSystemChangeRequest)(nil), // 55: pi_agent.ConfirmSystemChangeRequest
+	(*GetSystemChangeRequest)(nil),     // 56: pi_agent.GetSystemChangeRequest
+	(*PowerRequest)(nil),               // 57: pi_agent.PowerRequest
+	(*PowerPlan)(nil),                  // 58: pi_agent.PowerPlan
+	(*PowerStatus)(nil),                // 59: pi_agent.PowerStatus
+	(*SystemChangeStatus)(nil),         // 60: pi_agent.SystemChangeStatus
+	(*GetSystemMetricsRequest)(nil),    // 61: pi_agent.GetSystemMetricsRequest
+	(*GetSystemMetricsResponse)(nil),   // 62: pi_agent.GetSystemMetricsResponse
+	(*StreamSystemMetricsRequest)(nil), // 63: pi_agent.StreamSystemMetricsRequest
+	(*SystemMetricsResponse)(nil),      // 64: pi_agent.SystemMetricsResponse
+	(*SystemMetrics)(nil),              // 65: pi_agent.SystemMetrics
+	(*CPUMetrics)(nil),                 // 66: pi_agent.CPUMetrics
+	(*MemoryMetrics)(nil),              // 67: pi_agent.MemoryMetrics
+	(*DiskMetrics)(nil),                // 68: pi_agent.DiskMetrics
+	(*NetworkMetrics)(nil),             // 69: pi_agent.NetworkMetrics
+	(*ThermalMetrics)(nil),             // 70: pi_agent.ThermalMetrics
+	(*ThermalZone)(nil),                // 71: pi_agent.ThermalZone
+	(*LoadMetrics)(nil),                // 72: pi_agent.LoadMetrics
+	(*ProcessMetrics)(nil),             // 73: pi_agent.ProcessMetrics
+	(*InstallK3SRequest)(nil),          // 74: pi_agent.InstallK3sRequest
+	(*InstallK3SResponse)(nil),         // 75: pi_agent.InstallK3sResponse
+	(*UninstallK3SRequest)(nil),        // 76: pi_agent.UninstallK3sRequest
+	(*UninstallK3SResponse)(nil),       // 77: pi_agent.UninstallK3sResponse
+	(*GetK3SStatusRequest)(nil),        // 78: pi_agent.GetK3sStatusRequest
+	(*GetK3SStatusResponse)(nil),       // 79: pi_agent.GetK3sStatusResponse
+	(*DeployAppRequest)(nil),           // 80: pi_agent.DeployAppRequest
+	(*DeployAppResponse)(nil),          // 81: pi_agent.DeployAppResponse
+	(*RemoveAppRequest)(nil),           // 82: pi_agent.RemoveAppRequest
+	(*RemoveAppResponse)(nil),          // 83: pi_agent.RemoveAppResponse
+	(*GetAppStatusRequest)(nil),        // 84: pi_agent.GetAppStatusRequest
+	(*AppEndpoint)(nil),                // 85: pi_agent.AppEndpoint
+	(*GetAppStatusResponse)(nil),       // 86: pi_agent.GetAppStatusResponse
+	(*GetSSHRequest)(nil),              // 87: pi_agent.GetSSHRequest
+	(*SSHSetting)(nil),                 // 88: pi_agent.SSHSetting
+	(*SSHKey)(nil),                     // 89: pi_agent.SSHKey
+	(*SSHUser)(nil),                    // 90: pi_agent.SSHUser
+	(*SSHHostKey)(nil),                 // 91: pi_agent.SSHHostKey
+	(*GetSSHResponse)(nil),             // 92: pi_agent.GetSSHResponse
+	(*GetSecurityRequest)(nil),         // 93: pi_agent.GetSecurityRequest
+	(*SecurityAutoUpdates)(nil),        // 94: pi_agent.SecurityAutoUpdates
+	(*SecurityJail)(nil),               // 95: pi_agent.SecurityJail
+	(*SecurityFail2Ban)(nil),           // 96: pi_agent.SecurityFail2ban
+	(*SecurityMAC)(nil),                // 97: pi_agent.SecurityMAC
+	(*SecurityFailedLogin)(nil),        // 98: pi_agent.SecurityFailedLogin
+	(*SecurityLogins)(nil),             // 99: pi_agent.SecurityLogins
+	(*SecuritySudoRule)(nil),           // 100: pi_agent.SecuritySudoRule
+	(*SecurityAccount)(nil),            // 101: pi_agent.SecurityAccount
+	(*GetSecurityResponse)(nil),        // 102: pi_agent.GetSecurityResponse
+	(*GetBootLineRequest)(nil),         // 103: pi_agent.GetBootLineRequest
+	(*BootLineRequest)(nil),            // 104: pi_agent.BootLineRequest
+	(*BootSetting)(nil),                // 105: pi_agent.BootSetting
+	(*BootLineView)(nil),               // 106: pi_agent.BootLineView
+	(*GetSysctlRequest)(nil),           // 107: pi_agent.GetSysctlRequest
+	(*SysctlKey)(nil),                  // 108: pi_agent.SysctlKey
+	(*SysctlFile)(nil),                 // 109: pi_agent.SysctlFile
+	(*GetSysctlResponse)(nil),          // 110: pi_agent.GetSysctlResponse
+	(*FormatRequest)(nil),              // 111: pi_agent.FormatRequest
+	(*FormatPlan)(nil),                 // 112: pi_agent.FormatPlan
+	(*FormatResult)(nil),               // 113: pi_agent.FormatResult
+	(*GetPiConfigRequest)(nil),         // 114: pi_agent.GetPiConfigRequest
+	(*PiConfigRequest)(nil),            // 115: pi_agent.PiConfigRequest
+	(*PiConfigSetting)(nil),            // 116: pi_agent.PiConfigSetting
+	(*PiConfigView)(nil),               // 117: pi_agent.PiConfigView
+	(*GetSensorsRequest)(nil),          // 118: pi_agent.GetSensorsRequest
+	(*SensorReading)(nil),              // 119: pi_agent.SensorReading
+	(*ThrottleState)(nil),              // 120: pi_agent.ThrottleState
+	(*CpuFreq)(nil),                    // 121: pi_agent.CpuFreq
+	(*PowerSupplyInfo)(nil),            // 122: pi_agent.PowerSupplyInfo
+	(*GetSensorsResponse)(nil),         // 123: pi_agent.GetSensorsResponse
+	(*GetWifiRequest)(nil),             // 124: pi_agent.GetWifiRequest
+	(*WifiDevice)(nil),                 // 125: pi_agent.WifiDevice
+	(*WifiProfile)(nil),                // 126: pi_agent.WifiProfile
+	(*WifiNetwork)(nil),                // 127: pi_agent.WifiNetwork
+	(*WifiView)(nil),                   // 128: pi_agent.WifiView
+	(*GetAccountsRequest)(nil),         // 129: pi_agent.GetAccountsRequest
+	(*AccountUser)(nil),                // 130: pi_agent.AccountUser
+	(*AccountGroup)(nil),               // 131: pi_agent.AccountGroup
+	(*GetAccountsResponse)(nil),        // 132: pi_agent.GetAccountsResponse
+	(*GetJobsRequest)(nil),             // 133: pi_agent.GetJobsRequest
+	(*JobTimer)(nil),                   // 134: pi_agent.JobTimer
+	(*JobCron)(nil),                    // 135: pi_agent.JobCron
+	(*JobPeriodic)(nil),                // 136: pi_agent.JobPeriodic
+	(*GetJobsResponse)(nil),            // 137: pi_agent.GetJobsResponse
+	(*JournalInfo)(nil),                // 138: pi_agent.JournalInfo
+	(*GetLogsRequest)(nil),             // 139: pi_agent.GetLogsRequest
+	(*LogEntry)(nil),                   // 140: pi_agent.LogEntry
+	(*GetLogsResponse)(nil),            // 141: pi_agent.GetLogsResponse
+	(*GetHostsRequest)(nil),            // 142: pi_agent.GetHostsRequest
+	(*HostsEntry)(nil),                 // 143: pi_agent.HostsEntry
+	(*GetHostsResponse)(nil),           // 144: pi_agent.GetHostsResponse
+	(*GetSwapRequest)(nil),             // 145: pi_agent.GetSwapRequest
+	(*SwapDevice)(nil),                 // 146: pi_agent.SwapDevice
+	(*SwapSaved)(nil),                  // 147: pi_agent.SwapSaved
+	(*GetSwapResponse)(nil),            // 148: pi_agent.GetSwapResponse
+	(*GetLocaleRequest)(nil),           // 149: pi_agent.GetLocaleRequest
+	(*GetLocaleResponse)(nil),          // 150: pi_agent.GetLocaleResponse
+	(*GetModulesRequest)(nil),          // 151: pi_agent.GetModulesRequest
+	(*ModuleInfo)(nil),                 // 152: pi_agent.ModuleInfo
+	(*ModulePersisted)(nil),            // 153: pi_agent.ModulePersisted
+	(*GetModulesResponse)(nil),         // 154: pi_agent.GetModulesResponse
+	(*GetProcessesRequest)(nil),        // 155: pi_agent.GetProcessesRequest
+	(*ProcessInfo)(nil),                // 156: pi_agent.ProcessInfo
+	(*GetProcessesResponse)(nil),       // 157: pi_agent.GetProcessesResponse
+	(*GetDevicesRequest)(nil),          // 158: pi_agent.GetDevicesRequest
+	(*UsbDevice)(nil),                  // 159: pi_agent.UsbDevice
+	(*PciDevice)(nil),                  // 160: pi_agent.PciDevice
+	(*GetDevicesResponse)(nil),         // 161: pi_agent.GetDevicesResponse
+	(*GetCertificatesRequest)(nil),     // 162: pi_agent.GetCertificatesRequest
+	(*CertAnchor)(nil),                 // 163: pi_agent.CertAnchor
+	(*GetCertificatesResponse)(nil),    // 164: pi_agent.GetCertificatesResponse
+	(*GetStorageLayoutRequest)(nil),    // 165: pi_agent.GetStorageLayoutRequest
+	(*StoragePartition)(nil),           // 166: pi_agent.StoragePartition
+	(*StorageGap)(nil),                 // 167: pi_agent.StorageGap
+	(*StorageDisk)(nil),                // 168: pi_agent.StorageDisk
+	(*LvmPv)(nil),                      // 169: pi_agent.LvmPv
+	(*LvmVg)(nil),                      // 170: pi_agent.LvmVg
+	(*LvmLv)(nil),                      // 171: pi_agent.LvmLv
+	(*RaidMember)(nil),                 // 172: pi_agent.RaidMember
+	(*RaidArray)(nil),                  // 173: pi_agent.RaidArray
+	(*GetStorageLayoutResponse)(nil),   // 174: pi_agent.GetStorageLayoutResponse
+	(*GetFirmwareRequest)(nil),         // 175: pi_agent.GetFirmwareRequest
+	(*PiBootloader)(nil),               // 176: pi_agent.PiBootloader
+	(*FirmwareDevice)(nil),             // 177: pi_agent.FirmwareDevice
+	(*GetFirmwareResponse)(nil),        // 178: pi_agent.GetFirmwareResponse
+	(*GetAccessControlRequest)(nil),    // 179: pi_agent.GetAccessControlRequest
+	(*SeBoolean)(nil),                  // 180: pi_agent.SeBoolean
+	(*SePortLabel)(nil),                // 181: pi_agent.SePortLabel
+	(*SelinuxState)(nil),               // 182: pi_agent.SelinuxState
+	(*AppArmorProfile)(nil),            // 183: pi_agent.AppArmorProfile
+	(*AppArmorState)(nil),              // 184: pi_agent.AppArmorState
+	(*GetAccessControlResponse)(nil),   // 185: pi_agent.GetAccessControlResponse
+	(*PartitionRequest)(nil),           // 186: pi_agent.PartitionRequest
+	(*PartitionPlan)(nil),              // 187: pi_agent.PartitionPlan
+	(*PartitionResult)(nil),            // 188: pi_agent.PartitionResult
+	(*LvmRequest)(nil),                 // 189: pi_agent.LvmRequest
+	(*LvmPlan)(nil),                    // 190: pi_agent.LvmPlan
+	(*LvmResult)(nil),                  // 191: pi_agent.LvmResult
+	(*RaidRequest)(nil),                // 192: pi_agent.RaidRequest
+	(*RaidPlan)(nil),                   // 193: pi_agent.RaidPlan
+	(*RaidResult)(nil),                 // 194: pi_agent.RaidResult
+	(*GetCIRunnerRequest)(nil),         // 195: pi_agent.GetCIRunnerRequest
+	(*DisableCIRunnerRequest)(nil),     // 196: pi_agent.DisableCIRunnerRequest
+	(*EnableCIRunnerRequest)(nil),      // 197: pi_agent.EnableCIRunnerRequest
+	(*CIRunnerStatus)(nil),             // 198: pi_agent.CIRunnerStatus
+	nil,                                // 199: pi_agent.DeployAppRequest.SettingsEntry
+	(*timestamppb.Timestamp)(nil),      // 200: google.protobuf.Timestamp
 }
 var file_pi_agent_proto_depIdxs = []int32{
 	0,   // 0: pi_agent.ConfigureGPIOPinRequest.direction:type_name -> pi_agent.AgentGPIODirection
 	1,   // 1: pi_agent.ConfigureGPIOPinRequest.pull_mode:type_name -> pi_agent.AgentGPIOPullMode
-	199, // 2: pi_agent.ConfigureGPIOPinResponse.configured_at:type_name -> google.protobuf.Timestamp
-	199, // 3: pi_agent.ReadGPIOPinResponse.timestamp:type_name -> google.protobuf.Timestamp
-	199, // 4: pi_agent.WriteGPIOPinResponse.timestamp:type_name -> google.protobuf.Timestamp
-	199, // 5: pi_agent.SetGPIOPWMResponse.configured_at:type_name -> google.protobuf.Timestamp
+	200, // 2: pi_agent.ConfigureGPIOPinResponse.configured_at:type_name -> google.protobuf.Timestamp
+	200, // 3: pi_agent.ReadGPIOPinResponse.timestamp:type_name -> google.protobuf.Timestamp
+	200, // 4: pi_agent.WriteGPIOPinResponse.timestamp:type_name -> google.protobuf.Timestamp
+	200, // 5: pi_agent.SetGPIOPWMResponse.configured_at:type_name -> google.protobuf.Timestamp
 	15,  // 6: pi_agent.ListConfiguredPinsResponse.pins:type_name -> pi_agent.GPIOPinState
 	0,   // 7: pi_agent.GPIOPinState.direction:type_name -> pi_agent.AgentGPIODirection
 	1,   // 8: pi_agent.GPIOPinState.pull_mode:type_name -> pi_agent.AgentGPIOPullMode
-	199, // 9: pi_agent.GPIOPinState.last_updated:type_name -> google.protobuf.Timestamp
-	199, // 10: pi_agent.AgentHealthResponse.timestamp:type_name -> google.protobuf.Timestamp
-	199, // 11: pi_agent.GetSystemInfoResponse.timestamp:type_name -> google.protobuf.Timestamp
+	200, // 9: pi_agent.GPIOPinState.last_updated:type_name -> google.protobuf.Timestamp
+	200, // 10: pi_agent.AgentHealthResponse.timestamp:type_name -> google.protobuf.Timestamp
+	200, // 11: pi_agent.GetSystemInfoResponse.timestamp:type_name -> google.protobuf.Timestamp
 	21,  // 12: pi_agent.GetNetworkInfoResponse.interfaces:type_name -> pi_agent.NetworkInterfaceInfo
-	22,  // 13: pi_agent.GetNetworkInfoResponse.neighbors:type_name -> pi_agent.NetworkNeighbor
-	199, // 14: pi_agent.GetNetworkInfoResponse.timestamp:type_name -> google.protobuf.Timestamp
-	25,  // 15: pi_agent.BlockDeviceInfo.children:type_name -> pi_agent.BlockDeviceInfo
-	29,  // 16: pi_agent.GetSystemInventoryResponse.time:type_name -> pi_agent.TimeInfo
-	30,  // 17: pi_agent.GetSystemInventoryResponse.dns:type_name -> pi_agent.DNSInfo
-	25,  // 18: pi_agent.GetSystemInventoryResponse.block_devices:type_name -> pi_agent.BlockDeviceInfo
-	26,  // 19: pi_agent.GetSystemInventoryResponse.mounts:type_name -> pi_agent.MountInfo
-	27,  // 20: pi_agent.GetSystemInventoryResponse.services:type_name -> pi_agent.ServiceInfo
-	28,  // 21: pi_agent.GetSystemInventoryResponse.updates:type_name -> pi_agent.PackageUpdateInfo
-	199, // 22: pi_agent.GetSystemInventoryResponse.timestamp:type_name -> google.protobuf.Timestamp
-	27,  // 23: pi_agent.ServiceActionResponse.service:type_name -> pi_agent.ServiceInfo
-	37,  // 24: pi_agent.GetFirewallResponse.rules:type_name -> pi_agent.FirewallRule
-	38,  // 25: pi_agent.GetFirewallResponse.listening:type_name -> pi_agent.ListeningPort
-	40,  // 26: pi_agent.GetFirewallResponse.families:type_name -> pi_agent.FirewallFamily
-	41,  // 27: pi_agent.GetFirewallResponse.exposed:type_name -> pi_agent.ExposedPort
-	43,  // 28: pi_agent.GetDiskHealthResponse.disks:type_name -> pi_agent.DiskHealth
-	199, // 29: pi_agent.PackageJobStatus.started_at:type_name -> google.protobuf.Timestamp
-	199, // 30: pi_agent.PackageJobStatus.finished_at:type_name -> google.protobuf.Timestamp
-	50,  // 31: pi_agent.PackagePreview.removals:type_name -> pi_agent.PackageRemoval
-	51,  // 32: pi_agent.ApplySystemChangeRequest.change:type_name -> pi_agent.SystemChange
-	199, // 33: pi_agent.SystemChangeStatus.started_at:type_name -> google.protobuf.Timestamp
-	199, // 34: pi_agent.SystemChangeStatus.deadline:type_name -> google.protobuf.Timestamp
-	199, // 35: pi_agent.SystemChangeStatus.finished_at:type_name -> google.protobuf.Timestamp
-	64,  // 36: pi_agent.GetSystemMetricsResponse.metrics:type_name -> pi_agent.SystemMetrics
-	199, // 37: pi_agent.GetSystemMetricsResponse.timestamp:type_name -> google.protobuf.Timestamp
-	64,  // 38: pi_agent.SystemMetricsResponse.metrics:type_name -> pi_agent.SystemMetrics
-	199, // 39: pi_agent.SystemMetricsResponse.timestamp:type_name -> google.protobuf.Timestamp
-	65,  // 40: pi_agent.SystemMetrics.cpu:type_name -> pi_agent.CPUMetrics
-	66,  // 41: pi_agent.SystemMetrics.memory:type_name -> pi_agent.MemoryMetrics
-	67,  // 42: pi_agent.SystemMetrics.disks:type_name -> pi_agent.DiskMetrics
-	68,  // 43: pi_agent.SystemMetrics.network:type_name -> pi_agent.NetworkMetrics
-	69,  // 44: pi_agent.SystemMetrics.thermal:type_name -> pi_agent.ThermalMetrics
-	71,  // 45: pi_agent.SystemMetrics.load:type_name -> pi_agent.LoadMetrics
-	72,  // 46: pi_agent.SystemMetrics.processes:type_name -> pi_agent.ProcessMetrics
-	70,  // 47: pi_agent.ThermalMetrics.zones:type_name -> pi_agent.ThermalZone
-	2,   // 48: pi_agent.InstallK3sRequest.role:type_name -> pi_agent.K3sRole
-	3,   // 49: pi_agent.GetK3sStatusResponse.phase:type_name -> pi_agent.K3sPhase
-	2,   // 50: pi_agent.GetK3sStatusResponse.role:type_name -> pi_agent.K3sRole
-	198, // 51: pi_agent.DeployAppRequest.settings:type_name -> pi_agent.DeployAppRequest.SettingsEntry
-	4,   // 52: pi_agent.GetAppStatusResponse.phase:type_name -> pi_agent.AppPhase
-	84,  // 53: pi_agent.GetAppStatusResponse.endpoints:type_name -> pi_agent.AppEndpoint
-	88,  // 54: pi_agent.SSHUser.keys:type_name -> pi_agent.SSHKey
-	87,  // 55: pi_agent.GetSSHResponse.settings:type_name -> pi_agent.SSHSetting
-	89,  // 56: pi_agent.GetSSHResponse.users:type_name -> pi_agent.SSHUser
-	90,  // 57: pi_agent.GetSSHResponse.host_keys:type_name -> pi_agent.SSHHostKey
-	94,  // 58: pi_agent.SecurityFail2ban.jails:type_name -> pi_agent.SecurityJail
-	97,  // 59: pi_agent.SecurityLogins.top:type_name -> pi_agent.SecurityFailedLogin
-	93,  // 60: pi_agent.GetSecurityResponse.auto_updates:type_name -> pi_agent.SecurityAutoUpdates
-	95,  // 61: pi_agent.GetSecurityResponse.fail2ban:type_name -> pi_agent.SecurityFail2ban
-	96,  // 62: pi_agent.GetSecurityResponse.mac:type_name -> pi_agent.SecurityMAC
-	98,  // 63: pi_agent.GetSecurityResponse.logins:type_name -> pi_agent.SecurityLogins
-	99,  // 64: pi_agent.GetSecurityResponse.sudo_rules:type_name -> pi_agent.SecuritySudoRule
-	100, // 65: pi_agent.GetSecurityResponse.accounts:type_name -> pi_agent.SecurityAccount
-	104, // 66: pi_agent.BootLineView.settings:type_name -> pi_agent.BootSetting
-	107, // 67: pi_agent.GetSysctlResponse.keys:type_name -> pi_agent.SysctlKey
-	108, // 68: pi_agent.GetSysctlResponse.files:type_name -> pi_agent.SysctlFile
-	115, // 69: pi_agent.PiConfigView.settings:type_name -> pi_agent.PiConfigSetting
-	118, // 70: pi_agent.GetSensorsResponse.readings:type_name -> pi_agent.SensorReading
-	119, // 71: pi_agent.GetSensorsResponse.throttle:type_name -> pi_agent.ThrottleState
-	120, // 72: pi_agent.GetSensorsResponse.cpu:type_name -> pi_agent.CpuFreq
-	121, // 73: pi_agent.GetSensorsResponse.supplies:type_name -> pi_agent.PowerSupplyInfo
-	124, // 74: pi_agent.WifiView.devices:type_name -> pi_agent.WifiDevice
-	125, // 75: pi_agent.WifiView.profiles:type_name -> pi_agent.WifiProfile
-	126, // 76: pi_agent.WifiView.networks:type_name -> pi_agent.WifiNetwork
-	129, // 77: pi_agent.GetAccountsResponse.users:type_name -> pi_agent.AccountUser
-	130, // 78: pi_agent.GetAccountsResponse.groups:type_name -> pi_agent.AccountGroup
-	133, // 79: pi_agent.GetJobsResponse.timers:type_name -> pi_agent.JobTimer
-	134, // 80: pi_agent.GetJobsResponse.cron:type_name -> pi_agent.JobCron
-	135, // 81: pi_agent.GetJobsResponse.periodic:type_name -> pi_agent.JobPeriodic
-	137, // 82: pi_agent.GetJobsResponse.journal:type_name -> pi_agent.JournalInfo
-	139, // 83: pi_agent.GetLogsResponse.entries:type_name -> pi_agent.LogEntry
-	142, // 84: pi_agent.GetHostsResponse.entries:type_name -> pi_agent.HostsEntry
-	145, // 85: pi_agent.GetSwapResponse.devices:type_name -> pi_agent.SwapDevice
-	146, // 86: pi_agent.GetSwapResponse.saved:type_name -> pi_agent.SwapSaved
-	151, // 87: pi_agent.GetModulesResponse.loaded:type_name -> pi_agent.ModuleInfo
-	152, // 88: pi_agent.GetModulesResponse.persisted:type_name -> pi_agent.ModulePersisted
-	155, // 89: pi_agent.GetProcessesResponse.processes:type_name -> pi_agent.ProcessInfo
-	158, // 90: pi_agent.GetDevicesResponse.usb:type_name -> pi_agent.UsbDevice
-	159, // 91: pi_agent.GetDevicesResponse.pci:type_name -> pi_agent.PciDevice
-	162, // 92: pi_agent.GetCertificatesResponse.anchors:type_name -> pi_agent.CertAnchor
-	165, // 93: pi_agent.StorageDisk.partitions:type_name -> pi_agent.StoragePartition
-	166, // 94: pi_agent.StorageDisk.free:type_name -> pi_agent.StorageGap
-	171, // 95: pi_agent.RaidArray.members:type_name -> pi_agent.RaidMember
-	167, // 96: pi_agent.GetStorageLayoutResponse.disks:type_name -> pi_agent.StorageDisk
-	168, // 97: pi_agent.GetStorageLayoutResponse.pvs:type_name -> pi_agent.LvmPv
-	169, // 98: pi_agent.GetStorageLayoutResponse.vgs:type_name -> pi_agent.LvmVg
-	170, // 99: pi_agent.GetStorageLayoutResponse.lvs:type_name -> pi_agent.LvmLv
-	172, // 100: pi_agent.GetStorageLayoutResponse.raids:type_name -> pi_agent.RaidArray
-	175, // 101: pi_agent.GetFirmwareResponse.pi:type_name -> pi_agent.PiBootloader
-	176, // 102: pi_agent.GetFirmwareResponse.devices:type_name -> pi_agent.FirmwareDevice
-	179, // 103: pi_agent.SelinuxState.booleans:type_name -> pi_agent.SeBoolean
-	180, // 104: pi_agent.SelinuxState.local_ports:type_name -> pi_agent.SePortLabel
-	182, // 105: pi_agent.AppArmorState.profiles:type_name -> pi_agent.AppArmorProfile
-	181, // 106: pi_agent.GetAccessControlResponse.selinux:type_name -> pi_agent.SelinuxState
-	183, // 107: pi_agent.GetAccessControlResponse.apparmor:type_name -> pi_agent.AppArmorState
-	5,   // 108: pi_agent.PiAgentService.ConfigureGPIOPin:input_type -> pi_agent.ConfigureGPIOPinRequest
-	7,   // 109: pi_agent.PiAgentService.ReadGPIOPin:input_type -> pi_agent.ReadGPIOPinRequest
-	9,   // 110: pi_agent.PiAgentService.WriteGPIOPin:input_type -> pi_agent.WriteGPIOPinRequest
-	11,  // 111: pi_agent.PiAgentService.SetGPIOPWM:input_type -> pi_agent.SetGPIOPWMRequest
-	13,  // 112: pi_agent.PiAgentService.ListConfiguredPins:input_type -> pi_agent.ListConfiguredPinsRequest
-	16,  // 113: pi_agent.PiAgentService.AgentHealth:input_type -> pi_agent.AgentHealthRequest
-	18,  // 114: pi_agent.PiAgentService.GetSystemInfo:input_type -> pi_agent.GetSystemInfoRequest
-	20,  // 115: pi_agent.PiAgentService.GetNetworkInfo:input_type -> pi_agent.GetNetworkInfoRequest
-	24,  // 116: pi_agent.PiAgentService.GetSystemInventory:input_type -> pi_agent.GetSystemInventoryRequest
-	32,  // 117: pi_agent.PiAgentService.ServiceAction:input_type -> pi_agent.ServiceActionRequest
-	34,  // 118: pi_agent.PiAgentService.GetServiceLogs:input_type -> pi_agent.GetServiceLogsRequest
-	42,  // 119: pi_agent.PiAgentService.GetDiskHealth:input_type -> pi_agent.GetDiskHealthRequest
-	36,  // 120: pi_agent.PiAgentService.GetFirewall:input_type -> pi_agent.GetFirewallRequest
-	86,  // 121: pi_agent.PiAgentService.GetSSH:input_type -> pi_agent.GetSSHRequest
-	92,  // 122: pi_agent.PiAgentService.GetSecurity:input_type -> pi_agent.GetSecurityRequest
-	113, // 123: pi_agent.PiAgentService.GetPiConfig:input_type -> pi_agent.GetPiConfigRequest
-	114, // 124: pi_agent.PiAgentService.PiConfigAction:input_type -> pi_agent.PiConfigRequest
-	117, // 125: pi_agent.PiAgentService.GetSensors:input_type -> pi_agent.GetSensorsRequest
-	123, // 126: pi_agent.PiAgentService.GetWifi:input_type -> pi_agent.GetWifiRequest
-	106, // 127: pi_agent.PiAgentService.GetSysctl:input_type -> pi_agent.GetSysctlRequest
-	132, // 128: pi_agent.PiAgentService.GetJobs:input_type -> pi_agent.GetJobsRequest
-	138, // 129: pi_agent.PiAgentService.GetLogs:input_type -> pi_agent.GetLogsRequest
-	128, // 130: pi_agent.PiAgentService.GetAccounts:input_type -> pi_agent.GetAccountsRequest
-	141, // 131: pi_agent.PiAgentService.GetHosts:input_type -> pi_agent.GetHostsRequest
-	144, // 132: pi_agent.PiAgentService.GetSwap:input_type -> pi_agent.GetSwapRequest
-	148, // 133: pi_agent.PiAgentService.GetLocale:input_type -> pi_agent.GetLocaleRequest
-	150, // 134: pi_agent.PiAgentService.GetModules:input_type -> pi_agent.GetModulesRequest
-	154, // 135: pi_agent.PiAgentService.GetProcesses:input_type -> pi_agent.GetProcessesRequest
-	157, // 136: pi_agent.PiAgentService.GetDevices:input_type -> pi_agent.GetDevicesRequest
-	161, // 137: pi_agent.PiAgentService.GetCertificates:input_type -> pi_agent.GetCertificatesRequest
-	178, // 138: pi_agent.PiAgentService.GetAccessControl:input_type -> pi_agent.GetAccessControlRequest
-	185, // 139: pi_agent.PiAgentService.PlanPartition:input_type -> pi_agent.PartitionRequest
-	185, // 140: pi_agent.PiAgentService.ApplyPartition:input_type -> pi_agent.PartitionRequest
-	188, // 141: pi_agent.PiAgentService.PlanLvm:input_type -> pi_agent.LvmRequest
-	188, // 142: pi_agent.PiAgentService.ApplyLvm:input_type -> pi_agent.LvmRequest
-	191, // 143: pi_agent.PiAgentService.PlanRaid:input_type -> pi_agent.RaidRequest
-	191, // 144: pi_agent.PiAgentService.ApplyRaid:input_type -> pi_agent.RaidRequest
-	174, // 145: pi_agent.PiAgentService.GetFirmware:input_type -> pi_agent.GetFirmwareRequest
-	164, // 146: pi_agent.PiAgentService.GetStorageLayout:input_type -> pi_agent.GetStorageLayoutRequest
-	45,  // 147: pi_agent.PiAgentService.StartPackageJob:input_type -> pi_agent.StartPackageJobRequest
-	47,  // 148: pi_agent.PiAgentService.GetPackageJob:input_type -> pi_agent.GetPackageJobRequest
-	45,  // 149: pi_agent.PiAgentService.PreviewPackageJob:input_type -> pi_agent.StartPackageJobRequest
-	56,  // 150: pi_agent.PiAgentService.PlanPower:input_type -> pi_agent.PowerRequest
-	56,  // 151: pi_agent.PiAgentService.ApplyPower:input_type -> pi_agent.PowerRequest
-	102, // 152: pi_agent.PiAgentService.GetBootLine:input_type -> pi_agent.GetBootLineRequest
-	103, // 153: pi_agent.PiAgentService.BootLineAction:input_type -> pi_agent.BootLineRequest
-	51,  // 154: pi_agent.PiAgentService.PlanSystemChange:input_type -> pi_agent.SystemChange
-	53,  // 155: pi_agent.PiAgentService.ApplySystemChange:input_type -> pi_agent.ApplySystemChangeRequest
-	54,  // 156: pi_agent.PiAgentService.ConfirmSystemChange:input_type -> pi_agent.ConfirmSystemChangeRequest
-	55,  // 157: pi_agent.PiAgentService.GetSystemChange:input_type -> pi_agent.GetSystemChangeRequest
-	54,  // 158: pi_agent.PiAgentService.RetrySystemChangeRollback:input_type -> pi_agent.ConfirmSystemChangeRequest
-	60,  // 159: pi_agent.PiAgentService.GetSystemMetrics:input_type -> pi_agent.GetSystemMetricsRequest
-	62,  // 160: pi_agent.PiAgentService.StreamSystemMetrics:input_type -> pi_agent.StreamSystemMetricsRequest
-	73,  // 161: pi_agent.PiAgentService.InstallK3s:input_type -> pi_agent.InstallK3sRequest
-	75,  // 162: pi_agent.PiAgentService.UninstallK3s:input_type -> pi_agent.UninstallK3sRequest
-	77,  // 163: pi_agent.PiAgentService.GetK3sStatus:input_type -> pi_agent.GetK3sStatusRequest
-	79,  // 164: pi_agent.PiAgentService.DeployApp:input_type -> pi_agent.DeployAppRequest
-	81,  // 165: pi_agent.PiAgentService.RemoveApp:input_type -> pi_agent.RemoveAppRequest
-	83,  // 166: pi_agent.PiAgentService.GetAppStatus:input_type -> pi_agent.GetAppStatusRequest
-	110, // 167: pi_agent.PiAgentService.PlanFormat:input_type -> pi_agent.FormatRequest
-	110, // 168: pi_agent.PiAgentService.ApplyFormat:input_type -> pi_agent.FormatRequest
-	194, // 169: pi_agent.PiAgentService.GetCIRunner:input_type -> pi_agent.GetCIRunnerRequest
-	196, // 170: pi_agent.PiAgentService.EnableCIRunner:input_type -> pi_agent.EnableCIRunnerRequest
-	195, // 171: pi_agent.PiAgentService.DisableCIRunner:input_type -> pi_agent.DisableCIRunnerRequest
-	6,   // 172: pi_agent.PiAgentService.ConfigureGPIOPin:output_type -> pi_agent.ConfigureGPIOPinResponse
-	8,   // 173: pi_agent.PiAgentService.ReadGPIOPin:output_type -> pi_agent.ReadGPIOPinResponse
-	10,  // 174: pi_agent.PiAgentService.WriteGPIOPin:output_type -> pi_agent.WriteGPIOPinResponse
-	12,  // 175: pi_agent.PiAgentService.SetGPIOPWM:output_type -> pi_agent.SetGPIOPWMResponse
-	14,  // 176: pi_agent.PiAgentService.ListConfiguredPins:output_type -> pi_agent.ListConfiguredPinsResponse
-	17,  // 177: pi_agent.PiAgentService.AgentHealth:output_type -> pi_agent.AgentHealthResponse
-	19,  // 178: pi_agent.PiAgentService.GetSystemInfo:output_type -> pi_agent.GetSystemInfoResponse
-	23,  // 179: pi_agent.PiAgentService.GetNetworkInfo:output_type -> pi_agent.GetNetworkInfoResponse
-	31,  // 180: pi_agent.PiAgentService.GetSystemInventory:output_type -> pi_agent.GetSystemInventoryResponse
-	33,  // 181: pi_agent.PiAgentService.ServiceAction:output_type -> pi_agent.ServiceActionResponse
-	35,  // 182: pi_agent.PiAgentService.GetServiceLogs:output_type -> pi_agent.GetServiceLogsResponse
-	44,  // 183: pi_agent.PiAgentService.GetDiskHealth:output_type -> pi_agent.GetDiskHealthResponse
-	39,  // 184: pi_agent.PiAgentService.GetFirewall:output_type -> pi_agent.GetFirewallResponse
-	91,  // 185: pi_agent.PiAgentService.GetSSH:output_type -> pi_agent.GetSSHResponse
-	101, // 186: pi_agent.PiAgentService.GetSecurity:output_type -> pi_agent.GetSecurityResponse
-	116, // 187: pi_agent.PiAgentService.GetPiConfig:output_type -> pi_agent.PiConfigView
-	116, // 188: pi_agent.PiAgentService.PiConfigAction:output_type -> pi_agent.PiConfigView
-	122, // 189: pi_agent.PiAgentService.GetSensors:output_type -> pi_agent.GetSensorsResponse
-	127, // 190: pi_agent.PiAgentService.GetWifi:output_type -> pi_agent.WifiView
-	109, // 191: pi_agent.PiAgentService.GetSysctl:output_type -> pi_agent.GetSysctlResponse
-	136, // 192: pi_agent.PiAgentService.GetJobs:output_type -> pi_agent.GetJobsResponse
-	140, // 193: pi_agent.PiAgentService.GetLogs:output_type -> pi_agent.GetLogsResponse
-	131, // 194: pi_agent.PiAgentService.GetAccounts:output_type -> pi_agent.GetAccountsResponse
-	143, // 195: pi_agent.PiAgentService.GetHosts:output_type -> pi_agent.GetHostsResponse
-	147, // 196: pi_agent.PiAgentService.GetSwap:output_type -> pi_agent.GetSwapResponse
-	149, // 197: pi_agent.PiAgentService.GetLocale:output_type -> pi_agent.GetLocaleResponse
-	153, // 198: pi_agent.PiAgentService.GetModules:output_type -> pi_agent.GetModulesResponse
-	156, // 199: pi_agent.PiAgentService.GetProcesses:output_type -> pi_agent.GetProcessesResponse
-	160, // 200: pi_agent.PiAgentService.GetDevices:output_type -> pi_agent.GetDevicesResponse
-	163, // 201: pi_agent.PiAgentService.GetCertificates:output_type -> pi_agent.GetCertificatesResponse
-	184, // 202: pi_agent.PiAgentService.GetAccessControl:output_type -> pi_agent.GetAccessControlResponse
-	186, // 203: pi_agent.PiAgentService.PlanPartition:output_type -> pi_agent.PartitionPlan
-	187, // 204: pi_agent.PiAgentService.ApplyPartition:output_type -> pi_agent.PartitionResult
-	189, // 205: pi_agent.PiAgentService.PlanLvm:output_type -> pi_agent.LvmPlan
-	190, // 206: pi_agent.PiAgentService.ApplyLvm:output_type -> pi_agent.LvmResult
-	192, // 207: pi_agent.PiAgentService.PlanRaid:output_type -> pi_agent.RaidPlan
-	193, // 208: pi_agent.PiAgentService.ApplyRaid:output_type -> pi_agent.RaidResult
-	177, // 209: pi_agent.PiAgentService.GetFirmware:output_type -> pi_agent.GetFirmwareResponse
-	173, // 210: pi_agent.PiAgentService.GetStorageLayout:output_type -> pi_agent.GetStorageLayoutResponse
-	46,  // 211: pi_agent.PiAgentService.StartPackageJob:output_type -> pi_agent.StartPackageJobResponse
-	48,  // 212: pi_agent.PiAgentService.GetPackageJob:output_type -> pi_agent.PackageJobStatus
-	49,  // 213: pi_agent.PiAgentService.PreviewPackageJob:output_type -> pi_agent.PackagePreview
-	57,  // 214: pi_agent.PiAgentService.PlanPower:output_type -> pi_agent.PowerPlan
-	58,  // 215: pi_agent.PiAgentService.ApplyPower:output_type -> pi_agent.PowerStatus
-	105, // 216: pi_agent.PiAgentService.GetBootLine:output_type -> pi_agent.BootLineView
-	105, // 217: pi_agent.PiAgentService.BootLineAction:output_type -> pi_agent.BootLineView
-	52,  // 218: pi_agent.PiAgentService.PlanSystemChange:output_type -> pi_agent.SystemChangePlan
-	59,  // 219: pi_agent.PiAgentService.ApplySystemChange:output_type -> pi_agent.SystemChangeStatus
-	59,  // 220: pi_agent.PiAgentService.ConfirmSystemChange:output_type -> pi_agent.SystemChangeStatus
-	59,  // 221: pi_agent.PiAgentService.GetSystemChange:output_type -> pi_agent.SystemChangeStatus
-	59,  // 222: pi_agent.PiAgentService.RetrySystemChangeRollback:output_type -> pi_agent.SystemChangeStatus
-	61,  // 223: pi_agent.PiAgentService.GetSystemMetrics:output_type -> pi_agent.GetSystemMetricsResponse
-	63,  // 224: pi_agent.PiAgentService.StreamSystemMetrics:output_type -> pi_agent.SystemMetricsResponse
-	74,  // 225: pi_agent.PiAgentService.InstallK3s:output_type -> pi_agent.InstallK3sResponse
-	76,  // 226: pi_agent.PiAgentService.UninstallK3s:output_type -> pi_agent.UninstallK3sResponse
-	78,  // 227: pi_agent.PiAgentService.GetK3sStatus:output_type -> pi_agent.GetK3sStatusResponse
-	80,  // 228: pi_agent.PiAgentService.DeployApp:output_type -> pi_agent.DeployAppResponse
-	82,  // 229: pi_agent.PiAgentService.RemoveApp:output_type -> pi_agent.RemoveAppResponse
-	85,  // 230: pi_agent.PiAgentService.GetAppStatus:output_type -> pi_agent.GetAppStatusResponse
-	111, // 231: pi_agent.PiAgentService.PlanFormat:output_type -> pi_agent.FormatPlan
-	112, // 232: pi_agent.PiAgentService.ApplyFormat:output_type -> pi_agent.FormatResult
-	197, // 233: pi_agent.PiAgentService.GetCIRunner:output_type -> pi_agent.CIRunnerStatus
-	197, // 234: pi_agent.PiAgentService.EnableCIRunner:output_type -> pi_agent.CIRunnerStatus
-	197, // 235: pi_agent.PiAgentService.DisableCIRunner:output_type -> pi_agent.CIRunnerStatus
-	172, // [172:236] is the sub-list for method output_type
-	108, // [108:172] is the sub-list for method input_type
-	108, // [108:108] is the sub-list for extension type_name
-	108, // [108:108] is the sub-list for extension extendee
-	0,   // [0:108] is the sub-list for field type_name
+	23,  // 13: pi_agent.GetNetworkInfoResponse.neighbors:type_name -> pi_agent.NetworkNeighbor
+	200, // 14: pi_agent.GetNetworkInfoResponse.timestamp:type_name -> google.protobuf.Timestamp
+	22,  // 15: pi_agent.GetNetworkInfoResponse.routes:type_name -> pi_agent.NetworkRoute
+	26,  // 16: pi_agent.BlockDeviceInfo.children:type_name -> pi_agent.BlockDeviceInfo
+	30,  // 17: pi_agent.GetSystemInventoryResponse.time:type_name -> pi_agent.TimeInfo
+	31,  // 18: pi_agent.GetSystemInventoryResponse.dns:type_name -> pi_agent.DNSInfo
+	26,  // 19: pi_agent.GetSystemInventoryResponse.block_devices:type_name -> pi_agent.BlockDeviceInfo
+	27,  // 20: pi_agent.GetSystemInventoryResponse.mounts:type_name -> pi_agent.MountInfo
+	28,  // 21: pi_agent.GetSystemInventoryResponse.services:type_name -> pi_agent.ServiceInfo
+	29,  // 22: pi_agent.GetSystemInventoryResponse.updates:type_name -> pi_agent.PackageUpdateInfo
+	200, // 23: pi_agent.GetSystemInventoryResponse.timestamp:type_name -> google.protobuf.Timestamp
+	28,  // 24: pi_agent.ServiceActionResponse.service:type_name -> pi_agent.ServiceInfo
+	38,  // 25: pi_agent.GetFirewallResponse.rules:type_name -> pi_agent.FirewallRule
+	39,  // 26: pi_agent.GetFirewallResponse.listening:type_name -> pi_agent.ListeningPort
+	41,  // 27: pi_agent.GetFirewallResponse.families:type_name -> pi_agent.FirewallFamily
+	42,  // 28: pi_agent.GetFirewallResponse.exposed:type_name -> pi_agent.ExposedPort
+	44,  // 29: pi_agent.GetDiskHealthResponse.disks:type_name -> pi_agent.DiskHealth
+	200, // 30: pi_agent.PackageJobStatus.started_at:type_name -> google.protobuf.Timestamp
+	200, // 31: pi_agent.PackageJobStatus.finished_at:type_name -> google.protobuf.Timestamp
+	51,  // 32: pi_agent.PackagePreview.removals:type_name -> pi_agent.PackageRemoval
+	52,  // 33: pi_agent.ApplySystemChangeRequest.change:type_name -> pi_agent.SystemChange
+	200, // 34: pi_agent.SystemChangeStatus.started_at:type_name -> google.protobuf.Timestamp
+	200, // 35: pi_agent.SystemChangeStatus.deadline:type_name -> google.protobuf.Timestamp
+	200, // 36: pi_agent.SystemChangeStatus.finished_at:type_name -> google.protobuf.Timestamp
+	65,  // 37: pi_agent.GetSystemMetricsResponse.metrics:type_name -> pi_agent.SystemMetrics
+	200, // 38: pi_agent.GetSystemMetricsResponse.timestamp:type_name -> google.protobuf.Timestamp
+	65,  // 39: pi_agent.SystemMetricsResponse.metrics:type_name -> pi_agent.SystemMetrics
+	200, // 40: pi_agent.SystemMetricsResponse.timestamp:type_name -> google.protobuf.Timestamp
+	66,  // 41: pi_agent.SystemMetrics.cpu:type_name -> pi_agent.CPUMetrics
+	67,  // 42: pi_agent.SystemMetrics.memory:type_name -> pi_agent.MemoryMetrics
+	68,  // 43: pi_agent.SystemMetrics.disks:type_name -> pi_agent.DiskMetrics
+	69,  // 44: pi_agent.SystemMetrics.network:type_name -> pi_agent.NetworkMetrics
+	70,  // 45: pi_agent.SystemMetrics.thermal:type_name -> pi_agent.ThermalMetrics
+	72,  // 46: pi_agent.SystemMetrics.load:type_name -> pi_agent.LoadMetrics
+	73,  // 47: pi_agent.SystemMetrics.processes:type_name -> pi_agent.ProcessMetrics
+	71,  // 48: pi_agent.ThermalMetrics.zones:type_name -> pi_agent.ThermalZone
+	2,   // 49: pi_agent.InstallK3sRequest.role:type_name -> pi_agent.K3sRole
+	3,   // 50: pi_agent.GetK3sStatusResponse.phase:type_name -> pi_agent.K3sPhase
+	2,   // 51: pi_agent.GetK3sStatusResponse.role:type_name -> pi_agent.K3sRole
+	199, // 52: pi_agent.DeployAppRequest.settings:type_name -> pi_agent.DeployAppRequest.SettingsEntry
+	4,   // 53: pi_agent.GetAppStatusResponse.phase:type_name -> pi_agent.AppPhase
+	85,  // 54: pi_agent.GetAppStatusResponse.endpoints:type_name -> pi_agent.AppEndpoint
+	89,  // 55: pi_agent.SSHUser.keys:type_name -> pi_agent.SSHKey
+	88,  // 56: pi_agent.GetSSHResponse.settings:type_name -> pi_agent.SSHSetting
+	90,  // 57: pi_agent.GetSSHResponse.users:type_name -> pi_agent.SSHUser
+	91,  // 58: pi_agent.GetSSHResponse.host_keys:type_name -> pi_agent.SSHHostKey
+	95,  // 59: pi_agent.SecurityFail2ban.jails:type_name -> pi_agent.SecurityJail
+	98,  // 60: pi_agent.SecurityLogins.top:type_name -> pi_agent.SecurityFailedLogin
+	94,  // 61: pi_agent.GetSecurityResponse.auto_updates:type_name -> pi_agent.SecurityAutoUpdates
+	96,  // 62: pi_agent.GetSecurityResponse.fail2ban:type_name -> pi_agent.SecurityFail2ban
+	97,  // 63: pi_agent.GetSecurityResponse.mac:type_name -> pi_agent.SecurityMAC
+	99,  // 64: pi_agent.GetSecurityResponse.logins:type_name -> pi_agent.SecurityLogins
+	100, // 65: pi_agent.GetSecurityResponse.sudo_rules:type_name -> pi_agent.SecuritySudoRule
+	101, // 66: pi_agent.GetSecurityResponse.accounts:type_name -> pi_agent.SecurityAccount
+	105, // 67: pi_agent.BootLineView.settings:type_name -> pi_agent.BootSetting
+	108, // 68: pi_agent.GetSysctlResponse.keys:type_name -> pi_agent.SysctlKey
+	109, // 69: pi_agent.GetSysctlResponse.files:type_name -> pi_agent.SysctlFile
+	116, // 70: pi_agent.PiConfigView.settings:type_name -> pi_agent.PiConfigSetting
+	119, // 71: pi_agent.GetSensorsResponse.readings:type_name -> pi_agent.SensorReading
+	120, // 72: pi_agent.GetSensorsResponse.throttle:type_name -> pi_agent.ThrottleState
+	121, // 73: pi_agent.GetSensorsResponse.cpu:type_name -> pi_agent.CpuFreq
+	122, // 74: pi_agent.GetSensorsResponse.supplies:type_name -> pi_agent.PowerSupplyInfo
+	125, // 75: pi_agent.WifiView.devices:type_name -> pi_agent.WifiDevice
+	126, // 76: pi_agent.WifiView.profiles:type_name -> pi_agent.WifiProfile
+	127, // 77: pi_agent.WifiView.networks:type_name -> pi_agent.WifiNetwork
+	130, // 78: pi_agent.GetAccountsResponse.users:type_name -> pi_agent.AccountUser
+	131, // 79: pi_agent.GetAccountsResponse.groups:type_name -> pi_agent.AccountGroup
+	134, // 80: pi_agent.GetJobsResponse.timers:type_name -> pi_agent.JobTimer
+	135, // 81: pi_agent.GetJobsResponse.cron:type_name -> pi_agent.JobCron
+	136, // 82: pi_agent.GetJobsResponse.periodic:type_name -> pi_agent.JobPeriodic
+	138, // 83: pi_agent.GetJobsResponse.journal:type_name -> pi_agent.JournalInfo
+	140, // 84: pi_agent.GetLogsResponse.entries:type_name -> pi_agent.LogEntry
+	143, // 85: pi_agent.GetHostsResponse.entries:type_name -> pi_agent.HostsEntry
+	146, // 86: pi_agent.GetSwapResponse.devices:type_name -> pi_agent.SwapDevice
+	147, // 87: pi_agent.GetSwapResponse.saved:type_name -> pi_agent.SwapSaved
+	152, // 88: pi_agent.GetModulesResponse.loaded:type_name -> pi_agent.ModuleInfo
+	153, // 89: pi_agent.GetModulesResponse.persisted:type_name -> pi_agent.ModulePersisted
+	156, // 90: pi_agent.GetProcessesResponse.processes:type_name -> pi_agent.ProcessInfo
+	159, // 91: pi_agent.GetDevicesResponse.usb:type_name -> pi_agent.UsbDevice
+	160, // 92: pi_agent.GetDevicesResponse.pci:type_name -> pi_agent.PciDevice
+	163, // 93: pi_agent.GetCertificatesResponse.anchors:type_name -> pi_agent.CertAnchor
+	166, // 94: pi_agent.StorageDisk.partitions:type_name -> pi_agent.StoragePartition
+	167, // 95: pi_agent.StorageDisk.free:type_name -> pi_agent.StorageGap
+	172, // 96: pi_agent.RaidArray.members:type_name -> pi_agent.RaidMember
+	168, // 97: pi_agent.GetStorageLayoutResponse.disks:type_name -> pi_agent.StorageDisk
+	169, // 98: pi_agent.GetStorageLayoutResponse.pvs:type_name -> pi_agent.LvmPv
+	170, // 99: pi_agent.GetStorageLayoutResponse.vgs:type_name -> pi_agent.LvmVg
+	171, // 100: pi_agent.GetStorageLayoutResponse.lvs:type_name -> pi_agent.LvmLv
+	173, // 101: pi_agent.GetStorageLayoutResponse.raids:type_name -> pi_agent.RaidArray
+	176, // 102: pi_agent.GetFirmwareResponse.pi:type_name -> pi_agent.PiBootloader
+	177, // 103: pi_agent.GetFirmwareResponse.devices:type_name -> pi_agent.FirmwareDevice
+	180, // 104: pi_agent.SelinuxState.booleans:type_name -> pi_agent.SeBoolean
+	181, // 105: pi_agent.SelinuxState.local_ports:type_name -> pi_agent.SePortLabel
+	183, // 106: pi_agent.AppArmorState.profiles:type_name -> pi_agent.AppArmorProfile
+	182, // 107: pi_agent.GetAccessControlResponse.selinux:type_name -> pi_agent.SelinuxState
+	184, // 108: pi_agent.GetAccessControlResponse.apparmor:type_name -> pi_agent.AppArmorState
+	5,   // 109: pi_agent.PiAgentService.ConfigureGPIOPin:input_type -> pi_agent.ConfigureGPIOPinRequest
+	7,   // 110: pi_agent.PiAgentService.ReadGPIOPin:input_type -> pi_agent.ReadGPIOPinRequest
+	9,   // 111: pi_agent.PiAgentService.WriteGPIOPin:input_type -> pi_agent.WriteGPIOPinRequest
+	11,  // 112: pi_agent.PiAgentService.SetGPIOPWM:input_type -> pi_agent.SetGPIOPWMRequest
+	13,  // 113: pi_agent.PiAgentService.ListConfiguredPins:input_type -> pi_agent.ListConfiguredPinsRequest
+	16,  // 114: pi_agent.PiAgentService.AgentHealth:input_type -> pi_agent.AgentHealthRequest
+	18,  // 115: pi_agent.PiAgentService.GetSystemInfo:input_type -> pi_agent.GetSystemInfoRequest
+	20,  // 116: pi_agent.PiAgentService.GetNetworkInfo:input_type -> pi_agent.GetNetworkInfoRequest
+	25,  // 117: pi_agent.PiAgentService.GetSystemInventory:input_type -> pi_agent.GetSystemInventoryRequest
+	33,  // 118: pi_agent.PiAgentService.ServiceAction:input_type -> pi_agent.ServiceActionRequest
+	35,  // 119: pi_agent.PiAgentService.GetServiceLogs:input_type -> pi_agent.GetServiceLogsRequest
+	43,  // 120: pi_agent.PiAgentService.GetDiskHealth:input_type -> pi_agent.GetDiskHealthRequest
+	37,  // 121: pi_agent.PiAgentService.GetFirewall:input_type -> pi_agent.GetFirewallRequest
+	87,  // 122: pi_agent.PiAgentService.GetSSH:input_type -> pi_agent.GetSSHRequest
+	93,  // 123: pi_agent.PiAgentService.GetSecurity:input_type -> pi_agent.GetSecurityRequest
+	114, // 124: pi_agent.PiAgentService.GetPiConfig:input_type -> pi_agent.GetPiConfigRequest
+	115, // 125: pi_agent.PiAgentService.PiConfigAction:input_type -> pi_agent.PiConfigRequest
+	118, // 126: pi_agent.PiAgentService.GetSensors:input_type -> pi_agent.GetSensorsRequest
+	124, // 127: pi_agent.PiAgentService.GetWifi:input_type -> pi_agent.GetWifiRequest
+	107, // 128: pi_agent.PiAgentService.GetSysctl:input_type -> pi_agent.GetSysctlRequest
+	133, // 129: pi_agent.PiAgentService.GetJobs:input_type -> pi_agent.GetJobsRequest
+	139, // 130: pi_agent.PiAgentService.GetLogs:input_type -> pi_agent.GetLogsRequest
+	129, // 131: pi_agent.PiAgentService.GetAccounts:input_type -> pi_agent.GetAccountsRequest
+	142, // 132: pi_agent.PiAgentService.GetHosts:input_type -> pi_agent.GetHostsRequest
+	145, // 133: pi_agent.PiAgentService.GetSwap:input_type -> pi_agent.GetSwapRequest
+	149, // 134: pi_agent.PiAgentService.GetLocale:input_type -> pi_agent.GetLocaleRequest
+	151, // 135: pi_agent.PiAgentService.GetModules:input_type -> pi_agent.GetModulesRequest
+	155, // 136: pi_agent.PiAgentService.GetProcesses:input_type -> pi_agent.GetProcessesRequest
+	158, // 137: pi_agent.PiAgentService.GetDevices:input_type -> pi_agent.GetDevicesRequest
+	162, // 138: pi_agent.PiAgentService.GetCertificates:input_type -> pi_agent.GetCertificatesRequest
+	179, // 139: pi_agent.PiAgentService.GetAccessControl:input_type -> pi_agent.GetAccessControlRequest
+	186, // 140: pi_agent.PiAgentService.PlanPartition:input_type -> pi_agent.PartitionRequest
+	186, // 141: pi_agent.PiAgentService.ApplyPartition:input_type -> pi_agent.PartitionRequest
+	189, // 142: pi_agent.PiAgentService.PlanLvm:input_type -> pi_agent.LvmRequest
+	189, // 143: pi_agent.PiAgentService.ApplyLvm:input_type -> pi_agent.LvmRequest
+	192, // 144: pi_agent.PiAgentService.PlanRaid:input_type -> pi_agent.RaidRequest
+	192, // 145: pi_agent.PiAgentService.ApplyRaid:input_type -> pi_agent.RaidRequest
+	175, // 146: pi_agent.PiAgentService.GetFirmware:input_type -> pi_agent.GetFirmwareRequest
+	165, // 147: pi_agent.PiAgentService.GetStorageLayout:input_type -> pi_agent.GetStorageLayoutRequest
+	46,  // 148: pi_agent.PiAgentService.StartPackageJob:input_type -> pi_agent.StartPackageJobRequest
+	48,  // 149: pi_agent.PiAgentService.GetPackageJob:input_type -> pi_agent.GetPackageJobRequest
+	46,  // 150: pi_agent.PiAgentService.PreviewPackageJob:input_type -> pi_agent.StartPackageJobRequest
+	57,  // 151: pi_agent.PiAgentService.PlanPower:input_type -> pi_agent.PowerRequest
+	57,  // 152: pi_agent.PiAgentService.ApplyPower:input_type -> pi_agent.PowerRequest
+	103, // 153: pi_agent.PiAgentService.GetBootLine:input_type -> pi_agent.GetBootLineRequest
+	104, // 154: pi_agent.PiAgentService.BootLineAction:input_type -> pi_agent.BootLineRequest
+	52,  // 155: pi_agent.PiAgentService.PlanSystemChange:input_type -> pi_agent.SystemChange
+	54,  // 156: pi_agent.PiAgentService.ApplySystemChange:input_type -> pi_agent.ApplySystemChangeRequest
+	55,  // 157: pi_agent.PiAgentService.ConfirmSystemChange:input_type -> pi_agent.ConfirmSystemChangeRequest
+	56,  // 158: pi_agent.PiAgentService.GetSystemChange:input_type -> pi_agent.GetSystemChangeRequest
+	55,  // 159: pi_agent.PiAgentService.RetrySystemChangeRollback:input_type -> pi_agent.ConfirmSystemChangeRequest
+	61,  // 160: pi_agent.PiAgentService.GetSystemMetrics:input_type -> pi_agent.GetSystemMetricsRequest
+	63,  // 161: pi_agent.PiAgentService.StreamSystemMetrics:input_type -> pi_agent.StreamSystemMetricsRequest
+	74,  // 162: pi_agent.PiAgentService.InstallK3s:input_type -> pi_agent.InstallK3sRequest
+	76,  // 163: pi_agent.PiAgentService.UninstallK3s:input_type -> pi_agent.UninstallK3sRequest
+	78,  // 164: pi_agent.PiAgentService.GetK3sStatus:input_type -> pi_agent.GetK3sStatusRequest
+	80,  // 165: pi_agent.PiAgentService.DeployApp:input_type -> pi_agent.DeployAppRequest
+	82,  // 166: pi_agent.PiAgentService.RemoveApp:input_type -> pi_agent.RemoveAppRequest
+	84,  // 167: pi_agent.PiAgentService.GetAppStatus:input_type -> pi_agent.GetAppStatusRequest
+	111, // 168: pi_agent.PiAgentService.PlanFormat:input_type -> pi_agent.FormatRequest
+	111, // 169: pi_agent.PiAgentService.ApplyFormat:input_type -> pi_agent.FormatRequest
+	195, // 170: pi_agent.PiAgentService.GetCIRunner:input_type -> pi_agent.GetCIRunnerRequest
+	197, // 171: pi_agent.PiAgentService.EnableCIRunner:input_type -> pi_agent.EnableCIRunnerRequest
+	196, // 172: pi_agent.PiAgentService.DisableCIRunner:input_type -> pi_agent.DisableCIRunnerRequest
+	6,   // 173: pi_agent.PiAgentService.ConfigureGPIOPin:output_type -> pi_agent.ConfigureGPIOPinResponse
+	8,   // 174: pi_agent.PiAgentService.ReadGPIOPin:output_type -> pi_agent.ReadGPIOPinResponse
+	10,  // 175: pi_agent.PiAgentService.WriteGPIOPin:output_type -> pi_agent.WriteGPIOPinResponse
+	12,  // 176: pi_agent.PiAgentService.SetGPIOPWM:output_type -> pi_agent.SetGPIOPWMResponse
+	14,  // 177: pi_agent.PiAgentService.ListConfiguredPins:output_type -> pi_agent.ListConfiguredPinsResponse
+	17,  // 178: pi_agent.PiAgentService.AgentHealth:output_type -> pi_agent.AgentHealthResponse
+	19,  // 179: pi_agent.PiAgentService.GetSystemInfo:output_type -> pi_agent.GetSystemInfoResponse
+	24,  // 180: pi_agent.PiAgentService.GetNetworkInfo:output_type -> pi_agent.GetNetworkInfoResponse
+	32,  // 181: pi_agent.PiAgentService.GetSystemInventory:output_type -> pi_agent.GetSystemInventoryResponse
+	34,  // 182: pi_agent.PiAgentService.ServiceAction:output_type -> pi_agent.ServiceActionResponse
+	36,  // 183: pi_agent.PiAgentService.GetServiceLogs:output_type -> pi_agent.GetServiceLogsResponse
+	45,  // 184: pi_agent.PiAgentService.GetDiskHealth:output_type -> pi_agent.GetDiskHealthResponse
+	40,  // 185: pi_agent.PiAgentService.GetFirewall:output_type -> pi_agent.GetFirewallResponse
+	92,  // 186: pi_agent.PiAgentService.GetSSH:output_type -> pi_agent.GetSSHResponse
+	102, // 187: pi_agent.PiAgentService.GetSecurity:output_type -> pi_agent.GetSecurityResponse
+	117, // 188: pi_agent.PiAgentService.GetPiConfig:output_type -> pi_agent.PiConfigView
+	117, // 189: pi_agent.PiAgentService.PiConfigAction:output_type -> pi_agent.PiConfigView
+	123, // 190: pi_agent.PiAgentService.GetSensors:output_type -> pi_agent.GetSensorsResponse
+	128, // 191: pi_agent.PiAgentService.GetWifi:output_type -> pi_agent.WifiView
+	110, // 192: pi_agent.PiAgentService.GetSysctl:output_type -> pi_agent.GetSysctlResponse
+	137, // 193: pi_agent.PiAgentService.GetJobs:output_type -> pi_agent.GetJobsResponse
+	141, // 194: pi_agent.PiAgentService.GetLogs:output_type -> pi_agent.GetLogsResponse
+	132, // 195: pi_agent.PiAgentService.GetAccounts:output_type -> pi_agent.GetAccountsResponse
+	144, // 196: pi_agent.PiAgentService.GetHosts:output_type -> pi_agent.GetHostsResponse
+	148, // 197: pi_agent.PiAgentService.GetSwap:output_type -> pi_agent.GetSwapResponse
+	150, // 198: pi_agent.PiAgentService.GetLocale:output_type -> pi_agent.GetLocaleResponse
+	154, // 199: pi_agent.PiAgentService.GetModules:output_type -> pi_agent.GetModulesResponse
+	157, // 200: pi_agent.PiAgentService.GetProcesses:output_type -> pi_agent.GetProcessesResponse
+	161, // 201: pi_agent.PiAgentService.GetDevices:output_type -> pi_agent.GetDevicesResponse
+	164, // 202: pi_agent.PiAgentService.GetCertificates:output_type -> pi_agent.GetCertificatesResponse
+	185, // 203: pi_agent.PiAgentService.GetAccessControl:output_type -> pi_agent.GetAccessControlResponse
+	187, // 204: pi_agent.PiAgentService.PlanPartition:output_type -> pi_agent.PartitionPlan
+	188, // 205: pi_agent.PiAgentService.ApplyPartition:output_type -> pi_agent.PartitionResult
+	190, // 206: pi_agent.PiAgentService.PlanLvm:output_type -> pi_agent.LvmPlan
+	191, // 207: pi_agent.PiAgentService.ApplyLvm:output_type -> pi_agent.LvmResult
+	193, // 208: pi_agent.PiAgentService.PlanRaid:output_type -> pi_agent.RaidPlan
+	194, // 209: pi_agent.PiAgentService.ApplyRaid:output_type -> pi_agent.RaidResult
+	178, // 210: pi_agent.PiAgentService.GetFirmware:output_type -> pi_agent.GetFirmwareResponse
+	174, // 211: pi_agent.PiAgentService.GetStorageLayout:output_type -> pi_agent.GetStorageLayoutResponse
+	47,  // 212: pi_agent.PiAgentService.StartPackageJob:output_type -> pi_agent.StartPackageJobResponse
+	49,  // 213: pi_agent.PiAgentService.GetPackageJob:output_type -> pi_agent.PackageJobStatus
+	50,  // 214: pi_agent.PiAgentService.PreviewPackageJob:output_type -> pi_agent.PackagePreview
+	58,  // 215: pi_agent.PiAgentService.PlanPower:output_type -> pi_agent.PowerPlan
+	59,  // 216: pi_agent.PiAgentService.ApplyPower:output_type -> pi_agent.PowerStatus
+	106, // 217: pi_agent.PiAgentService.GetBootLine:output_type -> pi_agent.BootLineView
+	106, // 218: pi_agent.PiAgentService.BootLineAction:output_type -> pi_agent.BootLineView
+	53,  // 219: pi_agent.PiAgentService.PlanSystemChange:output_type -> pi_agent.SystemChangePlan
+	60,  // 220: pi_agent.PiAgentService.ApplySystemChange:output_type -> pi_agent.SystemChangeStatus
+	60,  // 221: pi_agent.PiAgentService.ConfirmSystemChange:output_type -> pi_agent.SystemChangeStatus
+	60,  // 222: pi_agent.PiAgentService.GetSystemChange:output_type -> pi_agent.SystemChangeStatus
+	60,  // 223: pi_agent.PiAgentService.RetrySystemChangeRollback:output_type -> pi_agent.SystemChangeStatus
+	62,  // 224: pi_agent.PiAgentService.GetSystemMetrics:output_type -> pi_agent.GetSystemMetricsResponse
+	64,  // 225: pi_agent.PiAgentService.StreamSystemMetrics:output_type -> pi_agent.SystemMetricsResponse
+	75,  // 226: pi_agent.PiAgentService.InstallK3s:output_type -> pi_agent.InstallK3sResponse
+	77,  // 227: pi_agent.PiAgentService.UninstallK3s:output_type -> pi_agent.UninstallK3sResponse
+	79,  // 228: pi_agent.PiAgentService.GetK3sStatus:output_type -> pi_agent.GetK3sStatusResponse
+	81,  // 229: pi_agent.PiAgentService.DeployApp:output_type -> pi_agent.DeployAppResponse
+	83,  // 230: pi_agent.PiAgentService.RemoveApp:output_type -> pi_agent.RemoveAppResponse
+	86,  // 231: pi_agent.PiAgentService.GetAppStatus:output_type -> pi_agent.GetAppStatusResponse
+	112, // 232: pi_agent.PiAgentService.PlanFormat:output_type -> pi_agent.FormatPlan
+	113, // 233: pi_agent.PiAgentService.ApplyFormat:output_type -> pi_agent.FormatResult
+	198, // 234: pi_agent.PiAgentService.GetCIRunner:output_type -> pi_agent.CIRunnerStatus
+	198, // 235: pi_agent.PiAgentService.EnableCIRunner:output_type -> pi_agent.CIRunnerStatus
+	198, // 236: pi_agent.PiAgentService.DisableCIRunner:output_type -> pi_agent.CIRunnerStatus
+	173, // [173:237] is the sub-list for method output_type
+	109, // [109:173] is the sub-list for method input_type
+	109, // [109:109] is the sub-list for extension type_name
+	109, // [109:109] is the sub-list for extension extendee
+	0,   // [0:109] is the sub-list for field type_name
 }
 
 func init() { file_pi_agent_proto_init() }
@@ -19533,7 +19683,7 @@ func file_pi_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_pi_agent_proto_rawDesc,
 			NumEnums:      5,
-			NumMessages:   194,
+			NumMessages:   195,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
