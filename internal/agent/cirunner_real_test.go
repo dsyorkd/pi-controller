@@ -237,36 +237,40 @@ func realRunnerToken(t *testing.T, call gitCall) string {
 	return ""
 }
 
+// countRealJobs says how many of the workflow runs in the Git server's answer are over, and how many of those passed.
+func countRealJobs(t *testing.T, body []byte) (done, passed int) {
+	t.Helper()
+	var r struct {
+		Runs []struct {
+			Status string `json:"status"`
+		} `json:"workflow_runs"`
+	}
+	require.NoError(t, json.Unmarshal(body, &r))
+	for _, run := range r.Runs {
+		switch run.Status {
+		case "success":
+			done++
+			passed++
+		case "failure", "cancelled", "skipped":
+			done++
+		}
+	}
+	return done, passed
+}
+
 // waitForRealJobs waits until the two jobs of the real workflow are over and both passed. The dump says why when not.
 func waitForRealJobs(t *testing.T, call gitCall, dump func()) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Minute)
 	var last string
 	for time.Now().Before(deadline) {
-		code, b := call("GET", "/api/v1/repos/owner/ci-demo/actions/tasks", "")
-		if code == 200 {
-			var r struct {
-				Runs []struct {
-					Status string `json:"status"`
-				} `json:"workflow_runs"`
-			}
-			require.NoError(t, json.Unmarshal(b, &r))
+		if code, b := call("GET", "/api/v1/repos/owner/ci-demo/actions/tasks", ""); code == 200 {
 			last = string(b)
-			done, ok := 0, 0
-			for _, run := range r.Runs {
-				switch run.Status {
-				case "success":
-					done++
-					ok++
-				case "failure", "cancelled", "skipped":
-					done++
-				}
-			}
-			if done >= 2 {
-				if ok < 2 {
+			if done, passed := countRealJobs(t, b); done >= 2 {
+				if passed < 2 {
 					dump()
 				}
-				assert.GreaterOrEqual(t, ok, 2, "both jobs should pass: %s", last)
+				assert.GreaterOrEqual(t, passed, 2, "both jobs should pass: %s", last)
 				return
 			}
 		}
