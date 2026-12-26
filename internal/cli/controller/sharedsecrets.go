@@ -45,6 +45,9 @@ type sharedSecrets struct {
 	jwtPath string
 	keyPath string
 	log     logger.Interface
+	// memberID and memberKey are this member's id and its public key (base64), published so a secret can be sealed to it.
+	memberID  string
+	memberKey string
 	// afterKeyAdopted runs when this member has replaced its secrets.key with the fleet's.
 	afterKeyAdopted func()
 }
@@ -110,6 +113,9 @@ func startSecretSync(ctx context.Context, cfg *config.Config, db *storage.Databa
 			log.WithError(err).Error("Could not seal stored secrets with the fleet's key; they stay readable but are not sealed locally until the next start")
 		}
 	}
+	if err := s.useMemberKey(cfg); err != nil {
+		return err
+	}
 	if os.Getenv("PI_CONTROLLER_JWT_SECRET") != "" {
 		s.jwtPath = "" // pinned by the environment on every node
 	}
@@ -135,7 +141,46 @@ func startSecretSync(ctx context.Context, cfg *config.Config, db *storage.Databa
 	return nil
 }
 
+// memberKeyDir is where this member keeps the private half of its key for receiving sealed secrets.
+func memberKeyDir(cfg *config.Config) string { return filepath.Join(cfg.App.DataDir, "member-key") }
+
+// useMemberKey makes (or reads) this member's key, so tick can publish the public half.
+func (s *sharedSecrets) useMemberKey(cfg *config.Config) error {
+	id, _, _, err := replicationIdentity(cfg)
+	if err != nil {
+		return err
+	}
+	k, err := ca.LoadOrCreateHolderKey(memberKeyDir(cfg))
+	if err != nil {
+		return fmt.Errorf("member key: %w", err)
+	}
+	s.memberID, s.memberKey = id, base64.StdEncoding.EncodeToString(k.Public())
+	return nil
+}
+
+// publishMemberKey records this member's public key in the fleet when it is not there yet (or has changed). Without a
+// leader it waits for the next tick.
+func (s *sharedSecrets) publishMemberKey() error {
+	if s.memberKey == "" {
+		return nil
+	}
+	key := replicated.MemberKeyPrefix + s.memberID
+	var row models.Setting
+	if err := s.db.DB().Where("key = ?", key).First(&row).Error; err == nil && row.Value == s.memberKey {
+		return nil
+	}
+	err := s.repl.Replicate(replicated.Command{Type: replicated.CmdSetSetting, Key: key, Value: s.memberKey})
+	var nl replicated.ErrNotLeader
+	if errors.As(err, &nl) && nl.Leader == "" {
+		return nil // no leader yet: try again at the next tick
+	}
+	return err
+}
+
 func (s *sharedSecrets) tick() {
+	if err := s.publishMemberKey(); err != nil {
+		s.log.WithError(err).Warn("Could not publish this member's key to the fleet")
+	}
 	for _, item := range []struct{ setting, path string }{{settingSharedJWT, s.jwtPath}, {settingSharedKey, s.keyPath}} {
 		if item.path == "" {
 			continue

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -108,4 +109,25 @@ func TestAWeakCurrentSecretIsAWarningAndStrictRefusesIt(t *testing.T) {
 	assert.NotEmpty(t, warnings)
 	_, err = LoadKeysetStrict(p)
 	assert.Error(t, err)
+}
+
+func TestAKeysetFileOthersCanReadIsAWarningAndStrictRefusesIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not checked on Windows")
+	}
+	p := writeSecret(t, testSecretA)
+	ks := &Keyset{Gens: []Generation{{N: 0, Secret: []byte(testSecretA)}}}
+	require.NoError(t, ks.Save(p))
+	_, warnings, err := LoadKeyset(p)
+	require.NoError(t, err)
+	assert.Empty(t, warnings, "a file made by Save is 0600")
+
+	require.NoError(t, os.Chmod(KeysPath(p), 0o644))
+	_, warnings, err = LoadKeyset(p)
+	require.NoError(t, err)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], "can be read by other users")
+	assert.NotContains(t, warnings[0], testSecretA)
+	_, err = LoadKeysetStrict(p)
+	assert.Error(t, err, "shared fleet data refuses a keyset file others can read, as it does the secret file")
 }

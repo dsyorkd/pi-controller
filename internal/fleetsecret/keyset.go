@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -104,6 +105,11 @@ func loadKeysetFile(secretFile string, raw []byte) (*Keyset, []string, error) {
 	}
 	ks := &Keyset{Gens: gens, FromFile: true}
 	var warnings []string
+	if runtime.GOOS != "windows" {
+		if st, serr := os.Stat(KeysPath(secretFile)); serr == nil && st.Mode().Perm()&0o077 != 0 {
+			warnings = append(warnings, fmt.Sprintf("fleet keyset file %q can be read by other users (mode %#o); make it 0600", KeysPath(secretFile), st.Mode().Perm()))
+		}
+	}
 	if len(ks.Current().Secret) < MinLen {
 		warnings = append(warnings, fmt.Sprintf("the current fleet secret is only %d bytes; use at least %d", len(ks.Current().Secret), MinLen))
 	}

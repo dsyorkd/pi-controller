@@ -12,11 +12,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/sealed"
 	"github.com/dsyorkd/pi-controller/internal/sealed/sealedtest"
 	"github.com/dsyorkd/pi-controller/internal/services"
+	"github.com/dsyorkd/pi-controller/internal/storage"
 )
 
 // Built at run time: a secret written out as a literal looks like a leaked key to the secret scan.
@@ -133,4 +136,80 @@ func TestShowNamesGenerationsWithoutTheSecretsAndExportIsAudited(t *testing.T) {
 	info, err := os.Stat(filepath.Join(dir, "fleet-secret-audit.log"))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
+// A member's key is accepted from that member alone, over the real forward channel and its certificate checks.
+func TestAMembersKeyAndAcknowledgementAreAcceptedOnlyFromThatMember(t *testing.T) {
+	ms := newFleet(t, []string{"pi-a", "pi-b", "pi-c"}, 19300)
+	for _, m := range ms {
+		m.node.SetForwardGuard(replicated.GuardMemberRecords(nil))
+	}
+	require.Eventually(t, func() bool { return leaderOf(ms) != nil }, 20*time.Second, 50*time.Millisecond)
+	var follower, other *fleetMember
+	for _, m := range ms {
+		switch {
+		case m.node.IsLeader():
+		case follower == nil:
+			follower = m
+		default:
+			other = m
+		}
+	}
+	require.NotNil(t, other)
+
+	require.NoError(t, follower.set(replicated.MemberKeyPrefix+follower.id, "its-own-key"))
+	require.NoError(t, follower.set(replicated.SecretAckPrefix+follower.id, "1"))
+	for _, m := range ms {
+		m := m
+		require.Eventually(t, func() bool { return m.has(replicated.MemberKeyPrefix+follower.id, "its-own-key") }, 20*time.Second, 50*time.Millisecond)
+	}
+
+	require.Error(t, follower.set(replicated.MemberKeyPrefix+other.id, "a-key-for-someone-else"))
+	require.Error(t, follower.set(replicated.SecretAckPrefix+other.id, "1"))
+	require.Error(t, follower.set(replicated.SecretRotationKey, "{}"))
+	require.Error(t, follower.set(replicated.SecretWrapPrefix+follower.id, "x"))
+	assert.False(t, other.has(replicated.MemberKeyPrefix+other.id, "a-key-for-someone-else"))
+
+	leader := leaderOf(ms)
+	require.NoError(t, leader.set(replicated.SecretRotationKey, "{}"), "the leader writes the rotation record itself")
+}
+
+type settingWriter struct {
+	db  *storage.Database
+	err error
+}
+
+func (w settingWriter) Replicate(cmd replicated.Command) error {
+	if w.err != nil {
+		return w.err
+	}
+	return w.db.DB().Create(&models.Setting{Key: cmd.Key, Value: cmd.Value}).Error
+}
+
+func TestAMemberPublishesItsKeyOnceAndWaitsQuietlyForALeader(t *testing.T) {
+	db := testDB(t)
+	cfg := replConfig(t, "pi-a", 19400, true)
+	s := &sharedSecrets{db: db, log: logger.Default()}
+	require.NoError(t, s.useMemberKey(cfg))
+	assert.NotEmpty(t, s.memberKey)
+	info, err := os.Stat(filepath.Join(memberKeyDir(cfg), "holder.key"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	s.repl = settingWriter{db: db, err: replicated.ErrNotLeader{}}
+	require.NoError(t, s.publishMemberKey(), "no leader yet is not an error: it is tried again at the next tick")
+	var n int64
+	db.DB().Model(&models.Setting{}).Where("key = ?", replicated.MemberKeyPrefix+"pi-a").Count(&n)
+	assert.Zero(t, n)
+
+	s.repl = settingWriter{db: db}
+	require.NoError(t, s.publishMemberKey())
+	require.NoError(t, s.publishMemberKey(), "a key already published is not written again (a second create would fail)")
+	var row models.Setting
+	require.NoError(t, db.DB().Where("key = ?", replicated.MemberKeyPrefix+"pi-a").First(&row).Error)
+	assert.Equal(t, s.memberKey, row.Value)
+
+	again := &sharedSecrets{db: db, log: logger.Default()}
+	require.NoError(t, again.useMemberKey(cfg))
+	assert.Equal(t, s.memberKey, again.memberKey, "a restart keeps the same key")
 }
