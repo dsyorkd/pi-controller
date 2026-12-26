@@ -154,7 +154,7 @@ func readForTest(ctx context.Context, e sysEnv, dev string) (h *pb.DiskHealth, m
 }
 
 // smartRefusal says why the test cannot be started or stopped, or "".
-func smartRefusal(e sysEnv, w smartWanted, h *pb.DiskHealth, read bool, listed bool) string {
+func smartRefusal(e sysEnv, w smartWanted, h *pb.DiskHealth, read, listed bool) string {
 	switch {
 	case !e.has(smartctl):
 		return "smartctl (the smartmontools package) is not installed; install it from the Updates tab"
