@@ -83,46 +83,67 @@ func (macChange) planSelinux(ctx context.Context, e sysEnv, c *pb.SystemChange) 
 	if err != nil {
 		return nil, err
 	}
-	p := &pb.SystemChangePlan{}
-	mode := seRunningMode(e)
-	switch action {
-	case "se_permissive", "se_enforce":
-		to, tool := "permissive", "permissive"
-		if action == "se_enforce" {
-			to, tool = "enforcing", "enforcing"
-		}
-		p.Summary = "Put SELinux in " + tool + " mode until the node restarts"
-		p.Before, p.After = "SELinux: "+mode, "SELinux: "+to
-		p.Steps = []string{fmt.Sprintf("setenforce %d", map[string]int{"permissive": 0, "enforcing": 1}[to])}
-		switch {
-		case mode == "":
-			p.Refused = "SELinux is not enabled on this node"
-		case !e.has(setenforceBin):
-			p.Refused = "setenforce is missing on this node"
-		case mode != "enforcing" && mode != "permissive":
-			p.Refused = "the node's SELinux mode could not be read"
-		case mode == to:
-			p.Refused = "SELinux is already " + to
-		}
-		if to == "permissive" {
-			p.Warnings = []string{"SELinux stops blocking and only logs what it would have blocked, so everything it confines is less protected until you put it back. This lasts until the node restarts; the mode in /etc/selinux/config is not changed."}
-			return p, nil
-		}
-		p.Warnings = []string{"SELinux starts blocking whatever its policy does not allow. A program that was only being logged may fail, and a service can stop. If the node does not confirm in time, SELinux is put back in permissive mode by itself. This lasts until the node restarts; the mode in /etc/selinux/config is not changed."}
-		if r := c.GetAckRisk(); p.Refused == "" && !r {
-			p.Warnings = append(p.Warnings, "Read the warning above and tick the box to go on.")
-		}
-		p.NeedsAck = p.Refused == ""
-		return p, nil
+	if action == "se_permissive" || action == "se_enforce" {
+		return planSelinuxMode(e, c, action), nil
 	}
+	return planSelinuxBool(ctx, e, action, name), nil
+}
+
+// seModeRefusal says why the running mode cannot be switched to `to`, or "".
+func seModeRefusal(e sysEnv, mode, to string) string {
+	switch {
+	case mode == "":
+		return "SELinux is not enabled on this node"
+	case !e.has(setenforceBin):
+		return "setenforce is missing on this node"
+	case mode != "enforcing" && mode != "permissive":
+		return "the node's SELinux mode could not be read"
+	case mode == to:
+		return "SELinux is already " + to
+	}
+	return ""
+}
+
+func planSelinuxMode(e sysEnv, c *pb.SystemChange, action string) *pb.SystemChangePlan {
+	mode := seRunningMode(e)
+	to, arg := "permissive", "0"
+	if action == "se_enforce" {
+		to, arg = "enforcing", "1"
+	}
+	p := &pb.SystemChangePlan{
+		Summary: "Put SELinux in " + to + " mode until the node restarts",
+		Before:  "SELinux: " + mode, After: "SELinux: " + to,
+		Steps:   []string{"setenforce " + arg},
+		Refused: seModeRefusal(e, mode, to),
+	}
+	if to == "permissive" {
+		p.Warnings = []string{"SELinux stops blocking and only logs what it would have blocked, so everything it confines is less protected until you put it back. This lasts until the node restarts; the mode in /etc/selinux/config is not changed."}
+		return p
+	}
+	p.Warnings = []string{"SELinux starts blocking whatever its policy does not allow. A program that was only being logged may fail, and a service can stop. If the node does not confirm in time, SELinux is put back in permissive mode by itself. This lasts until the node restarts; the mode in /etc/selinux/config is not changed."}
+	p.NeedsAck = p.Refused == ""
+	if p.NeedsAck && !c.GetAckRisk() {
+		p.Warnings = append(p.Warnings, "Read the warning above and tick the box to go on.")
+	}
+	return p
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
+}
+
+func planSelinuxBool(ctx context.Context, e sysEnv, action, name string) *pb.SystemChangePlan {
 	to := "on"
 	if action == "se_bool_off" {
 		to = "off"
 	}
-	p.Summary = fmt.Sprintf("Turn the SELinux boolean %s %s until the node restarts", name, to)
+	p := &pb.SystemChangePlan{Summary: fmt.Sprintf("Turn the SELinux boolean %s %s until the node restarts", name, to)}
 	on, listed := false, false
 	switch {
-	case mode == "":
+	case seRunningMode(e) == "":
 		p.Refused = "SELinux is not enabled on this node"
 	case !e.has(getseboolBin) || !e.has(setseboolBin):
 		p.Refused = "getsebool and setsebool are missing on this node"
@@ -132,14 +153,13 @@ func (macChange) planSelinux(ctx context.Context, e sysEnv, c *pb.SystemChange) 
 			p.Refused = "the node does not list a boolean called " + name
 		}
 	}
-	cur := map[bool]string{true: "on", false: "off"}[on]
-	p.Before, p.After = name+": "+cur, name+": "+to
+	p.Before, p.After = name+": "+onOff(on), name+": "+to
 	p.Steps = []string{"setsebool " + name + " " + to}
-	if p.Refused == "" && cur == to {
+	if p.Refused == "" && onOff(on) == to {
 		p.Refused = name + " is already " + to
 	}
 	p.Warnings = []string{"A boolean changes what SELinux allows for the programs it covers. The change is not made permanent: it lasts until the node restarts, and if the node does not confirm in time it is put back by itself."}
-	return p, nil
+	return p
 }
 
 func (macChange) applySelinux(ctx context.Context, e sysEnv, c *pb.SystemChange, s *stepper) error {
@@ -187,7 +207,7 @@ func (macChange) verifySelinux(ctx context.Context, e sysEnv, c *pb.SystemChange
 		return fmt.Errorf("the node does not list %s any more", name)
 	}
 	if on != want {
-		return fmt.Errorf("%s is %s, not %s", name, map[bool]string{true: "on", false: "off"}[on], map[bool]string{true: "on", false: "off"}[want])
+		return fmt.Errorf("%s is %s, not %s", name, onOff(on), onOff(want))
 	}
 	return nil
 }
