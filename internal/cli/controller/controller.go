@@ -153,6 +153,15 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	log.Info("Database initialized successfully")
 
+	// Agent tokens, K3s tokens and kubeconfigs are kept sealed in the database. This refuses to start when sealed
+	// values exist but their key is missing, rather than make a new key.
+	if err := startSealing(cfg, db, log, time.Now()); err != nil {
+		return errors.Wrapf(err, "failed to set up sealed secrets")
+	}
+	expiryCtx, stopExpiry := context.WithCancel(context.Background())
+	defer stopExpiry()
+	go runCopyExpiry(expiryCtx, cfg.App.DataDir, log)
+
 	// Old GPIO readings are deleted on a schedule (gpio.retention_period).
 	retention, err := cfg.GPIO.Retention()
 	if err != nil {

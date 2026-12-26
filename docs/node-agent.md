@@ -1,6 +1,6 @@
 # Node Agent Architecture
 
-The Pi-Controller Node Agent is a lightweight component that runs on every Raspberry Pi in the cluster. It is deployed as a Kubernetes DaemonSet to ensure it is present on all nodes, including masters. The agent acts as the bridge between the control plane and the individual node's hardware and system.
+The node agent runs on every node. It is part of the `pi` binary and runs as a systemd service (`pi-client`, or inside `pi-controller` on a node that also serves the UI), so it works whether or not the node is in a Kubernetes cluster. The agent is the bridge between the control plane and the machine's hardware and system.
 
 ## Component Diagram
 
@@ -8,7 +8,7 @@ The agent is composed of several specialized controllers that communicate with t
 
 ```mermaid
 graph TD
-    subgraph "Pi-Controller Node Agent (DaemonSet)"
+    subgraph "Node agent"
         direction TB
 
         subgraph "Core Controllers"
@@ -31,7 +31,7 @@ graph TD
 
     subgraph "Host System"
         Kernel[Linux Kernel]
-        Hardware[Raspberry Pi Hardware]
+        Hardware[Node hardware]
     end
 
     ControlPlane[Control Plane] -- gRPC Call --> gRPC
@@ -49,8 +49,8 @@ graph TD
 ## Key Responsibilities
 
 *   **System Monitoring**: Collects and streams real-time system metrics like CPU usage, memory, and disk space.
-*   **Hardware Control**: Provides direct, secure access to GPIO pins and other hardware interfaces (I2C, SPI) as instructed by the control plane. This is the component that executes the actions defined by the GPIO CRDs.
-*   **Hardware Monitoring**: Monitors hardware health, such as CPU temperature and voltage, to ensure the Pi is operating within safe limits.
+*   **Hardware Control**: Provides direct, secure access to GPIO pins and other hardware interfaces (I2C, SPI) as instructed by the control plane. This is the component that carries out GPIO reads and writes requested through the API.
+*   **Hardware Monitoring**: Monitors hardware health, such as CPU temperature and voltage, to ensure the node is operating within safe limits.
 *   **Health Checks**: Reports the health of the node and the agent itself back to the control plane.
 *   **Secure Communication**: The agent serves gRPC over TLS with its own certificate, which the control plane pins when the node joins, plus a per-node bearer token. See [Controller-to-agent security](rest.md#controller-to-agent-security).
 *   **Log & Metrics Collection**: Gathers logs and metrics from the node and forwards them to a central location as configured by the control plane.

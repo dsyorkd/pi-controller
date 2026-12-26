@@ -192,6 +192,16 @@ func (s JoinStore) approveRequest(r RequestRecord, node *NodeIdentity) error {
 				updates["node_id"] = n.ID
 			}
 		}
+		var waiting models.JoinRequest
+		if err := tx.Select("id").Where("poll_hash = ? AND status = ?", r.PollHash, models.JoinRequestPending).First(&waiting).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrRequestNotPending
+			}
+			return err
+		}
+		if err := models.SealColumns("join_requests", waiting.ID, updates, "agent_token"); err != nil {
+			return err
+		}
 		res := tx.Model(&models.JoinRequest{}).
 			Where("poll_hash = ? AND status = ?", r.PollHash, models.JoinRequestPending).Updates(updates)
 		if res.Error != nil {

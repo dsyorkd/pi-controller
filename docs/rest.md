@@ -1,6 +1,6 @@
 # REST API Reference
 
-The Pi-Controller provides a comprehensive RESTful API for managing clusters, nodes, and GPIO resources. The API is served by the main `pi-controller` control plane binary.
+Pi Controller has a REST API for managing clusters, nodes, apps and GPIO devices. Everything the web UI does goes through it. The API is served by the main `pi-controller` control plane binary.
 
 ## Authentication
 
@@ -111,7 +111,7 @@ POST /api/v1/clusters
 ### Multi-server (HA) clusters
 
 Bootstrap with `"ha": true` to start the control plane with embedded etcd
-(`k3s server --cluster-init`). The cluster is then marked `ha`, and more Pis can
+(`k3s server --cluster-init`). The cluster is then marked `ha`, and more nodes can
 join its control plane:
 
 ```
@@ -190,7 +190,7 @@ over the WebSocket like any other update.
 
 ## Node Management
 
-Endpoints for managing individual Raspberry Pi nodes discovered on the network.
+Endpoints for managing individual nodes.
 
 | Method | Endpoint                         | Description                  |
 |--------|----------------------------------|------------------------------|
@@ -255,15 +255,21 @@ Jobs run as an unprivileged user in rootless containers, one at a time, with no 
 
 ## GPIO Resources
 
-Endpoints for interacting with GPIO resources. These are abstractions over the `GPIOPin` Kubernetes CRDs.
+GPIO devices are records the control plane keeps for a pin on a node, and it
+asks that node's agent to read or write the pin. They are not Kubernetes
+resources.
 
-| Method | Endpoint                         | Description                  |
-|--------|----------------------------------|------------------------------|
-| `GET`  | `/api/v1/gpio`                   | List all GPIO resources.     |
-| `POST` | `/api/v1/gpio`                   | Create a new GPIO resource.  |
-| `GET`  | `/api/v1/gpio/{id}`              | Get the state of a GPIO resource. |
-| `PUT`  | `/api/v1/gpio/{id}`              | Update the state of a GPIO resource. |
-| `DELETE`| `/api/v1/gpio/{id}`              | Delete a GPIO resource.      |
+| Method | Endpoint                         | Role | Description                  |
+|--------|----------------------------------|------|------------------------------|
+| `GET`  | `/api/v1/gpio`                   | viewer | List GPIO devices.         |
+| `GET`  | `/api/v1/gpio/{id}`              | viewer | Get one device.            |
+| `GET`  | `/api/v1/gpio/{id}/readings`     | viewer | Stored readings (changes only; see [Database](database.md#gpio-readings)). |
+| `POST` | `/api/v1/gpio/{id}/read`         | viewer | Read the pin now.          |
+| `POST` | `/api/v1/gpio`                   | operator | Create a device.         |
+| `PUT`  | `/api/v1/gpio/{id}`              | operator | Update a device.         |
+| `POST` | `/api/v1/gpio/{id}/write`        | operator | Set the pin's value.     |
+| `DELETE`| `/api/v1/gpio/{id}`             | admin | Delete a device.            |
+
 ## Controller-to-agent security
 
 The node agent controls hardware, so its gRPC port requires a bearer token and

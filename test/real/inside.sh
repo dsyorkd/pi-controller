@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs inside a throw-away ubuntu:24.04 container (see run.sh): installs the tool a scenario needs, makes the
+# Runs inside a throw-away ubuntu:24.04 (or, for the -debian scenarios, debian:12) container (see run.sh): installs the tool a scenario needs, makes the
 # fixture the real-tool tests expect, and runs those tests. Nothing here touches the machine that started it.
 set -eu
 scenario=$1
@@ -64,6 +64,61 @@ case "$scenario" in
     mountpoint -q /sys/kernel/security || mount -t securityfs securityfs /sys/kernel/security
     # A real profile the test writes and loads itself; PI_APPARMOR_REQUIRE makes a kernel without AppArmor a failure
     PI_APPARMOR_REAL=1 PI_APPARMOR_REQUIRE=1 /agent.test -test.run 'TestRealAppArmor' -test.v
+    ;;
+  accounts|accounts-debian)
+    apt-get install -y -qq --no-install-recommends sudo passwd login adduser >/dev/null
+    PI_ACCT_REAL=1 /agent.test -test.run 'TestAccountsWithTheRealTools' -test.v
+    ;;
+  certs|certs-debian)
+    apt-get install -y -qq --no-install-recommends ca-certificates openssl >/dev/null
+    PI_CERT_REAL=1 /agent.test -test.run 'TestRealCertificatesWithTheNodesOwnTool' -test.v
+    ;;
+  security)
+    apt-get install -y -qq --no-install-recommends sudo unattended-upgrades apt-utils passwd >/dev/null
+    # accounts and rules the security view must find: a sudoer, a rsync-only rule, an empty password, failed logins
+    useradd -m -s /bin/bash alice; useradd -m -s /bin/bash bkp; useradd -m -s /bin/bash nopass
+    passwd -d nopass >/dev/null; echo alice:Str0ngPass99 | chpasswd
+    mkdir -p /etc/sudoers.d
+    echo 'alice ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/alice
+    echo 'bkp ALL=(root) NOPASSWD: /usr/bin/rsync' > /etc/sudoers.d/bkp
+    chmod 440 /etc/sudoers.d/alice /etc/sudoers.d/bkp
+    for i in 1 2 3; do echo "Dec 26 10:0$i:00 node sshd[100$i]: Failed password for invalid user mallory from 203.0.113.9 port 4$i ssh2" >> /var/log/auth.log; done
+    echo "Dec 26 10:05:00 node sshd[1100]: Accepted publickey for alice from 198.51.100.4 port 5000 ssh2: ED25519 SHA256:abc" >> /var/log/auth.log
+    # no systemd here: a stand-in systemctl remembers which timers are on; apt-config and the files are real
+    cat > /usr/local/bin/systemctl <<'SC'
+#!/bin/bash
+echo "systemctl $*" >> /tmp/timers.log
+d=/tmp/timerstate; mkdir -p $d
+case "$1" in
+ is-enabled) [ -f $d/$2 ] && { echo enabled; exit 0; } || { echo disabled; exit 1; };;
+ enable) for a in "${@:2}"; do case $a in --*) ;; *) touch $d/$a;; esac; done;;
+ disable) for a in "${@:2}"; do case $a in --*) ;; *) rm -f $d/$a;; esac; done;;
+esac
+exit 0
+SC
+    chmod +x /usr/local/bin/systemctl
+    mkdir -p /tmp/timerstate; touch /tmp/timerstate/apt-daily.timer /tmp/timerstate/apt-daily-upgrade.timer
+    PI_SEC_REAL=1 /agent.test -test.run 'TestRealSecurityView|TestRealAutomaticUpdates' -test.v
+    ;;
+  storage)
+    apt-get install -y -qq --no-install-recommends fdisk util-linux e2fsprogs lvm2 psmisc >/dev/null
+    PI_STORAGE_REAL=1 /agent.test -test.run 'TestRealStorageLayoutOfALoopDisk' -test.v
+    ;;
+  format)
+    apt-get install -y -qq --no-install-recommends fdisk util-linux e2fsprogs psmisc >/dev/null
+    PI_FORMAT_REAL=1 /agent.test -test.run 'TestRealFormatOnALoopDevice' -test.v
+    ;;
+  netplan)
+    apt-get install -y -qq --no-install-recommends netplan.io iproute2 >/dev/null
+    PI_NETPLAN_REAL=1 /agent.test -test.run 'TestRealNetplanChange' -test.v
+    ;;
+  ifupdown)
+    apt-get install -y -qq --no-install-recommends ifupdown iproute2 >/dev/null
+    PI_IFUPDOWN_REAL=1 /agent.test -test.run 'TestRealIfupdownChange' -test.v
+    ;;
+  dhcpcd)
+    apt-get install -y -qq --no-install-recommends dhcpcd-base iproute2 >/dev/null
+    PI_DHCPCD_REAL=1 /agent.test -test.run 'TestRealDhcpcdChange' -test.v
     ;;
   route)
     apt-get install -y -qq --no-install-recommends iproute2 >/dev/null

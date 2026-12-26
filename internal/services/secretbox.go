@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-const sealedPrefix = "enc:v1:"
+const (
+	sealedPrefix = "enc:v1:"
+	boundPrefix  = "sealed:v1:"
+)
 
 // SecretBox encrypts small secrets, such as a router API key, before they are
 // stored in the database. The key lives in a separate 0600 file next to the
@@ -131,6 +134,34 @@ func (s *SecretBox) Seal(plain string) (string, error) {
 		return "", fmt.Errorf("make nonce: %w", err)
 	}
 	return sealedPrefix + base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, []byte(plain), nil)), nil
+}
+
+// SealBound encrypts a secret so that it opens only with the same aad (its table, column and row). Values made this
+// way start with sealed:v1: and are the ones the sealed package stores.
+func (s *SecretBox) SealBound(plain, aad string) (string, error) {
+	aead := s.current()
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", fmt.Errorf("make nonce: %w", err)
+	}
+	return boundPrefix + base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, []byte(plain), []byte(aad))), nil
+}
+
+// OpenBound reverses SealBound. It fails when the value, its key or its place is not the one it was sealed for.
+func (s *SecretBox) OpenBound(sealed, aad string) (string, error) {
+	aead := s.current()
+	if !strings.HasPrefix(sealed, boundPrefix) {
+		return "", errors.New("value is not sealed")
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(sealed, boundPrefix))
+	if err != nil || len(raw) < aead.NonceSize() {
+		return "", errors.New("sealed value is malformed")
+	}
+	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(aad))
+	if err != nil {
+		return "", errors.New("sealed value can't be opened with this key in this place")
+	}
+	return string(plain), nil
 }
 
 // Open reverses Seal. It fails if the value was tampered with or sealed with another key.

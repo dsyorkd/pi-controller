@@ -29,5 +29,5 @@ func (n *Node) BeforeSave(tx *gorm.DB) error {
 			}
 		}
 	}
-	return nil
+	return n.sealForWrite(tx)
 }
