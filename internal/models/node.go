@@ -102,11 +102,6 @@ func (n *Node) IsMaster() bool {
 	return n.Role == NodeRoleMaster
 }
 
-// UpdateLastSeen updates the last seen timestamp
-func (n *Node) UpdateLastSeen() {
-	n.LastSeen = time.Now()
-}
-
 // TableName returns the table name for the Node model
 func (Node) TableName() string {
 	return "nodes"
