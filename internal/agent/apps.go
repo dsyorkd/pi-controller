@@ -18,8 +18,7 @@ import (
 )
 
 const (
-	dockerInstallScriptURL = "https://get.docker.com"
-	appOperationTimeout    = 20 * time.Minute
+	appOperationTimeout = 20 * time.Minute
 	// portLabel records the app's main port on its container, so status can report it later.
 	portLabel = "pi-controller.web-port"
 	// bindLabel records the address a monitoring app listens on ("all" for every interface).
@@ -33,7 +32,7 @@ const (
 type AppManager struct {
 	logger  logger.Interface
 	runner  CommandRunner
-	fetch   func(ctx context.Context, url string) ([]byte, error)
+	script  func(name string) ([]byte, error)
 	dataDir string // root for app data, one directory per app
 	timeout time.Duration
 	// units runs the Docker install script in a unit of its own, when this node has systemd.
@@ -60,7 +59,7 @@ func NewAppManager(log logger.Interface) *AppManager {
 	return &AppManager{
 		logger:    log.WithField("component", "apps"),
 		runner:    execRunner{},
-		fetch:     httpFetch,
+		script:    installScript,
 		dataDir:   "/var/lib/pi-agent/apps",
 		timeout:   appOperationTimeout,
 		units:     defaultInstallUnits,
@@ -279,9 +278,9 @@ func (m *AppManager) ensureDocker(ctx context.Context) error {
 	if _, err := m.runner.Run(ctx, nil, "docker", "--version"); err == nil {
 		return nil
 	}
-	script, err := m.fetch(ctx, dockerInstallScriptURL)
+	script, err := m.script(dockerInstallScript)
 	if err != nil {
-		return fmt.Errorf("download Docker install script: %w", err)
+		return fmt.Errorf("Docker install script: %w", err)
 	}
 	f, err := os.CreateTemp("", "docker-install-*.sh")
 	if err != nil {

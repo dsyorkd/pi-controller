@@ -1,0 +1,5 @@
+# The install scripts the agent runs, as vendored copies. Never edit a script by hand:
+# run scripts/update-install-scripts.sh, which downloads the pinned source and rewrites this file.
+# name  pinned source  sha256
+k3s-install.sh https://raw.githubusercontent.com/k3s-io/k3s/b3bd2818fe9d5bee0f257143af6cf41337f21b7b/install.sh 40b487f0d8ef4f5d1bf422e7bb6228cc7789c40ecc66c5ab067d396bbee9816e
+docker-install.sh https://raw.githubusercontent.com/docker/docker-install/8ad27bd3ac871feabe62f1d926c4067800c1732f/install.sh 77f623a9f23857ebc45a50e37696fc406e3a60bda4ef17399444f792ecf8895d
