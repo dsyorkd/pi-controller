@@ -34,12 +34,24 @@ Wi-Fi, swap, certificates, locale, disk formatting and file systems, security
 settings, netplan, NetworkManager, ifupdown and dhcpcd networking. Only Ubuntu was
 used, so Debian, Fedora and other systems are untested for these.
 
+## Run on real boards before 22 December
+
+Early versions were tried on Raspberry Pis and one x86 machine:
+
+- Installing the agent and the server on nodes (`pi install-server`), including
+  the server running as a node itself.
+- A K3s cluster with three servers (embedded etcd) and a worker.
+- The cluster explorer: pods, logs, applying YAML and Helm charts.
+- Removing a cluster, which stops K3s on every node.
+- The home dashboard project (exporters on the nodes).
+
+Nothing built after that has been run on real boards yet.
+
 ## Not yet tried on real hardware
 
-Nothing below has run on real boards: testing on the home lab paused on
-2026-12-22. Treat each as unproven on your machine.
+Treat each of these as proven in CI at most.
 
-- **Everything added after 2026-12-22**, including the whole node page: disks,
+- **Everything added after 21 December**, including the whole node page: disks,
   partitions, LVM, RAID, firewall and SSH changes, services, packages, accounts,
   swap, certificates, and the build runner.
 - **Joining from an SD card** (`pi boot-config`). Needs Raspberry Pi OS Trixie.
@@ -50,8 +62,9 @@ Nothing below has run on real boards: testing on the home lab paused on
   one machine in CI, never on separate machines. Keep it off.
 - **The certificate authority on a cluster** (issuing certificates with
   cert-manager) and **fleet DNS behind a real router** (UniFi or similar).
-- **Project templates** such as the Istio project: the manifests have never been
-  applied to a real cluster.
+- **Project templates that never ran on a real cluster or node**: Istio, web
+  server with database and load balancer, replicated database, Pi-hole on a
+  cluster, and the Observe page's live charts (checked with sample data only).
 - **The desktop app on a Mac**, signing, and the Electron update. The phone layout
   was checked at phone width with sample data, not on a phone.
 
