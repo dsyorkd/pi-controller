@@ -99,40 +99,62 @@ func (cpuChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.Sy
 	p := &pb.SystemChangePlan{
 		Summary: "Set the CPU frequency governor to " + g + " until the node restarts",
 		Before:  "governor: " + governorSummary(now), After: "governor: " + g,
-		Steps: []string{fmt.Sprintf("write %q to the governor of each of the %d CPUs", g, len(now))},
-	}
-	switch {
-	case len(now) == 0:
-		p.Refused = "this node has no CPU frequency scaling to change"
-	case g == "userspace":
-		p.Refused = "userspace needs another program to set the speed, so it is not offered here"
-	case !containsStr(available, g):
-		p.Refused = fmt.Sprintf("the kernel does not list %q for every CPU (available: %s)", g, strings.Join(available, ", "))
-	case len(setOf(now)) == 1 && now[firstKey(now)] == g:
-		p.Refused = "the governor is already " + g
+		Steps:   []string{fmt.Sprintf("write %q to the governor of each of the %d CPUs", g, len(now))},
+		Refused: cpuRefusal(now, available, g),
 	}
 	p.Warnings = []string{"This lasts until the node restarts: the governor your system sets at start comes back then. If the node does not confirm in time, the old governors are put back by itself."}
-	switch g {
-	case "performance":
-		p.Warnings = append(p.Warnings, "The CPU runs at its top speed all the time, which draws more power and runs hotter.")
-		if isPi(e) {
-			th := piThrottle(ctx, e)
-			for _, s := range th.GetNow() {
-				if strings.HasPrefix(s, "under-voltage") && p.Refused == "" {
-					p.Refused = "the node reports under-voltage right now, and running flat out would make it worse"
-				}
-			}
-			for _, s := range th.GetSinceBoot() {
-				if strings.HasPrefix(s, "under-voltage") {
-					p.Warnings = append(p.Warnings, "Under-voltage has happened on this node since it started: check its power supply before running it at full speed.")
-					break
-				}
-			}
-		}
-	case "powersave":
-		p.Warnings = append(p.Warnings, "The CPU is held at its lowest speed, so everything on the node, including the agent and any cluster work, runs slower.")
+	more, refused := cpuSpeedWarnings(ctx, e, g)
+	p.Warnings = append(p.Warnings, more...)
+	if p.Refused == "" {
+		p.Refused = refused
 	}
 	return p, nil
+}
+
+// cpuRefusal says why the governor cannot be set, or "".
+func cpuRefusal(now map[string]string, available []string, g string) string {
+	switch {
+	case len(now) == 0:
+		return "this node has no CPU frequency scaling to change"
+	case g == "userspace":
+		return "userspace needs another program to set the speed, so it is not offered here"
+	case !containsStr(available, g):
+		return fmt.Sprintf("the kernel does not list %q for every CPU (available: %s)", g, strings.Join(available, ", "))
+	case len(setOf(now)) == 1 && now[firstKey(now)] == g:
+		return "the governor is already " + g
+	}
+	return ""
+}
+
+// cpuSpeedWarnings is what running at this speed means, and a refusal when a Raspberry Pi's supply cannot take it.
+func cpuSpeedWarnings(ctx context.Context, e sysEnv, g string) (warnings []string, refused string) {
+	switch g {
+	case "powersave":
+		return []string{"The CPU is held at its lowest speed, so everything on the node, including the agent and any cluster work, runs slower."}, ""
+	case "performance":
+		warnings = []string{"The CPU runs at its top speed all the time, which draws more power and runs hotter."}
+		if !isPi(e) {
+			return warnings, ""
+		}
+		th := piThrottle(ctx, e)
+		if hasUnderVoltage(th.GetNow()) {
+			refused = "the node reports under-voltage right now, and running flat out would make it worse"
+		}
+		if hasUnderVoltage(th.GetSinceBoot()) {
+			warnings = append(warnings, "Under-voltage has happened on this node since it started: check its power supply before running it at full speed.")
+		}
+		return warnings, refused
+	}
+	return nil, ""
+}
+
+func hasUnderVoltage(flags []string) bool {
+	for _, s := range flags {
+		if strings.HasPrefix(s, "under-voltage") {
+			return true
+		}
+	}
+	return false
 }
 
 func setOf(m map[string]string) map[string]bool {
