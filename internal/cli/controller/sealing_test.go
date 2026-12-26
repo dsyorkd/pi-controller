@@ -16,6 +16,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/sealed"
+	"github.com/dsyorkd/pi-controller/internal/sealed/sealedtest"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 )
 
@@ -23,8 +24,7 @@ import (
 // as an install from before sealing does. Sealing starts off.
 func sealFixture(t *testing.T) (*config.Config, *storage.Database) {
 	t.Helper()
-	prev := sealed.Swap(nil)
-	t.Cleanup(func() { sealed.Use(prev) })
+	sealedtest.Set(t, nil, nil) // sealing starts off, and no earlier test's fleet key is left behind
 	dir := t.TempDir()
 	cfg := &config.Config{}
 	cfg.App.DataDir = filepath.Join(dir, "data")
@@ -267,10 +267,10 @@ func TestCommandSequencesLeaveNoStaleStateBehind(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, start())
 	require.NoError(t, start())
-	plain, err := countValues(db.DB(), false)
+	plain, err := countValues(db.DB(), kindPlain)
 	require.NoError(t, err)
 	assert.Zero(t, plain, "nothing is left in plain text")
-	have, err := countValues(db.DB(), true)
+	have, err := countValues(db.DB(), kindLocal)
 	require.NoError(t, err)
 	assert.NotZero(t, have)
 }

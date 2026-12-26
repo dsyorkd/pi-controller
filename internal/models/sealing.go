@@ -19,6 +19,8 @@ type sealCol struct {
 	column string
 	name   string // the Go field name
 	field  *string
+	kind   string        // the kind of replicated record the value travels in (sealed.KindNode, ...)
+	key    func() string // the record's replication key: MAC address, cluster name, poll hash
 }
 
 // sealPending remembers a value that was swapped for its sealed form for the write, to put back afterwards.
@@ -34,7 +36,8 @@ var errSealedWrite = errors.New("a secret column was written around the sealing 
 // memory; only the database sees the sealed text. A write that carries a plain secret by another route (a map or a
 // second struct passed to Updates) is refused while sealing is on, so no path can leave plain text behind.
 func sealBeforeSave(tx *gorm.DB, table string, id uint, cols []sealCol, unreadable bool) ([]sealPending, error) {
-	if !sealed.Active() {
+	local := sealed.Active()
+	if !local && !sealed.FleetActive() {
 		return nil, nil
 	}
 	if unreadable {
@@ -55,6 +58,17 @@ func sealBeforeSave(tx *gorm.DB, table string, id uint, cols []sealCol, unreadab
 	for _, c := range cols {
 		v := *c.field
 		if v == "" || sealed.IsSealed(v) {
+			continue
+		}
+		if !local {
+			// This node has no key of its own yet (a member that has not adopted the fleet's): the value is kept as an
+			// envelope for the fleet, which it can open, and is sealed with the local key once that arrives.
+			s, err := sealed.SealRecord(c.kind, c.column, c.key(), v)
+			if err != nil {
+				return nil, err
+			}
+			tx.Statement.SetColumn(c.column, s)
+			out = append(out, sealPending{col: c, plain: v})
 			continue
 		}
 		if id == 0 {
@@ -125,7 +139,7 @@ func sealAfterSave(tx *gorm.DB, table string, id uint, pend []sealPending) error
 // Code that sends a secret must refuse a row with the flag set.
 func sealAfterFind(tx *gorm.DB, table string, id uint, cols []sealCol, unreadable *bool) error {
 	for _, c := range cols {
-		plain, err := sealed.Open(table, c.column, id, *c.field)
+		plain, err := openStored(table, c, id)
 		if err != nil {
 			*c.field = ""
 			if !readsAList(tx) {
@@ -140,6 +154,23 @@ func sealAfterFind(tx *gorm.DB, table string, id uint, cols []sealCol, unreadabl
 	return nil
 }
 
+// openStored opens what a column holds: a value sealed with the local key, an envelope that arrived in a replicated
+// record, or plain text from before sealing.
+func openStored(table string, c sealCol, id uint) (string, error) {
+	if sealed.IsEnvelope(*c.field) {
+		return sealed.OpenRecord(c.kind, c.column, c.key(), *c.field)
+	}
+	return sealed.Open(table, c.column, id, *c.field)
+}
+
+// RawSecret reads a sealed column exactly as it is stored, for a snapshot of a row whose value could not be opened:
+// the envelope text is passed on unchanged rather than an empty value.
+func RawSecret(db *gorm.DB, table, column string, id uint) (string, error) {
+	var v string
+	err := db.Table(table).Unscoped().Where("id = ?", id).Select(column).Scan(&v).Error
+	return v, err
+}
+
 // readsAList reports whether the statement reads many rows into a slice.
 func readsAList(tx *gorm.DB) bool {
 	return reflect.Indirect(reflect.ValueOf(tx.Statement.Dest)).Kind() == reflect.Slice
@@ -150,8 +181,11 @@ func readsAList(tx *gorm.DB) bool {
 func SealColumns(table string, id uint, cols map[string]interface{}, names ...string) error {
 	for _, name := range names {
 		v, ok := cols[name].(string)
-		if !ok || v == "" {
+		if !ok || v == "" || sealed.IsSealed(v) {
 			continue
+		}
+		if !sealed.Active() && sealed.FleetActive() {
+			return fmt.Errorf("%w (%s): this node has no key of its own yet", errSealedWrite, name)
 		}
 		s, err := sealed.Seal(table, name, id, v)
 		if err != nil {

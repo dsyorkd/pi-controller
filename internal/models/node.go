@@ -1,6 +1,7 @@
 package models
 
 import (
+	"github.com/dsyorkd/pi-controller/internal/sealed"
 	"time"
 
 	"gorm.io/gorm"
@@ -113,7 +114,7 @@ func (Node) TableName() string {
 }
 
 func (n *Node) sealCols() []sealCol {
-	return []sealCol{{column: "agent_token", name: "AgentToken", field: &n.AgentToken}}
+	return []sealCol{{column: "agent_token", name: "AgentToken", field: &n.AgentToken, kind: sealed.KindNode, key: func() string { return CanonicalMAC(n.MACAddress) }}}
 }
 
 // sealForWrite swaps the plain agent token for its sealed form while the row is written (see the sealed package).

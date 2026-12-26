@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/sealed"
 )
 
 // NodeIdentity is the part of a node record that is the same on every node:
@@ -67,6 +68,7 @@ func (s NodeStore) Apply(cmd Command) error {
 // local runtime fields alone.
 func upsertIdentity(tx *gorm.DB, id NodeIdentity) error {
 	id.MACAddress = models.CanonicalMAC(id.MACAddress)
+	unwrapNode(&id)
 	// A removed node's row still holds the unique name and MAC; purge it so
 	// the machine, or a replacement under the same name, can come back.
 	if err := tx.Unscoped().
@@ -115,10 +117,14 @@ func (s NodeStore) Snapshot() ([]byte, error) {
 		if n.MACAddress == "" {
 			continue
 		}
+		token, err := recordSecret(s.DB, "nodes", "agent_token", sealed.KindNode, models.CanonicalMAC(n.MACAddress), n.ID, n.SecretUnreadable, n.AgentToken)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, NodeIdentity{
 			Name: n.Name, IPAddress: n.IPAddress, MACAddress: n.MACAddress,
 			Architecture: n.Architecture, Model: n.Model, SerialNumber: n.SerialNumber,
-			CPUCores: n.CPUCores, Memory: n.Memory, AgentToken: n.AgentToken, TLSOnly: n.TLSOnly,
+			CPUCores: n.CPUCores, Memory: n.Memory, AgentToken: token, TLSOnly: n.TLSOnly,
 		})
 	}
 	return json.Marshal(out)

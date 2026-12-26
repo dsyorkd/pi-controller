@@ -32,17 +32,17 @@ var sealedColumns = []sealedColumn{
 
 const (
 	// sealedMarkerKey says that sealing has been on for this database, so a missing key is never a fresh start.
-	sealedMarkerKey = "secrets.sealed"
+	sealedMarkerKey = sealed.SettingMarker
 	// sealCopyPrefix names the database copy taken before the first sealing pass.
 	sealCopyPrefix = "pre-seal"
 	// sealCopyKeep is how long such a copy is kept: it holds the secrets in plain text.
 	sealCopyKeep = 14 * 24 * time.Hour
 	// sealCheckKey is a setting that holds a small known value sealed with the key: if it opens, the key is the right one.
-	sealCheckKey = "secrets.check"
+	sealCheckKey = sealed.SettingCheck
 	// sealCopyPendingKey names the copy taken for a pass that has not finished. While it is set, a start after a
 	// failed pass reuses that copy instead of taking another plain-text copy; it is cleared when the pass succeeds,
 	// so a later pass (after unseal) always gets a fresh copy of the database as it is then.
-	sealCopyPendingKey = "secrets.seal.copy"
+	sealCopyPendingKey = sealed.SettingPendingCopy
 )
 
 // sealingKeyPath is the key file next to the database, or "" for a database in memory.
@@ -54,17 +54,39 @@ func sealingKeyPath(cfg *config.Config) string {
 	return filepath.Join(filepath.Dir(p), "secrets.key")
 }
 
-// countValues counts the non-empty values in the sealed columns that are (sealedOnes) or are not sealed.
-func countValues(db *gorm.DB, sealedOnes bool) (int, error) {
+// valueKind says which stored values a query is about.
+type valueKind int
+
+const (
+	kindPlain    valueKind = iota // text from before sealing
+	kindLocal                     // sealed with this controller's key (sealed:v1:)
+	kindEnvelope                  // an envelope from the replicated log, not yet sealed with the local key (sealed:fleet:)
+	kindSealed                    // either of the last two
+)
+
+// valueCond is the SQL condition for a non-empty value of the given kind in a column.
+func valueCond(column string, k valueKind) string {
+	local := fmt.Sprintf("%s LIKE '%s%%'", column, sealed.Prefix)
+	envelope := fmt.Sprintf("%s LIKE '%s%%'", column, sealed.EnvelopePrefix)
+	switch k {
+	case kindLocal:
+		return local
+	case kindEnvelope:
+		return envelope
+	case kindSealed:
+		return "(" + local + " OR " + envelope + ")"
+	default:
+		return fmt.Sprintf("%s <> '' AND NOT %s AND NOT %s", column, local, envelope)
+	}
+}
+
+// countValues counts the non-empty values of the given kind in the sealed columns.
+func countValues(db *gorm.DB, k valueKind) (int, error) {
 	total := 0
 	for _, c := range sealedColumns {
-		op := "NOT LIKE"
-		if sealedOnes {
-			op = "LIKE"
-		}
 		var n int64
-		q := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s <> '' AND %s %s ?", c.table, c.column, c.column, op)
-		if err := db.Raw(q, sealed.Prefix+"%").Scan(&n).Error; err != nil {
+		q := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s", c.table, valueCond(c.column, k))
+		if err := db.Raw(q).Scan(&n).Error; err != nil {
 			return 0, err
 		}
 		total += int(n)
@@ -91,7 +113,7 @@ func startSealing(cfg *config.Config, db *storage.Database, log logger.Interface
 	if err != nil {
 		return fmt.Errorf("check whether secrets are sealed: %w", err)
 	}
-	have, err := countValues(db.DB(), true)
+	have, err := countValues(db.DB(), kindLocal)
 	if err != nil {
 		return fmt.Errorf("check for sealed secrets: %w", err)
 	}
@@ -118,7 +140,7 @@ func startSealing(cfg *config.Config, db *storage.Database, log logger.Interface
 		}
 	}
 
-	plain, err := countValues(db.DB(), false)
+	plain, err := countValues(db.DB(), kindPlain)
 	if err != nil {
 		return fmt.Errorf("check for secrets stored in plain text: %w", err)
 	}
@@ -161,26 +183,22 @@ var sealPass = sealStored
 // on purpose: the rows are updated one column at a time.
 func sealStored(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		return rewriteColumns(tx, false, func(c sealedColumn, id uint, v string) (string, error) {
+		return rewriteColumns(tx, kindPlain, func(c sealedColumn, id uint, v string) (string, error) {
 			return sealed.Seal(c.table, c.column, id, v)
 		})
 	})
 }
 
-// rewriteColumns walks the non-empty values (sealed ones or plain ones) of every sealed column and writes back
-// what fn returns for each.
-func rewriteColumns(tx *gorm.DB, sealedOnes bool, fn func(c sealedColumn, id uint, v string) (string, error)) error {
-	op := "NOT LIKE"
-	if sealedOnes {
-		op = "LIKE"
-	}
+// rewriteColumns walks the non-empty values of the given kind in every sealed column and writes back what fn
+// returns for each.
+func rewriteColumns(tx *gorm.DB, k valueKind, fn func(c sealedColumn, id uint, v string) (string, error)) error {
 	for _, c := range sealedColumns {
 		var rows []struct {
 			ID uint
 			V  string
 		}
-		q := fmt.Sprintf("SELECT id, %s AS v FROM %s WHERE %s <> '' AND %s %s ?", c.column, c.table, c.column, c.column, op)
-		if err := tx.Raw(q, sealed.Prefix+"%").Scan(&rows).Error; err != nil {
+		q := fmt.Sprintf("SELECT id, %s AS v FROM %s WHERE %s", c.column, c.table, valueCond(c.column, k))
+		if err := tx.Raw(q).Scan(&rows).Error; err != nil {
 			return err
 		}
 		for _, r := range rows {
@@ -240,7 +258,7 @@ func unsealStored(db *gorm.DB, keyPath string) (int, error) {
 	defer sealed.Use(nil)
 	count := 0
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := rewriteColumns(tx, true, func(c sealedColumn, id uint, v string) (string, error) {
+		if err := rewriteColumns(tx, kindLocal, func(c sealedColumn, id uint, v string) (string, error) {
 			count++
 			return sealed.Open(c.table, c.column, id, v)
 		}); err != nil {
@@ -257,7 +275,7 @@ func unsealStored(db *gorm.DB, keyPath string) (int, error) {
 func resetSealed(db *gorm.DB, keyPath string, now time.Time) (int, error) {
 	count := 0
 	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := rewriteColumns(tx, true, func(sealedColumn, uint, string) (string, error) {
+		if err := rewriteColumns(tx, kindSealed, func(sealedColumn, uint, string) (string, error) {
 			count++
 			return "", nil
 		}); err != nil {
@@ -307,7 +325,7 @@ func verifySealKey(db *gorm.DB, keyPath string) error {
 		return nil
 	}
 	failed := 0
-	if err := rewriteColumns(db, true, func(c sealedColumn, id uint, v string) (string, error) {
+	if err := rewriteColumns(db, kindLocal, func(c sealedColumn, id uint, v string) (string, error) {
 		if _, oerr := sealed.Open(c.table, c.column, id, v); oerr != nil {
 			failed++
 		}

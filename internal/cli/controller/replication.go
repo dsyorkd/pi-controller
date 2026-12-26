@@ -15,6 +15,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/sealed"
 	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 )
@@ -58,24 +59,28 @@ func replicationIdentity(cfg *config.Config) (id, addr, dir string, err error) {
 	return id, addr, dir, nil
 }
 
-// checkFleetSecret refuses a weak secret only when a new fleet is being made. A
-// fleet that already runs on a weak one keeps starting, with the warning on every
-// start, so an upgrade never locks anyone out; replace the secret on all nodes
-// when convenient (`pi fleet secret`).
-func checkFleetSecret(path string, newFleet bool, log logger.Interface) error {
-	if newFleet {
-		if _, err := fleetsecret.LoadStrict(path); err != nil {
-			return fmt.Errorf("fleet.secret_file is not good enough for a new fleet: %w (make one with `pi fleet secret`)", err)
-		}
-		return nil
-	}
-	_, warnings, err := fleetsecret.Load(path)
+// checkFleetSecret refuses a weak secret on every member that runs shared fleet data. The secret protects the keys the
+// fleet shares and, now, the secrets in the replicated log, so a member with a weak one would weaken them for all. Nobody
+// is locked out by this: nodes that only gossip keep the warning (see the DNS and gossip start). Make a good one with
+// `pi fleet secret`. It returns the secret.
+func checkFleetSecret(path string) ([]byte, error) {
+	secret, err := fleetsecret.LoadStrict(path)
 	if err != nil {
-		return fmt.Errorf("fleet.secret_file: %w", err)
+		return nil, fmt.Errorf("fleet.secret_file is not good enough for shared fleet data: %w (make one with `pi fleet secret`)", err)
 	}
-	for _, w := range warnings {
-		log.Warn(w)
+	return secret, nil
+}
+
+// recordKeyLabel is the purpose of the key that seals secrets in replicated records.
+const recordKeyLabel = "pi-fleet/records/v1"
+
+// useRecordKey installs the key for secrets in replicated records, derived from the fleet secret.
+func useRecordKey(secret []byte) error {
+	ring, err := sealed.NewKeyring(fleetsecret.Derive(secret, recordKeyLabel))
+	if err != nil {
+		return err
 	}
+	sealed.UseFleet(ring)
 	return nil
 }
 
@@ -96,7 +101,11 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		return nil, err
 	}
 	first := !hasRaftState(dir)
-	if err := checkFleetSecret(cfg.Fleet.SecretFile, first && rc.Bootstrap, log); err != nil {
+	secret, err := checkFleetSecret(cfg.Fleet.SecretFile)
+	if err != nil {
+		return nil, err
+	}
+	if err := useRecordKey(secret); err != nil {
 		return nil, err
 	}
 	if first {

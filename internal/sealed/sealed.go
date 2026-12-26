@@ -53,8 +53,12 @@ func Swap(b Box) Box {
 // Active reports whether new values are sealed.
 func Active() bool { return current.Load() != nil }
 
-// IsSealed reports whether v is a sealed value.
-func IsSealed(v string) bool { return strings.HasPrefix(v, Prefix) }
+// IsLocal reports whether v is sealed with this controller's own key.
+func IsLocal(v string) bool { return strings.HasPrefix(v, Prefix) }
+
+// IsSealed reports whether v is protected already, either way: sealed locally or an envelope for the replicated
+// records. Neither is plain text, and neither is sealed again.
+func IsSealed(v string) bool { return IsLocal(v) || IsEnvelope(v) }
 
 func bind(table, column string, id uint) string {
 	return fmt.Sprintf("pi-controller/%s/%s/%d", table, column, id)
@@ -76,7 +80,10 @@ func Seal(table, column string, id uint, plain string) (string, error) {
 // Open returns the plain value. A value that is not sealed is plaintext from before sealing and is returned as it is.
 // A sealed value that cannot be opened is an error, never an empty string.
 func Open(table, column string, id uint, v string) (string, error) {
-	if !IsSealed(v) {
+	if IsEnvelope(v) {
+		return "", fmt.Errorf("sealed: %s.%s of row %d holds a fleet envelope: open it with OpenRecord", table, column, id)
+	}
+	if !IsLocal(v) {
 		return v, nil
 	}
 	h := current.Load()
@@ -91,4 +98,28 @@ func Open(table, column string, id uint, v string) (string, error) {
 		return "", fmt.Errorf("sealed: %s.%s of row %d cannot be opened: %w", table, column, id, err)
 	}
 	return plain, nil
+}
+
+// Settings that describe this controller's own sealing. They belong to one member and are never replicated, imported
+// or restored from a snapshot: another member's key check would not open with this member's key.
+const (
+	// SettingMarker says that sealing has been on for this database, so a missing key is never a fresh start.
+	SettingMarker = "secrets.sealed"
+	// SettingCheck holds a small known value sealed with the key, to tell a wrong key from a damaged row.
+	SettingCheck = "secrets.check"
+	// SettingPendingCopy names the plain-text database copy taken for a sealing pass that has not finished.
+	SettingPendingCopy = "secrets.seal.copy"
+)
+
+// MemberSettings lists them.
+var MemberSettings = []string{SettingMarker, SettingCheck, SettingPendingCopy}
+
+// IsMemberSetting reports whether key is one of the member's own sealing settings.
+func IsMemberSetting(key string) bool {
+	for _, k := range MemberSettings {
+		if k == key {
+			return true
+		}
+	}
+	return false
 }
