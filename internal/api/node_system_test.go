@@ -596,6 +596,11 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 	} {
 		assert.Equal(t, c.want, post(srv, c.method, c.path, tokens[c.role], "").Code, c.method+" "+c.path+" as "+c.role)
 	}
+	for _, read := range []string{"network"} {
+		for role, want := range map[string]int{"viewer": http.StatusForbidden, "operator": http.StatusForbidden, "admin": http.StatusOK} {
+			assert.Equal(t, want, post(srv, "GET", "/api/v1/nodes/1/system/"+read, tokens[role], "").Code, read+" as "+role)
+		}
+	}
 	assert.Equal(t, []string{"restart nginx.service"}, agent.calls, "only the admin's request reached the agent")
 }
 
