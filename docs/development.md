@@ -1,4 +1,4 @@
-# Getting Started with Development
+# Developing Pi Controller
 
 This guide will walk you through setting up your local development environment for Pi-Controller.
 
@@ -6,9 +6,10 @@ This guide will walk you through setting up your local development environment f
 
 Before you begin, ensure you have the following tools installed on your system:
 
-*   **Go**: Version 1.21 or later.
+*   **Go**: the version in `go.mod` (currently 1.27).
 *   **Make**: A standard `make` utility.
-*   **Docker**: For building and running containerized versions of the application.
+*   **Node.js 22.12 or later**: only to build the web UI into the binary (`make ui`).
+*   **Docker**: only for the container images and some tests.
 *   **Git**: For version control.
 
 ## 1. Clone the Repository
@@ -36,7 +37,7 @@ You can build the `pi-controller` and `pi-agent` binaries for your local system 
 ```sh
 make build
 ```
-The compiled binaries will be placed in the `build/` directory.
+The compiled binaries (`pi`, `pi-controller` and `pi-agent`, named for your OS and CPU) will be placed in the `build/` directory. A plain build has no web UI inside it; run `make ui` first to bundle one (see [Control plane](control-plane.md#web-ui)).
 
 ## 4. Run the Controller
 
@@ -45,7 +46,7 @@ To run the main control plane locally for development, use the `run-controller` 
 ```sh
 make run-controller
 ```
-This will start the `pi-controller` server. By default, it will look for a configuration file and use development settings.
+To skip the production safety defaults (TLS on, for example) while you develop, set `PI_CONTROLLER_ENVIRONMENT=development`. On first start it creates an `admin` account and writes its password to `<data_dir>/initial-admin-password`.
 
 ## 5. Run Tests
 
@@ -54,14 +55,14 @@ To ensure everything is working correctly, run the test suite:
 ```sh
 make test
 ```
-This will execute all unit and integration tests for the project.
+This runs every test with the race detector, so it takes a while. `make test-unit` is the quick one; `make test-all` adds the integration, security, GPIO and API suites.
 
 ## Useful Makefile Targets
 
-The `Makefile.mk` contains many helpful targets for development:
+The `Makefile` contains many helpful targets for development:
 
 *   `make help`: Shows a list of all available targets and their descriptions.
-*   `make build-all`: Cross-compiles the binaries for all supported platforms (Linux, macOS, Windows).
+*   `make build-all`: Cross-compiles the binaries for all supported platforms.
 *   `make lint`: Runs the `golangci-lint` linter to check for code quality issues.
 *   `make test-coverage`: Runs tests and generates an HTML coverage report.
 *   `make docker`: Builds the Docker images for the controller and agent.
