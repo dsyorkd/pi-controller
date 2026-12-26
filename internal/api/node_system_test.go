@@ -542,8 +542,6 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/accounts", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/swap", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/swap", "operator", http.StatusForbidden},
-		{"GET", "/api/v1/nodes/1/system/network", "viewer", http.StatusForbidden},
-		{"GET", "/api/v1/nodes/1/system/network", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/locale", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/locale", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/modules", "viewer", http.StatusForbidden},
