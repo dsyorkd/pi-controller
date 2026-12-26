@@ -41,7 +41,7 @@ type kroute struct {
 	dest   netip.Prefix
 	gw     netip.Addr // the zero Addr for a route on the link itself
 	dev    string
-	metric int
+	metric int32
 }
 
 // readRoutes reads the IPv4 routing table from /proc/net/route, where addresses are little-endian hex. Routes that
@@ -64,7 +64,7 @@ func readRoutes(fs netFS) []kroute {
 		dst, err2 := strconv.ParseUint(fl[1], 16, 32)
 		gw, err3 := strconv.ParseUint(fl[2], 16, 32)
 		mask, err4 := strconv.ParseUint(fl[7], 16, 32)
-		metric, err5 := strconv.Atoi(fl[6])
+		metric, err5 := strconv.ParseInt(fl[6], 10, 32)
 		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || flags&0x1 == 0 {
 			continue
 		}
@@ -75,7 +75,7 @@ func readRoutes(fs netFS) []kroute {
 		}
 		bits := net.IPMask(le(mask).AsSlice())
 		ones, _ := bits.Size()
-		r := kroute{dest: netip.PrefixFrom(le(dst), ones), dev: fl[0], metric: metric}
+		r := kroute{dest: netip.PrefixFrom(le(dst), ones), dev: fl[0], metric: int32(metric)}
 		if flags&0x2 != 0 { // RTF_GATEWAY
 			r.gw = le(gw)
 		}
@@ -92,7 +92,7 @@ func networkRoutes(fs netFS) []*pb.NetworkRoute {
 		if len(out) >= maxRoutesShown {
 			break
 		}
-		nr := &pb.NetworkRoute{Dest: r.dest.String(), Interface: clip(r.dev, 32), Metric: int32(r.metric)}
+		nr := &pb.NetworkRoute{Dest: r.dest.String(), Interface: clip(r.dev, 32), Metric: r.metric}
 		if r.gw.IsValid() {
 			nr.Gateway = r.gw.String()
 		}
@@ -210,7 +210,7 @@ func routeAddRefusal(e sysEnv, w routeWanted) string {
 	linked := false
 	for _, r := range table {
 		if r.gw.IsValid() {
-			if r.dest == w.dest && r.dev == w.dev && r.gw == w.via && r.metric == w.metric {
+			if r.dest == w.dest && r.dev == w.dev && r.gw == w.via && int(r.metric) == w.metric {
 				return "that route is already there"
 			}
 			continue
@@ -282,7 +282,7 @@ func (routeChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.
 		p.Before, p.After = "the route is there", "no route to "+w.dest.String()+" through "+w.dev
 		if r, ok := findRoute(e, w); ok {
 			p.Before = fmt.Sprintf("%s via %s dev %s", r.dest, r.gw, r.dev)
-			p.Steps = []string{strings.Join(ipRouteArgs(routeWanted{dest: r.dest, via: r.gw, dev: r.dev, metric: r.metric}, "del"), " ")}
+			p.Steps = []string{strings.Join(ipRouteArgs(routeWanted{dest: r.dest, via: r.gw, dev: r.dev, metric: int(r.metric)}, "del"), " ")}
 		}
 		p.Warnings = []string{"Traffic to " + w.dest.String() + " then follows the default route, or has none. A network manager or DHCP lease may add the route again by itself. " + lasts}
 	}
@@ -346,7 +346,7 @@ func (routeChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *s
 	if !ok {
 		return fmt.Errorf("the route is gone")
 	}
-	old := routeWanted{dest: r.dest, via: r.gw, dev: r.dev, metric: r.metric}
+	old := routeWanted{dest: r.dest, via: r.gw, dev: r.dev, metric: int(r.metric)}
 	return s.run(ctx, ipRouteArgs(old, "add"), ipRouteArgs(old, "del")...)
 }
 

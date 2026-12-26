@@ -72,7 +72,8 @@ func newRouteNode(t *testing.T) *routeNode {
 		case len(args) >= 6 && args[0] == "route":
 			r := kroute{dest: netip.MustParsePrefix(args[2]), gw: netip.MustParseAddr(args[4]), dev: args[6]}
 			if len(args) >= 9 {
-				r.metric, _ = strconv.Atoi(args[8])
+				m, _ := strconv.ParseInt(args[8], 10, 32)
+				r.metric = int32(m)
 			}
 			if args[1] == "add" {
 				n.rows = append(n.rows, r)
