@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -77,7 +79,9 @@ func (h *CAHandler) Init(c *gin.Context) {
 	var body struct {
 		Name string `json:"name"`
 	}
-	_ = c.ShouldBindJSON(&body)
+	if !bindOptionalJSON(c, &body) {
+		return
+	}
 	root, err := h.svc.Init(strings.TrimSpace(body.Name))
 	if err != nil {
 		respondServiceError(c, h.logger, err, "CA", "Failed to create the CA")
@@ -154,7 +158,9 @@ func (h *CAHandler) Approve(c *gin.Context) {
 	var body struct {
 		TTLDays int `json:"ttl_days"`
 	}
-	_ = c.ShouldBindJSON(&body)
+	if !bindOptionalJSON(c, &body) {
+		return
+	}
 	r, err := h.svc.Approve(c.Param("id"), decider(c), time.Duration(body.TTLDays)*24*time.Hour)
 	if err != nil {
 		respondServiceError(c, h.logger, err, caRequestName, "Failed to approve the request")
@@ -171,7 +177,9 @@ func (h *CAHandler) Deny(c *gin.Context) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = c.ShouldBindJSON(&body)
+	if !bindOptionalJSON(c, &body) {
+		return
+	}
 	r, err := h.svc.Deny(c.Param("id"), decider(c), body.Reason)
 	if err != nil {
 		respondServiceError(c, h.logger, err, caRequestName, "Failed to deny the request")
@@ -215,6 +223,16 @@ func (h *CAHandler) UICertRequest(c *gin.Context) {
 func (h *CAHandler) uiReady(c *gin.Context) bool {
 	if h.ui == nil {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "Not Implemented", "message": "This node cannot serve a certificate from the CA"})
+		return false
+	}
+	return true
+}
+
+// bindOptionalJSON reads a JSON body that may be left out. An empty body is fine; one that cannot be read is
+// answered with 400, so a typo in a field is never taken for "use the default". It reports whether to go on.
+func bindOptionalJSON(c *gin.Context, body any) bool {
+	if err := c.ShouldBindJSON(body); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "The request body is not valid JSON for this action"})
 		return false
 	}
 	return true
