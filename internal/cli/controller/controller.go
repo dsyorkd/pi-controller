@@ -291,7 +291,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 			return errors.Wrapf(err, "failed to share the fleet CA")
 		}
 		raftNode.SetSigner(caSvc.SignRenewal)
-		raftNode.SetForwardGuard(caSvc.GuardWrite)
+		raftNode.SetForwardGuard(replicated.GuardMemberRecords(caSvc.GuardWrite))
 		enrolSvc, eerr := services.NewFleetEnrolService(db, caSvc)
 		if eerr != nil {
 			return errors.Wrapf(eerr, "failed to set up node enrolment")

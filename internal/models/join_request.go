@@ -1,6 +1,7 @@
 package models
 
 import (
+	"github.com/dsyorkd/pi-controller/internal/sealed"
 	"time"
 
 	"gorm.io/gorm"
@@ -42,9 +43,10 @@ type JoinRequest struct {
 	// AgentToken is held only between approval and the node collecting it.
 	AgentToken string `json:"-"`
 	sealing    []sealPending
-	unreadable bool
-	Delivered  bool      `json:"-" gorm:"not null;default:false"`
-	CreatedAt  time.Time `json:"created_at"`
+	// SecretUnreadable is set when the held token could not be opened in a list read.
+	SecretUnreadable bool      `json:"-" gorm:"-"`
+	Delivered        bool      `json:"-" gorm:"not null;default:false"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // ReplacedNode describes the registered node an approval would take over.
@@ -63,13 +65,13 @@ type ReplacedNode struct {
 }
 
 func (r *JoinRequest) sealCols() []sealCol {
-	return []sealCol{{column: "agent_token", name: "AgentToken", field: &r.AgentToken}}
+	return []sealCol{{column: "agent_token", name: "AgentToken", field: &r.AgentToken, kind: sealed.KindJoin, key: func() string { return r.PollHash }}}
 }
 
 // BeforeSave, AfterSave and AfterFind keep the held agent token sealed in the database.
 func (r *JoinRequest) BeforeSave(tx *gorm.DB) error {
 	var err error
-	r.sealing, err = sealBeforeSave(tx, "join_requests", r.ID, r.sealCols(), r.unreadable)
+	r.sealing, err = sealBeforeSave(tx, "join_requests", r.ID, r.sealCols(), r.SecretUnreadable)
 	return err
 }
 
@@ -82,5 +84,5 @@ func (r *JoinRequest) AfterSave(tx *gorm.DB) error {
 
 // AfterFind opens the sealed token.
 func (r *JoinRequest) AfterFind(tx *gorm.DB) error {
-	return sealAfterFind(tx, "join_requests", r.ID, r.sealCols(), &r.unreadable)
+	return sealAfterFind(tx, "join_requests", r.ID, r.sealCols(), &r.SecretUnreadable)
 }

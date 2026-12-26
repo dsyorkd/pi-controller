@@ -69,3 +69,25 @@ func TestJoinWithNoSeedsIsNotAnError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n)
 }
+
+// A change of secret never splits the membership when every node holds both keys first: a node that has made the new key
+// primary still reads the old one, and a node that still sends with the old key reads the new one.
+func TestNodesOnTwoGenerationsOfTheGossipKeyStillFindEachOther(t *testing.T) {
+	oldKey := []byte("0123456789abcdef")
+	newKey := []byte("fedcba9876543210")
+	a, err := Start(Config{Name: "pi-03", BindAddr: "127.0.0.1", Port: 17954, SecretKey: newKey, OtherKeys: [][]byte{oldKey}, Meta: Meta{Serves: true}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = a.Leave() })
+	b, err := Start(Config{Name: "pi-04", BindAddr: "127.0.0.1", Port: 17955, SecretKey: oldKey, OtherKeys: [][]byte{newKey}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Leave() })
+
+	n, err := b.Join([]string{"127.0.0.1:17954"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	require.Eventually(t, func() bool { return len(a.Members()) == 2 && len(b.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
+
+	c := start(t, "pi-05", 17956, false, []byte("aaaaaaaaaaaaaaaa"))
+	_, err = c.Join([]string{"127.0.0.1:17954"})
+	assert.Error(t, err, "a key that is in neither generation is still refused")
+}

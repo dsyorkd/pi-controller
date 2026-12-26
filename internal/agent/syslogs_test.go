@@ -113,3 +113,20 @@ func TestControlCharactersInALogMessageAreDropped(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "a[31mred text", r.Entries[0].Message)
 }
+
+func TestAnEntrySourceIsItsServiceNotTheScopeItRanIn(t *testing.T) {
+	for _, c := range []struct {
+		unit, ident, want string
+	}{
+		{"ssh.service", "sshd", "ssh.service"},
+		{"cron.service", "", "cron.service"},
+		{"init.scope", "systemd", "systemd"},
+		{"init.scope", "pictl-real", "pictl-real"},
+		{"session-3.scope", "sudo", "sudo"},
+		{"", "kernel", "kernel"},
+		{"", "", ""},
+		{"init.scope", "", "init.scope"},
+	} {
+		assert.Equal(t, c.want, journalSource(journalEntry{Unit: c.unit, Ident: c.ident}), "%s / %s", c.unit, c.ident)
+	}
+}

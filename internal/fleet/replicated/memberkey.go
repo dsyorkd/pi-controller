@@ -1,0 +1,53 @@
+package replicated
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Records the fleet keeps about its members' own keys, as shared settings.
+const (
+	// MemberKeyPrefix is followed by a member's id: its public key for receiving a secret sealed to it.
+	MemberKeyPrefix = "fleet.member.key."
+	// SecretAckPrefix is followed by a member's id: how far that member has got in a change of the fleet secret.
+	SecretAckPrefix = "fleet.secret.ack."
+	// SecretWrapPrefix is followed by a member's id: the new fleet secret sealed to that member's key.
+	SecretWrapPrefix = "fleet.secret.wrap."
+	// SecretRotationKey is the record that says a change of the fleet secret is under way and how far it has got.
+	SecretRotationKey = "fleet.secret.rotation"
+)
+
+// GuardMemberRecords wraps a forward guard with the rules for the records above. A forwarded write is accepted only
+// when the member that sent it is the member the record is about (its key, its own acknowledgement); the rotation record
+// and the wraps are written by the leader alone, so a forwarded write to them is refused. The id comes from the
+// certificate the member connected with, which the transport has already checked against the fleet CA and the revoked
+// list, so a member's key counts only if that certificate wrote it.
+func GuardMemberRecords(next ForwardGuard) ForwardGuard {
+	return func(peerID string, cmd Command) error {
+		switch cmd.Type {
+		case CmdSetSetting, CmdDeleteSetting, CmdConsumeSetting, CmdClaimSetting:
+			if err := checkMemberRecord(peerID, cmd.Key); err != nil {
+				return err
+			}
+		}
+		if next == nil {
+			return nil
+		}
+		return next(peerID, cmd)
+	}
+}
+
+func checkMemberRecord(peerID, key string) error {
+	for _, prefix := range []string{MemberKeyPrefix, SecretAckPrefix} {
+		if strings.HasPrefix(key, prefix) {
+			if peerID == "" || strings.TrimPrefix(key, prefix) != peerID {
+				return fmt.Errorf("replicated: only member %q may change %s", strings.TrimPrefix(key, prefix), key)
+			}
+			return nil
+		}
+	}
+	if key == SecretRotationKey || strings.HasPrefix(key, SecretWrapPrefix) {
+		return fmt.Errorf("replicated: only the leader may change %s", key)
+	}
+	return nil
+}

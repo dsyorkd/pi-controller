@@ -1,6 +1,7 @@
 package models
 
 import (
+	"github.com/dsyorkd/pi-controller/internal/sealed"
 	"time"
 
 	"gorm.io/gorm"
@@ -99,8 +100,8 @@ func (Cluster) TableName() string {
 
 func (c *Cluster) sealCols() []sealCol {
 	return []sealCol{
-		{column: "kube_config", name: "KubeConfig", field: &c.KubeConfig},
-		{column: "node_token", name: "NodeToken", field: &c.NodeToken},
+		{column: "kube_config", name: "KubeConfig", field: &c.KubeConfig, kind: sealed.KindCluster, key: func() string { return c.Name }},
+		{column: "node_token", name: "NodeToken", field: &c.NodeToken, kind: sealed.KindCluster, key: func() string { return c.Name }},
 	}
 }
 

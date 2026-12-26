@@ -320,6 +320,9 @@ func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 	}
 	cmd.V = have
 	cmd.Need = 0 // checked above; the log records the format actually used
+	if err := wrapSecrets(&cmd); err != nil {
+		return 0, err
+	}
 	data, err := json.Marshal(cmd)
 	if err != nil {
 		return 0, err
