@@ -18,7 +18,7 @@ node's service without the control plane taking the node out of its cluster. Det
 are in [Upgrading and removing nodes](agent-lifecycle.md).
 
 Before you start, copy the data directory of the node that serves the UI
-(`/var/lib/pi-controller` by default) while the controller is stopped. The
+(`/var/lib/pi` on a node set up with `pi install-server`) while the controller is stopped. The
 database file is the whole state, and a newer version may change it in a way an
 older one cannot read.
 
