@@ -471,7 +471,7 @@ message PackageRemoval {
 
 // SystemChange is one typed change to a node's time, name or DNS settings.
 message SystemChange {
-  string kind = 1;                 // hostname, timezone, ntp, dns, network, mount or firewall
+  string kind = 1;                 // hostname, timezone, ntp, dns, network, mount, firewall ... or mac (SELinux and AppArmor)
   string hostname = 2;
   string timezone = 3;
   repeated string ntp_servers = 4;
@@ -536,6 +536,8 @@ message SystemChange {
   string cert_fingerprint = 63;  // remove: the SHA-256 of a certificate that was added from here
   string jail_setting = 64;      // security action fail2ban_set or fail2ban_reset: bantime, findtime or maxretry
   string jail_value = 65;        // fail2ban_set: the number (seconds for the two times)
+  string mac_action = 66;        // kind "mac": aa_complain or aa_enforce (an AppArmor profile's mode)
+  string mac_name = 67;          // kind "mac": the profile's name as the kernel lists it
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.

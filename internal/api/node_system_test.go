@@ -1488,6 +1488,21 @@ func TestTheWifiViewIsAdminOnlyAndReadOnly(t *testing.T) {
 	assert.Zero(t, n)
 }
 
+func TestAnAppArmorModeChangeCarriesItsFieldsToTheAgent(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"mac","mac_action":"aa_complain","mac_name":"/usr/sbin/cupsd"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "mac", c.Kind)
+	assert.Equal(t, "aa_complain", c.MacAction)
+	assert.Equal(t, "/usr/sbin/cupsd", c.MacName)
+	long := `{"kind":"mac","mac_action":"aa_complain","mac_name":"` + strings.Repeat("a", 300) + `"}`
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", long).Code)
+}
+
 func TestLatestChangeIsEmptyForANodeNothingHasChanged(t *testing.T) {
 	agent := &fakeSystemAgent{}
 	srv, db := systemServer(t, agent)
