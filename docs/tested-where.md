@@ -17,7 +17,10 @@ noted), against the real program, in a throw-away container or runner.
 | Cluster explorer, Helm charts and a fleet of three processes, on a real K3s | `End-to-end on a real K3s` |
 | The agent installs and removes a real K3s | `The agent installs and removes a real K3s` |
 | Firewall changes (ufw, nftables) and SSH changes with rollback | `Node changes on the real firewall and SSH tools` |
-| Partitions, LVM volumes, RAID arrays and AppArmor mode, on loop devices | same job; no real disk is touched |
+| Partitions, LVM volumes, RAID arrays, disk layout, disk formatting and AppArmor mode, on loop devices | same job; no real disk is touched |
+| User accounts and sudo rules, trusted certificates (on Ubuntu 24.04 and Debian 12), the security view and automatic updates | same job |
+| Network changes with netplan, ifupdown and dhcpcd | same job |
+| Scheduled jobs and logs, locale, and the system journal's size and age limits, on real systemd and journald | `Jobs, logs, locale and journal limits on real systemd` |
 | Network changes on systemd-networkd | `Network changes on real systemd-networkd` |
 | Installers keep running when the agent stops | `Installers survive the agent on real systemd` |
 | Fleet DNS (DNS-SD) against a real BIND server | `DNS-SD against a real DNS server` |
@@ -29,10 +32,13 @@ noted), against the real program, in a throw-away container or runner.
 
 These tests drive the real tool when asked (`PI_*_REAL=1`) and were run by hand in
 an Ubuntu container while the feature was written. CI does not run them, so a later
-change could break them unnoticed: accounts and sudoers, scheduled jobs and logs,
-Wi-Fi, swap, certificates, locale, disk formatting and file systems, security
-settings, netplan, NetworkManager, ifupdown and dhcpcd networking. Only Ubuntu was
-used, so Debian, Fedora and other systems are untested for these.
+change could break them unnoticed: swap files, Wi-Fi, NetworkManager network
+changes and the Samba file server. They need a loop-mounted file system, a running
+NetworkManager or Docker with a Samba client, which the CI jobs above do not
+provide yet.
+
+Everything the CI jobs cover was run on Ubuntu 24.04, and the account and
+certificate tests on Debian 12 too. Fedora and other systems are untested.
 
 ## Run on real boards before 22 December
 
