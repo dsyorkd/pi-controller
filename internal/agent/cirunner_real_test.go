@@ -92,7 +92,7 @@ func TestRealCIJob(t *testing.T) {
 	require.Equal(t, pb.AppPhase_APP_PHASE_RUNNING, st.Phase, st.Message)
 	gitURL := "http://" + node + ":" + web
 
-	call := func(method, path, body string) (int, []byte) {
+	call := gitCall(func(method, path, body string) (int, []byte) {
 		req, err := http.NewRequest(method, gitURL+path, strings.NewReader(body))
 		require.NoError(t, err)
 		req.SetBasicAuth("owner", pass)
@@ -102,36 +102,8 @@ func TestRealCIJob(t *testing.T) {
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, b
-	}
-	var token string
-	var seen []string
-	for try := 0; try < 15 && token == ""; try++ {
-		seen = seen[:0]
-		for _, try := range []struct{ method, path string }{
-			{"POST", "/api/v1/admin/actions/runners/registration-token"},
-			{"GET", "/api/v1/admin/actions/runners/registration-token"},
-			{"POST", "/api/v1/admin/runners/registration-token"},
-			{"GET", "/api/v1/admin/runners/registration-token"},
-			{"POST", "/api/v1/user/actions/runners/registration-token"},
-			{"GET", "/api/v1/user/actions/runners/registration-token"},
-		} {
-			code, b := call(try.method, try.path, "")
-			if code != 200 && code != 201 {
-				seen = append(seen, fmt.Sprintf("%s %s: %d %.120s", try.method, try.path, code, b))
-				continue
-			}
-			var r struct {
-				Token string `json:"token"`
-			}
-			require.NoError(t, json.Unmarshal(b, &r))
-			token = r.Token
-			break
-		}
-		if token == "" {
-			time.Sleep(2 * time.Second)
-		}
-	}
-	require.NotEmpty(t, token, "the Git server gave no runner registration token: %v", seen)
+	})
+	token := realRunnerToken(t, call)
 
 	// Turn build jobs on through the agent: the real guard, the real runner image, the real sign-in. The pull goes
 	// through the same retries as the checks that prove the runner, because the registries turn CI runners away now and then.
@@ -199,41 +171,7 @@ func TestRealCIJob(t *testing.T) {
 	require.Equal(t, 201, code, string(b))
 
 	// Wait for both jobs. Anything but success is a failure of the whole feature, with the runner's log to read.
-	deadline := time.Now().Add(10 * time.Minute)
-	var last string
-	for time.Now().Before(deadline) {
-		code, b = call("GET", "/api/v1/repos/owner/ci-demo/actions/tasks", "")
-		if code == 200 {
-			var r struct {
-				Runs []struct {
-					Name   string `json:"name"`
-					Status string `json:"status"`
-				} `json:"workflow_runs"`
-			}
-			require.NoError(t, json.Unmarshal(b, &r))
-			last = string(b)
-			done, ok := 0, 0
-			for _, run := range r.Runs {
-				switch run.Status {
-				case "success":
-					done++
-					ok++
-				case "failure", "cancelled", "skipped":
-					done++
-				}
-			}
-			if done >= 2 {
-				if ok < 2 {
-					dump()
-				}
-				assert.GreaterOrEqual(t, ok, 2, "both jobs should pass: %s", last)
-				return
-			}
-		}
-		time.Sleep(10 * time.Second)
-	}
-	dump()
-	require.Fail(t, fmt.Sprintf("the jobs did not finish in time; last answer: %s", last))
+	waitForRealJobs(t, call, dump)
 }
 
 // pullDockerFromAny pulls the same digest from each registry in turn, with a few rounds and pauses, and returns the
@@ -272,4 +210,68 @@ func (s sayingRunner) Run(ctx context.Context, env []string, name string, args .
 		s.t.Logf("the sign-in said (end of its output): %s", tail)
 	}
 	return out, err
+}
+
+// gitCall asks the Git server's API as its administrator.
+type gitCall func(method, path, body string) (int, []byte)
+
+// realRunnerToken asks the Git server for a runner registration token, waiting for it to be ready.
+func realRunnerToken(t *testing.T, call gitCall) string {
+	t.Helper()
+	var seen string
+	for try := 0; try < 15; try++ {
+		code, b := call("POST", "/api/v1/admin/actions/runners/registration-token", "")
+		if code == 200 || code == 201 {
+			var r struct {
+				Token string `json:"token"`
+			}
+			require.NoError(t, json.Unmarshal(b, &r))
+			if r.Token != "" {
+				return r.Token
+			}
+		}
+		seen = fmt.Sprintf("%d %.120s", code, b)
+		time.Sleep(2 * time.Second)
+	}
+	require.FailNow(t, "the Git server gave no runner registration token: "+seen)
+	return ""
+}
+
+// waitForRealJobs waits until the two jobs of the real workflow are over and both passed. The dump says why when not.
+func waitForRealJobs(t *testing.T, call gitCall, dump func()) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Minute)
+	var last string
+	for time.Now().Before(deadline) {
+		code, b := call("GET", "/api/v1/repos/owner/ci-demo/actions/tasks", "")
+		if code == 200 {
+			var r struct {
+				Runs []struct {
+					Status string `json:"status"`
+				} `json:"workflow_runs"`
+			}
+			require.NoError(t, json.Unmarshal(b, &r))
+			last = string(b)
+			done, ok := 0, 0
+			for _, run := range r.Runs {
+				switch run.Status {
+				case "success":
+					done++
+					ok++
+				case "failure", "cancelled", "skipped":
+					done++
+				}
+			}
+			if done >= 2 {
+				if ok < 2 {
+					dump()
+				}
+				assert.GreaterOrEqual(t, ok, 2, "both jobs should pass: %s", last)
+				return
+			}
+		}
+		time.Sleep(10 * time.Second)
+	}
+	dump()
+	require.Fail(t, fmt.Sprintf("the jobs did not finish in time; last answer: %s", last))
 }
