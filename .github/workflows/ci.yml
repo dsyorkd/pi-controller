@@ -252,6 +252,33 @@ jobs:
       - name: Run the real-tool tests
         run: test/real/run.sh
 
+  browser:
+    name: Node page in a real browser
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.x
+
+      - name: Build the web UI
+        # The UI commit comes from UI_VERSION
+        run: make ui
+
+      # Starts the real controller with that UI and one real agent (as root, through sudo, on this throw-away VM),
+      # signs in with the Google Chrome the runner already has, opens the node page, goes through every tab and makes
+      # and undoes one change to /etc/hosts. It fails on console errors, failed requests or a tab that shows an error.
+      - name: Run the node page in a browser
+        run: test/browser/run.sh
+
   real-systemd:
     name: Installers survive the agent on real systemd
     runs-on: ubuntu-latest

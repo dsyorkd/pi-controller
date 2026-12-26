@@ -133,6 +133,7 @@ func TestCIRunnerEnableInstallsRegistersAndStartsItBehindTheGuard(t *testing.T) 
 	podman, err := os.ReadFile(filepath.Join(c.g.p.systemd, ciPodmanUnit))
 	require.NoError(t, err)
 	assert.Contains(t, string(podman), "Requires=user@1500.service "+ciRulesUnit, "the socket never exists without the rules")
+	assert.Contains(t, string(podman), "ExecStartPre=/bin/mkdir -p /run/user/1500/podman\n", "Podman does not make the folder its socket goes in")
 	assert.True(t, n.ran("systemctl enable --now "+ciRunnerUnit))
 
 	status := c.Status(context.Background())
