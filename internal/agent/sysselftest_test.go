@@ -209,3 +209,23 @@ func TestOnlyAbortedTestsLeaveNoLastResult(t *testing.T) {
 	assert.False(t, h.LastSelfTestFailed)
 	assert.Equal(t, "ok", h.Verdict)
 }
+
+func TestARunningTestDoesNotHideAnOlderFailedOne(t *testing.T) {
+	// smartctl marks the line of a running test "passed": true, with the percent left
+	ata := []byte(`{"model_name":"D","device":{"protocol":"ATA"},"smart_status":{"passed":true},
+	 "ata_smart_data":{"self_test":{"status":{"value":249,"string":"in progress, 90% remaining","remaining_percent":90}},"capabilities":{"self_tests_supported":true}},
+	 "ata_smart_self_test_log":{"standard":{"table":[
+	  {"type":{"string":"Extended offline"},"status":{"string":"Self-test routine in progress","passed":true,"remaining_percent":90},"lifetime_hours":1400},
+	  {"type":{"string":"Short offline"},"status":{"string":"Completed: read failure","passed":false},"lifetime_hours":1300}]}}}`)
+	h := parseDiskHealth("/dev/sda", ata)
+	assert.True(t, h.SelfTestRunning)
+	assert.True(t, h.LastSelfTestFailed)
+	assert.Contains(t, h.LastSelfTest, "read failure")
+	assert.Equal(t, "failing", h.Verdict)
+
+	// the same by its words alone, when the percent is not given
+	words := strings.Replace(string(ata), `,"remaining_percent":90},"lifetime_hours":1400`, `},"lifetime_hours":1400`, 1)
+	h = parseDiskHealth("/dev/sda", []byte(words))
+	assert.True(t, h.LastSelfTestFailed)
+	assert.Contains(t, h.LastSelfTest, "read failure")
+}

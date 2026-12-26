@@ -29,10 +29,17 @@ type smartTestEntry struct {
 		String string `json:"string"`
 	} `json:"type"`
 	Status struct {
-		String string `json:"string"`
-		Passed *bool  `json:"passed"`
+		String    string `json:"string"`
+		Passed    *bool  `json:"passed"`
+		Remaining *int32 `json:"remaining_percent"`
 	} `json:"status"`
 	Hours int64 `json:"lifetime_hours"`
+}
+
+// running says whether this log line is the test that is running now. smartctl gives such a line a "passed" of true,
+// so it has to be recognised by its own words and its percent left.
+func (t smartTestEntry) running() bool {
+	return t.Status.Remaining != nil || strings.Contains(strings.ToLower(t.Status.String), "in progress")
 }
 
 type nvmeTestEntry struct {
@@ -95,7 +102,7 @@ func fillSelfTest(h *pb.DiskHealth, j *smartSelfTestJSON) {
 	for _, t := range j.ATALog.Standard.Table {
 		// Only a test that ran to its end says anything about the disk: the newest of those is the last one. A running
 		// test has no result yet, and an aborted or interrupted one (no verdict from the disk) must not hide an older failure.
-		if t.Status.Passed == nil {
+		if t.Status.Passed == nil || t.running() {
 			continue
 		}
 		h.LastSelfTest = fmt.Sprintf("%s, %s, at %d power-on hours", t.Type.String, strings.ToLower(t.Status.String), t.Hours)
