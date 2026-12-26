@@ -81,8 +81,8 @@ func watchdogOurs(e sysEnv) (secs int32, ok bool) {
 	return secs, true
 }
 
-// watchdogOthers lists the other files that set the watchdog, and those that sort after ours and so win.
-func watchdogOthers(e sysEnv) (all, later []string) {
+// watchdogConfFiles lists the files systemd reads its manager settings from, in the order it reads them.
+func watchdogConfFiles(e sysEnv) []string {
 	files := []string{"/etc/systemd/system.conf"}
 	for _, d := range []string{watchdogDir, "/run/systemd/system.conf.d", "/usr/lib/systemd/system.conf.d"} {
 		m, _ := filepath.Glob(e.fs.path(d) + "/*.conf")
@@ -91,22 +91,32 @@ func watchdogOthers(e sysEnv) (all, later []string) {
 		}
 	}
 	sort.Strings(files)
-	for _, f := range files {
-		if f == watchdogDropin {
+	return files
+}
+
+// setsWatchdog says whether a settings file (a small one) has a watchdog line.
+func setsWatchdog(e sysEnv, f string) bool {
+	b, err := os.ReadFile(e.fs.path(f))
+	if err != nil || len(b) > 256<<10 {
+		return false
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if watchdogKeys.MatchString(l) {
+			return true
+		}
+	}
+	return false
+}
+
+// watchdogOthers lists the other files that set the watchdog, and those that sort after ours and so win.
+func watchdogOthers(e sysEnv) (all, later []string) {
+	for _, f := range watchdogConfFiles(e) {
+		if f == watchdogDropin || !setsWatchdog(e, f) {
 			continue
 		}
-		b, err := os.ReadFile(e.fs.path(f))
-		if err != nil || len(b) > 256<<10 {
-			continue
-		}
-		for _, l := range strings.Split(string(b), "\n") {
-			if watchdogKeys.MatchString(l) {
-				all = append(all, f)
-				if strings.HasPrefix(f, watchdogDir+"/") && filepath.Base(f) > filepath.Base(watchdogDropin) {
-					later = append(later, f)
-				}
-				break
-			}
+		all = append(all, f)
+		if strings.HasPrefix(f, watchdogDir+"/") && filepath.Base(f) > filepath.Base(watchdogDropin) {
+			later = append(later, f)
 		}
 	}
 	return all, later
