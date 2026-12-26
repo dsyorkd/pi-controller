@@ -1252,6 +1252,17 @@ func TestTheNetworkViewListsInterfacesAndRoutes(t *testing.T) {
 	assert.Contains(t, body, "10.20.0.0/16")
 }
 
+func TestASelfTestChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"smart","smart_action":"start_long","smart_dev":"/dev/sda"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	require.NotNil(t, agent.lastChange)
+	assert.Equal(t, "start_long", agent.lastChange.SmartAction)
+	assert.Equal(t, "/dev/sda", agent.lastChange.SmartDev)
+}
+
 func TestTheLocaleViewIsAdminOnlyAndALocaleChangeCarriesItsFields(t *testing.T) {
 	agent := &fakeSystemAgent{}
 	srv, db := systemServer(t, agent)
