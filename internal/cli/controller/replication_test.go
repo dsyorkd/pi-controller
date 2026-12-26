@@ -164,7 +164,8 @@ func TestLoginKeyAndStoredSecretsKeyAreSharedWithAJoiner(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	for _, s := range []*side{seed, join} {
-		require.NoError(t, startSecretSync(ctx, s.cfg, s.db, services.RaftReplicator{Node: s.node}, s.node, s.am, log))
+		_, serr := startSecretSync(ctx, s.cfg, s.db, services.RaftReplicator{Node: s.node}, s.node, s.am, log)
+		require.NoError(t, serr)
 	}
 	require.NoError(t, seed.node.AddVoter("pi-04", "127.0.0.1:18541"))
 

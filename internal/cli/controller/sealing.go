@@ -243,7 +243,29 @@ var envelopeSource = map[string]struct{ kind, keyColumn string }{
 // convertEnvelopes opens the values stored as the fleet's envelopes and writes them back sealed with the local key
 // (toLocal) or as plain text. A value it cannot open is left as it is and counted.
 func convertEnvelopes(db *gorm.DB, toLocal bool) (converted, left int, err error) {
-	if toLocal && !sealed.Active() {
+	mode := envelopesToPlain
+	if toLocal {
+		mode = envelopesToLocal
+	}
+	return rewriteEnvelopes(db, mode)
+}
+
+// resealEnvelopes writes the values stored as the fleet's envelopes again under the fleet's current key, so that an older
+// key can be dropped.
+func resealEnvelopes(db *gorm.DB) (converted, left int, err error) {
+	return rewriteEnvelopes(db, envelopesToCurrentKey)
+}
+
+type envelopeMode int
+
+const (
+	envelopesToPlain envelopeMode = iota
+	envelopesToLocal
+	envelopesToCurrentKey
+)
+
+func rewriteEnvelopes(db *gorm.DB, mode envelopeMode) (converted, left int, err error) {
+	if mode == envelopesToLocal && !sealed.Active() {
 		return 0, 0, nil // no local key yet: they stay envelopes, which are not plain text
 	}
 	for _, c := range sealedColumns {
@@ -263,8 +285,12 @@ func convertEnvelopes(db *gorm.DB, toLocal bool) (converted, left int, err error
 				key = models.CanonicalMAC(key)
 			}
 			value, oerr := sealed.OpenRecord(src.kind, c.column, key, r.V)
-			if oerr == nil && toLocal {
+			switch {
+			case oerr != nil:
+			case mode == envelopesToLocal:
 				value, oerr = sealed.Seal(c.table, c.column, r.ID, value)
+			case mode == envelopesToCurrentKey:
+				value, oerr = sealed.SealRecord(src.kind, c.column, key, value)
 			}
 			if oerr != nil {
 				left++

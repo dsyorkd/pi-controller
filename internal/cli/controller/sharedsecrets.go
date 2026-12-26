@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -14,7 +15,9 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/config"
+	"github.com/dsyorkd/pi-controller/internal/fleet"
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
+	"github.com/dsyorkd/pi-controller/internal/fleet/rotation"
 	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
@@ -45,9 +48,13 @@ type sharedSecrets struct {
 	jwtPath string
 	keyPath string
 	log     logger.Interface
+	// rot runs a change of the fleet secret; set by attachRotation once the rest of the controller is up.
+	rot atomic.Pointer[rotation.Engine]
 	// memberID and memberKey are this member's id and its public key (base64), published so a secret can be sealed to it.
-	memberID  string
-	memberKey string
+	memberID   string
+	memberKey  string
+	memberPriv *ca.HolderKey
+	secretFile string
 	// afterKeyAdopted runs when this member has replaced its secrets.key with the fleet's.
 	afterKeyAdopted func()
 }
@@ -63,7 +70,10 @@ func fleetSecretBox(secretFile string) (*services.SecretBox, error) {
 	return services.NewSecretBoxFromKey(keys.DeriveAll(sharedSecretsLabel)[0])
 }
 
-const sharedSecretsLabel = "pi-fleet/shared-secrets/v2"
+const (
+	sharedSecretsLabel = "pi-fleet/shared-secrets/v2"
+	caSealLabel        = "pi-fleet/ca-seal/v2"
+)
 
 // olderSecretBoxes open what was sealed under earlier generations of the fleet secret.
 func olderSecretBoxes(secretFile string) ([]*services.SecretBox, error) {
@@ -94,15 +104,15 @@ func legacySecretBox(secretFile string) (*services.SecretBox, error) {
 // startSecretSync shares the signing and stored-secrets keys until ctx ends.
 // The first node publishes its own; every other node adopts the fleet's.
 func startSecretSync(ctx context.Context, cfg *config.Config, db *storage.Database, repl services.Replicator,
-	node *replicated.Node, auth *middleware.AuthManager, log logger.Interface) error {
+	node *replicated.Node, auth *middleware.AuthManager, log logger.Interface) (*sharedSecrets, error) {
 	box, err := fleetSecretBox(cfg.Fleet.SecretFile)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	old, _ := legacySecretBox(cfg.Fleet.SecretFile)
 	older, err := olderSecretBoxes(cfg.Fleet.SecretFile)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s := &sharedSecrets{legacy: old, older: older,
 		db: db, repl: repl, node: node, auth: auth, box: box, seed: cfg.Fleet.Replication.Bootstrap, log: log,
@@ -114,7 +124,7 @@ func startSecretSync(ctx context.Context, cfg *config.Config, db *storage.Databa
 		}
 	}
 	if err := s.useMemberKey(cfg); err != nil {
-		return err
+		return nil, err
 	}
 	if os.Getenv("PI_CONTROLLER_JWT_SECRET") != "" {
 		s.jwtPath = "" // pinned by the environment on every node
@@ -123,7 +133,7 @@ func startSecretSync(ctx context.Context, cfg *config.Config, db *storage.Databa
 		s.keyPath = filepath.Join(filepath.Dir(p), "secrets.key")
 		// The first node needs the key to exist before it can share it.
 		if _, err := services.NewSecretBox(s.keyPath); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	go func() {
@@ -138,7 +148,7 @@ func startSecretSync(ctx context.Context, cfg *config.Config, db *storage.Databa
 			}
 		}
 	}()
-	return nil
+	return s, nil
 }
 
 // memberKeyDir is where this member keeps the private half of its key for receiving sealed secrets.
@@ -154,7 +164,7 @@ func (s *sharedSecrets) useMemberKey(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("member key: %w", err)
 	}
-	s.memberID, s.memberKey = id, base64.StdEncoding.EncodeToString(k.Public())
+	s.memberID, s.memberKey, s.memberPriv, s.secretFile = id, base64.StdEncoding.EncodeToString(k.Public()), k, cfg.Fleet.SecretFile
 	return nil
 }
 
@@ -177,7 +187,94 @@ func (s *sharedSecrets) publishMemberKey() error {
 	return err
 }
 
+// rotationParts are what a change of the fleet secret needs from the rest of the controller.
+type rotationParts struct {
+	// revoke revokes the certificates issued for a node id.
+	revoke func(id string) (int, error)
+	// ca holds the shared root; gossip is the running gossip, or nil.
+	ca     *services.CAService
+	gossip *fleet.Fleet
+}
+
+// attachRotation lets this member take part in a change of the fleet secret. The engine runs on every tick.
+func (s *sharedSecrets) attachRotation(p rotationParts) *rotation.Engine {
+	host := rotationHost{
+		selfID: s.memberID, secretFile: s.secretFile, db: s.db.DB(), repl: s.repl, node: s.node, key: s.memberPriv,
+		revoke: p.revoke,
+		apply:  func(ks *fleetsecret.Keyset) error { return s.applyKeyset(ks, p) },
+		reseal: func() error { return s.resealAll(p) },
+		snapshot: func() error {
+			if _, left, err := resealEnvelopes(s.db.DB()); err != nil {
+				return err
+			} else if left > 0 {
+				s.log.WithField("values", left).Warn("Some sealed values could not be sealed again under the new key")
+			}
+			return s.node.ForceSnapshot()
+		},
+	}
+	eng := rotation.New(newRotationEnv(host))
+	s.rot.Store(eng)
+	return eng
+}
+
+// applyKeyset installs a keyset in every keyring this process holds: gossip, the replicated records, the shared
+// secrets box and the certificate authority's seal. It runs on the tick goroutine, like every use of s.box.
+func (s *sharedSecrets) applyKeyset(ks *fleetsecret.Keyset, p rotationParts) error {
+	if err := useRecordKey(ks); err != nil {
+		return err
+	}
+	if p.gossip != nil {
+		var others [][]byte
+		for _, old := range ks.Older() {
+			others = append(others, fleetsecret.GossipKey(old))
+		}
+		if err := p.gossip.SetKeys(fleetsecret.GossipKey(ks.Current().Secret), others...); err != nil {
+			return err
+		}
+	}
+	keys := ks.DeriveAll(sharedSecretsLabel)
+	box, err := services.NewSecretBoxFromKey(keys[0])
+	if err != nil {
+		return err
+	}
+	var older []*services.SecretBox
+	for _, k := range keys[1:] {
+		b, err := services.NewSecretBoxFromKey(k)
+		if err != nil {
+			return err
+		}
+		older = append(older, b)
+	}
+	s.box, s.older = box, older
+	if p.ca != nil {
+		seal := ks.DeriveAll(caSealLabel)
+		p.ca.SetSealingSecret(seal[0], seal[1:]...)
+	}
+	return nil
+}
+
+// resealAll writes the shared secrets and the CA root again under the current generation.
+func (s *sharedSecrets) resealAll(p rotationParts) error {
+	for _, item := range []struct{ setting, path string }{{settingSharedJWT, s.jwtPath}, {settingSharedKey, s.keyPath}} {
+		if item.path == "" {
+			continue
+		}
+		if err := s.sync(item.setting, item.path); err != nil {
+			return err
+		}
+	}
+	if p.ca != nil {
+		return p.ca.ResealShared()
+	}
+	return nil
+}
+
 func (s *sharedSecrets) tick() {
+	if eng := s.rot.Load(); eng != nil && s.node.CaughtUp() {
+		if err := eng.Step(); err != nil {
+			s.log.WithError(err).Warn("A change of the fleet secret could not take its next step; it is tried again")
+		}
+	}
 	if err := s.publishMemberKey(); err != nil {
 		s.log.WithError(err).Warn("Could not publish this member's key to the fleet")
 	}

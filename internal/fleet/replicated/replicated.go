@@ -514,6 +514,24 @@ func (n *Node) WaitLeader(timeout time.Duration) error {
 	return nil
 }
 
+// MemberIDs lists the ids of the nodes in the group's current membership.
+func (n *Node) MemberIDs() ([]string, error) {
+	f := n.r.GetConfiguration()
+	if err := f.Error(); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, s := range f.Configuration().Servers {
+		ids = append(ids, string(s.ID))
+	}
+	return ids, nil
+}
+
+// ForceSnapshot takes a snapshot of this node's shared records now and lets Raft drop the log entries it covers (except
+// the few it keeps for followers that are only slightly behind). The snapshot is written from the rows, so what it
+// holds is sealed under the keys this node has now.
+func (n *Node) ForceSnapshot() error { return n.r.Snapshot().Error() }
+
 // IsLeader reports whether this node is the current leader.
 func (n *Node) IsLeader() bool { return n.r.State() == raft.Leader }
 
