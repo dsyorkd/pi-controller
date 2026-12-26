@@ -52,11 +52,11 @@ func TestRemoveServerAgainstARealThreeServerCluster(t *testing.T) {
 		}
 	}
 	require.NotNil(t, targetNode, "PI_HA_TARGET must be one of PI_HA_SERVERS")
-	require.NoError(t, f.db.DB().Model(f.cluster).Updates(map[string]interface{}{
+	updateClusterForTest(t, f.db.DB(), f.cluster, map[string]interface{}{
 		"ha":              true,
 		"master_endpoint": "https://" + first + ":6443",
 		"kube_config":     base64.StdEncoding.EncodeToString(raw),
-	}).Error)
+	})
 
 	f.k3s.now = func() time.Time { return time.Now().Add(15 * time.Minute) }
 	res, err := f.k3s.RemoveServer(context.Background(), targetNode.ID, RemoveServerOptions{Actor: "hak3s", Confirm: target})

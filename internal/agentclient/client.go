@@ -90,6 +90,9 @@ func WithSharedToken(f func(*models.Node) bool) Option { return func(c *Client) 
 // a node that WithSharedToken names may be sent. Any other node without a token of its own gets none, so a machine
 // someone registers by hand is never handed the shared one.
 func (c *Client) tokenCtx(ctx context.Context, node *models.Node) context.Context {
+	if node.SecretUnreadable {
+		return ctx // its stored token could not be opened: send nothing, and never the shared token
+	}
 	token := node.AgentToken
 	if token == "" && c.sharedToken != nil && c.sharedToken(node) {
 		token = c.token

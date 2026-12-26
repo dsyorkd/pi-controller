@@ -17,7 +17,10 @@ noted), against the real program, in a throw-away container or runner.
 | Cluster explorer, Helm charts and a fleet of three processes, on a real K3s | `End-to-end on a real K3s` |
 | The agent installs and removes a real K3s | `The agent installs and removes a real K3s` |
 | Firewall changes (ufw, nftables) and SSH changes with rollback | `Node changes on the real firewall and SSH tools` |
-| Partitions, LVM volumes, RAID arrays and AppArmor mode, on loop devices | same job; no real disk is touched |
+| Partitions, LVM volumes, RAID arrays, disk layout, disk formatting and AppArmor mode, on loop devices | same job; no real disk is touched |
+| User accounts and sudo rules, trusted certificates (on Ubuntu 24.04 and Debian 12), the security view and automatic updates | same job |
+| Network changes with netplan, ifupdown and dhcpcd | same job |
+| Scheduled jobs and logs, locale, the system journal's size and age limits, swap files, and NetworkManager address changes (confirm, roll back, agent restart), on real systemd, on Ubuntu 24.04 and Debian 12 | `Jobs, logs, locale and journal limits on real systemd` |
 | Network changes on systemd-networkd | `Network changes on real systemd-networkd` |
 | Installers keep running when the agent stops | `Installers survive the agent on real systemd` |
 | Fleet DNS (DNS-SD) against a real BIND server | `DNS-SD against a real DNS server` |

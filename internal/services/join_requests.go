@@ -165,8 +165,11 @@ func (s *JoinService) ApproveRequest(id uint, replace bool) (*Approval, error) {
 		if err != nil {
 			return err
 		}
-		res := tx.Model(&models.JoinRequest{}).Where("id = ? AND status = ?", id, models.JoinRequestPending).
-			Updates(map[string]interface{}{"status": models.JoinRequestApproved, "node_id": node.ID, "agent_token": agentToken})
+		approved := map[string]interface{}{"status": models.JoinRequestApproved, "node_id": node.ID, "agent_token": agentToken}
+		if err := models.SealColumns("join_requests", id, approved, "agent_token"); err != nil {
+			return err
+		}
+		res := tx.Model(&models.JoinRequest{}).Where("id = ? AND status = ?", id, models.JoinRequestPending).Updates(approved)
 		if res.Error != nil {
 			return res.Error
 		}

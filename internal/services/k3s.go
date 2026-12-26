@@ -938,6 +938,9 @@ func (s *K3sService) cluster(id uint) (*models.Cluster, error) {
 // In a fleet, the cluster definition and a node's membership are then shared
 // with the other serving nodes. Status and the like stay on this node.
 func (s *K3sService) updateCluster(id uint, cols map[string]interface{}) error {
+	if err := models.SealColumns("clusters", id, cols, "node_token", "kube_config"); err != nil {
+		return err
+	}
 	if err := s.db.DB().Model(&models.Cluster{}).Where("id = ?", id).Updates(cols).Error; err != nil {
 		return err
 	}
