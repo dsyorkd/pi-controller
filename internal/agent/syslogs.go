@@ -37,6 +37,18 @@ type journalEntry struct {
 	Message  json.RawMessage `json:"MESSAGE"`
 }
 
+// journalSource names what wrote an entry. A service is named by its unit, which is more telling than the program's
+// name (ssh.service, not sshd). A scope is not: it is where a process happened to run (init.scope, session-3.scope, or
+// whatever scope a container's shell was started in), and journald fills it in from the sender's cgroup at the moment it
+// receives the entry, so the same program can show up under one name or none. For a scope the program's own
+// identifier is shown, and the scope only when there is none.
+func journalSource(j journalEntry) string {
+	if j.Unit != "" && !strings.HasSuffix(j.Unit, ".scope") {
+		return j.Unit
+	}
+	return firstNonEmpty(j.Ident, j.Unit)
+}
+
 func cleanLogsRequest(req *pb.GetLogsRequest) (since string, lines, prio int, boot string, err error) {
 	since, ok := logSince[req.GetSince()]
 	if req.GetSince() == "" {
@@ -122,7 +134,7 @@ func collectLogs(ctx context.Context, e sysEnv, req *pb.GetLogsRequest) (*pb.Get
 		if perr == nil && p64 >= 0 && p64 <= 7 {
 			p = int32(p64)
 		}
-		matched = append(matched, &pb.LogEntry{TimeMs: us / 1000, Priority: p, Source: clip(firstNonEmpty(j.Unit, j.Ident), 80), Message: clip(msg, maxLogMessage)})
+		matched = append(matched, &pb.LogEntry{TimeMs: us / 1000, Priority: p, Source: clip(journalSource(j), 80), Message: clip(msg, maxLogMessage)})
 	}
 	if len(matched) > lines {
 		matched, res.Truncated = matched[len(matched)-lines:], true

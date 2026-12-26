@@ -57,11 +57,19 @@ func TestRealJobsAndLogsWithSystemd(t *testing.T) {
 	}
 	assert.True(t, cron, "the cron line is listed")
 
-	require.NoError(t, exec.Command("logger", "-t", "pictl-real", "hello from the jobs test").Run())
+	// Many entries, not one: journald decides an entry's unit from the sender's cgroup when it receives it, and a short
+	// lived sender can be looked up differently from one entry to the next. Whatever it decides, the source shown is the
+	// program's own tag, because the scope a container's shell runs in is not a name worth showing.
+	const writes = 20
+	for i := 0; i < writes; i++ {
+		require.NoError(t, exec.Command("logger", "-t", "pictl-real", "hello from the jobs test").Run())
+	}
 	time.Sleep(time.Second)
 	logs, err := collectLogs(ctx, realSysEnv(), &pb.GetLogsRequest{Since: "15m", Text: "hello from the jobs test", Priority: -1})
 	require.NoError(t, err)
-	require.NotEmpty(t, logs.Entries, "the journal has the message")
-	assert.Equal(t, "pictl-real", logs.Entries[len(logs.Entries)-1].Source)
-	assert.Positive(t, logs.Entries[len(logs.Entries)-1].TimeMs)
+	require.GreaterOrEqual(t, len(logs.Entries), writes, "the journal has every message")
+	for i, en := range logs.Entries {
+		assert.Equal(t, "pictl-real", en.Source, "entry %d", i)
+		assert.Positive(t, en.TimeMs)
+	}
 }
