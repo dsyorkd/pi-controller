@@ -46,7 +46,11 @@ func TestRealK3sInstallAndUninstall(t *testing.T) {
 		}
 		time.Sleep(5 * time.Second)
 	}
-	assert.True(t, ready, "the node did not become Ready at %s; last answer: %s", want, last)
+	if !assert.True(t, ready, "the node did not become Ready at %s; last answer: %s", want, last) {
+		// Say why in the job log, since the runner is gone once the job ends.
+		logs, _ := exec.CommandContext(ctx, "journalctl", "-u", "k3s", "--no-pager", "-n", "60").CombinedOutput()
+		t.Logf("k3s journal:\n%s", logs)
+	}
 
 	require.NoError(t, m.Uninstall())
 	m.Wait()
