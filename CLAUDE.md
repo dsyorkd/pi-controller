@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 1. Project Overview
 
-**pi-controller** is a comprehensive Kubernetes management platform designed specifically for Raspberry Pi clusters. The system provides automated discovery, provisioning, and lifecycle management of K3s clusters while offering GPIO-as-a-Service capabilities through Kubernetes Custom Resources (CRDs).
+**pi-controller** is a comprehensive Kubernetes management platform designed specifically for Raspberry Pi clusters. The system provides automated discovery, provisioning, and lifecycle management of K3s clusters while offering GPIO access through the REST and gRPC APIs and the web UI.
 
 The core philosophy is to provide a simple, single-binary deployment with zero external dependencies, making it ideal for homelabs and small-scale IoT deployments while being robust enough for enterprise use.
 
@@ -23,12 +23,12 @@ For more details, refer to `ARCHITECTURE.md`.
 - **Kubernetes Distribution**: K3s
 - **API**: REST, gRPC, WebSockets
 - **Database**: SQLite (embedded)
-- **Hardware Control**: Kubernetes CRDs (`GPIOPin`, `PWMController`, etc.)
+- **Hardware Control**: GPIO through the node agent, reached over the REST and gRPC APIs
 - **Build System**: Make
 
 ## 4. Development Workflow
 
-The project uses a `Makefile.mk` to streamline common development tasks.
+The project uses a `Makefile` to streamline common development tasks.
 
 ### Setup
 
@@ -121,7 +121,7 @@ test(gpio): add unit tests for pin validation
 
 All code changes must be submitted via a Pull Request.
 
-1. **Target Branch**: PRs for features and bugfixes should target the `develop` branch.
+1. **Target Branch**: PRs for features and bugfixes should target the `main` branch (there is no `develop` branch at present).
 2. **Title Format**: The PR title must be clear and follow this format:
    `[<Issue-ID>] <Type>(<scope>): <Description>`
   - *Example*: `[PI-42] feat(discovery): implement mDNS node discovery service`
