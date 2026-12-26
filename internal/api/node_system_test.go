@@ -1522,3 +1522,16 @@ func TestLatestChangeIsEmptyForANodeNothingHasChanged(t *testing.T) {
 	agent.err = status.Error(codes.Unavailable, "gone")
 	assert.Equal(t, http.StatusBadGateway, agentCall(srv, "GET", "/api/v1/nodes/1/system/changes/latest", "", "", nil).Code, "other failures are still failures")
 }
+
+func TestABootloaderChannelChangeCarriesItsFieldsToTheAgent(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"firmware","firmware_action":"set_channel","firmware_channel":"latest","ack_risk":true}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "firmware", c.Kind)
+	assert.Equal(t, "set_channel", c.FirmwareAction)
+	assert.Equal(t, "latest", c.FirmwareChannel)
+}

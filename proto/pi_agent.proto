@@ -538,6 +538,8 @@ message SystemChange {
   string jail_value = 65;        // fail2ban_set: the number (seconds for the two times)
   string mac_action = 66;        // kind "mac": aa_complain or aa_enforce (an AppArmor profile's mode)
   string mac_name = 67;          // kind "mac": the profile's name as the kernel lists it
+  string firmware_action = 68;   // kind "firmware": set_channel (the release line of a Raspberry Pi bootloader; nothing is flashed)
+  string firmware_channel = 69;  // kind "firmware": default or latest
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.

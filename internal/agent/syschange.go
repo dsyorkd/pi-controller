@@ -68,6 +68,7 @@ const (
 	changeKindModule      = "module"
 	changeKindCertificate = "certificate"
 	changeKindMac         = "mac"
+	changeKindFirmware    = "firmware"
 	netbootRefusedReason  = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
@@ -295,6 +296,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return certChange{}, nil
 	case changeKindMac:
 		return macChange{}, nil
+	case changeKindFirmware:
+		return firmwareChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -996,6 +999,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindCertificate
 	case changeKindMac:
 		return changeKindMac + ":" + ch.GetMacName()
+	case changeKindFirmware:
+		return changeKindFirmware
 	}
 	return ""
 }
