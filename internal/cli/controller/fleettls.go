@@ -165,17 +165,20 @@ func (l *identityLoader) get() (*tls.Certificate, error) {
 // certificates and approve requests.
 func shareCA(cfg *config.Config, svc *services.CAService, repl services.Replicator) error {
 	// Weakness was judged (and warned about) when replication started.
-	secret, _, err := fleetsecret.Load(cfg.Fleet.SecretFile)
+	keys, _, err := fleetsecret.LoadKeyset(cfg.Fleet.SecretFile)
 	if err != nil {
 		return fmt.Errorf("fleet.secret_file: %w", err)
 	}
 	svc.SetReplicator(repl)
 	svc.SetJoiner(!cfg.Fleet.Replication.Bootstrap)
-	var legacy [][]byte
-	if old, lerr := fleetsecret.Legacy(cfg.Fleet.SecretFile); lerr == nil {
-		legacy = append(legacy, old)
+	sealKeys := keys.DeriveAll("pi-fleet/ca-seal/v2")
+	legacy := sealKeys[1:] // older generations open what was sealed before the secret was changed
+	if keys.Current().N == 0 && !keys.FromFile {
+		if old, lerr := fleetsecret.Legacy(cfg.Fleet.SecretFile); lerr == nil {
+			legacy = append(legacy, old)
+		}
 	}
-	svc.SetSealingSecret(fleetsecret.Derive(secret, "pi-fleet/ca-seal/v2"), legacy...)
+	svc.SetSealingSecret(sealKeys[0], legacy...)
 	if rc := cfg.Fleet.Replication; rc.CAHolderKeys {
 		id, _, _, ierr := replicationIdentity(cfg)
 		if ierr != nil {

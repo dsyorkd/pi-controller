@@ -16,6 +16,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/sealed"
+	"github.com/dsyorkd/pi-controller/internal/sealed/sealedtest"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 )
 
@@ -23,8 +24,7 @@ import (
 // as an install from before sealing does. Sealing starts off.
 func sealFixture(t *testing.T) (*config.Config, *storage.Database) {
 	t.Helper()
-	prev := sealed.Swap(nil)
-	t.Cleanup(func() { sealed.Use(prev) })
+	sealedtest.Set(t, nil, nil) // sealing starts off, and no earlier test's fleet key is left behind
 	dir := t.TempDir()
 	cfg := &config.Config{}
 	cfg.App.DataDir = filepath.Join(dir, "data")
@@ -141,18 +141,82 @@ func TestUnsealPutsPlainTextBackAndResetBlanksWithoutDeletingRows(t *testing.T) 
 	assert.True(t, sealed.Active())
 }
 
-func TestSharedFleetDataLeavesSecretsAloneButRefusesSealedOnes(t *testing.T) {
-	cfg, db := sealFixture(t)
+// replicationOn makes cfg a replicating member with a good fleet secret.
+func replicationOn(t *testing.T, cfg *config.Config, bootstrap bool) {
+	t.Helper()
+	cfg.Fleet.SecretFile = secretFile(t, "0123456789abcdef0123456789abcdef")
 	cfg.Fleet.Replication.Enabled = true
-	require.NoError(t, startSealing(cfg, db, logger.Default(), time.Now()))
-	assert.Equal(t, "token-a", rawValue(t, db, "nodes", "agent_token"), "nothing is sealed while shared data is on")
-	_, statErr := os.Stat(sealingKeyPath(cfg))
-	assert.True(t, os.IsNotExist(statErr), "and no key is made")
+	cfg.Fleet.Replication.Bootstrap = bootstrap
+}
 
-	cfg.Fleet.Replication.Enabled = false
+func TestAControllerWithSealedValuesCanTurnSharedFleetDataOnWithoutUnsealing(t *testing.T) {
+	cfg, db := sealFixture(t)
 	require.NoError(t, startSealing(cfg, db, logger.Default(), time.Now()))
-	cfg.Fleet.Replication.Enabled = true
-	require.ErrorContains(t, startSealing(cfg, db, logger.Default(), time.Now()), "pi secrets unseal")
+	replicationOn(t, cfg, true)
+	sealed.Use(nil)
+	require.NoError(t, startSealing(cfg, db, logger.Default(), time.Now()), "its own sealed rows stay sealed with its own key")
+	assert.True(t, sealed.Active())
+	assert.True(t, sealed.FleetActive(), "and the records it shares are sealed for the fleet")
+	var n models.Node
+	require.NoError(t, db.DB().First(&n).Error)
+	assert.Equal(t, "token-a", n.AgentToken)
+}
+
+func TestSharedFleetDataRefusesAWeakSecretOnEveryMember(t *testing.T) {
+	cfg, db := sealFixture(t)
+	replicationOn(t, cfg, true)
+	cfg.Fleet.SecretFile = secretFile(t, "short")
+	require.ErrorContains(t, startSealing(cfg, db, logger.Default(), time.Now()), "pi fleet secret")
+	cfg.Fleet.Replication.Bootstrap = false
+	require.ErrorContains(t, startSealing(cfg, db, logger.Default(), time.Now()), "pi fleet secret")
+}
+
+func TestAJoinerSealsOnlyAfterItHasTheFleetsKeyAndThenConvertsWhatArrived(t *testing.T) {
+	cfg, db := sealFixture(t)
+	require.NoError(t, db.DB().Exec("DELETE FROM nodes; DELETE FROM clusters; DELETE FROM join_requests").Error)
+	replicationOn(t, cfg, false)
+
+	// A fresh joiner makes no key of its own and seals nothing locally.
+	require.NoError(t, startSealing(cfg, db, logger.Default(), time.Now()))
+	assert.False(t, sealed.Active())
+	_, statErr := os.Stat(sealingKeyPath(cfg))
+	assert.True(t, os.IsNotExist(statErr), "a key made now would be replaced a moment later")
+
+	// A record applied meanwhile is kept as the fleet's envelope, and reads as plain text through the fleet key.
+	mac := "02:00:00:00:00:77"
+	require.NoError(t, db.DB().Create(&models.Node{Name: "n", IPAddress: "10.0.0.7", MACAddress: mac, AgentToken: "token-from-fleet"}).Error)
+	assert.True(t, sealed.IsEnvelope(rawValue(t, db, "nodes", "agent_token")), "no plain text without a local key")
+	var n models.Node
+	require.NoError(t, db.DB().First(&n).Error)
+	assert.Equal(t, "token-from-fleet", n.AgentToken)
+
+	// The key arrives (the shared-secret sync writes the file), and the envelope is sealed with it.
+	require.NoError(t, os.WriteFile(sealingKeyPath(cfg), []byte(strings.Repeat("a", 32)), 0o600))
+	require.NoError(t, sealAfterAdoption(db.DB(), sealingKeyPath(cfg), logger.Default(), time.Now()))
+	assert.True(t, sealed.Active())
+	assert.True(t, sealed.IsLocal(rawValue(t, db, "nodes", "agent_token")))
+	require.NoError(t, db.DB().First(&n).Error)
+	assert.Equal(t, "token-from-fleet", n.AgentToken)
+
+	// A restart takes the normal path: marker, key and check agree.
+	sealed.Use(nil)
+	require.NoError(t, startSealing(cfg, db, logger.Default(), time.Now()))
+	assert.True(t, sealed.Active())
+}
+
+func TestUnsealAlsoOpensValuesSealedForTheFleet(t *testing.T) {
+	cfg, db := sealFixture(t)
+	replicationOn(t, cfg, true)
+	require.NoError(t, startSealing(cfg, db, logger.Default(), time.Now()))
+	env, err := sealed.SealRecord(sealed.KindCluster, "node_token", "c", "join-c")
+	require.NoError(t, err)
+	require.NoError(t, db.DB().Exec("UPDATE clusters SET node_token = ?", env).Error)
+
+	n, err := unsealStored(db.DB(), sealingKeyPath(cfg))
+	require.NoError(t, err)
+	assert.Equal(t, 4, n)
+	assert.Equal(t, "join-c", rawValue(t, db, "clusters", "node_token"))
+	assert.Equal(t, "token-a", rawValue(t, db, "nodes", "agent_token"))
 }
 
 func TestOldCopiesExpireAndCanBeDeleted(t *testing.T) {
@@ -267,10 +331,10 @@ func TestCommandSequencesLeaveNoStaleStateBehind(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, start())
 	require.NoError(t, start())
-	plain, err := countValues(db.DB(), false)
+	plain, err := countValues(db.DB(), kindPlain)
 	require.NoError(t, err)
 	assert.Zero(t, plain, "nothing is left in plain text")
-	have, err := countValues(db.DB(), true)
+	have, err := countValues(db.DB(), kindLocal)
 	require.NoError(t, err)
 	assert.NotZero(t, have)
 }

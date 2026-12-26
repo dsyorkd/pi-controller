@@ -47,6 +47,7 @@ type smartJSON struct {
 		String   string `json:"string"`
 		Severity string `json:"severity"`
 	} `json:"messages"`
+	smartSelfTestJSON
 }
 
 var raidWords = regexp.MustCompile(`(?i)PERC|MegaRAID|LOGICAL VOLUME|Virtual Disk|RAID|Smart Array`)
@@ -101,6 +102,7 @@ func parseDiskHealth(dev string, out []byte) *pb.DiskHealth {
 		h.Notes = []string{"this is a RAID controller's volume; its member disks cannot be read from here, so its health is not known"}
 		return h
 	}
+	fillSelfTest(h, &j.smartSelfTestJSON)
 	critical := int64(0)
 	if j.NVMe != nil {
 		h.PercentUsed, h.MediaErrors, critical = int32(j.NVMe.PercentageUsed), j.NVMe.MediaErrors, j.NVMe.CriticalWarning
@@ -141,6 +143,9 @@ func parseDiskHealth(dev string, out []byte) *pb.DiskHealth {
 	}
 	if h.MediaErrors > 0 {
 		warn("warning", fmt.Sprintf("%d media errors", h.MediaErrors))
+	}
+	if h.LastSelfTestFailed {
+		warn("failing", "the disk's last self-test found a problem ("+h.LastSelfTest+")")
 	}
 	if h.TemperatureC >= hotCelsius {
 		warn("warning", fmt.Sprintf("the disk is at %d °C", h.TemperatureC))
@@ -329,6 +334,13 @@ func (c *diskCache) get(ctx context.Context, e sysEnv, refresh bool) *pb.GetDisk
 		close(done)
 		return res
 	}
+}
+
+// forget drops the cached reading, so that the next read goes to the disks (after a self-test was started or stopped).
+func (c *diskCache) forget() {
+	c.mu.Lock()
+	c.at, c.forcedAt = time.Time{}, time.Time{}
+	c.mu.Unlock()
 }
 
 // snapshot is the cached reading with its age; c.mu must be held.

@@ -32,7 +32,9 @@ func TestRealASwapFileIsMadeAndRolledBack(t *testing.T) {
 	for _, d := range view.Devices {
 		if d.Ours {
 			found = true
-			assert.EqualValues(t, 65532, d.SizeKb, "64 MB less the swap header")
+			// 64 MB less the swap header: mkswap keeps one page (4 kB on util-linux 2.39) or a little more (20 kB more on
+			// Debian 12's 2.38), so the size is checked against a range
+			assert.InDelta(t, 65532, d.SizeKb, 64, "64 MB less the swap header")
 		}
 	}
 	assert.True(t, found)
