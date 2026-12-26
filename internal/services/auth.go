@@ -25,11 +25,11 @@ import (
 // DefaultAdminUsername is the account created on first start.
 const DefaultAdminUsername = "admin"
 
-// dummyHash is compared against when a username does not exist, so login
-// timing does not reveal which usernames are valid. It is made on first use, so
-// commands that never log anyone in do not pay for hashing at start-up.
-// It is made on the first login of any kind (see Login), never on the first
-// unknown name, so no attempt is slower than the rest.
+// lazyHash is the stand-in hash that is compared against when a username does
+// not exist, so login timing does not reveal which usernames are valid. It is
+// made on the first login of any kind (see Login), never on the first unknown
+// name, so no attempt is slower than the rest, and commands that never log
+// anyone in do not pay for hashing at start-up.
 type lazyHash struct {
 	once sync.Once
 	hash []byte
