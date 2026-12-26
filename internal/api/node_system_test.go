@@ -201,6 +201,10 @@ func (f *fakeSystemAgent) Hosts(context.Context, *models.Node) (*pb.GetHostsResp
 	return &pb.GetHostsResponse{Known: true, CanChange: true, Hostname: "pi-01", Entries: []*pb.HostsEntry{{Ip: "10.0.0.9", Names: []string{"nas.lan"}, Line: 3, Ours: true}}}, nil
 }
 
+func (f *fakeSystemAgent) NetworkInfo(context.Context, *models.Node) (*pb.GetNetworkInfoResponse, error) {
+	return &pb.GetNetworkInfoResponse{Routes: []*pb.NetworkRoute{{Dest: "10.20.0.0/16", Gateway: "192.168.4.1", Interface: "eth0", Metric: 100}}}, nil
+}
+
 func (f *fakeSystemAgent) Swap(context.Context, *models.Node) (*pb.GetSwapResponse, error) {
 	f.calls = append(f.calls, "swap")
 	return &pb.GetSwapResponse{MemoryKb: 1 << 20, CanChange: true, FsType: "ext4", Devices: []*pb.SwapDevice{{Name: "/dev/zram0", Kind: "partition", SizeKb: 1024, Zram: true}}}, nil
@@ -591,6 +595,11 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/actions", "admin", http.StatusOK},
 	} {
 		assert.Equal(t, c.want, post(srv, c.method, c.path, tokens[c.role], "").Code, c.method+" "+c.path+" as "+c.role)
+	}
+	for _, read := range []string{"network"} {
+		for role, want := range map[string]int{"viewer": http.StatusForbidden, "operator": http.StatusForbidden, "admin": http.StatusOK} {
+			assert.Equal(t, want, post(srv, "GET", "/api/v1/nodes/1/system/"+read, tokens[role], "").Code, read+" as "+role)
+		}
 	}
 	assert.Equal(t, []string{"restart nginx.service"}, agent.calls, "only the admin's request reached the agent")
 }
@@ -1234,6 +1243,13 @@ func TestTheSwapViewIsAdminOnlyAndASwapChangeCarriesItsFields(t *testing.T) {
 	require.NotNil(t, c)
 	assert.Equal(t, "create_file", c.SwapAction)
 	assert.EqualValues(t, 512, c.SwapMb)
+}
+
+func TestTheNetworkViewListsInterfacesAndRoutes(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	body := rawCall(srv, "GET", "/api/v1/nodes/1/system/network", "", "").Body.String()
+	assert.Contains(t, body, "10.20.0.0/16")
 }
 
 func TestTheLocaleViewIsAdminOnlyAndALocaleChangeCarriesItsFields(t *testing.T) {
