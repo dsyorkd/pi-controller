@@ -109,6 +109,7 @@ in the config file). The older --role, PI_ROLE and "role:" still work.
 		agentcmd.NewUpgradeCommand(),
 		agentcmd.NewUninstallCommand(),
 		controller.NewMigrateCommand(),
+		controller.NewSecretsCommand(),
 	)
 	return root
 }

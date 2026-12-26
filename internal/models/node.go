@@ -39,6 +39,8 @@ type Node struct {
 	// node's agent. It is issued when the node joins and never serialised.
 	AgentToken string `json:"-" gorm:"column:agent_token"`
 
+	sealing []sealPending
+
 	// TLSOnly is set when a node's record was replaced by a confirmed re-join.
 	// Such a node is never reached in plaintext, whatever its age. It is written
 	// in the same transaction (or replicated command) as the replacement.
@@ -105,4 +107,26 @@ func (n *Node) IsMaster() bool {
 // TableName returns the table name for the Node model
 func (Node) TableName() string {
 	return "nodes"
+}
+
+func (n *Node) sealCols() []sealCol {
+	return []sealCol{{column: "agent_token", name: "AgentToken", field: &n.AgentToken}}
+}
+
+// sealForWrite swaps the plain agent token for its sealed form while the row is written (see the sealed package).
+func (n *Node) sealForWrite(tx *gorm.DB) (err error) {
+	n.sealing, err = sealBeforeSave(tx, "nodes", n.ID, n.sealCols())
+	return err
+}
+
+// AfterSave puts the plain token back into the model. BeforeSave (in node_mac.go) does the sealing.
+func (n *Node) AfterSave(tx *gorm.DB) error {
+	err := sealAfterSave(tx, "nodes", n.ID, n.sealing)
+	n.sealing = nil
+	return err
+}
+
+// AfterFind opens the sealed token.
+func (n *Node) AfterFind(tx *gorm.DB) error {
+	return sealAfterFind("nodes", n.ID, n.sealCols())
 }

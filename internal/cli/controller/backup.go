@@ -18,18 +18,23 @@ import (
 // returned and the caller must change nothing: joining or seeding a fleet
 // rewrites shared records, and this copy is the way back.
 func backupBeforeFleet(db *storage.Database, dataDir string, now time.Time) (string, error) {
+	return databaseCopy(db, dataDir, "pre-fleet", now)
+}
+
+// databaseCopy makes the checked copy <data_dir>/backups/<prefix>-<time>.db that backupBeforeFleet describes.
+func databaseCopy(db *storage.Database, dataDir, prefix string, now time.Time) (string, error) {
 	dir := filepath.Join(dataDir, "backups")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create the backup folder: %w", err)
 	}
 	// A name that is not taken: an earlier backup is never overwritten.
 	stamp := now.UTC().Format("20060102T150405Z")
-	path := filepath.Join(dir, "pre-fleet-"+stamp+".db")
+	path := filepath.Join(dir, prefix+"-"+stamp+".db")
 	for i := 1; ; i++ {
 		if _, err := os.Lstat(path); os.IsNotExist(err) {
 			break
 		}
-		path = filepath.Join(dir, fmt.Sprintf("pre-fleet-%s-%d.db", stamp, i))
+		path = filepath.Join(dir, fmt.Sprintf("%s-%s-%d.db", prefix, stamp, i))
 	}
 	if err := db.DB().Exec("VACUUM INTO ?", path).Error; err != nil {
 		return "", fmt.Errorf("back up the database to %s: %w", path, err)

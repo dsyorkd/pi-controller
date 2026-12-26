@@ -1,6 +1,10 @@
 package models
 
-import "time"
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
 
 // Join request statuses.
 const (
@@ -36,7 +40,8 @@ type JoinRequest struct {
 	// that is already registered. It is computed, not stored.
 	ReplacesNode *ReplacedNode `json:"replaces_node,omitempty" gorm:"-"`
 	// AgentToken is held only between approval and the node collecting it.
-	AgentToken string    `json:"-"`
+	AgentToken string `json:"-"`
+	sealing    []sealPending
 	Delivered  bool      `json:"-" gorm:"not null;default:false"`
 	CreatedAt  time.Time `json:"created_at"`
 }
@@ -54,4 +59,27 @@ type ReplacedNode struct {
 	// because it asks for the same name (a new network card, or a clone). MACAddress is then the node's current one.
 	ByName     bool   `json:"by_name,omitempty"`
 	MACAddress string `json:"mac_address,omitempty"`
+}
+
+func (r *JoinRequest) sealCols() []sealCol {
+	return []sealCol{{column: "agent_token", name: "AgentToken", field: &r.AgentToken}}
+}
+
+// BeforeSave, AfterSave and AfterFind keep the held agent token sealed in the database.
+func (r *JoinRequest) BeforeSave(tx *gorm.DB) error {
+	var err error
+	r.sealing, err = sealBeforeSave(tx, "join_requests", r.ID, r.sealCols())
+	return err
+}
+
+// AfterSave puts the plain token back into the model.
+func (r *JoinRequest) AfterSave(tx *gorm.DB) error {
+	err := sealAfterSave(tx, "join_requests", r.ID, r.sealing)
+	r.sealing = nil
+	return err
+}
+
+// AfterFind opens the sealed token.
+func (r *JoinRequest) AfterFind(tx *gorm.DB) error {
+	return sealAfterFind("join_requests", r.ID, r.sealCols())
 }

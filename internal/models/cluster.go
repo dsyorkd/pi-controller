@@ -24,6 +24,8 @@ type Cluster struct {
 	// NodeToken is the K3s join token workers present to the server. It is
 	// never serialised.
 	NodeToken string `json:"-" gorm:"type:text"`
+
+	sealing []sealPending
 	// HA is true for a multi-server cluster (embedded etcd): more servers can
 	// join its control plane.
 	HA bool `json:"ha" gorm:"column:ha;default:false"`
@@ -91,4 +93,30 @@ func (c *Cluster) IsHealthy() bool {
 // TableName returns the table name for the Cluster model
 func (Cluster) TableName() string {
 	return "clusters"
+}
+
+func (c *Cluster) sealCols() []sealCol {
+	return []sealCol{
+		{column: "kube_config", name: "KubeConfig", field: &c.KubeConfig},
+		{column: "node_token", name: "NodeToken", field: &c.NodeToken},
+	}
+}
+
+// BeforeSave, AfterSave and AfterFind keep the kubeconfig and the node token sealed in the database.
+func (c *Cluster) BeforeSave(tx *gorm.DB) error {
+	var err error
+	c.sealing, err = sealBeforeSave(tx, "clusters", c.ID, c.sealCols())
+	return err
+}
+
+// AfterSave puts the plain values back into the model.
+func (c *Cluster) AfterSave(tx *gorm.DB) error {
+	err := sealAfterSave(tx, "clusters", c.ID, c.sealing)
+	c.sealing = nil
+	return err
+}
+
+// AfterFind opens the sealed values.
+func (c *Cluster) AfterFind(tx *gorm.DB) error {
+	return sealAfterFind("clusters", c.ID, c.sealCols())
 }
