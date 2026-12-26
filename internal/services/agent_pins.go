@@ -214,8 +214,9 @@ func (p *AgentPins) MarkLegacyCutoff() error {
 	return nil
 }
 
-// IsLegacy reports whether a node was registered before agents served TLS.
-func (p *AgentPins) IsLegacy(n *models.Node) bool {
+// registeredBeforeTLS reports whether the registration alone says the node was added before agents served TLS: it
+// was created before the recorded moment and is not marked TLS-only. It does not look at pins.
+func (p *AgentPins) registeredBeforeTLS(n *models.Node) bool {
 	var s models.Setting
 	if err := p.db.DB().Where(settingKeyIs, legacyCutoffKey).Limit(1).Find(&s).Error; err != nil || s.Key == "" || s.Value == "none" {
 		return false
@@ -224,5 +225,15 @@ func (p *AgentPins) IsLegacy(n *models.Node) bool {
 	if err != nil {
 		return false
 	}
-	return !n.TLSOnly && !n.CreatedAt.IsZero() && n.CreatedAt.Before(cutoff) && !p.hasHadPin(n.ID)
+	return !n.TLSOnly && !n.CreatedAt.IsZero() && n.CreatedAt.Before(cutoff)
 }
+
+// IsLegacy reports whether a node was registered before agents served TLS and has not been reached over TLS since.
+func (p *AgentPins) IsLegacy(n *models.Node) bool {
+	return p.registeredBeforeTLS(n) && !p.hasHadPin(n.ID)
+}
+
+// UsesSharedToken reports whether a node may be sent the shared default agent token when it has none of its own: it
+// was registered before nodes had their own tokens. Unlike IsLegacy it does not change once the node has been
+// reached over TLS and pinned, so an upgrade never locks such a node out.
+func (p *AgentPins) UsesSharedToken(n *models.Node) bool { return p.registeredBeforeTLS(n) }

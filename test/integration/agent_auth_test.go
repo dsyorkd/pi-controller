@@ -22,8 +22,12 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/agent"
 	"github.com/dsyorkd/pi-controller/internal/agentclient"
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
+
+// allLegacy treats every node as one that predates its own agent token, so the client's default token is sent to it.
+func allLegacy(*models.Node) bool { return true }
 
 func TestAgentRejectsMissingOrWrongToken(t *testing.T) {
 	cases := map[string][]agentclient.Option{
@@ -43,6 +47,9 @@ func TestAgentRejectsMissingOrWrongToken(t *testing.T) {
 			err := svc.Write(out.ID, 1)
 			require.Error(t, err)
 			assert.True(t, services.IsAgentUnavailable(err), "got %v", err)
+			if name == "no token" {
+				assert.Contains(t, err.Error(), "no agent token of its own", "the refusal should say what is missing")
+			}
 
 			stored, err := svc.GetByID(out.ID)
 			require.NoError(t, err)
@@ -67,7 +74,7 @@ func TestAgentOverTLS(t *testing.T) {
 
 	creds, err := credentials.NewClientTLSFromFile(certFile, "")
 	require.NoError(t, err)
-	client := agentclient.New(port, 3*time.Second, agentclient.WithToken(testAgentToken), agentclient.WithTLS(creds))
+	client := agentclient.New(port, 3*time.Second, agentclient.WithToken(testAgentToken), agentclient.WithSharedToken(allLegacy), agentclient.WithTLS(creds))
 	t.Cleanup(func() { _ = client.Close() })
 	svc.SetAgent(client)
 	require.NoError(t, svc.Write(out.ID, 1))
