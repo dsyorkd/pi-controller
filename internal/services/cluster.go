@@ -365,5 +365,13 @@ func (s *ClusterService) storeNew(c *models.Cluster) error {
 	if s.repl != nil {
 		return s.createReplicated(c)
 	}
-	return s.store.DB().Create(c).Error
+	// A deleted cluster's row stays behind (a soft delete) and still holds the unique name, which would turn building
+	// the same cluster again after a failed attempt into a "UNIQUE constraint failed" 500. Clear that row first, as the
+	// replicated path does.
+	return s.store.DB().Transaction(func(tx *gorm.DB) error {
+		if err := tx.Unscoped().Where("deleted_at IS NOT NULL AND name = ?", c.Name).Delete(&models.Cluster{}).Error; err != nil {
+			return err
+		}
+		return tx.Create(c).Error
+	})
 }
