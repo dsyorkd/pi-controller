@@ -133,6 +133,7 @@ func seNode(t *testing.T, mode string, bools map[string]string) (sysEnv, *[]stri
 	t.Helper()
 	e := fakeEnv(t, []string{setenforceBin, setseboolBin, getseboolBin}, nil)
 	writeFile(t, e.fs.root, "sys/fs/selinux/enforce", mode+"\n")
+	writeFile(t, e.fs.root, "proc/self/attr/current", "system_u:system_r:unconfined_service_t:s0\x00")
 	var mu sync.Mutex
 	var calls []string
 	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -250,4 +251,51 @@ func TestABooleanIsChangedForNowAndPutBackUnlessConfirmed(t *testing.T) {
 		assert.NotContains(t, r, " -P")
 	}
 	assert.Error(t, macChange{}.verify(context.Background(), e, req), "verify fails once it is off again")
+}
+
+func TestEnforcingIsOfferedOnlyWhenTheAgentIsNotConfined(t *testing.T) {
+	ctx := context.Background()
+	for label, ok := range map[string]bool{
+		"system_u:system_r:unconfined_service_t:s0":             true,
+		"unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023": true,
+		"system_u:system_r:init_t:s0":                           false,
+		"system_u:system_r:unconfined_service_t_evil:s0":        false,
+		"kernel": false,
+		"":       false,
+	} {
+		e, calls := seNode(t, "0", nil)
+		writeFile(t, e.fs.root, "proc/self/attr/current", label)
+		p, err := macChange{}.plan(ctx, e, seReq("se_enforce", "", true))
+		require.NoError(t, err)
+		if ok {
+			assert.Empty(t, p.Refused, label)
+			continue
+		}
+		assert.Contains(t, p.Refused, "enforcing is not offered", label)
+		assert.False(t, p.NeedsAck, label)
+		_, err = newChanges(t).apply(ctx, e, seReq("se_enforce", "", true), 60)
+		assert.Error(t, err, "the node refuses whatever the page sends: "+label)
+		assert.NotContains(t, strings.Join(*calls, "|"), "setenforce 1", label)
+	}
+	// no label file at all (an agent that cannot read it): cannot tell, so refuse
+	e, _ := seNode(t, "0", nil)
+	require.NoError(t, os.Remove(filepath.Join(e.fs.root, "proc/self/attr/current")))
+	p, _ := macChange{}.plan(ctx, e, seReq("se_enforce", "", true))
+	assert.Contains(t, p.Refused, "could not be read")
+	// permissive stays allowed whatever the label
+	conf, _ := seNode(t, "1", nil)
+	writeFile(t, conf.fs.root, "proc/self/attr/current", "system_u:system_r:init_t:s0")
+	p, _ = macChange{}.plan(ctx, conf, seReq("se_permissive", "", false))
+	assert.Empty(t, p.Refused)
+}
+
+func TestSelinuxPlansSayTheyAreUntriedOnARealSelinuxNode(t *testing.T) {
+	ctx := context.Background()
+	e, _ := seNode(t, "0", nil)
+	p, _ := macChange{}.plan(ctx, e, seReq("se_enforce", "", false))
+	assert.Contains(t, strings.Join(p.Warnings, " "), "not been tried on a node with SELinux yet")
+	assert.Contains(t, strings.Join(p.Warnings, " "), "keep another way into the node")
+	b, _ := seNode(t, "1", map[string]string{"x": "off"})
+	p, _ = macChange{}.plan(ctx, b, seReq("se_bool_on", "x", false))
+	assert.Contains(t, strings.Join(p.Warnings, " "), "not been tried on a node with SELinux yet")
 }

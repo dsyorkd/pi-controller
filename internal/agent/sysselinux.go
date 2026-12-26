@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 
@@ -21,6 +22,11 @@ const (
 	setenforceBin = "setenforce"
 	setseboolBin  = "setsebool"
 	getseboolBin  = "getsebool"
+)
+
+const (
+	selinuxUnproven      = "This has not been tried on a node with SELinux yet: it is tested with stand-in tools only, so treat the automatic put-back as unproven and keep another way into the node."
+	selinuxUnprovenShort = "This has not been tried on a node with SELinux yet."
 )
 
 var reSeBoolName = regexp.MustCompile(`^[A-Za-z0-9_]{1,100}$`)
@@ -63,6 +69,23 @@ func seRunningMode(e sysEnv) string {
 		return "permissive"
 	}
 	return "unknown"
+}
+
+// seAgentUnconfined says whether the agent itself runs under a label that SELinux does not confine, read from
+// /proc/self/attr/current (user:role:type:level). Putting SELinux in enforcing mode is undone by the agent running
+// setenforce 0, which a confined label may not be allowed to do, so enforcing is offered only when this is true.
+// A label that cannot be read, or that is neither unconfined_t nor unconfined_service_t, counts as confined.
+func seAgentUnconfined(e sysEnv) (label string, ok bool) {
+	b, err := os.ReadFile(e.fs.path("/proc/self/attr/current"))
+	if err != nil {
+		return "", false
+	}
+	label = strings.TrimSpace(strings.Trim(string(b), "\x00\n "))
+	parts := strings.Split(label, ":")
+	if len(parts) < 3 {
+		return label, false
+	}
+	return label, parts[2] == "unconfined_t" || parts[2] == "unconfined_service_t"
 }
 
 // seBoolNow reads one boolean's running value with getsebool; listed is false when the node does not know it.
@@ -120,7 +143,15 @@ func planSelinuxMode(e sysEnv, c *pb.SystemChange, action string) *pb.SystemChan
 		p.Warnings = []string{"SELinux stops blocking and only logs what it would have blocked, so everything it confines is less protected until you put it back. This lasts until the node restarts; the mode in /etc/selinux/config is not changed."}
 		return p
 	}
+	if label, ok := seAgentUnconfined(e); p.Refused == "" && !ok {
+		if label == "" {
+			p.Refused = "the node's agent label could not be read, so it cannot be told whether the agent could put SELinux back in permissive mode; enforcing is not offered"
+		} else {
+			p.Refused = "the node's agent runs as " + label + ", which SELinux confines and may not allow to put SELinux back in permissive mode; enforcing is not offered"
+		}
+	}
 	p.Warnings = []string{"SELinux starts blocking whatever its policy does not allow. A program that was only being logged may fail, and a service can stop. If the node does not confirm in time, SELinux is put back in permissive mode by itself. This lasts until the node restarts; the mode in /etc/selinux/config is not changed."}
+	p.Warnings = append(p.Warnings, selinuxUnproven)
 	p.NeedsAck = p.Refused == ""
 	if p.NeedsAck && !c.GetAckRisk() {
 		p.Warnings = append(p.Warnings, "Read the warning above and tick the box to go on.")
@@ -158,7 +189,7 @@ func planSelinuxBool(ctx context.Context, e sysEnv, action, name string) *pb.Sys
 	if p.Refused == "" && onOff(on) == to {
 		p.Refused = name + " is already " + to
 	}
-	p.Warnings = []string{"A boolean changes what SELinux allows for the programs it covers. The change is not made permanent: it lasts until the node restarts, and if the node does not confirm in time it is put back by itself."}
+	p.Warnings = []string{"A boolean changes what SELinux allows for the programs it covers. The change is not made permanent: it lasts until the node restarts, and if the node does not confirm in time it is put back by itself.", selinuxUnprovenShort}
 	return p
 }
 
