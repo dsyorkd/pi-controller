@@ -277,13 +277,19 @@ func (s *NodeSystemService) Swap(ctx context.Context, nodeID uint) (*pb.GetSwapR
 
 // Network reads a node's interfaces and routes, for the page that sets an MTU or a static route. It only reads.
 func (s *NodeSystemService) Network(ctx context.Context, nodeID uint) (*pb.GetNetworkInfoResponse, error) {
+	return readNode(s, nodeID, func(n *models.Node) (*pb.GetNetworkInfoResponse, error) { return s.agent.NetworkInfo(ctx, n) })
+}
+
+// readNode loads the node, asks its agent and turns a failure into the error the API shows.
+func readNode[T any](s *NodeSystemService, nodeID uint, ask func(*models.Node) (T, error)) (T, error) {
+	var zero T
 	node, err := s.loadNode(nodeID)
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
-	out, err := s.agent.NetworkInfo(ctx, node)
+	out, err := ask(node)
 	if err != nil {
-		return nil, systemAgentError(err)
+		return zero, systemAgentError(err)
 	}
 	return out, nil
 }

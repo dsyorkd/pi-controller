@@ -500,18 +500,20 @@ func (h *NodeSystemHandler) Swap(c *gin.Context) {
 
 // Network returns the node's interfaces (with their MTU) and IPv4 routes. Admin only; read only.
 func (h *NodeSystemHandler) Network(c *gin.Context) {
+	if id, ok := h.readyFor(c); ok {
+		out, err := h.service.Network(c.Request.Context(), id)
+		if !h.fail(c, err, "Failed to read the node's network") {
+			c.JSON(http.StatusOK, out)
+		}
+	}
+}
+
+// readyFor answers false (after replying) when system access is off or the node id is bad.
+func (h *NodeSystemHandler) readyFor(c *gin.Context) (uint, bool) {
 	if h.unavailable(c) {
-		return
+		return 0, false
 	}
-	id, ok := parseID(c, "node")
-	if !ok {
-		return
-	}
-	out, err := h.service.Network(c.Request.Context(), id)
-	if h.fail(c, err, "Failed to read the node's network") {
-		return
-	}
-	c.JSON(http.StatusOK, out)
+	return parseID(c, "node")
 }
 
 // Locale returns the node's language and console keyboard layout. Admin only; read only.
