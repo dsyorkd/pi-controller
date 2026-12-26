@@ -152,6 +152,67 @@ func (k *Keyset) DeriveAll(label string) [][]byte {
 	return out
 }
 
+// Has says whether generation n is held.
+func (k *Keyset) Has(n int) bool {
+	for _, g := range k.Gens {
+		if g.N == n {
+			return true
+		}
+	}
+	return false
+}
+
+// WithGeneration returns a copy that also holds generation n, as an older generation: it opens what was sealed with it
+// and seals nothing until MakeCurrent. Adding what is held already changes nothing.
+func (k *Keyset) WithGeneration(n int, secret []byte) *Keyset {
+	if k.Has(n) {
+		return k.clone()
+	}
+	out := k.clone()
+	out.Gens = append(out.Gens, Generation{N: n, Secret: append([]byte(nil), secret...)})
+	out.order(k.Current().N)
+	return out
+}
+
+// MakeCurrent returns a copy in which generation n seals. It is an error to name one that is not held.
+func (k *Keyset) MakeCurrent(n int) (*Keyset, error) {
+	if !k.Has(n) {
+		return nil, fmt.Errorf("fleetsecret: generation %d is not held", n)
+	}
+	out := k.clone()
+	out.order(n)
+	return out, nil
+}
+
+// Drop returns a copy without the generations for which drop returns true. The current generation is never dropped.
+func (k *Keyset) Drop(drop func(n int) bool) *Keyset {
+	out := &Keyset{FromFile: k.FromFile}
+	for i, g := range k.Gens {
+		if i == 0 || !drop(g.N) {
+			out.Gens = append(out.Gens, Generation{N: g.N, Secret: append([]byte(nil), g.Secret...)})
+		}
+	}
+	return out
+}
+
+func (k *Keyset) clone() *Keyset {
+	out := &Keyset{FromFile: k.FromFile}
+	for _, g := range k.Gens {
+		out.Gens = append(out.Gens, Generation{N: g.N, Secret: append([]byte(nil), g.Secret...)})
+	}
+	return out
+}
+
+// order puts generation current first and the rest newest first.
+func (k *Keyset) order(current int) {
+	sort.Slice(k.Gens, func(i, j int) bool {
+		if k.Gens[i].N == current || k.Gens[j].N == current {
+			return k.Gens[i].N == current
+		}
+		return k.Gens[i].N > k.Gens[j].N
+	})
+}
+
 // Save writes the keyset file: to a temporary file in the same folder, synced, renamed over the real one, and the folder
 // synced, so a crash leaves the old file or the new one and nothing between. It is how a later change of generation
 // is made; nothing in this package makes one yet.
