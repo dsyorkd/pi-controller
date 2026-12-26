@@ -171,12 +171,48 @@ func watchdogRefusal(ctx context.Context, e sysEnv, w watchdogWanted) string {
 	return watchdogSetRefusal(ctx, e, w, info, cur, ours, exists == nil)
 }
 
+// rootKnown says whether this node's root filesystem can be found in its mount list.
+func rootKnown(e sysEnv) bool {
+	entries, err := parseMounts(e.fs)
+	if err != nil {
+		return false
+	}
+	for _, m := range entries {
+		if m.target == "/" {
+			return true
+		}
+	}
+	return false
+}
+
+// watchdogHeldElsewhere says whether another program feeds the device, and a reason when that cannot be told.
+func watchdogHeldElsewhere(ctx context.Context, e sysEnv) (held bool, unknown string) {
+	out, err := e.run(ctx, "systemctl", "is-active", watchdogOtherSvc)
+	switch strings.TrimSpace(string(out)) {
+	case "active":
+		return true, ""
+	case "inactive", "failed", "unknown":
+		return false, "" // systemctl answers with a non-zero status for a service that is not running
+	}
+	if err != nil {
+		return false, "could not check whether the " + watchdogOtherSvc + " service is running: " + err.Error()
+	}
+	return false, ""
+}
+
 func watchdogSetRefusal(ctx context.Context, e sysEnv, w watchdogWanted, info *pb.WatchdogInfo, cur int32, ours, exists bool) string {
 	if netboot, _ := detectNetboot(e.fs); netboot {
 		return "this node boots from the network: a slow or lost network root can stall the system long enough to look like a hang, and the node would restart again and again. The watchdog is not offered on a node like this"
 	}
-	if out, _ := e.run(ctx, "systemctl", "is-active", watchdogOtherSvc); strings.TrimSpace(string(out)) == "active" {
+	if !rootKnown(e) {
+		return "could not tell where this node's root filesystem is, so it is not known whether it boots from the network; the watchdog is not offered until that is clear"
+	}
+	held, unknown := watchdogHeldElsewhere(ctx, e)
+	if held {
 		return "the " + watchdogOtherSvc + " service already feeds the watchdog; two programs cannot share it. Stop that service first"
+	}
+	if unknown != "" {
+		return unknown
 	}
 	if info.MaxSeconds > 0 && w.seconds > info.MaxSeconds {
 		return fmt.Sprintf("this hardware accepts at most %d seconds", info.MaxSeconds)
@@ -207,6 +243,9 @@ func watchdogWarnings(info *pb.WatchdogInfo, w watchdogWanted) []string {
 	}
 	if info.Nowayout {
 		out = append(out, "This watchdog cannot be stopped once it has started, so it cannot be removed from here afterwards: only by editing the file and restarting the node.")
+		if !info.Active {
+			out = append(out, "If the node does not confirm this change in time, putting the old setting back cannot stop a watchdog that has already started: the node restarts once after the timeout with nothing feeding it, and then comes back without the setting.")
+		}
 	}
 	return out
 }

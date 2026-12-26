@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ func watchdogNode(t *testing.T, nowayout bool) *changeEnv {
 	writeFile(t, root, "sys/class/watchdog/watchdog0/state", "inactive\n")
 	writeFile(t, root, "sys/class/watchdog/watchdog0/nowayout", map[bool]string{true: "1\n", false: "0\n"}[nowayout])
 	writeFile(t, root, "dev/watchdog", "")
+	writeFile(t, root, "proc/self/mounts", "/dev/mmcblk0p2 / ext4 rw 0 0\n")
 	inner := ce.run
 	ce.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		key := strings.Join(append([]string{name}, args...), " ")
@@ -170,4 +172,40 @@ func TestAWatchdogThatCannotBeStoppedIsNotRemovedFromHere(t *testing.T) {
 	assert.Contains(t, p.Refused, "nowayout")
 	q, _ := watchdogChange{}.plan(context.Background(), ce.sysEnv, watchdogReq(14))
 	assert.Contains(t, strings.Join(q.Warnings, " "), "cannot be removed from here")
+}
+
+func TestWatchdogIsRefusedWhenTheRootCannotBeFoundOrAServiceCannotBeChecked(t *testing.T) {
+	// no mount list at all
+	lost := watchdogNode(t, false)
+	require.NoError(t, os.Remove(lost.fs.path("/proc/self/mounts")))
+	p, _ := watchdogChange{}.plan(context.Background(), lost.sysEnv, watchdogReq(15))
+	assert.Contains(t, p.Refused, "could not tell where this node's root filesystem is")
+	// a mount list with no root entry
+	noroot := watchdogNode(t, false)
+	writeFile(t, noroot.fs.root, "proc/self/mounts", "tmpfs /run tmpfs rw 0 0\n")
+	p, _ = watchdogChange{}.plan(context.Background(), noroot.sysEnv, watchdogReq(15))
+	assert.Contains(t, p.Refused, "could not tell where this node's root filesystem is")
+	_, err := newChanges(t).apply(context.Background(), noroot.sysEnv, watchdogReq(15), 60)
+	assert.Error(t, err)
+	assert.Zero(t, reexecs(noroot))
+	// systemctl itself fails
+	broken := watchdogNode(t, false)
+	inner := broken.run
+	broken.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if strings.Join(append([]string{name}, args...), " ") == "systemctl is-active watchdog" {
+			return nil, fmt.Errorf("Failed to connect to bus")
+		}
+		return inner(ctx, name, args...)
+	}
+	p, _ = watchdogChange{}.plan(context.Background(), broken.sysEnv, watchdogReq(15))
+	assert.Contains(t, p.Refused, "could not check whether the watchdog service is running")
+}
+
+func TestAPlanSaysWhatAnUnconfirmedChangeDoesOnAWatchdogThatCannotBeStopped(t *testing.T) {
+	ce := watchdogNode(t, true)
+	p, _ := watchdogChange{}.plan(context.Background(), ce.sysEnv, watchdogReq(15))
+	assert.Contains(t, strings.Join(p.Warnings, " "), "restarts once after the timeout")
+	normal := watchdogNode(t, false)
+	p, _ = watchdogChange{}.plan(context.Background(), normal.sysEnv, watchdogReq(15))
+	assert.NotContains(t, strings.Join(p.Warnings, " "), "restarts once")
 }
