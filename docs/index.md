@@ -1,25 +1,29 @@
-# Pi-Controller Documentation
+# Pi Controller documentation
 
-Welcome to the official documentation for Pi-Controller.
+Pi Controller turns a handful of Linux machines, Raspberry Pi boards included,
+into a fleet you manage from one web page: approve new nodes, look after each
+node's disks, services and network, build a K3s cluster, and deploy apps.
 
-Pi-Controller is a comprehensive Kubernetes management platform designed specifically for Raspberry Pi clusters. The system provides automated discovery, provisioning, and lifecycle management of K3s clusters while offering GPIO-as-a-Service capabilities through Kubernetes Custom Resources.
+## How it works
 
-## Table of Contents
-
-### Architecture
-*   System Overview
-*   Control Plane
-*   Node Agent
+*   [System overview](overview.md)
+*   [Control plane](control-plane.md)
+*   [Node agent](node-agent.md)
+*   [Adding nodes](adding-nodes.md)
 *   [Upgrading and removing nodes](agent-lifecycle.md)
+*   [Cluster explorer](cluster-explorer.md)
+*   [Database](database.md)
+*   [Certificate authority](ca.md)
+*   [Finding nodes through DNS](dns-sd.md)
+*   [Fleet: sharing state between nodes](fleet.md)
 
-### API Reference
-*   REST API
-*   gRPC API
-*   WebSocket Events
+## API reference
 
-### Development
-*   Getting Started
+*   [REST API](rest.md)
+*   [gRPC API](grpc.md)
+*   [WebSocket events](websocket.md)
 
----
+## Contributing
 
-This documentation is a work in progress and will be updated as the project evolves.
+*   [Developing Pi Controller](development.md)
+*   [Pull request requirements](PR_REQUIREMENTS.md)

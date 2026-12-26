@@ -77,8 +77,8 @@ different certificate, leave TLS off on the control plane itself (no
 
 ## Joining from an SD card, with no shell
 
-For a Pi you never log in to: put a join file on the SD card and the Pi installs
-`pi` and joins on its first boot.
+For a Raspberry Pi you never log in to: put a join file on the SD card and the
+board installs `pi` and joins on its first boot.
 
 This needs Raspberry Pi OS **Trixie or later**, which runs cloud-init on first
 boot and reads `user-data` from the boot partition. Older images (Bookworm)
@@ -101,7 +101,7 @@ are not supported.
    `pi-join.sh`) with the address and pin already filled in. You would still need
    to add a `runcmd: [[sh, /boot/firmware/pi-join.sh]]` entry to `user-data`, so
    `pi boot-config` is the easier route.
-4. Eject the card and boot the Pi. The first boot downloads `pi`, joins, starts
+4. Eject the card and boot the board. The first boot downloads `pi`, joins, starts
    the `pi-client` service and deletes `pi-join.conf`. Progress is in
    `/var/log/pi-join.log`. If it cannot finish in about five minutes it keeps the
    file, and you can run `sudo sh /boot/firmware/pi-join.sh` once the problem is
@@ -122,8 +122,9 @@ password. The token works once, whatever happens to the card.
 Running a new install command on the same machine re-joins it and updates the
 binary.
 
-Traffic from the control plane to the node agent (port 9091) is not yet
-encrypted, so keep nodes on a network you trust.
+Traffic from the control plane to the node agent (port 9091) is TLS. The agent
+makes its own certificate, and the control plane pins it when the node joins. See
+[Controller-to-agent security](rest.md#controller-to-agent-security).
 
 ## Re-flashing a node that is already registered
 

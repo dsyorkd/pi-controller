@@ -1,4 +1,10 @@
-# Pi-Controller System Architecture
+# Pi Controller System Architecture
+
+> **Original design sketch.** This is the first design for Pi Controller, kept for
+> its ideas. It no longer matches the code: there are no `GPIOPin`, `PWMController`
+> or `I2CDevice` Kubernetes resources (GPIO is reached through the API and UI), no
+> MCP server, the agent is not a DaemonSet, and there is no `develop` branch. For
+> what the program does today, read [docs/](docs/index.md).
 
 ## Executive Summary
 
