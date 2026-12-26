@@ -182,6 +182,13 @@ func TestRealCIJob(t *testing.T) {
 		t.Logf("what the runner said:\n%s", out)
 		out, _ = sh("systemctl show pi-ci-podman.service -p ExecMainStatus -p Result -p NRestarts; ls -la /run/user/$(id -u pi-ci) 2>&1 | head; loginctl list-users 2>&1")
 		t.Logf("socket unit state:\n%s", out)
+		// What the jobs themselves printed, from the Git server's own log files (compressed once a job is over).
+		out, _ = sh("docker exec gitea sh -c 'find / -path /proc -prune -o -path \"*actions_log*\" -type f -print 2>/dev/null'")
+		t.Logf("job log files on the Git server:\n%s", out)
+		for _, f := range strings.Fields(out) {
+			text, _ := sh("docker cp gitea:" + f + " /tmp/job.log.cp && (zstd -dc /tmp/job.log.cp 2>/dev/null || cat /tmp/job.log.cp) | tail -60")
+			t.Logf("job log %s:\n%s", f, text)
+		}
 	}
 
 	// A repository with the workflow in it. The push that adds it starts the jobs.
