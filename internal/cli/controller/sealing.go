@@ -39,9 +39,10 @@ const (
 	sealCopyKeep = 14 * 24 * time.Hour
 	// sealCheckKey is a setting that holds a small known value sealed with the key: if it opens, the key is the right one.
 	sealCheckKey = "secrets.check"
-	// sealCopyReuse is how long an earlier copy counts as current, so a pass that keeps failing does not take a new
-	// plain-text copy at every start.
-	sealCopyReuse = time.Hour
+	// sealCopyPendingKey names the copy taken for a pass that has not finished. While it is set, a start after a
+	// failed pass reuses that copy instead of taking another plain-text copy; it is cleared when the pass succeeds,
+	// so a later pass (after unseal) always gets a fresh copy of the database as it is then.
+	sealCopyPendingKey = "secrets.seal.copy"
 )
 
 // sealingKeyPath is the key file next to the database, or "" for a database in memory.
@@ -122,16 +123,22 @@ func startSealing(cfg *config.Config, db *storage.Database, log logger.Interface
 		return fmt.Errorf("check for secrets stored in plain text: %w", err)
 	}
 	if plain > 0 {
-		copyPath, cerr := recentCopy(cfg.App.DataDir, now)
+		copyPath, cerr := pendingCopy(db.DB())
 		if cerr != nil {
 			copyPath, cerr = databaseCopy(db, cfg.App.DataDir, sealCopyPrefix, now)
+			if cerr == nil {
+				cerr = rememberPendingCopy(db.DB(), copyPath)
+			}
 		}
 		if cerr != nil {
 			log.WithError(cerr).Error("Stored secrets are not sealed this time: the database copy that must come first could not be made. They are sealed at the next start once it can")
 			return nil
 		}
-		if err := sealStored(db.DB()); err != nil {
+		if err := sealPass(db.DB()); err != nil {
 			return fmt.Errorf("seal the stored secrets (the database copy %s is untouched): %w", copyPath, err)
+		}
+		if err := db.DB().Where("key = ?", sealCopyPendingKey).Delete(&models.Setting{}).Error; err != nil {
+			return fmt.Errorf("record that the sealing pass finished: %w", err)
 		}
 		log.WithField("copy", copyPath).Warn("Stored secrets are now sealed. The database copy taken first holds them in plain text; it is removed after 14 days, or at once with `pi secrets delete-copies`")
 	}
@@ -146,6 +153,9 @@ func startSealing(cfg *config.Config, db *storage.Database, log logger.Interface
 	removeOldCopies(cfg.App.DataDir, now, log)
 	return nil
 }
+
+// sealPass is the sealing pass; a variable so a test can make it fail.
+var sealPass = sealStored
 
 // sealStored seals every plain value in the sealed columns, in one transaction. Writing goes around the model hooks
 // on purpose: the rows are updated one column at a time.
@@ -236,7 +246,7 @@ func unsealStored(db *gorm.DB, keyPath string) (int, error) {
 		}); err != nil {
 			return err
 		}
-		return tx.Where("key = ?", sealedMarkerKey).Delete(&models.Setting{}).Error
+		return dropSealSettings(tx)
 	})
 	return count, err
 }
@@ -253,7 +263,7 @@ func resetSealed(db *gorm.DB, keyPath string, now time.Time) (int, error) {
 		}); err != nil {
 			return err
 		}
-		return tx.Where("key = ?", sealedMarkerKey).Delete(&models.Setting{}).Error
+		return dropSealSettings(tx)
 	})
 	if err != nil {
 		return 0, err
@@ -311,15 +321,27 @@ func verifySealKey(db *gorm.DB, keyPath string) error {
 	return nil
 }
 
-// recentCopy returns a pre-seal copy made within sealCopyReuse, if there is one.
-func recentCopy(dataDir string, now time.Time) (string, error) {
-	files, _ := filepath.Glob(filepath.Join(dataDir, "backups", sealCopyPrefix+"-*.db"))
-	for _, f := range files {
-		if info, err := os.Lstat(f); err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) < sealCopyReuse {
-			return f, nil
-		}
+// rememberPendingCopy records the copy taken for a pass that has not finished.
+func rememberPendingCopy(db *gorm.DB, path string) error {
+	if err := db.Where("key = ?", sealCopyPendingKey).Delete(&models.Setting{}).Error; err != nil {
+		return err
 	}
-	return "", errors.New("no recent copy")
+	return db.Create(&models.Setting{Key: sealCopyPendingKey, Value: path}).Error
+}
+
+// pendingCopy returns the copy of a pass that failed before, if it is still there.
+func pendingCopy(db *gorm.DB) (string, error) {
+	var s models.Setting
+	if err := db.Where("key = ?", sealCopyPendingKey).Limit(1).Find(&s).Error; err != nil {
+		return "", err
+	}
+	if s.Value == "" {
+		return "", errors.New("no pending copy")
+	}
+	if info, err := os.Lstat(s.Value); err != nil || !info.Mode().IsRegular() {
+		return "", errors.New("the pending copy is gone")
+	}
+	return s.Value, nil
 }
 
 // runCopyExpiry removes expired plain-text copies once a day while the controller runs, until ctx ends.
@@ -334,4 +356,10 @@ func runCopyExpiry(ctx context.Context, dataDir string, log logger.Interface) {
 			removeOldCopies(dataDir, now, log)
 		}
 	}
+}
+
+// dropSealSettings removes the marker, the key check and the pending-copy note: after unseal or reset nothing is
+// sealed any more, so none of them may outlive the key they describe.
+func dropSealSettings(tx *gorm.DB) error {
+	return tx.Where("key IN ?", []string{sealedMarkerKey, sealCheckKey, sealCopyPendingKey}).Delete(&models.Setting{}).Error
 }

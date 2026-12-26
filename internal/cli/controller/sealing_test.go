@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"errors"
+	"gorm.io/gorm"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,19 +197,112 @@ func TestAWrongKeyFileStopsTheStartButOneDamagedRowDoesNot(t *testing.T) {
 	assert.False(t, sealed.Active(), "nothing runs with the wrong key")
 }
 
-func TestARecentCopyIsReusedAndTheBackupFolderIsTightened(t *testing.T) {
+func TestTheBackupFolderIsTightenedAndAFailedPassReusesItsCopyOnly(t *testing.T) {
 	cfg, db := sealFixture(t)
 	dir := filepath.Join(cfg.App.DataDir, "backups")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	now := time.Now()
-	first, err := databaseCopy(db, cfg.App.DataDir, sealCopyPrefix, now)
-	require.NoError(t, err)
+	failing := true
+	prev := sealPass
+	sealPass = func(g *gorm.DB) error {
+		if failing {
+			return errors.New("disk full")
+		}
+		return sealStored(g)
+	}
+	t.Cleanup(func() { sealPass = prev })
+
+	// A pass that fails leaves its copy; the next start reuses it rather than take another plain-text copy.
+	require.Error(t, startSealing(cfg, db, logger.Default(), time.Now()))
+	sealed.Use(nil)
+	require.Error(t, startSealing(cfg, db, logger.Default(), time.Now()))
+	copies, _ := filepath.Glob(filepath.Join(dir, "pre-seal-*.db"))
+	assert.Len(t, copies, 1)
 	info, err := os.Stat(dir)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
-	got, err := recentCopy(cfg.App.DataDir, now.Add(10*time.Minute))
+
+	failing = false
+	sealed.Use(nil)
+	require.NoError(t, startSealing(cfg, db, logger.Default(), time.Now()))
+	copies, _ = filepath.Glob(filepath.Join(dir, "pre-seal-*.db"))
+	assert.Len(t, copies, 1, "the pass that worked used the copy of the failed one")
+
+	// Unseal, change something, seal again within the hour: this is a new pass and gets a fresh copy.
+	_, err = unsealStored(db.DB(), sealingKeyPath(cfg))
 	require.NoError(t, err)
-	assert.Equal(t, first, got)
-	_, err = recentCopy(cfg.App.DataDir, now.Add(2*time.Hour))
-	assert.Error(t, err, "an old copy is not reused")
+	require.NoError(t, db.DB().Create(&models.Node{Name: "late", IPAddress: "10.0.0.9", MACAddress: "02:00:00:00:00:0d", AgentToken: "token-late"}).Error)
+	sealed.Use(nil)
+	require.NoError(t, startSealing(cfg, db, logger.Default(), time.Now().Add(time.Minute)))
+	copies, _ = filepath.Glob(filepath.Join(dir, "pre-seal-*.db"))
+	assert.Len(t, copies, 2, "the way back includes the node added in between")
+}
+
+func TestCommandSequencesLeaveNoStaleStateBehind(t *testing.T) {
+	cfg, db := sealFixture(t)
+	keyPath := sealingKeyPath(cfg)
+	start := func() error {
+		sealed.Use(nil)
+		return startSealing(cfg, db, logger.Default(), time.Now())
+	}
+	require.NoError(t, start())
+
+	// Reset, start with a new key, enrol a node, restart: the controller starts.
+	_, err := resetSealed(db.DB(), keyPath, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, start())
+	require.NoError(t, db.DB().Create(&models.Node{Name: "new", IPAddress: "10.0.0.5", MACAddress: "02:00:00:00:00:0e", AgentToken: "token-new"}).Error)
+	require.NoError(t, start())
+
+	// Reset twice in a row (no key file the second time, nothing sealed) works and the next start works.
+	_, err = resetSealed(db.DB(), keyPath, time.Now())
+	require.NoError(t, err)
+	_, err = resetSealed(db.DB(), keyPath, time.Now().Add(time.Second))
+	require.NoError(t, err)
+	require.NoError(t, start())
+
+	// Unseal, then start again: sealed again with the same key, and a restart is fine.
+	require.NoError(t, db.DB().Create(&models.Node{Name: "again", IPAddress: "10.0.0.6", MACAddress: "02:00:00:00:00:0f", AgentToken: "token-again"}).Error)
+	require.NoError(t, start())
+	_, err = unsealStored(db.DB(), keyPath)
+	require.NoError(t, err)
+	require.NoError(t, start())
+	require.NoError(t, start())
+	plain, err := countValues(db.DB(), false)
+	require.NoError(t, err)
+	assert.Zero(t, plain, "nothing is left in plain text")
+	have, err := countValues(db.DB(), true)
+	require.NoError(t, err)
+	assert.NotZero(t, have)
+}
+
+func TestRestoringACopyThenStarting(t *testing.T) {
+	cfg, db := sealFixture(t)
+	keyPath := sealingKeyPath(cfg)
+	// The copy taken by the first start holds plain text: restoring it and starting seals it again with the key.
+	require.NoError(t, startSealing(cfg, db, logger.Default(), time.Now()))
+	copies, _ := filepath.Glob(filepath.Join(cfg.App.DataDir, "backups", "pre-seal-*.db"))
+	require.Len(t, copies, 1)
+	db.Close()
+	raw, err := os.ReadFile(copies[0])
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cfg.Database.Path, raw, 0o600))
+	for _, ext := range []string{"-wal", "-shm"} {
+		_ = os.Remove(cfg.Database.Path + ext)
+	}
+	restored, err := storage.New(&cfg.Database, logger.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { restored.Close() })
+	sealed.Use(nil)
+	require.NoError(t, startSealing(cfg, restored, logger.Default(), time.Now().Add(time.Minute)))
+	assert.True(t, sealed.IsSealed(rawValue(t, restored, "nodes", "agent_token")))
+	_, err = os.Stat(keyPath)
+	require.NoError(t, err)
+
+	// A copy taken after sealing, with its key lost and a new key made: refused as a wrong key, never opened wrongly.
+	lost, err := os.ReadFile(keyPath)
+	require.NoError(t, err)
+	_ = lost
+	require.NoError(t, os.WriteFile(keyPath, []byte(strings.Repeat("r", 32)), 0o600))
+	sealed.Use(nil)
+	require.ErrorContains(t, startSealing(cfg, restored, logger.Default(), time.Now()), "does not match")
 }
