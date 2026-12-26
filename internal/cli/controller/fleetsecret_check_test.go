@@ -25,7 +25,7 @@ func TestEveryMemberRefusesAWeakFleetSecret(t *testing.T) {
 	assert.Contains(t, err.Error(), "pi fleet secret")
 	got, err := checkFleetSecret(strong)
 	require.NoError(t, err)
-	assert.Equal(t, "0123456789abcdef0123456789abcdef", string(got))
+	assert.Equal(t, "0123456789abcdef0123456789abcdef", string(got.Current().Secret))
 
 	_, err = checkFleetSecret(filepath.Join(t.TempDir(), "missing"))
 	assert.Error(t, err, "an unreadable secret is an error")
