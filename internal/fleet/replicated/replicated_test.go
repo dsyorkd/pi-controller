@@ -108,6 +108,14 @@ func addVoter(t *testing.T, members []*member, m *member) {
 	onLeader(t, members, func(n *Node) error { return n.AddVoter(m.id, m.addr) })
 }
 
+// addVoters adds each joiner in turn, through whichever member leads.
+func addVoters(t *testing.T, members []*member, joiners ...*member) {
+	t.Helper()
+	for _, m := range joiners {
+		addVoter(t, members, m)
+	}
+}
+
 func addr(port int) string { return "127.0.0.1:" + strconv.Itoa(port) }
 
 // freeAddr is an address nothing is listening on right now, for tests that must not depend on a fixed port being free.
