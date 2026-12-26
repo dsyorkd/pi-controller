@@ -28,6 +28,11 @@ jobs:
             echo "These files need gofmt:"; echo "$unformatted"; exit 1
           fi
 
+      - name: Check that go.mod and go.sum are tidy
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum || { echo "go.mod or go.sum is not tidy: run 'go mod tidy' and commit the result"; exit 1; }
+
       - name: Build
         run: go build ./...
 
@@ -239,7 +244,7 @@ jobs:
     name: Node changes on the real firewall and SSH tools
     runs-on: ubuntu-latest
     needs: test
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -248,7 +253,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # ufw, nftables and sshd each run in a throw-away ubuntu:24.04 container; see test/real/run.sh
+      # each tool (ufw, nftables, sshd, accounts, certificates, netplan and more) runs in a throw-away ubuntu:24.04 or debian:12 container; see test/real/run.sh
       - name: Run the real-tool tests
         run: test/real/run.sh
 
@@ -313,6 +318,23 @@ jobs:
       # Runs in a throw-away privileged container with its own network namespace, so the runner's network is not touched
       - name: Run the networkd test
         run: test/real/networkd.sh
+
+  real-systemd-box:
+    name: Jobs, logs, locale and journal limits on real systemd
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Runs in a throw-away privileged container that has systemd as its init; the runner's own journal is not touched
+      - name: Run the systemd tests
+        run: test/real/systemd-box.sh
 
   real-k3s:
     name: The agent installs and removes a real K3s
