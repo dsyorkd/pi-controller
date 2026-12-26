@@ -23,6 +23,10 @@ import (
 
 const realJobWorkflow = `name: ci
 on: [push]
+# The job image is alpine, which has sh and no bash (the default shell of a step).
+defaults:
+  run:
+    shell: sh
 jobs:
   reach:
     runs-on: pi-ci
