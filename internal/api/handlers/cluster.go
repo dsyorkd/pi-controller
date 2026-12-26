@@ -3,7 +3,6 @@ package handlers
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -93,8 +92,7 @@ func NewClusterHandler(service *services.ClusterService, logger logger.Interface
 // List returns all clusters
 func (h *ClusterHandler) List(c *gin.Context) {
 	// Parse query parameters
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
-	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	limit, offset := parsePaging(c)
 
 	opts := services.ClusterListOptions{
 		Limit:  limit,

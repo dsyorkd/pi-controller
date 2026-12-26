@@ -25,8 +25,9 @@ import (
 const DefaultAdminUsername = "admin"
 
 // dummyHash is compared against when a username does not exist, so login
-// timing does not reveal which usernames are valid.
-var dummyHash = mustHash("pi-controller-dummy")
+// timing does not reveal which usernames are valid. It is made on first use, so
+// commands that never log anyone in do not pay for hashing at start-up.
+var dummyHash = sync.OnceValue(func() []byte { return mustHash("pi-controller-dummy") })
 
 // mustHash hashes a fixed, valid input; bcrypt only fails on over-long input or
 // an invalid cost, so a failure here is a programming error.
@@ -113,7 +114,7 @@ func (s *AuthService) Login(username, password string) (*TokenPair, error) {
 	err := s.db.DB().Where("username = ?", strings.TrimSpace(username)).First(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+			_ = bcrypt.CompareHashAndPassword(dummyHash(), []byte(password))
 			return nil, ErrUnauthorized
 		}
 		return nil, err
