@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -57,11 +58,12 @@ func isPublicAPIPath(path string) bool {
 
 // RateLimiter manages rate limiting for clients
 type RateLimiter struct {
-	config    *RateLimitConfig
-	logger    *logrus.Entry
-	limiters  map[string]*rate.Limiter
-	mutex     sync.RWMutex
-	lastClean time.Time
+	config   *RateLimitConfig
+	logger   *logrus.Entry
+	limiters map[string]*rate.Limiter
+	mutex    sync.RWMutex
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 // NewRateLimiter creates a new rate limiter
@@ -71,10 +73,10 @@ func NewRateLimiter(config *RateLimitConfig, logger *logrus.Logger) *RateLimiter
 	}
 
 	rl := &RateLimiter{
-		config:    config,
-		logger:    logger.WithField("component", "ratelimit"),
-		limiters:  make(map[string]*rate.Limiter),
-		lastClean: time.Now(),
+		config:   config,
+		logger:   logger.WithField("component", "ratelimit"),
+		limiters: make(map[string]*rate.Limiter),
+		stop:     make(chan struct{}),
 	}
 
 	// Start cleanup goroutine
@@ -88,6 +90,19 @@ func NewRateLimiter(config *RateLimitConfig, logger *logrus.Logger) *RateLimiter
 	}).Info("Rate limiter initialized")
 
 	return rl
+}
+
+// Stop ends the background cleanup. It is safe to call more than once.
+func (rl *RateLimiter) Stop() {
+	rl.stopOnce.Do(func() { close(rl.stop) })
+}
+
+// budgetFor is how many requests a minute this client may make.
+func (rl *RateLimiter) budgetFor(clientID string) int {
+	if strings.HasPrefix(clientID, "user:") || strings.HasPrefix(clientID, signedInPrefix) {
+		return rl.config.RequestsPerMinute * signedInMultiplier
+	}
+	return rl.config.RequestsPerMinute
 }
 
 // RateLimit returns a rate limiting middleware
@@ -119,14 +134,20 @@ func (rl *RateLimiter) RateLimit() gin.HandlerFunc {
 				"user_agent": c.GetHeader("User-Agent"),
 			}).Warn("Rate limit exceeded")
 
-			c.Header("X-RateLimit-Limit", fmt.Sprintf("%d", rl.config.RequestsPerMinute))
+			// Tell the caller when one more request will be allowed.
+			retryAfter := int(math.Ceil(float64(time.Minute) / float64(rl.budgetFor(clientID)) / float64(time.Second)))
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			c.Header("X-RateLimit-Limit", fmt.Sprintf("%d", rl.budgetFor(clientID)))
 			c.Header("X-RateLimit-Remaining", "0")
-			c.Header("X-RateLimit-Reset", fmt.Sprintf("%d", time.Now().Add(time.Minute).Unix()))
+			c.Header("X-RateLimit-Reset", fmt.Sprintf("%d", time.Now().Add(time.Duration(retryAfter)*time.Second).Unix()))
+			c.Header("Retry-After", fmt.Sprintf("%d", retryAfter))
 
 			c.JSON(http.StatusTooManyRequests, gin.H{
 				"error":       "Rate Limit Exceeded",
 				"message":     "Too many requests, please slow down",
-				"retry_after": 60,
+				"retry_after": retryAfter,
 			})
 			c.Abort()
 			return
@@ -134,7 +155,7 @@ func (rl *RateLimiter) RateLimit() gin.HandlerFunc {
 
 		// Add rate limit headers
 		remaining := int(limiter.Tokens())
-		c.Header("X-RateLimit-Limit", fmt.Sprintf("%d", rl.config.RequestsPerMinute))
+		c.Header("X-RateLimit-Limit", fmt.Sprintf("%d", rl.budgetFor(clientID)))
 		c.Header("X-RateLimit-Remaining", fmt.Sprintf("%d", remaining))
 		c.Header("X-RateLimit-Reset", fmt.Sprintf("%d", time.Now().Add(time.Minute).Unix()))
 
@@ -178,9 +199,8 @@ func (rl *RateLimiter) getLimiter(clientID string) *rate.Limiter {
 	// Create new limiter. A signed-in user is accountable and a page of the
 	// UI makes a dozen calls at once and then polls, so users get ten times
 	// the budget of an anonymous IP (which is what brute-force limits are for).
-	perMinute, burst := rl.config.RequestsPerMinute, rl.config.BurstSize
-	if strings.HasPrefix(clientID, "user:") || strings.HasPrefix(clientID, signedInPrefix) {
-		perMinute *= signedInMultiplier
+	perMinute, burst := rl.budgetFor(clientID), rl.config.BurstSize
+	if perMinute != rl.config.RequestsPerMinute {
 		burst *= signedInMultiplier
 	}
 	limiter := rate.NewLimiter(rate.Every(time.Minute/time.Duration(perMinute)), burst)
@@ -204,8 +224,13 @@ func (rl *RateLimiter) cleanupRoutine() {
 	ticker := time.NewTicker(rl.config.CleanupInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		rl.cleanup()
+	for {
+		select {
+		case <-ticker.C:
+			rl.cleanup()
+		case <-rl.stop:
+			return
+		}
 	}
 }
 
@@ -214,15 +239,13 @@ func (rl *RateLimiter) cleanup() {
 	rl.mutex.Lock()
 	defer rl.mutex.Unlock()
 
-	now := time.Now()
+	// A limiter whose bucket is full has not been used for a while, and a new
+	// one starts full, so dropping it changes nothing for the caller.
 	for clientID, limiter := range rl.limiters {
-		// Remove limiter if it hasn't been used recently
-		if limiter.Tokens() >= float64(limiter.Burst()) && now.Sub(rl.lastClean) > rl.config.CleanupInterval {
+		if limiter.Tokens() >= float64(limiter.Burst()) {
 			delete(rl.limiters, clientID)
 		}
 	}
-
-	rl.lastClean = now
 	rl.logger.Debug("Rate limiter cleanup completed")
 }
 

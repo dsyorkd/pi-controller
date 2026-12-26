@@ -747,6 +747,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	if s.stopAudit != nil {
 		s.stopAudit()
 	}
+	s.rateLimiter.Stop()
 	s.hub.Close()
 	if s.agentWatcher != nil {
 		s.agentWatcher.Close()
