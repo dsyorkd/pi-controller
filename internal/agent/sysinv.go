@@ -162,6 +162,7 @@ func collectInventory(ctx context.Context, e sysEnv) *pb.GetSystemInventoryRespo
 		warn("mounts", fmt.Errorf("no answer in time, sizes left empty for: %s", strings.Join(slow, ", ")))
 	}
 	resp.Netboot, resp.NetbootReason = detectNetboot(e.fs)
+	resp.Watchdog = collectWatchdog(e)
 
 	if e.has("lsblk") {
 		devs, err := collectBlockDevices(ctx, e)

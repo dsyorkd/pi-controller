@@ -336,6 +336,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return routeChange{}, nil
 	case changeKindSmart:
 		return smartTestChange{}, nil
+	case changeKindWatchdog:
+		return watchdogChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -1055,6 +1057,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return ch.GetRouteDev()
 	case changeKindSmart:
 		return changeKindSmart + ":" + ch.GetSmartDev()
+	case changeKindWatchdog:
+		return changeKindWatchdog
 	}
 	return ""
 }
