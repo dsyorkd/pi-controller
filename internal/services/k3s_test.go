@@ -798,3 +798,17 @@ func TestK3s_OnlyOneBootstrapTakesTheCluster(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, running)
 }
+
+func TestClusterService_ANameCanBeUsedAgainAfterTheClusterIsDeleted(t *testing.T) {
+	f := newK3sFixture(t)
+	clusters := NewClusterService(f.db, logger.Default())
+	first, err := clusters.Create(CreateClusterRequest{Name: "homelab"})
+	require.NoError(t, err)
+	_, err = clusters.Create(CreateClusterRequest{Name: "homelab"})
+	assert.True(t, IsAlreadyExists(err), "a live cluster still holds its name")
+	require.NoError(t, clusters.Delete(first.ID))
+
+	again, err := clusters.Create(CreateClusterRequest{Name: "homelab"})
+	require.NoError(t, err, "a failed build is deleted and built again under the same name")
+	assert.NotEqual(t, first.ID, again.ID)
+}
