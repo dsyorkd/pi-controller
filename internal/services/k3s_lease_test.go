@@ -88,7 +88,7 @@ func newLeaseFixture(t *testing.T) *leaseFixture {
 	k := NewK3sService(f.db, f.k3s.logger, ag)
 	k.pollInterval = time.Millisecond
 	t.Cleanup(k.Close)
-	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Update("node_token", "tok").Error)
+	updateClusterForTest(t, f.db.DB(), f.cluster, map[string]interface{}{"node_token": "tok"})
 	f.cluster.NodeToken = "tok"
 	repl := raftOn(t, f.db)
 	k.SetReplicator(repl)

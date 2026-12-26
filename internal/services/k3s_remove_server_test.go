@@ -19,8 +19,8 @@ import (
 func haFixture(t *testing.T) (*lifeFixture, *models.Node, *models.Node) {
 	t.Helper()
 	f := newLifeFixture(t)
-	require.NoError(t, f.db.DB().Model(f.cluster).Updates(map[string]interface{}{"ha": true,
-		"kube_config": base64.StdEncoding.EncodeToString([]byte("server: https://10.0.0.10:6443"))}).Error)
+	updateClusterForTest(t, f.db.DB(), f.cluster, map[string]interface{}{"ha": true,
+		"kube_config": base64.StdEncoding.EncodeToString([]byte("server: https://10.0.0.10:6443"))})
 	require.NoError(t, f.db.DB().First(f.cluster, f.cluster.ID).Error)
 	s2 := f.addNode(t, "server2", "10.0.0.12", models.NodeRoleMaster)
 	s3 := f.addNode(t, "server3", "10.0.0.13", models.NodeRoleMaster)

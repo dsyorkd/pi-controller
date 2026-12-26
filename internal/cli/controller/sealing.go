@@ -1,0 +1,365 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/dsyorkd/pi-controller/internal/config"
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/sealed"
+	"github.com/dsyorkd/pi-controller/internal/services"
+	"github.com/dsyorkd/pi-controller/internal/storage"
+)
+
+// sealedColumn is one column that is kept sealed in the database.
+type sealedColumn struct{ table, column string }
+
+// sealedColumns are the secrets stored for other machines: agent tokens, K3s join tokens and kubeconfigs.
+var sealedColumns = []sealedColumn{
+	{"nodes", "agent_token"},
+	{"clusters", "node_token"},
+	{"clusters", "kube_config"},
+	{"join_requests", "agent_token"},
+}
+
+const (
+	// sealedMarkerKey says that sealing has been on for this database, so a missing key is never a fresh start.
+	sealedMarkerKey = "secrets.sealed"
+	// sealCopyPrefix names the database copy taken before the first sealing pass.
+	sealCopyPrefix = "pre-seal"
+	// sealCopyKeep is how long such a copy is kept: it holds the secrets in plain text.
+	sealCopyKeep = 14 * 24 * time.Hour
+	// sealCheckKey is a setting that holds a small known value sealed with the key: if it opens, the key is the right one.
+	sealCheckKey = "secrets.check"
+	// sealCopyPendingKey names the copy taken for a pass that has not finished. While it is set, a start after a
+	// failed pass reuses that copy instead of taking another plain-text copy; it is cleared when the pass succeeds,
+	// so a later pass (after unseal) always gets a fresh copy of the database as it is then.
+	sealCopyPendingKey = "secrets.seal.copy"
+)
+
+// sealingKeyPath is the key file next to the database, or "" for a database in memory.
+func sealingKeyPath(cfg *config.Config) string {
+	p := cfg.Database.Path
+	if p == "" || p == ":memory:" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(p), "secrets.key")
+}
+
+// countValues counts the non-empty values in the sealed columns that are (sealedOnes) or are not sealed.
+func countValues(db *gorm.DB, sealedOnes bool) (int, error) {
+	total := 0
+	for _, c := range sealedColumns {
+		op := "NOT LIKE"
+		if sealedOnes {
+			op = "LIKE"
+		}
+		var n int64
+		q := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s <> '' AND %s %s ?", c.table, c.column, c.column, op)
+		if err := db.Raw(q, sealed.Prefix+"%").Scan(&n).Error; err != nil {
+			return 0, err
+		}
+		total += int(n)
+	}
+	return total, nil
+}
+
+func sealingMarked(db *gorm.DB) (bool, error) {
+	var n int64
+	err := db.Model(&models.Setting{}).Where("key = ?", sealedMarkerKey).Count(&n).Error
+	return n > 0, err
+}
+
+// startSealing turns on sealing of stored secrets for this controller. It refuses to start (returns an error) when
+// the database holds sealed values and the key is missing: a new key is never made silently. A first start on an
+// older database takes a checked copy, then seals what is stored in plain text. It does nothing while shared fleet
+// data is on, unless sealed values are already there: then it refuses, because they could not be read.
+func startSealing(cfg *config.Config, db *storage.Database, log logger.Interface, now time.Time) error {
+	keyPath := sealingKeyPath(cfg)
+	if keyPath == "" {
+		return nil // a database in memory: nothing is kept
+	}
+	marked, err := sealingMarked(db.DB())
+	if err != nil {
+		return fmt.Errorf("check whether secrets are sealed: %w", err)
+	}
+	have, err := countValues(db.DB(), true)
+	if err != nil {
+		return fmt.Errorf("check for sealed secrets: %w", err)
+	}
+	sealedBefore := marked || have > 0
+	if cfg.Fleet.Replication.Enabled {
+		if sealedBefore {
+			return errors.New("this database holds sealed secrets, which shared fleet data cannot use yet: turn fleet.replication.enabled off, or run `pi secrets unseal` first")
+		}
+		log.Info("Stored secrets are not sealed while shared fleet data is on")
+		return nil
+	}
+	if _, serr := os.Stat(keyPath); errors.Is(serr, os.ErrNotExist) && sealedBefore {
+		return fmt.Errorf("the database holds sealed secrets but their key %s is missing, so no new key is made: put the key file back from your backup of it. If it is gone for good, run `pi secrets reset --i-understand`, which keeps every row but blanks the sealed secrets so each node must be enrolled again", keyPath)
+	}
+	box, err := services.NewSecretBox(keyPath)
+	if err != nil {
+		return err
+	}
+	sealed.Use(box)
+	if sealedBefore {
+		if err := verifySealKey(db.DB(), keyPath); err != nil {
+			sealed.Use(nil)
+			return err
+		}
+	}
+
+	plain, err := countValues(db.DB(), false)
+	if err != nil {
+		return fmt.Errorf("check for secrets stored in plain text: %w", err)
+	}
+	if plain > 0 {
+		copyPath, cerr := pendingCopy(db.DB())
+		if cerr != nil {
+			copyPath, cerr = databaseCopy(db, cfg.App.DataDir, sealCopyPrefix, now)
+			if cerr == nil {
+				cerr = rememberPendingCopy(db.DB(), copyPath)
+			}
+		}
+		if cerr != nil {
+			log.WithError(cerr).Error("Stored secrets are not sealed this time: the database copy that must come first could not be made. They are sealed at the next start once it can")
+			return nil
+		}
+		if err := sealPass(db.DB()); err != nil {
+			return fmt.Errorf("seal the stored secrets (the database copy %s is untouched): %w", copyPath, err)
+		}
+		if err := db.DB().Where("key = ?", sealCopyPendingKey).Delete(&models.Setting{}).Error; err != nil {
+			return fmt.Errorf("record that the sealing pass finished: %w", err)
+		}
+		log.WithField("copy", copyPath).Warn("Stored secrets are now sealed. The database copy taken first holds them in plain text; it is removed after 14 days, or at once with `pi secrets delete-copies`")
+	}
+	if !marked {
+		if err := db.DB().Create(&models.Setting{Key: sealedMarkerKey, Value: now.UTC().Format(time.RFC3339)}).Error; err != nil {
+			return fmt.Errorf("record that secrets are sealed: %w", err)
+		}
+	}
+	if err := ensureSealCheck(db.DB()); err != nil {
+		return err
+	}
+	removeOldCopies(cfg.App.DataDir, now, log)
+	return nil
+}
+
+// sealPass is the sealing pass; a variable so a test can make it fail.
+var sealPass = sealStored
+
+// sealStored seals every plain value in the sealed columns, in one transaction. Writing goes around the model hooks
+// on purpose: the rows are updated one column at a time.
+func sealStored(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		return rewriteColumns(tx, false, func(c sealedColumn, id uint, v string) (string, error) {
+			return sealed.Seal(c.table, c.column, id, v)
+		})
+	})
+}
+
+// rewriteColumns walks the non-empty values (sealed ones or plain ones) of every sealed column and writes back
+// what fn returns for each.
+func rewriteColumns(tx *gorm.DB, sealedOnes bool, fn func(c sealedColumn, id uint, v string) (string, error)) error {
+	op := "NOT LIKE"
+	if sealedOnes {
+		op = "LIKE"
+	}
+	for _, c := range sealedColumns {
+		var rows []struct {
+			ID uint
+			V  string
+		}
+		q := fmt.Sprintf("SELECT id, %s AS v FROM %s WHERE %s <> '' AND %s %s ?", c.column, c.table, c.column, c.column, op)
+		if err := tx.Raw(q, sealed.Prefix+"%").Scan(&rows).Error; err != nil {
+			return err
+		}
+		for _, r := range rows {
+			nv, err := fn(c, r.ID, r.V)
+			if err != nil {
+				return fmt.Errorf("%s.%s row %d: %w", c.table, c.column, r.ID, err)
+			}
+			up := fmt.Sprintf("UPDATE %s SET %s = ? WHERE id = ?", c.table, c.column)
+			if err := tx.Exec(up, nv, r.ID).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// removeOldCopies deletes the databases copies made before sealing once they are older than sealCopyKeep.
+func removeOldCopies(dataDir string, now time.Time, log logger.Interface) {
+	files, _ := filepath.Glob(filepath.Join(dataDir, "backups", sealCopyPrefix+"-*.db"))
+	for _, f := range files {
+		info, err := os.Lstat(f)
+		if err != nil || !info.Mode().IsRegular() || now.Sub(info.ModTime()) < sealCopyKeep {
+			continue
+		}
+		if err := os.Remove(f); err == nil {
+			log.WithField("copy", f).Info("Removed an old database copy that held secrets in plain text")
+		}
+	}
+}
+
+// deleteCopies removes every database copy made before sealing, and says how many.
+func deleteCopies(dataDir string) (int, error) {
+	files, err := filepath.Glob(filepath.Join(dataDir, "backups", sealCopyPrefix+"-*.db"))
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, f := range files {
+		if err := os.Remove(f); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// unsealStored writes every sealed value back as plain text, using the key at keyPath, and clears the marker.
+func unsealStored(db *gorm.DB, keyPath string) (int, error) {
+	if _, err := os.Stat(keyPath); err != nil {
+		return 0, fmt.Errorf("the key %s cannot be read: %w", keyPath, err)
+	}
+	box, err := services.NewSecretBox(keyPath)
+	if err != nil {
+		return 0, err
+	}
+	sealed.Use(box)
+	defer sealed.Use(nil)
+	count := 0
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := rewriteColumns(tx, true, func(c sealedColumn, id uint, v string) (string, error) {
+			count++
+			return sealed.Open(c.table, c.column, id, v)
+		}); err != nil {
+			return err
+		}
+		return dropSealSettings(tx)
+	})
+	return count, err
+}
+
+// resetSealed is the deliberate way out when the key is lost: it blanks every sealed secret (keeping every row),
+// clears the marker and moves any old key file aside, so the next start makes a new key. Nodes must be enrolled
+// again afterwards.
+func resetSealed(db *gorm.DB, keyPath string, now time.Time) (int, error) {
+	count := 0
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := rewriteColumns(tx, true, func(sealedColumn, uint, string) (string, error) {
+			count++
+			return "", nil
+		}); err != nil {
+			return err
+		}
+		return dropSealSettings(tx)
+	})
+	if err != nil {
+		return 0, err
+	}
+	if _, serr := os.Stat(keyPath); serr == nil {
+		aside := keyPath + ".lost-" + strings.ReplaceAll(now.UTC().Format("20060102T150405Z"), ":", "")
+		if err := os.Rename(keyPath, aside); err != nil {
+			return count, fmt.Errorf("move the old key aside: %w", err)
+		}
+	}
+	return count, nil
+}
+
+// ensureSealCheck stores the known value sealed with the key, once.
+func ensureSealCheck(db *gorm.DB) error {
+	var n int64
+	if err := db.Model(&models.Setting{}).Where("key = ?", sealCheckKey).Count(&n).Error; err != nil || n > 0 {
+		return err
+	}
+	v, err := sealed.Seal("settings", sealCheckKey, 1, "key-check")
+	if err != nil {
+		return err
+	}
+	return db.Create(&models.Setting{Key: sealCheckKey, Value: v}).Error
+}
+
+// verifySealKey refuses a key file that is present but is not the one the database was sealed with. It opens the
+// small known check value; a database sealed before the check existed has every sealed value opened instead. A single
+// damaged row does not stop the start (that is flagged when read), a wrong key does.
+func verifySealKey(db *gorm.DB, keyPath string) error {
+	wrong := fmt.Errorf("the key file %s does not match this database: the secrets in it were sealed with another key. Put the right key file back (from your backup of it), or, if it is gone for good, run `pi secrets reset --i-understand`, which keeps every row but blanks the sealed secrets so each node must be enrolled again", keyPath)
+	var s models.Setting
+	err := db.Where("key = ?", sealCheckKey).Limit(1).Find(&s).Error
+	if err != nil {
+		return fmt.Errorf("read the key check: %w", err)
+	}
+	if s.Key != "" {
+		if _, oerr := sealed.Open("settings", sealCheckKey, 1, s.Value); oerr != nil {
+			return wrong
+		}
+		return nil
+	}
+	failed := 0
+	if err := rewriteColumns(db, true, func(c sealedColumn, id uint, v string) (string, error) {
+		if _, oerr := sealed.Open(c.table, c.column, id, v); oerr != nil {
+			failed++
+		}
+		return v, nil
+	}); err != nil {
+		return err
+	}
+	if failed > 0 {
+		return wrong
+	}
+	return nil
+}
+
+// rememberPendingCopy records the copy taken for a pass that has not finished.
+func rememberPendingCopy(db *gorm.DB, path string) error {
+	if err := db.Where("key = ?", sealCopyPendingKey).Delete(&models.Setting{}).Error; err != nil {
+		return err
+	}
+	return db.Create(&models.Setting{Key: sealCopyPendingKey, Value: path}).Error
+}
+
+// pendingCopy returns the copy of a pass that failed before, if it is still there.
+func pendingCopy(db *gorm.DB) (string, error) {
+	var s models.Setting
+	if err := db.Where("key = ?", sealCopyPendingKey).Limit(1).Find(&s).Error; err != nil {
+		return "", err
+	}
+	if s.Value == "" {
+		return "", errors.New("no pending copy")
+	}
+	if info, err := os.Lstat(s.Value); err != nil || !info.Mode().IsRegular() {
+		return "", errors.New("the pending copy is gone")
+	}
+	return s.Value, nil
+}
+
+// runCopyExpiry removes expired plain-text copies once a day while the controller runs, until ctx ends.
+func runCopyExpiry(ctx context.Context, dataDir string, log logger.Interface) {
+	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			removeOldCopies(dataDir, now, log)
+		}
+	}
+}
+
+// dropSealSettings removes the marker, the key check and the pending-copy note: after unseal or reset nothing is
+// sealed any more, so none of them may outlive the key they describe.
+func dropSealSettings(tx *gorm.DB) error {
+	return tx.Where("key IN ?", []string{sealedMarkerKey, sealCheckKey, sealCopyPendingKey}).Delete(&models.Setting{}).Error
+}
