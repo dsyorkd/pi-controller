@@ -111,11 +111,11 @@ func startSealing(cfg *config.Config, db *storage.Database, log logger.Interface
 		return nil // a database in memory: nothing is kept
 	}
 	if cfg.Fleet.Replication.Enabled {
-		secret, err := checkFleetSecret(cfg.Fleet.SecretFile)
+		keys, err := checkFleetSecret(cfg.Fleet.SecretFile)
 		if err != nil {
 			return err
 		}
-		if err := useRecordKey(secret); err != nil {
+		if err := useRecordKey(keys); err != nil {
 			return err
 		}
 	}

@@ -37,11 +37,11 @@ from before sealing cannot read sealed secrets, so run this before going back to
 			}
 			defer db.Close()
 			if cfg.Fleet.Replication.Enabled {
-				secret, serr := checkFleetSecret(cfg.Fleet.SecretFile)
+				keys, serr := checkFleetSecret(cfg.Fleet.SecretFile)
 				if serr != nil {
 					return serr
 				}
-				if serr := useRecordKey(secret); serr != nil {
+				if serr := useRecordKey(keys); serr != nil {
 					return serr
 				}
 			}

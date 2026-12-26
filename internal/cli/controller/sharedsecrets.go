@@ -40,6 +40,7 @@ type sharedSecrets struct {
 	auth    *middleware.AuthManager
 	box     *services.SecretBox
 	legacy  *services.SecretBox
+	older   []*services.SecretBox
 	seed    bool
 	jwtPath string
 	keyPath string
@@ -52,11 +53,30 @@ type sharedSecrets struct {
 // secret file.
 func fleetSecretBox(secretFile string) (*services.SecretBox, error) {
 	// Weakness was judged (and warned about) when replication started.
-	secret, _, err := fleetsecret.Load(secretFile)
+	keys, _, err := fleetsecret.LoadKeyset(secretFile)
 	if err != nil {
 		return nil, fmt.Errorf("fleet.secret_file is needed to share secrets: %w", err)
 	}
-	return services.NewSecretBoxFromKey(fleetsecret.Derive(secret, "pi-fleet/shared-secrets/v2"))
+	return services.NewSecretBoxFromKey(keys.DeriveAll(sharedSecretsLabel)[0])
+}
+
+const sharedSecretsLabel = "pi-fleet/shared-secrets/v2"
+
+// olderSecretBoxes open what was sealed under earlier generations of the fleet secret.
+func olderSecretBoxes(secretFile string) ([]*services.SecretBox, error) {
+	keys, _, err := fleetsecret.LoadKeyset(secretFile)
+	if err != nil {
+		return nil, err
+	}
+	var boxes []*services.SecretBox
+	for _, k := range keys.DeriveAll(sharedSecretsLabel)[1:] {
+		b, err := services.NewSecretBoxFromKey(k)
+		if err != nil {
+			return nil, err
+		}
+		boxes = append(boxes, b)
+	}
+	return boxes, nil
 }
 
 // legacySecretBox opens what was sealed before keys were derived per purpose.
@@ -77,7 +97,11 @@ func startSecretSync(ctx context.Context, cfg *config.Config, db *storage.Databa
 		return err
 	}
 	old, _ := legacySecretBox(cfg.Fleet.SecretFile)
-	s := &sharedSecrets{legacy: old,
+	older, err := olderSecretBoxes(cfg.Fleet.SecretFile)
+	if err != nil {
+		return err
+	}
+	s := &sharedSecrets{legacy: old, older: older,
 		db: db, repl: repl, node: node, auth: auth, box: box, seed: cfg.Fleet.Replication.Bootstrap, log: log,
 		jwtPath: filepath.Join(cfg.App.DataDir, "jwt.secret"),
 	}
@@ -153,9 +177,12 @@ func (s *sharedSecrets) publish(setting, path string) error {
 
 func (s *sharedSecrets) adopt(setting, path, sealed string) error {
 	enc, err := s.box.Open(sealed)
-	if err != nil && s.legacy != nil {
-		if old, oerr := s.legacy.Open(sealed); oerr == nil {
-			enc, err = old, nil
+	for _, old := range append(append([]*services.SecretBox{}, s.older...), s.legacy) {
+		if err == nil || old == nil {
+			continue
+		}
+		if plain, oerr := old.Open(sealed); oerr == nil {
+			enc, err = plain, nil
 			s.reseal(setting, enc)
 		}
 	}

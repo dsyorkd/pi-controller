@@ -62,21 +62,22 @@ func replicationIdentity(cfg *config.Config) (id, addr, dir string, err error) {
 // checkFleetSecret refuses a weak secret on every member that runs shared fleet data. The secret protects the keys the
 // fleet shares and, now, the secrets in the replicated log, so a member with a weak one would weaken them for all. Nobody
 // is locked out by this: nodes that only gossip keep the warning (see the DNS and gossip start). Make a good one with
-// `pi fleet secret`. It returns the secret.
-func checkFleetSecret(path string) ([]byte, error) {
-	secret, err := fleetsecret.LoadStrict(path)
+// `pi fleet secret`. It returns every generation of the secret this member accepts (one, until the secret is changed).
+func checkFleetSecret(path string) (*fleetsecret.Keyset, error) {
+	keys, err := fleetsecret.LoadKeysetStrict(path)
 	if err != nil {
 		return nil, fmt.Errorf("fleet.secret_file is not good enough for shared fleet data: %w (make one with `pi fleet secret`)", err)
 	}
-	return secret, nil
+	return keys, nil
 }
 
 // recordKeyLabel is the purpose of the key that seals secrets in replicated records.
 const recordKeyLabel = "pi-fleet/records/v1"
 
 // useRecordKey installs the key for secrets in replicated records, derived from the fleet secret.
-func useRecordKey(secret []byte) error {
-	ring, err := sealed.NewKeyring(fleetsecret.Derive(secret, recordKeyLabel))
+// The current generation seals; older ones only open what was sealed before.
+func useRecordKey(keys *fleetsecret.Keyset) error {
+	ring, err := sealed.NewKeyring(keys.DeriveAll(recordKeyLabel)...)
 	if err != nil {
 		return err
 	}
@@ -101,11 +102,11 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		return nil, err
 	}
 	first := !hasRaftState(dir)
-	secret, err := checkFleetSecret(cfg.Fleet.SecretFile)
+	keys, err := checkFleetSecret(cfg.Fleet.SecretFile)
 	if err != nil {
 		return nil, err
 	}
-	if err := useRecordKey(secret); err != nil {
+	if err := useRecordKey(keys); err != nil {
 		return nil, err
 	}
 	if first {
