@@ -542,6 +542,9 @@ message SystemChange {
   string firmware_channel = 69;  // kind "firmware": default or latest
   string cpu_action = 70;        // kind "cpu": set_governor (the running CPU frequency governor, until the node restarts)
   string cpu_governor = 71;      // kind "cpu": the governor's name as the kernel lists it
+  string journald_action = 72;   // kind "journald": set_limits or clear_limits (the size and age limits of the system journal)
+  int32 journald_max_use_mb = 73; // set_limits: the most disk the journal may use, in megabytes; 0 leaves it as it is
+  int32 journald_max_age_days = 74; // set_limits: the oldest entry kept, in days; 0 leaves it as it is
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
@@ -1328,6 +1331,19 @@ message GetJobsResponse {
   repeated JobPeriodic periodic = 5;
   repeated string warnings = 6;
   bool truncated = 7;
+  JournalInfo journal = 8;
+}
+
+// How much disk the journal uses and the limits set from here.
+message JournalInfo {
+  bool known = 1;                 // the journal's size could be read
+  int64 disk_bytes = 2;           // what the journal files take now
+  bool persistent = 3;            // the journal is kept on disk (it survives a restart)
+  bool ours = 4;                  // a limit file written from here is in place
+  int32 max_use_mb = 5;           // its size limit, 0 when it has none
+  int32 max_age_days = 6;         // its age limit, 0 when it has none
+  repeated string other_files = 7; // other files that set the journal's size or age limits
+  bool can_change = 8;            // systemd-journald and systemctl are here
 }
 
 // The journal, with filters. Read only.

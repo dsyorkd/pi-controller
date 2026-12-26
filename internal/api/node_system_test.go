@@ -1548,3 +1548,17 @@ func TestACPUGovernorChangeCarriesItsFieldsToTheAgent(t *testing.T) {
 	assert.Equal(t, "set_governor", c.CpuAction)
 	assert.Equal(t, "powersave", c.CpuGovernor)
 }
+
+func TestAJournaldChangeCarriesItsFieldsToTheAgent(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"journald","journald_action":"set_limits","journald_max_use_mb":512,"journald_max_age_days":30,"ack_risk":true}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "journald", c.Kind)
+	assert.Equal(t, "set_limits", c.JournaldAction)
+	assert.Equal(t, int32(512), c.JournaldMaxUseMb)
+	assert.Equal(t, int32(30), c.JournaldMaxAgeDays)
+}

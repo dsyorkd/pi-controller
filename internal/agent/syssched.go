@@ -34,6 +34,7 @@ func collectJobs(ctx context.Context, e sysEnv) *pb.GetJobsResponse {
 	r := &pb.GetJobsResponse{}
 	jobTimers(ctx, e, r)
 	jobCron(e, r)
+	r.Journal = collectJournalInfo(ctx, e)
 	return r
 }
 
