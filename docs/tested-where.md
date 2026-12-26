@@ -20,7 +20,7 @@ noted), against the real program, in a throw-away container or runner.
 | Partitions, LVM volumes, RAID arrays, disk layout, disk formatting and AppArmor mode, on loop devices | same job; no real disk is touched |
 | User accounts and sudo rules, trusted certificates (on Ubuntu 24.04 and Debian 12), the security view and automatic updates | same job |
 | Network changes with netplan, ifupdown and dhcpcd | same job |
-| Scheduled jobs and logs, locale, and the system journal's size and age limits, on real systemd and journald | `Jobs, logs, locale and journal limits on real systemd` |
+| Scheduled jobs and logs, locale, the system journal's size and age limits, swap files, and NetworkManager address changes (confirm, roll back, agent restart), on real systemd, on Ubuntu 24.04 and Debian 12 | `Jobs, logs, locale and journal limits on real systemd` |
 | Network changes on systemd-networkd | `Network changes on real systemd-networkd` |
 | Installers keep running when the agent stops | `Installers survive the agent on real systemd` |
 | Fleet DNS (DNS-SD) against a real BIND server | `DNS-SD against a real DNS server` |
@@ -32,13 +32,13 @@ noted), against the real program, in a throw-away container or runner.
 
 These tests drive the real tool when asked (`PI_*_REAL=1`) and were run by hand in
 an Ubuntu container while the feature was written. CI does not run them, so a later
-change could break them unnoticed: swap files, Wi-Fi, NetworkManager network
-changes and the Samba file server. They need a loop-mounted file system, a running
-NetworkManager or Docker with a Samba client, which the CI jobs above do not
+change could break them unnoticed: Wi-Fi and the Samba file server. They need a
+Wi-Fi radio stand-in or Docker with a Samba client, which the CI jobs above do not
 provide yet.
 
-Everything the CI jobs cover was run on Ubuntu 24.04, and the account and
-certificate tests on Debian 12 too. Fedora and other systems are untested.
+Everything the CI jobs cover was run on Ubuntu 24.04, and the account,
+certificate, systemd, NetworkManager and swap tests on Debian 12 too. Fedora and
+other systems are untested.
 
 ## Run on real boards before 22 December
 
