@@ -7,8 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/dsyorkd/pi-controller/internal/logger"
 )
 
 func secretFile(t *testing.T, content string) string {
@@ -18,19 +16,19 @@ func secretFile(t *testing.T, content string) string {
 	return p
 }
 
-func TestANewFleetRefusesAWeakSecretButAnExistingOneKeepsStarting(t *testing.T) {
-	log := logger.Default()
+func TestEveryMemberRefusesAWeakFleetSecret(t *testing.T) {
 	weak := secretFile(t, "short")
 	strong := secretFile(t, "0123456789abcdef0123456789abcdef")
 
-	err := checkFleetSecret(weak, true, log)
-	require.Error(t, err, "a new fleet must not start on a weak secret")
+	_, err := checkFleetSecret(weak)
+	require.Error(t, err, "no member may share fleet data on a weak secret")
 	assert.Contains(t, err.Error(), "pi fleet secret")
-	assert.NoError(t, checkFleetSecret(strong, true, log))
+	got, err := checkFleetSecret(strong)
+	require.NoError(t, err)
+	assert.Equal(t, "0123456789abcdef0123456789abcdef", string(got))
 
-	assert.NoError(t, checkFleetSecret(weak, false, log), "a fleet that already runs on a weak secret is not locked out by an upgrade")
-	assert.NoError(t, checkFleetSecret(strong, false, log))
-
-	assert.Error(t, checkFleetSecret(filepath.Join(t.TempDir(), "missing"), false, log), "an unreadable secret is still an error")
-	assert.Error(t, checkFleetSecret(secretFile(t, "  \n"), false, log), "an empty secret is still an error")
+	_, err = checkFleetSecret(filepath.Join(t.TempDir(), "missing"))
+	assert.Error(t, err, "an unreadable secret is an error")
+	_, err = checkFleetSecret(secretFile(t, "  \n"))
+	assert.Error(t, err, "an empty secret is an error")
 }

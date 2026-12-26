@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/sealed"
 )
 
 // SettingsStore keeps the shared settings in a node's SQLite database.
@@ -51,8 +52,14 @@ func (s SettingsStore) Setting(key string) (string, bool, error) {
 // ErrSettingGone is the answer to setting.consume when the setting is not there.
 var ErrSettingGone = errors.New("setting is already gone")
 
+// ErrMemberSetting is the answer to a command about a setting that belongs to one member (its sealing state).
+var ErrMemberSetting = errors.New("this setting belongs to one node and is never shared")
+
 // Apply runs one command.
 func (s SettingsStore) Apply(cmd Command) error {
+	if sealed.IsMemberSetting(cmd.Key) && cmd.Type != CmdClaimSetting {
+		return ErrMemberSetting
+	}
 	switch cmd.Type {
 	case CmdSetSetting:
 		if cmd.Key == "" {
@@ -89,7 +96,7 @@ func (s SettingsStore) Apply(cmd Command) error {
 // Snapshot returns every setting.
 func (s SettingsStore) Snapshot() ([]byte, error) {
 	var all []models.Setting
-	if err := s.DB.Order("key").Find(&all).Error; err != nil {
+	if err := s.DB.Where("key NOT IN ?", sealed.MemberSettings).Order("key").Find(&all).Error; err != nil {
 		return nil, err
 	}
 	return json.Marshal(all)
@@ -102,13 +109,19 @@ func (s SettingsStore) Restore(data []byte) error {
 		return err
 	}
 	return s.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("1 = 1").Delete(&models.Setting{}).Error; err != nil {
+		if err := tx.Where("key NOT IN ?", sealed.MemberSettings).Delete(&models.Setting{}).Error; err != nil {
 			return err
 		}
-		if len(all) == 0 {
+		kept := all[:0]
+		for _, st := range all {
+			if !sealed.IsMemberSetting(st.Key) {
+				kept = append(kept, st)
+			}
+		}
+		if len(kept) == 0 {
 			return nil
 		}
-		return tx.Create(&all).Error
+		return tx.Create(&kept).Error
 	})
 }
 

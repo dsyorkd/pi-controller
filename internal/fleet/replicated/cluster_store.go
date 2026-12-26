@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/sealed"
 )
 
 // References between records use natural keys, never database IDs, because IDs
@@ -86,6 +87,7 @@ func (s ClusterStore) Apply(cmd Command) error {
 }
 
 func upsertCluster(tx *gorm.DB, r ClusterRecord) error {
+	unwrapCluster(&r)
 	// A removed cluster's row still holds the unique name.
 	if err := tx.Unscoped().Where("deleted_at IS NOT NULL AND name = ?", r.Name).Delete(&models.Cluster{}).Error; err != nil {
 		return err
@@ -155,10 +157,18 @@ func (s ClusterStore) Snapshot() ([]byte, error) {
 	snap := clusterSnapshot{Clusters: []ClusterRecord{}, Memberships: []Membership{}}
 	for _, c := range clusters {
 		nameByID[c.ID] = c.Name
+		kube, err := recordSecret(s.DB, secretRef{"clusters", "kube_config", sealed.KindCluster, c.Name, c.ID, c.SecretUnreadable}, c.KubeConfig)
+		if err != nil {
+			return nil, err
+		}
+		nodeToken, err := recordSecret(s.DB, secretRef{"clusters", "node_token", sealed.KindCluster, c.Name, c.ID, c.SecretUnreadable}, c.NodeToken)
+		if err != nil {
+			return nil, err
+		}
 		rec := ClusterRecord{
 			Name: c.Name, Description: c.Description, Status: c.Status, StatusMessage: c.StatusMessage,
-			Version: c.Version, KubeConfig: c.KubeConfig, MasterEndpoint: c.MasterEndpoint,
-			NodeToken: c.NodeToken, HA: c.HA, Network: c.Network,
+			Version: c.Version, KubeConfig: kube, MasterEndpoint: c.MasterEndpoint,
+			NodeToken: nodeToken, HA: c.HA, Network: c.Network,
 		}
 		for _, p := range c.PlannedNodes {
 			if mac, ok := macByID[p.NodeID]; ok {

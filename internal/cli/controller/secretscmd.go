@@ -36,6 +36,15 @@ from before sealing cannot read sealed secrets, so run this before going back to
 				return err
 			}
 			defer db.Close()
+			if cfg.Fleet.Replication.Enabled {
+				secret, serr := checkFleetSecret(cfg.Fleet.SecretFile)
+				if serr != nil {
+					return serr
+				}
+				if serr := useRecordKey(secret); serr != nil {
+					return serr
+				}
+			}
 			n, err := unsealStored(db.DB(), sealingKeyPath(cfg))
 			if err != nil {
 				return err

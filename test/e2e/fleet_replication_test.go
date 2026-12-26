@@ -388,4 +388,67 @@ fleet:
 		assert.True(t, n.usernames(tokenOf(n))["via-follower"], "%s still has the first write", n.id)
 		assert.True(t, n.usernames(tokenOf(n))["after-leader-loss"], "%s still has the second write", n.id)
 	}
+
+	// A node that joins gets an agent token. It is never in plain text on any member's disk: the log holds an envelope
+	// and the database holds it sealed with that member's own key.
+	code, raw := a.call(http.MethodPost, "/api/v1/join-tokens", tokenOf(a), map[string]any{"description": "sealed secrets check"})
+	require.Equal(t, http.StatusCreated, code, string(raw))
+	var jt struct {
+		Token string `json:"token"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &jt), string(raw))
+	var joined struct {
+		AgentToken string `json:"agent_token"`
+	}
+	require.Eventually(t, func() bool {
+		code, raw := a.call(http.MethodPost, "/api/v1/join", "", map[string]any{
+			"join_token": jt.Token, "name": "pi-sealed", "mac_address": "02:00:00:00:5e:a1", "ip_address": "10.77.0.9",
+		})
+		if code != http.StatusOK && code != http.StatusCreated {
+			t.Logf("join: %d %s", code, raw)
+			return false
+		}
+		return json.Unmarshal(raw, &joined) == nil && joined.AgentToken != ""
+	}, 60*time.Second, time.Second, "the node joins and is given an agent token")
+	for _, n := range nodes {
+		require.Eventually(t, func() bool { return n.hasNode(tokenOf(n), "pi-sealed") }, 60*time.Second, 500*time.Millisecond, "%s sees the joined node\n%s", n.id, n.tail())
+	}
+	for _, n := range nodes {
+		n.assertSecretsSealed(joined.AgentToken)
+	}
+}
+
+// hasNode reports whether the node list (as this member serves it) holds a node with this name.
+func (n *fleetNode) hasNode(token, name string) bool {
+	code, raw := n.call(http.MethodGet, "/api/v1/nodes", token, nil)
+	return code == http.StatusOK && strings.Contains(string(raw), `"`+name+`"`)
+}
+
+// assertSecretsSealed checks the files this member keeps for shared state and for its own database: the secret is in
+// none of them in plain text, the log carries it as an envelope, and the database holds it sealed with the local key.
+func (n *fleetNode) assertSecretsSealed(secret string) {
+	n.t.Helper()
+	var sawEnvelope, sawLocal bool
+	for _, dir := range []string{filepath.Join(n.dir, "data")} {
+		require.NoError(n.t, filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+			if err != nil || !info.Mode().IsRegular() || strings.HasSuffix(p, ".log") || strings.HasSuffix(p, ".sock") {
+				return err
+			}
+			data, rerr := os.ReadFile(p)
+			if rerr != nil {
+				return rerr
+			}
+			assert.False(n.t, bytes.Contains(data, []byte(secret)), "%s: %s holds the agent token in plain text", n.id, p)
+			base := filepath.Base(p)
+			if strings.HasPrefix(base, "raft.db") || strings.Contains(p, "snapshots") {
+				sawEnvelope = sawEnvelope || bytes.Contains(data, []byte("sealed:fleet:v1:"))
+			}
+			if strings.HasPrefix(base, "pi.db") {
+				sawLocal = sawLocal || bytes.Contains(data, []byte("sealed:v1:"))
+			}
+			return nil
+		}))
+	}
+	assert.True(n.t, sawEnvelope, "%s: the log holds the token as an envelope", n.id)
+	assert.True(n.t, sawLocal, "%s: the database holds it sealed with the member's own key", n.id)
 }

@@ -44,6 +44,8 @@ type sharedSecrets struct {
 	jwtPath string
 	keyPath string
 	log     logger.Interface
+	// afterKeyAdopted runs when this member has replaced its secrets.key with the fleet's.
+	afterKeyAdopted func()
 }
 
 // fleetSecretBox seals shared secrets under a key derived from the fleet
@@ -78,6 +80,11 @@ func startSecretSync(ctx context.Context, cfg *config.Config, db *storage.Databa
 	s := &sharedSecrets{legacy: old,
 		db: db, repl: repl, node: node, auth: auth, box: box, seed: cfg.Fleet.Replication.Bootstrap, log: log,
 		jwtPath: filepath.Join(cfg.App.DataDir, "jwt.secret"),
+	}
+	s.afterKeyAdopted = func() {
+		if err := sealAfterAdoption(db.DB(), s.keyPath, log, time.Now()); err != nil {
+			log.WithError(err).Error("Could not seal stored secrets with the fleet's key; they stay readable but are not sealed locally until the next start")
+		}
 	}
 	if os.Getenv("PI_CONTROLLER_JWT_SECRET") != "" {
 		s.jwtPath = "" // pinned by the environment on every node
@@ -170,6 +177,9 @@ func (s *sharedSecrets) adopt(setting, path, sealed string) error {
 		s.auth.SetSecret(want)
 	}
 	s.log.WithField("setting", setting).Info("Now using the fleet's shared secret")
+	if setting == settingSharedKey && s.afterKeyAdopted != nil {
+		s.afterKeyAdopted()
+	}
 	return nil
 }
 
