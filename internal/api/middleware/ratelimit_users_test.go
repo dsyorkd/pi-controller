@@ -103,3 +103,41 @@ func TestCleanupDropsAnIdleLimiterOnTheFirstPassAndStopEndsTheLoop(t *testing.T)
 	rl.Stop()
 	rl.Stop() // a second call must not panic
 }
+
+// A page load of the web UI refreshes the session and opens the live connection. Those two get the signed-in budget
+// in a bucket of their own, so a few reloads a minute are not answered with 429, while the sign-in, the join endpoints
+// and the agent calls keep the small anonymous budget they always had, and the session traffic cannot use it up.
+func TestSessionTrafficGetsItsOwnLargerBucketAndSignInStaysStrict(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	l := logrus.New()
+	l.SetLevel(logrus.PanicLevel)
+	rl := NewRateLimiter(DefaultRateLimitConfig(), l)
+	id := func(method, path string) string {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(method, path, nil)
+		c.Request.RemoteAddr = "203.0.113.9:1234"
+		return rl.getClientID(c)
+	}
+	for _, p := range []string{"/api/v1/auth/refresh", "/api/v1/auth/signout", "/api/v1/ws"} {
+		assert.Equal(t, "session:ip:203.0.113.9", id("POST", p), p)
+	}
+	for _, p := range []string{"/api/v1/auth/login", "/api/v1/auth/password", "/api/v1/join", "/api/v1/join-tokens", "/api/v1/agent/x"} {
+		assert.Equal(t, "ip:203.0.113.9", id("POST", p), p+" stays in the strict bucket")
+	}
+
+	allowed := func(client string) int {
+		n := 0
+		for lim := rl.getLimiter(client); lim.Allow(); {
+			n++
+		}
+		return n
+	}
+	// Twenty page loads in a moment: a refresh and a live connection each, forty requests.
+	session := rl.getLimiter("session:ip:203.0.113.9")
+	for i := 0; i < 40; i++ {
+		assert.True(t, session.Allow(), "request %d of a burst of page loads", i+1)
+	}
+	assert.Equal(t, 10, allowed("ip:203.0.113.9"), "the sign-in bucket is untouched by that traffic and no bigger than before")
+	assert.Equal(t, 600, rl.budgetFor("session:ip:203.0.113.9"))
+	assert.Equal(t, 60, rl.budgetFor("ip:203.0.113.9"))
+}

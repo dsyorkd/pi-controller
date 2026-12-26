@@ -42,6 +42,23 @@ const signedInMultiplier = 10
 
 const signedInPrefix = "auth:"
 
+// sessionPrefix marks the bucket for keeping a signed-in browser going: refreshing its session and opening the live
+// updates connection. Every page load of the web UI does both, before the page has a token to present, so they cannot
+// share the small budget of the sign-in and join endpoints, where guessing is the worry: five reloads in a minute
+// would answer 429 to the refresh and the live connection. A refresh token and a session cookie are long random
+// values, so a bigger budget here gives a guesser nothing, and the password sign-in, the join endpoints and the agent
+// calls keep exactly the budget they had.
+const sessionPrefix = "session:"
+
+// isSessionPath is true for the requests that keep a browser's session going (see sessionPrefix).
+func isSessionPath(path string) bool {
+	switch path {
+	case "/api/v1/auth/refresh", "/api/v1/auth/signout", "/api/v1/ws":
+		return true
+	}
+	return false
+}
+
 func hasBearer(c *gin.Context) bool {
 	return strings.HasPrefix(c.GetHeader("Authorization"), "Bearer ")
 }
@@ -99,7 +116,7 @@ func (rl *RateLimiter) Stop() {
 
 // budgetFor is how many requests a minute this client may make.
 func (rl *RateLimiter) budgetFor(clientID string) int {
-	if strings.HasPrefix(clientID, "user:") || strings.HasPrefix(clientID, signedInPrefix) {
+	if strings.HasPrefix(clientID, "user:") || strings.HasPrefix(clientID, signedInPrefix) || strings.HasPrefix(clientID, sessionPrefix) {
 		return rl.config.RequestsPerMinute * signedInMultiplier
 	}
 	return rl.config.RequestsPerMinute
@@ -177,6 +194,9 @@ func (rl *RateLimiter) getClientID(c *gin.Context) string {
 	// larger signed-in budget, except on the public endpoints (login, join,
 	// agent calls) where a made-up header must not loosen the brute-force limit.
 	if rl.config.EnableByIP {
+		if isSessionPath(c.Request.URL.Path) {
+			return sessionPrefix + "ip:" + c.ClientIP()
+		}
 		if hasBearer(c) && !isPublicAPIPath(c.Request.URL.Path) {
 			return signedInPrefix + "ip:" + c.ClientIP()
 		}
