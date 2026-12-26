@@ -367,3 +367,11 @@ func TestTwoRoutesThatDifferOnlyInMetricAreToldApartAndNeverGuessed(t *testing.T
 	assert.Equal(t, 1, rest)
 	require.NoError(t, routeChange{}.verify(ctx, n.sysEnv, del))
 }
+
+func TestTheRouteOfADirectlyConnectedNetworkIsRefusedAsThatEvenWithItsKernelAttributes(t *testing.T) {
+	n := newRouteNode(t)
+	n.extra[routeKey(n.rows[1])] = "proto kernel scope link src 192.168.4.12"
+	p, err := routeChange{}.plan(context.Background(), n.sysEnv, routeDel("192.168.4.0/24", "", "eth0"))
+	require.NoError(t, err)
+	assert.Contains(t, p.Refused, "directly on")
+}

@@ -161,6 +161,7 @@ type ipRoute struct {
 	proto  string
 	src    string
 	onlink bool
+	bad    string // the first attribute that a roll back could not put back, or ""
 }
 
 // routeArgs is the ip command that adds or deletes a route. The metric is always given, so a delete never means
@@ -185,18 +186,21 @@ func (w routeWanted) route() ipRoute {
 	return ipRoute{dest: w.dest, via: w.via, dev: w.dev, metric: uint32(w.metric)}
 }
 
-// parseIPRoute reads one line of `ip -4 -o route show to exact <dest> dev <dev>`. unsupported names an attribute that
-// is there but could not be put back by a rollback, or "".
-func parseIPRoute(line, dev string) (r ipRoute, unsupported string) {
+// parseIPRoute reads one line of `ip -4 -o route show to exact <dest> dev <dev>`. bad names an attribute that is there
+// but could not be put back by a rollback. It keeps reading after one, so the route can still be told apart by its
+// gateway and metric.
+func parseIPRoute(line, dev string) (r ipRoute) {
 	f := strings.Fields(line)
 	if len(f) == 0 {
-		return r, "an empty line"
+		r.bad = "an empty line"
+		return r
 	}
 	p, err := netip.ParsePrefix(f[0])
 	if err != nil {
 		a, err2 := netip.ParseAddr(f[0])
 		if err2 != nil || !a.Is4() {
-			return r, f[0]
+			r.bad = f[0]
+			return r
 		}
 		p = netip.PrefixFrom(a, 32)
 	}
@@ -207,7 +211,8 @@ func parseIPRoute(line, dev string) (r ipRoute, unsupported string) {
 			r.onlink = true
 		case "via", "dev", "metric", "proto", "src":
 			if i+1 >= len(f) {
-				return r, k
+				r.bad = firstNonEmpty(r.bad, k)
+				return r
 			}
 			i++
 			v := f[i]
@@ -215,66 +220,59 @@ func parseIPRoute(line, dev string) (r ipRoute, unsupported string) {
 			case "via":
 				a, err := netip.ParseAddr(v)
 				if err != nil || !a.Is4() {
-					return r, "via " + v
+					r.bad = firstNonEmpty(r.bad, "via "+v)
 				}
 				r.via = a
 			case "dev":
 				if v != dev {
-					return r, "dev " + v
+					r.bad = firstNonEmpty(r.bad, "dev "+v)
 				}
 			case "metric":
 				m, err := strconv.ParseUint(v, 10, 32)
 				if err != nil {
-					return r, "metric " + v
+					r.bad = firstNonEmpty(r.bad, "metric "+v)
 				}
 				r.metric = uint32(m)
 			case "proto":
 				if !reDev.MatchString(v) {
-					return r, "proto " + v
+					r.bad = firstNonEmpty(r.bad, "proto "+v)
 				}
 				r.proto = v
 			default:
 				if a, err := netip.ParseAddr(v); err != nil || !a.Is4() {
-					return r, "src " + v
+					r.bad = firstNonEmpty(r.bad, "src "+v)
 				}
 				r.src = v
 			}
 		default:
-			return r, k
+			r.bad = firstNonEmpty(r.bad, k) // an attribute, or the value of one, that this page does not know
 		}
 	}
-	return r, ""
+	return r
 }
 
 // listRoutes reads the routes to exactly this network on this interface with the ip tool, which, unlike the kernel's
 // table file, shows the preferred source and the flags.
-func listRoutes(ctx context.Context, e sysEnv, dest netip.Prefix, dev string) ([]ipRoute, string, error) {
+func listRoutes(ctx context.Context, e sysEnv, dest netip.Prefix, dev string) ([]ipRoute, error) {
 	out, err := e.run(ctx, "ip", "-4", "-o", "route", "show", "to", "exact", dest.String(), "dev", dev)
 	if err != nil {
-		return nil, "", fmt.Errorf("ip route show: %w", err)
+		return nil, fmt.Errorf("ip route show: %w", err)
 	}
 	var rs []ipRoute
 	for _, l := range strings.Split(string(out), "\n") {
 		if strings.TrimSpace(l) == "" {
 			continue
 		}
-		r, bad := parseIPRoute(l, dev)
-		if bad != "" {
-			return nil, bad, nil
-		}
-		rs = append(rs, r)
+		rs = append(rs, parseIPRoute(l, dev))
 	}
-	return rs, "", nil
+	return rs, nil
 }
 
 // routeMatches is the route a delete acts on: exactly one, or why not.
 func routeMatches(ctx context.Context, e sysEnv, w routeWanted) (ipRoute, string) {
-	rs, bad, err := listRoutes(ctx, e, w.dest, w.dev)
+	rs, err := listRoutes(ctx, e, w.dest, w.dev)
 	if err != nil {
 		return ipRoute{}, err.Error()
-	}
-	if bad != "" {
-		return ipRoute{}, fmt.Sprintf("a route to %s through %s carries %q, which a roll back could not put back exactly, so it is not removed from here", w.dest, w.dev, bad)
 	}
 	var hit []ipRoute
 	for _, r := range rs {
@@ -290,6 +288,8 @@ func routeMatches(ctx context.Context, e sysEnv, w routeWanted) (ipRoute, string
 		return ipRoute{}, fmt.Sprintf("%d routes to %s through %s match, so it is not clear which one to remove. Give the gateway and a metric above 0 that tell them apart; a route with metric 0 beside another one is not removed from here", len(hit), w.dest, w.dev)
 	case !hit[0].via.IsValid():
 		return ipRoute{}, "that is the route for a network the node is directly on, which comes with its address and is not removed from here"
+	case hit[0].bad != "":
+		return ipRoute{}, fmt.Sprintf("the route to %s through %s carries %q, which a roll back could not put back exactly, so it is not removed from here", w.dest, w.dev, hit[0].bad)
 	}
 	return hit[0], ""
 }
@@ -481,7 +481,7 @@ func (routeChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) err
 		}
 		return fmt.Errorf("the node's routing table has no route to %s through %s", w.dest, w.via)
 	default:
-		rs, _, err := listRoutes(ctx, e, w.dest, w.dev)
+		rs, err := listRoutes(ctx, e, w.dest, w.dev)
 		if err != nil {
 			return err
 		}
