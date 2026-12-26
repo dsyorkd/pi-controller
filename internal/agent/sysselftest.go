@@ -93,11 +93,14 @@ func fillSelfTest(h *pb.DiskHealth, j *smartSelfTestJSON) {
 		h.SelfTestRunning, h.SelfTestPercentLeft = true, *d.SelfTest.Status.Remaining
 	}
 	for _, t := range j.ATALog.Standard.Table {
-		h.LastSelfTest = fmt.Sprintf("%s, %s, at %d power-on hours", t.Type.String, strings.ToLower(t.Status.String), t.Hours)
-		h.LastSelfTestFailed = t.Status.Passed != nil && !*t.Status.Passed
-		if !strings.Contains(strings.ToLower(t.Status.String), "in progress") {
-			break // the newest entry that is not the running test is the newest finished one
+		// Only a test that ran to its end says anything about the disk: the newest of those is the last one. A running
+		// test has no result yet, and an aborted or interrupted one (no verdict from the disk) must not hide an older failure.
+		if t.Status.Passed == nil {
+			continue
 		}
+		h.LastSelfTest = fmt.Sprintf("%s, %s, at %d power-on hours", t.Type.String, strings.ToLower(t.Status.String), t.Hours)
+		h.LastSelfTestFailed = !*t.Status.Passed
+		break
 	}
 }
 
@@ -117,10 +120,23 @@ func fillNVMeSelfTest(h *pb.DiskHealth, j *smartSelfTestJSON) {
 		if t.Code.String == "" {
 			continue // an unused slot comes back empty
 		}
+		if nvmeTestAborted(t.Result.Value) {
+			continue // an aborted test must not hide an older one that failed
+		}
 		h.LastSelfTest = fmt.Sprintf("%s, %s, at %d power-on hours", t.Code.String, strings.ToLower(t.Result.String), t.Hours)
-		h.LastSelfTestFailed = t.Result.Value >= 5 && t.Result.Value <= 7 // 5 fatal, 6 and 7 failed segments; the rest completed or were aborted
+		h.LastSelfTestFailed = t.Result.Value >= 5 && t.Result.Value <= 7 // 5 fatal, 6 and 7 failed segments; 0 completed
 		return
 	}
+}
+
+// nvmeTestAborted says whether an NVMe self-test result means the test was stopped (1 by a command, 2 by a reset, 3 namespace
+// removed, 4 format, 8 unknown reason, 9 sanitize) rather than finished.
+func nvmeTestAborted(result int) bool {
+	switch result {
+	case 1, 2, 3, 4, 8, 9:
+		return true
+	}
+	return false
 }
 
 type smartTestChange struct{}

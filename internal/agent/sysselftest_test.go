@@ -176,3 +176,36 @@ func TestNVMeSelfTestStateIsRead(t *testing.T) {
 	assert.Equal(t, "Short, completed without error, at 99 power-on hours", h.LastSelfTest)
 	assert.False(t, h.LastSelfTestFailed)
 }
+
+func TestAnAbortedTestDoesNotHideAnOlderFailedOne(t *testing.T) {
+	ata := []byte(`{"model_name":"D","device":{"protocol":"ATA"},"smart_status":{"passed":true},
+	 "ata_smart_data":{"capabilities":{"self_tests_supported":true}},
+	 "ata_smart_self_test_log":{"standard":{"table":[
+	  {"type":{"string":"Extended offline"},"status":{"string":"Aborted by host"},"lifetime_hours":1400},
+	  {"type":{"string":"Short offline"},"status":{"string":"Interrupted (host reset)"},"lifetime_hours":1390},
+	  {"type":{"string":"Extended offline"},"status":{"string":"Completed: read failure","passed":false},"lifetime_hours":1300},
+	  {"type":{"string":"Short offline"},"status":{"string":"Completed without error","passed":true},"lifetime_hours":1200}]}}}`)
+	h := parseDiskHealth("/dev/sda", ata)
+	assert.True(t, h.LastSelfTestFailed)
+	assert.Contains(t, h.LastSelfTest, "read failure")
+	assert.Equal(t, "failing", h.Verdict)
+
+	nvme := []byte(`{"model_name":"N","device":{"protocol":"NVMe"},"smart_status":{"passed":true},
+	 "nvme_optional_admin_commands":{"self_test":true},
+	 "nvme_self_test_log":{"current_self_test_operation":{"value":0},"table":[
+	  {"self_test_code":{"string":"Extended"},"self_test_result":{"value":1,"string":"Aborted: Self-test command"},"power_on_hours":50},
+	  {"self_test_code":{"string":"Short"},"self_test_result":{"value":7,"string":"Completed: failed segments"},"power_on_hours":40}]}}`)
+	h = parseDiskHealth("/dev/nvme0n1", nvme)
+	assert.True(t, h.LastSelfTestFailed)
+	assert.Contains(t, h.LastSelfTest, "failed segments")
+}
+
+func TestOnlyAbortedTestsLeaveNoLastResult(t *testing.T) {
+	ata := []byte(`{"model_name":"D","device":{"protocol":"ATA"},"smart_status":{"passed":true},
+	 "ata_smart_data":{"capabilities":{"self_tests_supported":true}},
+	 "ata_smart_self_test_log":{"standard":{"table":[{"type":{"string":"Short offline"},"status":{"string":"Aborted by host"},"lifetime_hours":1}]}}}`)
+	h := parseDiskHealth("/dev/sda", ata)
+	assert.Empty(t, h.LastSelfTest)
+	assert.False(t, h.LastSelfTestFailed)
+	assert.Equal(t, "ok", h.Verdict)
+}
