@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -420,6 +421,11 @@ func (c *Config) validate() error {
 	if _, err := c.GPIO.Retention(); err != nil {
 		return err
 	}
+	// With sign-in off, every route (certificate authority, join approval, node
+	// changes) answers anyone who can reach the port, so it may only be on this machine.
+	if !c.API.AuthEnabled && !isLoopbackHost(c.API.Host) {
+		return fmt.Errorf("api.auth_enabled is false while api.host is %q, which other machines can reach and which would let anyone approve nodes and change them. Either set api.auth_enabled: true (the default), or set api.host to 127.0.0.1 to keep authentication off", c.API.Host)
+	}
 	// Ensure data directory exists
 	if c.App.DataDir != "" {
 		if err := os.MkdirAll(c.App.DataDir, 0o700); err != nil {
@@ -640,4 +646,15 @@ const (
 // ValidRole reports whether role names a role the binary can run as.
 func ValidRole(role string) bool {
 	return role == RoleControlPlane || role == RoleClient
+}
+
+// isLoopbackHost reports whether a listen host only accepts connections from
+// this machine. An empty host or an unspecified address (0.0.0.0, ::) listens on
+// every interface.
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
 }
