@@ -16,23 +16,28 @@ var order = []string{"pi-a", "pi-b", "pi-c"}
 // and nobody has dropped the old one before every listed member has the new one in use.
 func safe(t *testing.T, w *world, ms map[string]*member) func() {
 	return func() {
-		if w.rec == nil {
+		if w.rec == nil || w.rec.Phase == PhaseRevoke {
 			return
 		}
 		for _, m := range ms {
 			if m.ks.Current().N != w.rec.Epoch {
 				continue
 			}
-			for _, id := range w.rec.Members {
-				if w.rec.Phase == PhaseRevoke {
-					continue
-				}
-				if !ms[id].ks.Has(w.rec.Epoch) {
-					t.Fatalf("%s seals with generation %d before %s holds it", m.id, w.rec.Epoch, id)
-				}
+			if id := firstWithout(w.rec, ms); id != "" {
+				t.Fatalf("%s seals with generation %d before %s holds it", m.id, w.rec.Epoch, id)
 			}
 		}
 	}
+}
+
+// firstWithout names a listed member that does not hold the record's generation yet, or "".
+func firstWithout(rec *Record, ms map[string]*member) string {
+	for _, id := range rec.Members {
+		if !ms[id].ks.Has(rec.Epoch) {
+			return id
+		}
+	}
+	return ""
 }
 
 func finished(t *testing.T, w *world, ms map[string]*member, ids ...string) {
