@@ -73,9 +73,17 @@ func unwrapCluster(c *ClusterRecord) {
 // models could not open is empty and the row is flagged: the column is then read raw, and passed on when it is an
 // envelope (this member could not open it, but it is still the fleet's value). Writing the empty value the model holds
 // would erase the secret for the whole fleet. A value that is damaged locally (not an envelope) is not passed on.
-func recordSecret(db *gorm.DB, table, column, kind, key string, id uint, unreadable bool, value string) (string, error) {
-	if value == "" && unreadable {
-		raw, err := models.RawSecret(db, table, column, id)
+// secretRef says where a secret column of a row lives and which record it belongs to.
+type secretRef struct {
+	table, column string // the database column
+	kind, key     string // the replicated record: its kind and replication key
+	id            uint   // the row id on this node
+	unreadable    bool   // the models could not open the value when the row was read
+}
+
+func recordSecret(db *gorm.DB, ref secretRef, value string) (string, error) {
+	if value == "" && ref.unreadable {
+		raw, err := models.RawSecret(db, ref.table, ref.column, ref.id)
 		if err != nil {
 			return "", err
 		}
@@ -84,5 +92,5 @@ func recordSecret(db *gorm.DB, table, column, kind, key string, id uint, unreada
 		}
 		return "", nil
 	}
-	return sealed.SealRecord(kind, column, key, value)
+	return sealed.SealRecord(ref.kind, ref.column, ref.key, value)
 }

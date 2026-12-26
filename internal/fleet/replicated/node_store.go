@@ -117,7 +117,7 @@ func (s NodeStore) Snapshot() ([]byte, error) {
 		if n.MACAddress == "" {
 			continue
 		}
-		token, err := recordSecret(s.DB, "nodes", "agent_token", sealed.KindNode, models.CanonicalMAC(n.MACAddress), n.ID, n.SecretUnreadable, n.AgentToken)
+		token, err := recordSecret(s.DB, secretRef{"nodes", "agent_token", sealed.KindNode, models.CanonicalMAC(n.MACAddress), n.ID, n.SecretUnreadable}, n.AgentToken)
 		if err != nil {
 			return nil, err
 		}

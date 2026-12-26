@@ -267,7 +267,7 @@ func (s JoinStore) Snapshot() ([]byte, error) {
 		snap.Tokens = append(snap.Tokens, TokenRecord{Hash: t.TokenHash, Description: t.Description, ExpiresAt: t.ExpiresAt, UsedAt: t.UsedAt, NodeMAC: mac(t.NodeID), AllowReplace: t.AllowReplace})
 	}
 	for _, r := range requests {
-		token, err := recordSecret(s.DB, "join_requests", "agent_token", sealed.KindJoin, r.PollHash, r.ID, r.SecretUnreadable, r.AgentToken)
+		token, err := recordSecret(s.DB, secretRef{"join_requests", "agent_token", sealed.KindJoin, r.PollHash, r.ID, r.SecretUnreadable}, r.AgentToken)
 		if err != nil {
 			return nil, err
 		}

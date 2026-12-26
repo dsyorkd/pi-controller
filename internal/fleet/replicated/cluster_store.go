@@ -157,11 +157,11 @@ func (s ClusterStore) Snapshot() ([]byte, error) {
 	snap := clusterSnapshot{Clusters: []ClusterRecord{}, Memberships: []Membership{}}
 	for _, c := range clusters {
 		nameByID[c.ID] = c.Name
-		kube, err := recordSecret(s.DB, "clusters", "kube_config", sealed.KindCluster, c.Name, c.ID, c.SecretUnreadable, c.KubeConfig)
+		kube, err := recordSecret(s.DB, secretRef{"clusters", "kube_config", sealed.KindCluster, c.Name, c.ID, c.SecretUnreadable}, c.KubeConfig)
 		if err != nil {
 			return nil, err
 		}
-		nodeToken, err := recordSecret(s.DB, "clusters", "node_token", sealed.KindCluster, c.Name, c.ID, c.SecretUnreadable, c.NodeToken)
+		nodeToken, err := recordSecret(s.DB, secretRef{"clusters", "node_token", sealed.KindCluster, c.Name, c.ID, c.SecretUnreadable}, c.NodeToken)
 		if err != nil {
 			return nil, err
 		}
