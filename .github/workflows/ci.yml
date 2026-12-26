@@ -313,3 +313,22 @@ jobs:
       # Runs in a throw-away privileged container with its own network namespace, so the runner's network is not touched
       - name: Run the networkd test
         run: test/real/networkd.sh
+
+  real-k3s:
+    name: The agent installs and removes a real K3s
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The hosted runner is a throw-away VM. The test installs K3s with the agent's own code and its vendored
+      # script, waits for the node to be Ready at the requested version, then uninstalls it. Docker is not covered:
+      # the runner ships with Docker, so the agent would skip its installer.
+      - name: Install K3s through the agent
+        run: test/real/k3s.sh
