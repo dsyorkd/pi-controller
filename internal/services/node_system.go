@@ -39,6 +39,7 @@ type SystemAgent interface {
 	Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlResponse, error)
 	Hosts(ctx context.Context, node *models.Node) (*pb.GetHostsResponse, error)
 	Swap(ctx context.Context, node *models.Node) (*pb.GetSwapResponse, error)
+	NetworkInfo(ctx context.Context, node *models.Node) (*pb.GetNetworkInfoResponse, error)
 	Locale(ctx context.Context, node *models.Node) (*pb.GetLocaleResponse, error)
 	Modules(ctx context.Context, node *models.Node) (*pb.GetModulesResponse, error)
 	Processes(ctx context.Context, node *models.Node) (*pb.GetProcessesResponse, error)
@@ -268,6 +269,19 @@ func (s *NodeSystemService) Swap(ctx context.Context, nodeID uint) (*pb.GetSwapR
 		return nil, err
 	}
 	out, err := s.agent.Swap(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Network reads a node's interfaces and routes, for the page that sets an MTU or a static route. It only reads.
+func (s *NodeSystemService) Network(ctx context.Context, nodeID uint) (*pb.GetNetworkInfoResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.NetworkInfo(ctx, node)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}

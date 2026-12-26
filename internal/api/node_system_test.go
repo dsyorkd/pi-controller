@@ -201,6 +201,13 @@ func (f *fakeSystemAgent) Hosts(context.Context, *models.Node) (*pb.GetHostsResp
 	return &pb.GetHostsResponse{Known: true, CanChange: true, Hostname: "pi-01", Entries: []*pb.HostsEntry{{Ip: "10.0.0.9", Names: []string{"nas.lan"}, Line: 3, Ours: true}}}, nil
 }
 
+func (f *fakeSystemAgent) NetworkInfo(context.Context, *models.Node) (*pb.GetNetworkInfoResponse, error) {
+	return &pb.GetNetworkInfoResponse{
+		Interfaces: []*pb.NetworkInterfaceInfo{{Name: "eth0", Mtu: 1500, Up: true, Kind: "physical"}},
+		Routes:     []*pb.NetworkRoute{{Dest: "10.20.0.0/16", Gateway: "192.168.4.1", Interface: "eth0", Metric: 100}},
+	}, nil
+}
+
 func (f *fakeSystemAgent) Swap(context.Context, *models.Node) (*pb.GetSwapResponse, error) {
 	f.calls = append(f.calls, "swap")
 	return &pb.GetSwapResponse{MemoryKb: 1 << 20, CanChange: true, FsType: "ext4", Devices: []*pb.SwapDevice{{Name: "/dev/zram0", Kind: "partition", SizeKb: 1024, Zram: true}}}, nil
@@ -538,6 +545,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/accounts", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/swap", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/swap", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/network", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/network", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/locale", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/locale", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/modules", "viewer", http.StatusForbidden},
@@ -1234,6 +1243,15 @@ func TestTheSwapViewIsAdminOnlyAndASwapChangeCarriesItsFields(t *testing.T) {
 	require.NotNil(t, c)
 	assert.Equal(t, "create_file", c.SwapAction)
 	assert.EqualValues(t, 512, c.SwapMb)
+}
+
+func TestTheNetworkViewListsInterfacesAndRoutesForAdminsOnly(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/network", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "10.20.0.0/16")
+	assert.Contains(t, rec.Body.String(), "eth0")
 }
 
 func TestTheLocaleViewIsAdminOnlyAndALocaleChangeCarriesItsFields(t *testing.T) {
