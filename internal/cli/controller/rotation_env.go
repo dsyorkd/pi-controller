@@ -106,7 +106,13 @@ func (e rotationEnv) checkStored(old *rotation.Record) error {
 	return nil
 }
 
+// ClaimRecord writes next in place of old. The claim carries the record the caller read (old, encoded the same way it
+// was stored), and every member compares it with its own copy when it applies the claim, so a leader that is behind, or
+// a late writer, changes nothing. Before that the leader waits until it has applied everything the group committed.
 func (e rotationEnv) ClaimRecord(old *rotation.Record, next rotation.Record) error {
+	if err := e.node.Barrier(rotationBarrierTimeout); err != nil {
+		return err
+	}
 	if err := e.checkStored(old); err != nil {
 		return err
 	}
@@ -114,10 +120,28 @@ func (e rotationEnv) ClaimRecord(old *rotation.Record, next rotation.Record) err
 	if err != nil {
 		return err
 	}
-	return e.repl.Replicate(replicated.Command{Type: replicated.CmdClaimSetting, Key: replicated.SecretRotationKey, Value: v})
+	var expect *string
+	if old != nil {
+		x, err := encodeRecord(*old)
+		if err != nil {
+			return err
+		}
+		expect = &x
+	}
+	err = e.node.ClaimExpecting(replicated.SecretRotationKey, v, expect, services.ReplicateTimeout)
+	if errors.Is(err, replicated.ErrClaimed) {
+		return rotation.ErrStale
+	}
+	return err
 }
 
+// rotationBarrierTimeout is how long the leader waits to have applied everything committed before it works on the record.
+const rotationBarrierTimeout = 10 * time.Second
+
 func (e rotationEnv) DeleteRecord(old rotation.Record) error {
+	if err := e.node.Barrier(rotationBarrierTimeout); err != nil {
+		return err
+	}
 	if err := e.checkStored(&old); err != nil {
 		return err
 	}

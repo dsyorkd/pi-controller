@@ -86,6 +86,9 @@ const snapshotVersionKey = "_version"
 
 // Command is one change to a shared record.
 type Command struct {
+	// keepExpect (never sent or stored) tells the leader that the caller has set Expect itself and it must not be
+	// replaced with the leader's own view. See ClaimExpecting.
+	keepExpect bool
 	// V is the command format version, set when the command is proposed.
 	V int `json:"v,omitempty"`
 	// Need is the command format a change cannot be written without. It travels with a forwarded write so the leader can
@@ -303,7 +306,7 @@ func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 	if n.r.State() != raft.Leader {
 		return 0, ErrNotLeader{Leader: string(n.r.Leader())}
 	}
-	if cmd.Type == CmdClaimSetting {
+	if cmd.Type == CmdClaimSetting && !cmd.keepExpect {
 		if err := n.prepareClaim(&cmd); err != nil {
 			return 0, err
 		}
@@ -693,4 +696,41 @@ func newTransport(cfg Config, advertise *net.TCPAddr) (*raft.NetworkTransport, e
 		return nil, err
 	}
 	return raft.NewNetworkTransport(layer, 3, 5*time.Second, io.Discard), nil
+}
+
+// ClaimExpecting writes a claim that replaces exactly the value the caller read (expect; nil for "no value"), however far
+// this leader has got. Before writing it asks the group for a Barrier, so everything committed so far has been applied
+// here, and every member then compares expect with its own stored value when it applies the claim: a leader that is
+// behind, or a writer that read an older value, gets ErrClaimed and changes nothing. It returns ErrNotLeader on a
+// follower. Unlike Apply it does not take the lease rules of prepareClaim into account: the caller names what it expects.
+func (n *Node) ClaimExpecting(key, value string, expect *string, timeout time.Duration) error {
+	if n.r.State() != raft.Leader {
+		return ErrNotLeader{Leader: string(n.r.Leader())}
+	}
+	if owner, _, ok := parseClaim(value); key == "" || !ok || owner == "" {
+		return errors.New("replicated: a claim needs a key and a value of the form owner|ttl|nonce")
+	}
+	if err := n.r.Barrier(timeout).Error(); err != nil {
+		if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
+			return ErrNotLeader{Leader: string(n.r.Leader())}
+		}
+		return err
+	}
+	_, err := n.applyIndex(Command{Type: CmdClaimSetting, Key: key, Value: value, Expect: expect, keepExpect: true}, timeout)
+	return err
+}
+
+// Barrier waits until every entry committed so far has been applied on this leader. It returns ErrNotLeader on a
+// follower.
+func (n *Node) Barrier(timeout time.Duration) error {
+	if n.r.State() != raft.Leader {
+		return ErrNotLeader{Leader: string(n.r.Leader())}
+	}
+	if err := n.r.Barrier(timeout).Error(); err != nil {
+		if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
+			return ErrNotLeader{Leader: string(n.r.Leader())}
+		}
+		return err
+	}
+	return nil
 }
