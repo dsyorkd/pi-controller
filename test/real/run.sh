@@ -1,12 +1,13 @@
 #!/bin/sh
 # Runs the gated real-tool tests of the node agent (PI_FW_REAL, PI_SSH_REAL) against the real ufw, nftables and
 # sshd, of the partition changes against real sfdisk on loop devices, of the LVM changes against real lvm2 on a loop device, of the RAID changes against real mdadm on loop devices, and of the AppArmor mode changes against a real kernel, in throw-away ubuntu:24.04 containers.
-# Usage: test/real/run.sh [ufw|nftables|ssh|partition|lvm|raid|apparmor ...]; no argument runs all.
+# Usage: test/real/run.sh [ufw|nftables|ssh|partition|lvm|raid|apparmor|accounts|accounts-debian|certs|certs-debian|security|storage|format|netplan|ifupdown|dhcpcd ...]; no argument runs all.
+# The -debian scenarios run in debian:12 (Raspberry Pi OS is Debian); the others in ubuntu:24.04.
 set -eu
 cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 CGO_ENABLED=0 go test -c -o "$out/agent.test" ./internal/agent
-[ $# -gt 0 ] || set -- ufw nftables ssh partition lvm raid apparmor
+[ $# -gt 0 ] || set -- ufw nftables ssh partition lvm raid apparmor accounts accounts-debian certs certs-debian security storage format netplan ifupdown dhcpcd
 status=0
 for s in "$@"; do
   echo "=== $s"
@@ -28,10 +29,17 @@ for s in "$@"; do
     sudo -n modprobe dm_mod 2>/dev/null || modprobe dm_mod 2>/dev/null || true
     flags="--privileged -v /dev:/dev"
   fi
+  case "$s" in
+    storage|format) flags="--privileged -v /dev:/dev" ;;
+    # dhcpcd sets interface options through /proc/sys, which a container only lets a privileged one write
+    dhcpcd) flags="--privileged" ;;
+  esac
+  image=ubuntu:24.04
+  case "$s" in *-debian) image=debian:12 ;; esac
   # shellcheck disable=SC2086
   docker run --rm $flags \
     -v "$out/agent.test:/agent.test:ro" -v "$PWD/test/real/inside.sh:/inside.sh:ro" \
-    ubuntu:24.04 sh /inside.sh "$s" >"$out/$s.log" 2>&1 || status=1
+    "$image" sh /inside.sh "$s" >"$out/$s.log" 2>&1 || status=1
   cat "$out/$s.log"
   # A test that skipped, or a name that no longer matches anything, did not test the tool: that is a failure
   if grep -E -- '^\s*--- SKIP|no tests to run' "$out/$s.log"; then
