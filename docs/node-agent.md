@@ -79,7 +79,7 @@ every agent call, and the agent must run as root to install.
   `uninstalling` or `failed` with the last error. With `include_credentials`, an
   installed server also returns its node token and kubeconfig.
 
-The installer is fetched from `https://get.k3s.io` when an install is requested.
+The installer is a copy of the K3s project's `install.sh`, pinned to a commit and built into the agent (`internal/agent/installscripts`). Its checksum is checked before it runs, so nothing is downloaded from a script host. `scripts/update-install-scripts.sh` refreshes it.
 
 ## Apps
 
@@ -88,8 +88,8 @@ into the agent (`pihole`, `mariadb`, `wordpress`, `loadbalancer`, `nodeexporter`
 catalog fixes the image, so a controller cannot ask for an arbitrary one. Deploy
 and remove run in the background; `GetAppStatus` reports `not_deployed`,
 `deploying`, `running`, `stopped`, `removing` or `failed` with the last error and
-the ports. If Docker is missing, deploy installs it with `https://get.docker.com`
-first. Secrets such as the Pi-hole password reach `docker run` through the
+the ports. If Docker is missing, deploy installs it first with a pinned copy of Docker's
+`install.sh`, built into the agent the same way. Secrets such as the Pi-hole password reach `docker run` through the
 environment, never the command line. App data lives in
 `/var/lib/pi-agent/apps/<app>`; `RemoveApp` keeps it unless `delete_data` is set.
 
