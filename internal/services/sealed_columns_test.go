@@ -10,6 +10,7 @@ import (
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/sealed"
+	"github.com/dsyorkd/pi-controller/internal/sealed/sealedtest"
 )
 
 // sealingOn turns sealing on with a fresh key for the test and off again afterwards.
@@ -154,8 +155,7 @@ func TestASealedValueThatCannotBeOpenedIsAnErrorNeverEmpty(t *testing.T) {
 func TestPlaintextFromBeforeSealingStillReadsAndIsSealedOnTheNextSave(t *testing.T) {
 	f := newK3sFixture(t)
 	db := f.db.DB()
-	prev := sealed.Swap(nil) // sealing off for the first write, whatever the test run's mode
-	t.Cleanup(func() { sealed.Use(prev) })
+	sealedtest.Set(t, nil, nil) // sealing off for the first write, whatever the test run's mode
 	n := &models.Node{Name: "old", IPAddress: "10.0.0.9", MACAddress: "02:00:00:00:00:09", AgentToken: "old-token"}
 	require.NoError(t, db.Create(n).Error) // sealing is off: stored as it is
 	assert.Equal(t, "old-token", rawColumn(t, db, "nodes", "agent_token", n.ID))

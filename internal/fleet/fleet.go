@@ -31,6 +31,9 @@ type Config struct {
 	AdvertiseAddr string
 	// SecretKey, when 16, 24 or 32 bytes, encrypts and authenticates gossip.
 	SecretKey []byte
+	// OtherKeys are older gossip keys still accepted for reading while SecretKey is the one used to send, so a change of
+	// secret never splits the membership.
+	OtherKeys [][]byte
 	// Meta is what this node tells the others about itself.
 	Meta Meta
 }
@@ -82,8 +85,10 @@ func Start(cfg Config) (*Fleet, error) {
 	if len(meta) > 512 {
 		return nil, fmt.Errorf("fleet: node metadata is %d bytes, the limit is 512", len(meta))
 	}
-	if n := len(cfg.SecretKey); n != 0 && n != 16 && n != 24 && n != 32 {
-		return nil, fmt.Errorf("fleet: the gossip key must be 16, 24 or 32 bytes, not %d", n)
+	for _, k := range append([][]byte{cfg.SecretKey}, cfg.OtherKeys...) {
+		if n := len(k); n != 0 && n != 16 && n != 24 && n != 32 {
+			return nil, fmt.Errorf("fleet: the gossip key must be 16, 24 or 32 bytes, not %d", n)
+		}
 	}
 
 	mc := memberlist.DefaultLANConfig()
@@ -99,6 +104,13 @@ func Start(cfg Config) (*Fleet, error) {
 	}
 	if len(cfg.SecretKey) > 0 {
 		mc.SecretKey = cfg.SecretKey
+		if len(cfg.OtherKeys) > 0 {
+			ring, kerr := memberlist.NewKeyring(cfg.OtherKeys, cfg.SecretKey)
+			if kerr != nil {
+				return nil, fmt.Errorf("fleet: gossip keys: %w", kerr)
+			}
+			mc.Keyring = ring
+		}
 	}
 	mc.Delegate = &delegate{meta: meta}
 	mc.Logger = log.New(io.Discard, "", 0)

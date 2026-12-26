@@ -71,6 +71,7 @@ const (
 	changeKindFirmware    = "firmware"
 	changeKindCPU         = "cpu"
 	changeKindJournald    = "journald"
+	changeKindRoute       = "route"
 	netbootRefusedReason  = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
@@ -331,6 +332,12 @@ func applierFor(kind string) (changeApplier, error) {
 		return cpuChange{}, nil
 	case changeKindJournald:
 		return journaldChange{}, nil
+	case changeKindRoute:
+		return routeChange{}, nil
+	case changeKindSmart:
+		return smartTestChange{}, nil
+	case changeKindWatchdog:
+		return watchdogChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -1046,6 +1053,12 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindCPU
 	case changeKindJournald:
 		return changeKindJournald
+	case changeKindRoute:
+		return ch.GetRouteDev()
+	case changeKindSmart:
+		return changeKindSmart + ":" + ch.GetSmartDev()
+	case changeKindWatchdog:
+		return changeKindWatchdog
 	}
 	return ""
 }

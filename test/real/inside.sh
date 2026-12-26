@@ -120,5 +120,10 @@ SC
     apt-get install -y -qq --no-install-recommends dhcpcd-base iproute2 >/dev/null
     PI_DHCPCD_REAL=1 /agent.test -test.run 'TestRealDhcpcdChange' -test.v
     ;;
+  route)
+    apt-get install -y -qq --no-install-recommends iproute2 >/dev/null
+    # A dummy interface the test makes in the container's own network namespace; PI_ROUTE_REQUIRE makes a kernel without them a failure
+    PI_ROUTE_REAL=1 PI_ROUTE_REQUIRE=1 /agent.test -test.run 'TestRealMTUAndRouteChanges' -test.v
+    ;;
   *) echo "unknown scenario $scenario" >&2; exit 2 ;;
 esac

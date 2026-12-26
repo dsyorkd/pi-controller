@@ -20,19 +20,23 @@ func StartFromConfig(cfg *config.Config, name string, meta Meta, extraSeeds []st
 		port = DefaultPort
 	}
 	var key []byte
+	var others [][]byte
 	if cfg.Fleet.SecretFile != "" {
-		secret, warnings, err := fleetsecret.Load(cfg.Fleet.SecretFile)
+		keys, warnings, err := fleetsecret.LoadKeyset(cfg.Fleet.SecretFile)
 		if err != nil {
 			return nil, fmt.Errorf("fleet: %w", err)
 		}
 		for _, w := range warnings {
 			log.Warn(w)
 		}
-		key = fleetsecret.GossipKey(secret)
+		key = fleetsecret.GossipKey(keys.Current().Secret)
+		for _, old := range keys.Older() {
+			others = append(others, fleetsecret.GossipKey(old))
+		}
 	} else {
 		log.Warn("Fleet gossip has no secret_file: anyone on the network can join the fleet's membership list")
 	}
-	f, err := Start(Config{Name: name, Port: port, AdvertiseAddr: cfg.Fleet.AdvertiseAddr, SecretKey: key, Meta: meta})
+	f, err := Start(Config{Name: name, Port: port, AdvertiseAddr: cfg.Fleet.AdvertiseAddr, SecretKey: key, OtherKeys: others, Meta: meta})
 	if err != nil {
 		return nil, err
 	}
