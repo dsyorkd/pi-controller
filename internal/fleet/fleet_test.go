@@ -91,3 +91,35 @@ func TestNodesOnTwoGenerationsOfTheGossipKeyStillFindEachOther(t *testing.T) {
 	_, err = c.Join([]string{"127.0.0.1:17954"})
 	assert.Error(t, err, "a key that is in neither generation is still refused")
 }
+
+func TestTheGossipKeysOfARunningNodeCanChangeAndTheOldKeyCanBeRetired(t *testing.T) {
+	oldKey := []byte("0123456789abcdef")
+	newKey := []byte("fedcba9876543210")
+	a := start(t, "pi-03", 17957, true, oldKey)
+	b := start(t, "pi-04", 17958, false, oldKey)
+	_, err := b.Join([]string{"127.0.0.1:17957"})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(a.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
+
+	// prepare: both know both keys, still sending with the old one
+	require.NoError(t, a.SetKeys(oldKey, newKey))
+	require.NoError(t, b.SetKeys(oldKey, newKey))
+	// switch one at a time: the other still reads it
+	require.NoError(t, a.SetKeys(newKey, oldKey))
+	require.Eventually(t, func() bool { return len(b.Members()) == 2 && len(a.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
+	require.NoError(t, b.SetKeys(newKey, oldKey))
+	// retire
+	require.NoError(t, a.SetKeys(newKey))
+	require.NoError(t, b.SetKeys(newKey))
+
+	c := start(t, "pi-05", 17959, false, newKey)
+	n, err := c.Join([]string{"127.0.0.1:17957"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "a node with only the new key joins")
+	d := start(t, "pi-06", 17960, false, oldKey)
+	_, err = d.Join([]string{"127.0.0.1:17957"})
+	assert.Error(t, err, "the retired key is no longer accepted")
+
+	var none *Fleet
+	assert.Error(t, none.SetKeys(newKey))
+}

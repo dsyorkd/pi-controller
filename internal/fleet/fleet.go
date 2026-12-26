@@ -5,6 +5,7 @@ package fleet
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -64,8 +65,37 @@ type Member struct {
 // Fleet is this node's view of the fleet.
 type Fleet struct {
 	list *memberlist.Memberlist
+	// ring holds the gossip keys; nil when gossip has no key.
+	ring *memberlist.Keyring
 	// authenticated is true when gossip is encrypted with a shared secret.
 	authenticated bool
+}
+
+// SetKeys changes the gossip keys of a running node: primary is the one it sends with, others are still accepted for
+// reading. Every key is added before the primary changes and before any is removed, so there is no moment when a key
+// that should work does not. A node started without a key has no keyring and refuses.
+func (f *Fleet) SetKeys(primary []byte, others ...[]byte) error {
+	if f == nil || f.ring == nil {
+		return errors.New("fleet: this node's gossip has no key to change")
+	}
+	want := map[string]bool{string(primary): true}
+	for _, k := range append([][]byte{primary}, others...) {
+		if err := f.ring.AddKey(k); err != nil {
+			return err
+		}
+		want[string(k)] = true
+	}
+	if err := f.ring.UseKey(primary); err != nil {
+		return err
+	}
+	for _, k := range f.ring.GetKeys() {
+		if !want[string(k)] {
+			if err := f.ring.RemoveKey(k); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Authenticated reports whether only nodes holding the fleet's secret can take
@@ -91,6 +121,7 @@ func Start(cfg Config) (*Fleet, error) {
 		}
 	}
 
+	var ring *memberlist.Keyring
 	mc := memberlist.DefaultLANConfig()
 	mc.Name = cfg.Name
 	mc.BindAddr = cfg.BindAddr
@@ -104,13 +135,12 @@ func Start(cfg Config) (*Fleet, error) {
 	}
 	if len(cfg.SecretKey) > 0 {
 		mc.SecretKey = cfg.SecretKey
-		if len(cfg.OtherKeys) > 0 {
-			ring, kerr := memberlist.NewKeyring(cfg.OtherKeys, cfg.SecretKey)
-			if kerr != nil {
-				return nil, fmt.Errorf("fleet: gossip keys: %w", kerr)
-			}
-			mc.Keyring = ring
+		// Always a keyring, so the keys can change while the node runs (see SetKeys).
+		var kerr error
+		if ring, kerr = memberlist.NewKeyring(cfg.OtherKeys, cfg.SecretKey); kerr != nil {
+			return nil, fmt.Errorf("fleet: gossip keys: %w", kerr)
 		}
+		mc.Keyring = ring
 	}
 	mc.Delegate = &delegate{meta: meta}
 	mc.Logger = log.New(io.Discard, "", 0)
@@ -119,7 +149,7 @@ func Start(cfg Config) (*Fleet, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fleet: start gossip: %w", err)
 	}
-	return &Fleet{list: list, authenticated: len(cfg.SecretKey) > 0}, nil
+	return &Fleet{list: list, ring: ring, authenticated: len(cfg.SecretKey) > 0}, nil
 }
 
 // Join contacts any of the given nodes ("host" or "host:port") and returns how

@@ -198,11 +198,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 		authManager.SetReady(raftNode.CaughtUp)
 	}
 
+	var secretSync *sharedSecrets
 	if repl != nil {
 		syncCtx, stopSync := context.WithCancel(context.Background())
 		defer stopSync()
-		if err := startSecretSync(syncCtx, cfg, db, repl, raftNode, authManager, log); err != nil {
-			return errors.Wrapf(err, "failed to share secrets with the fleet")
+		var serr error
+		if secretSync, serr = startSecretSync(syncCtx, cfg, db, repl, raftNode, authManager, log); serr != nil {
+			return errors.Wrapf(serr, "failed to share secrets with the fleet")
 		}
 	}
 
@@ -276,6 +278,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	dnssdSvc := services.NewDNSSDService(db)
 	caSvc := services.NewCAService(db, cfg.App.DataDir)
+	var enrolRevoker func(id string) (int, error)
 	caSvc.SetRootConstraints(func() (ca.Constraints, error) {
 		domain := ""
 		if d, derr := dnssdSvc.Get(); derr == nil {
@@ -297,6 +300,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 			return errors.Wrapf(eerr, "failed to set up node enrolment")
 		}
 		enrolSvc.SetReplicator(repl)
+		enrolRevoker = enrolSvc.RevokeNode
 		raftNode.SetOpHandler(enrolSvc.Handle)
 		caSvc.SetRemote(raftNode.CallNode)
 		apiOpts = append(apiOpts, api.WithFleetEnrol(enrolSvc))
@@ -314,6 +318,9 @@ func runServer(cmd *cobra.Command, args []string) error {
 	} else if fl != nil {
 		defer func() { _ = fl.Leave() }()
 		apiOpts = append(apiOpts, api.WithFleet(fl))
+	}
+	if secretSync != nil && enrolRevoker != nil {
+		secretSync.attachRotation(rotationParts{revoke: enrolRevoker, ca: caSvc, gossip: fl})
 	}
 	if raftNode != nil {
 		caSvc.SetHolderHealth(holderHealth(raftNode, fl))

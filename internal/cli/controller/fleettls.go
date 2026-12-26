@@ -171,7 +171,7 @@ func shareCA(cfg *config.Config, svc *services.CAService, repl services.Replicat
 	}
 	svc.SetReplicator(repl)
 	svc.SetJoiner(!cfg.Fleet.Replication.Bootstrap)
-	sealKeys := keys.DeriveAll("pi-fleet/ca-seal/v2")
+	sealKeys := keys.DeriveAll(caSealLabel)
 	legacy := sealKeys[1:] // older generations open what was sealed before the secret was changed
 	if keys.Current().N == 0 && !keys.FromFile {
 		if old, lerr := fleetsecret.Legacy(cfg.Fleet.SecretFile); lerr == nil {

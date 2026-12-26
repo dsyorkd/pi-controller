@@ -144,6 +144,26 @@ func (s *CAService) sharedRoot() ([]byte, bool) {
 	return blob, err == nil
 }
 
+// ResealShared writes the shared root again under the current sealing secret when it is still sealed under an older one.
+// It does nothing when the root is not shared or is kept per holder. Calling it again changes nothing.
+func (s *CAService) ResealShared() error {
+	blob, ok := s.sharedRoot()
+	if !ok {
+		return nil
+	}
+	if _, err := s.importRoot(blob); err != nil {
+		return err
+	}
+	again, ok := s.sharedRoot()
+	if !ok {
+		return nil
+	}
+	if _, err := ca.Import(again, s.sealingSecret()); err != nil {
+		return fmt.Errorf("the fleet's CA is still sealed under an older secret: %w", err)
+	}
+	return nil
+}
+
 // adoptShared loads the shared root and keeps a copy in the data directory.
 func (s *CAService) adoptShared() (*ca.CA, error) {
 	blob, ok := s.sharedRoot()
