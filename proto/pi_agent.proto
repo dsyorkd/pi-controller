@@ -426,6 +426,11 @@ message DiskHealth {
   int64 uncorrectable_sectors = 10;
   int64 media_errors = 11;
   repeated string notes = 12;      // why the verdict is what it is
+  bool self_test_supported = 13;   // the disk can run its own read test
+  bool self_test_running = 14;     // a self-test is running now
+  int32 self_test_percent_left = 15; // while one runs; -1 when the disk does not say
+  string last_self_test = 16;      // the newest finished test, in words ("Short, completed without error, at 1234 hours")
+  bool last_self_test_failed = 17; // it found a problem (an aborted test is not a failure)
 }
 
 message GetDiskHealthResponse {
@@ -560,6 +565,8 @@ message SystemChange {
   string route_dest = 78;        // route_add and route_del: the network, for example 10.20.0.0/16
   string route_via = 79;         // route_add: the gateway; route_del: the gateway of the route, when it must be told apart
   int32 route_metric = 80;       // route_add: the metric, 0 for the default
+  string smart_action = 81;      // start_short, start_long or abort
+  string smart_dev = 82;         // the whole disk, /dev/sda or /dev/nvme0n1
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.

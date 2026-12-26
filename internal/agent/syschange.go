@@ -334,6 +334,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return journaldChange{}, nil
 	case changeKindRoute:
 		return routeChange{}, nil
+	case changeKindSmart:
+		return smartTestChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -1051,6 +1053,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindJournald
 	case changeKindRoute:
 		return ch.GetRouteDev()
+	case changeKindSmart:
+		return changeKindSmart + ":" + ch.GetSmartDev()
 	}
 	return ""
 }
