@@ -137,6 +137,12 @@ img{background:#fff;padding:.5rem;border-radius:.5rem}
 <p class="muted">SHA-256 fingerprint. Compare it with the Certificates page in Pi Controller before you install anything.</p>
 <p><code>{{.Fingerprint}}</code></p>
 <p class="muted">Valid until {{.Expires}}. This page is public and shows only what the certificate already says. It never holds a private key.</p></div>
+{{with .Replacing}}<div class="card rec"><p><strong>The certificate authority is being replaced</strong></p>
+{{if .Switched}}<p>The authority above is the new one and now signs everything. Install it. The older one is <code>{{.Old}}</code>. Your administrator will tell you when to remove it; do that as soon as you are told.</p>
+{{else}}<p>A new authority is being introduced beside the one above. Install it too, so nothing stops working when it takes over.</p>
+<p class="muted">New authority SHA-256 fingerprint. Compare it with the Certificates page before you install it.</p><p><code>{{.New}}</code></p>
+{{range .Downloads}}<a class="btn" href="/api/v1/ca/certificate?which=next&amp;format={{.Format}}">{{.Label}}</a> {{end}}{{end}}
+<p class="muted">This page shows only what the certificates already say. It never holds a private key.</p></div>{{end}}
 {{range .Devices}}<div class="card{{if .Recommended}} rec{{end}}"><p><strong>{{.Name}}</strong>{{if .Recommended}} (looks like your device){{end}}</p>
 <p class="muted">{{.Steps}}</p>
 <a class="btn" href="/api/v1/ca/certificate?format={{.Format}}">{{.Label}}</a></div>{{end}}
@@ -150,6 +156,31 @@ type trustView struct {
 	Subject, Fingerprint, QR string
 	Expires                  string
 	Devices                  []trustDevice
+	Replacing                *trustReplacing
+}
+
+// trustReplacing is what the page says while the root is being replaced: only the two public fingerprints and whether the
+// new root already signs. It does not say why the root is being replaced.
+type trustReplacing struct {
+	Old, New  string
+	Switched  bool
+	Downloads []trustDevice
+}
+
+// replacing describes a replacement under way, or nil.
+func (h *TrustHandler) replacing() *trustReplacing {
+	st, err := h.svc.ReplaceStatus()
+	if err != nil || st == nil {
+		return nil
+	}
+	return &trustReplacing{
+		Old: st.OldFingerprint, New: st.NewFingerprint, Switched: st.Phase != services.ReplacePrepared,
+		Downloads: []trustDevice{
+			{Format: fmtApple, Label: "iPhone, iPad, Mac profile"},
+			{Format: fmtDER, Label: "Windows, Android .cer"},
+			{Format: fmtPEM, Label: "Linux .crt"},
+		},
+	}
 }
 
 // Page renders /trust.
@@ -168,6 +199,7 @@ func (h *TrustHandler) Page(c *gin.Context) {
 		view.Subject, view.Fingerprint = root.Subject(), root.Fingerprint()
 		view.Expires = root.NotAfter().UTC().Format("2006-01-02")
 		view.Devices = trustDevices(c.GetHeader("User-Agent"))
+		view.Replacing = h.replacing()
 	case services.IsNotFound(err):
 		view.Missing = true
 	default:

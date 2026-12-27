@@ -108,3 +108,37 @@ func TestTrustQRUsesTheConfiguredAddress(t *testing.T) {
 		})
 	}
 }
+
+func TestTrustPageShowsAReplacementWithoutSayingWhy(t *testing.T) {
+	cfg := storage.DefaultConfig()
+	cfg.Path = filepath.Join(t.TempDir(), "t.db")
+	db, err := storage.New(cfg, logger.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	svc := services.NewCAService(db, t.TempDir())
+	_, err = svc.Init("Home CA")
+	require.NoError(t, err)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/trust", NewTrustHandler(svc, "", logger.Default()).Page)
+
+	assert.NotContains(t, trustGet(r, "/trust", "", "").Body.String(), "being replaced")
+
+	st, err := svc.StartReplacement("admin", services.ReplaceStolen)
+	require.NoError(t, err)
+	body := trustGet(r, "/trust", "", "").Body.String()
+	assert.Contains(t, body, "being replaced")
+	assert.Contains(t, body, st.NewFingerprint)
+	assert.Contains(t, body, "which=next&amp;format=mobileconfig")
+	assert.NotContains(t, body, "stolen", "the login-free page never says why")
+	assert.NotContains(t, body, "theft")
+	assert.NotContains(t, body, "PRIVATE KEY")
+
+	_, err = svc.SwitchReplacement("admin")
+	require.NoError(t, err)
+	body = trustGet(r, "/trust", "", "").Body.String()
+	assert.Contains(t, body, st.OldFingerprint, "the old root is named so it can be removed later")
+	assert.Contains(t, body, "as soon as you are told")
+	assert.NotContains(t, body, "keep the older one")
+	assert.NotContains(t, body, "which=next", "once it signs, the current download is the new root")
+}
