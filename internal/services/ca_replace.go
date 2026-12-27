@@ -350,14 +350,16 @@ func (s *CAService) RetireOldRoot(by, oldFingerprint string) (*ReplaceState, err
 	if sameFingerprintText(oldFingerprint) != sameFingerprintText(st.OldFingerprint) {
 		return nil, fmt.Errorf("%w: give the fingerprint of the old root (%s) to confirm it is the one to retire", ErrInvalidInput, st.OldFingerprint)
 	}
-	if s.retireCheck != nil {
-		using, err := s.retireCheck()
-		if err != nil {
-			return nil, fmt.Errorf("%w: it could not be checked whether anything still depends on the old root, so it was not retired: %v", ErrConflict, err)
-		}
-		if len(using) > 0 {
-			return nil, fmt.Errorf("%w: still depends on the old root: %s", ErrConflict, strings.Join(using, ", "))
-		}
+	// No check wired means nobody can say what depends on the old root, and this cannot be undone: refuse.
+	if s.retireCheck == nil {
+		return nil, fmt.Errorf("%w: nothing is set up to check whether clusters still depend on the old root, so it was not retired", ErrConflict)
+	}
+	using, err := s.retireCheck()
+	if err != nil {
+		return nil, fmt.Errorf("%w: it could not be checked whether anything still depends on the old root, so it was not retired: %v", ErrConflict, err)
+	}
+	if len(using) > 0 {
+		return nil, fmt.Errorf("%w: still depends on the old root: %s", ErrConflict, strings.Join(using, ", "))
 	}
 	next, err := s.loadNext(st)
 	if err != nil {

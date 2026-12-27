@@ -536,7 +536,6 @@ func (s *Server) setupRoutes() {
 		var clusterCA *services.ClusterCAService
 		if s.caService != nil && s.explorer != nil {
 			clusterCA = services.NewClusterCAService(s.caService, s.explorer)
-			s.caService.SetRetireCheck(s.clustersOnTheOldRoot(clusterCA))
 			if s.dnssdService != nil {
 				clusterCA.FleetDomain = func() string {
 					d, err := s.dnssdService.Get()
@@ -557,6 +556,9 @@ func (s *Server) setupRoutes() {
 					return names
 				}
 			}
+		}
+		if s.caService != nil {
+			s.caService.SetRetireCheck(s.clustersOnTheOldRoot(clusterCA))
 		}
 		clusterCAHandler := handlers.NewClusterCAHandler(clusterCA, s.clusterService, s.logger)
 		clusters := v1.Group("/clusters")
@@ -871,6 +873,10 @@ func (s *Server) clustersOnTheOldRoot(clusterCA *services.ClusterCAService) func
 		}
 		var using []string
 		for _, cl := range clusters {
+			if clusterCA == nil { // clusters exist but cannot be looked at: they cannot be shown to be free of the old root
+				using = append(using, fmt.Sprintf("cluster %s (cannot be checked here)", cl.Name))
+				continue
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			uses, err := clusterCA.UsesCertManager(ctx, cl.ID)
 			cancel()

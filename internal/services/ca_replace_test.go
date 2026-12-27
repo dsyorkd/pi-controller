@@ -339,6 +339,8 @@ func TestRetireNeedsTheFingerprintAndACleanCheckThenKeepsOnlyTheNewRoot(t *testi
 
 	_, err = svc.RetireOldRoot("admin", "00:11")
 	assert.ErrorIs(t, err, ErrInvalidInput, "the wrong fingerprint retires nothing")
+	_, err = svc.RetireOldRoot("admin", old.Fingerprint())
+	assert.ErrorIs(t, err, ErrConflict, "with no check wired it refuses")
 
 	svc.SetRetireCheck(func() ([]string, error) { return []string{"cluster lab"}, nil })
 	_, err = svc.RetireOldRoot("admin", old.Fingerprint())
