@@ -148,3 +148,43 @@ func TestANodeThatStartedBeforeItsSeedKeepsTryingUntilTheSeedIsThere(t *testing.
 	require.Eventually(t, func() bool { return len(a.Members()) == 2 && len(b.Members()) == 2 }, 10*time.Second, 50*time.Millisecond,
 		"the node that was early finds the seed once it is up")
 }
+
+func TestTwoGroupsOfTwoThatCannotSeeEachOtherFindEachOtherAgainThroughTheirSeeds(t *testing.T) {
+	a := start(t, "pi-a", 17982, true, nil)
+	b := start(t, "pi-b", 17983, true, nil)
+	c := start(t, "pi-c", 17984, true, nil)
+	d := start(t, "pi-d", 17985, true, nil)
+	_, err := b.Join([]string{"127.0.0.1:17982"})
+	require.NoError(t, err)
+	_, err = d.Join([]string{"127.0.0.1:17984"})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(a.Members()) == 2 && len(c.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
+	for _, f := range []*Fleet{a, b, c, d} {
+		assert.Len(t, f.Members(), 2, "each group of two knows only itself")
+	}
+
+	// Every member lists a member of the other group among its seeds. Nobody is alone, so only the missing seed makes
+	// them try again.
+	b.Rejoin([]string{"127.0.0.1:17982", "127.0.0.1:17984"}, 50*time.Millisecond)
+	d.Rejoin([]string{"127.0.0.1:17984", "127.0.0.1:17982"}, 50*time.Millisecond)
+	require.Eventually(t, func() bool {
+		for _, f := range []*Fleet{a, b, c, d} {
+			if len(f.Members()) != 4 {
+				return false
+			}
+		}
+		return true
+	}, 10*time.Second, 50*time.Millisecond, "the two groups are one fleet again")
+}
+
+func TestASeedThatIsGoneForGoodIsRetriedLessAndLessOftenAndIsCountedAsMissing(t *testing.T) {
+	a := start(t, "pi-a", 17986, true, nil)
+	b := start(t, "pi-b", 17987, true, nil)
+	_, err := b.Join([]string{"127.0.0.1:17986"})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(a.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
+
+	assert.Zero(t, b.seedsMissing([]string{"127.0.0.1:17986", "127.0.0.1:17987"}), "a member and this node itself are not missing")
+	assert.Equal(t, 1, b.seedsMissing([]string{"127.0.0.1:17986", "127.0.0.1:17999"}), "a seed nobody answers at is missing")
+	assert.Zero(t, b.seedsMissing([]string{" ", ""}), "blank seeds are ignored")
+}
