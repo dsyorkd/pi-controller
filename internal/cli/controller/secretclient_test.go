@@ -252,11 +252,11 @@ func TestThePinsCommandsShowAndRequire(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/fleet/pins", func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
-		_, _ = w.Write([]byte(`{"pinned":["a"],"missing":["b"],"required":false}`))
+		_, _ = w.Write([]byte(`{"pinned":[{"id":"a","fingerprint":"aa:bb:cc:dd:ee:ff:00:11","by":"self","since":"2026-12-27T07:00:00Z"}],"missing":["b"],"required":false}`))
 	})
 	mux.HandleFunc("/api/v1/fleet/pins/require", func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
-		_, _ = w.Write([]byte(`{"pinned":["a","b"],"missing":[],"required":true}`))
+		_, _ = w.Write([]byte(`{"pinned":[{"id":"a","fingerprint":"aa:bb:cc:dd:ee:ff:00:11","by":"self","since":"2026-12-27T07:00:00Z"},{"id":"b","fingerprint":"11:22:33:44:55:66:77:88","by":"enrol","since":"2026-12-27T07:00:00Z"}],"missing":[],"required":true}`))
 	})
 	srv := adminCLIServer(t, mux)
 	run := func(args ...string) string {
@@ -271,6 +271,7 @@ func TestThePinsCommandsShowAndRequire(t *testing.T) {
 	}
 	out := run("status")
 	assert.Contains(t, out, "Members without one: b")
+	assert.Contains(t, out, "aa:bb:cc:dd:ee:ff:00:11  self", "the fingerprint and how the pin was made are shown")
 	assert.Contains(t, out, "not required yet")
 	out = run("require")
 	assert.Contains(t, out, "are required")
