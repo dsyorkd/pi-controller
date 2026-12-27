@@ -16,11 +16,13 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -173,31 +175,48 @@ func (n *fleetNode) usernames(token string) map[string]bool {
 	return names
 }
 
-// freePorts returns n distinct ports; with pair set, each is followed by a free port (Raft uses port and port+1).
+// The fixed range the fleet tests pick their ports from. It lies below the system's range for outgoing connections
+// (32768 and up on Linux): a port chosen from that range and released can be taken by someone's outgoing connection
+// before the process that was meant to listen on it starts, which showed up as "address already in use" in CI.
+const (
+	fleetPortLow  = 21000
+	fleetPortHigh = 31000
+)
+
+// fleetNodeIPs are the loopback addresses the three real nodes listen on.
+var fleetNodeIPs = []string{"127.0.0.1", "127.0.0.11", "127.0.0.12", "127.0.0.13"}
+
+// freePorts returns n distinct ports that are free on every node address; with pair set, each is followed by a
+// free port (Raft uses port and port+1). They come from a range the system does not hand out to outgoing connections.
 func freePorts(t *testing.T, count int, pair bool) []int {
 	t.Helper()
 	var ports []int
-	var held []net.Listener
-	defer func() {
-		for _, l := range held {
-			_ = l.Close()
+	taken := map[int]bool{}
+	for tries := 0; len(ports) < count; tries++ {
+		require.Less(t, tries, 1000, "no free ports in %d-%d", fleetPortLow, fleetPortHigh)
+		p := fleetPortLow + mrand.IntN(fleetPortHigh-fleetPortLow)
+		if taken[p] || (pair && taken[p+1]) || !portFreeEverywhere(p) || (pair && !portFreeEverywhere(p+1)) {
+			continue
 		}
-	}()
-	for len(ports) < count {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		held = append(held, l)
-		p := l.Addr().(*net.TCPAddr).Port
+		taken[p] = true
 		if pair {
-			next, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p+1))
-			if err != nil {
-				continue
-			}
-			held = append(held, next)
+			taken[p+1] = true
 		}
 		ports = append(ports, p)
 	}
 	return ports
+}
+
+// portFreeEverywhere says whether a port can be bound on every address the fleet nodes use.
+func portFreeEverywhere(p int) bool {
+	for _, ip := range fleetNodeIPs {
+		l, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(p)))
+		if err != nil {
+			return false
+		}
+		_ = l.Close()
+	}
+	return true
 }
 
 // selfSignedFor makes a certificate for the loopback addresses and returns the files and a pool that trusts it.
