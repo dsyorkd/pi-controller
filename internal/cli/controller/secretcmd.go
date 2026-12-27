@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -33,7 +34,7 @@ file to every node and set fleet.secret_file to it. Replication needs at least
 			return nil
 		},
 	}
-	root.AddCommand(newSecretShowCommand(), newSecretStatusCommand(), newSecretExportCommand())
+	root.AddCommand(newSecretShowCommand(), newSecretStatusCommand(), newSecretExportCommand(), newSecretRotateCommand(), newSecretRotationCommand())
 	return root
 }
 
@@ -105,53 +106,57 @@ func newSecretStatusCommand() *cobra.Command {
 			for _, w := range warnings {
 				fmt.Fprintf(out, "Warning: %s\n", w)
 			}
-			fmt.Fprintln(out, "No rotation is running: changing the secret on a running fleet is not built yet.")
+			fmt.Fprintln(out, "To change the secret on a running fleet use `fleet secret rotate`; to see a running change use `fleet secret rotation status`.")
 			return nil
 		},
 	}
 }
 
 func newSecretExportCommand() *cobra.Command {
-	return &cobra.Command{
+	var f secretFlags
+	c := &cobra.Command{
 		Use:   "export",
-		Short: "Print the current fleet secret, for a node that has to be given it by hand",
-		Long: `Prints the current fleet secret to the terminal so it can be copied to a node. Only
-whoever can read this node's secret file can run it, and each run is written to the
-controller's data folder (who ran it, when, which generation: never the secret).`,
+		Short: "Print the current fleet secret, for a node that has to be given it by hand (admin sign-in)",
+		Long: `Asks the running controller for the current fleet secret and prints it, so it can be copied to a node.
+It needs an admin sign-in, and each run is written to the controller's data folder (who asked, when, which
+generation: never the secret) before the secret is sent.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.Load(configFile)
-			if err != nil {
-				return fmt.Errorf("load config: %w", err)
-			}
-			if cfg.Fleet.SecretFile == "" {
-				return fmt.Errorf("fleet.secret_file is not set")
-			}
-			keys, _, err := fleetsecret.LoadKeyset(cfg.Fleet.SecretFile)
+			a, err := f.session(cmd)
 			if err != nil {
 				return err
 			}
-			if err := auditSecretExport(cfg.App.DataDir, keys.Current(), time.Now()); err != nil {
-				return fmt.Errorf("the export was not written to the audit file, so it is not done: %w", err)
+			var out struct {
+				Secret string `json:"secret"`
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), string(keys.Current().Secret))
+			if err := a.do(cmd.Context(), http.MethodPost, "/api/v1/fleet/secret/export", struct{}{}, &out); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), out.Secret)
 			return nil
 		},
 	}
+	f.add(c)
+	return c
 }
 
 // auditSecretExport appends one line to <data dir>/fleet-secret-audit.log before the secret is printed.
 func auditSecretExport(dataDir string, g fleetsecret.Generation, at time.Time) error {
+	who := "uid " + strconv.Itoa(os.Getuid())
+	if u, uerr := user.Current(); uerr == nil {
+		who = u.Username
+	}
+	return auditSecretExportBy(dataDir, g, at, who)
+}
+
+// auditSecretExportBy is auditSecretExport for a named account (a signed-in admin asking over the API).
+func auditSecretExportBy(dataDir string, g fleetsecret.Generation, at time.Time, who string) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(filepath.Join(dataDir, "fleet-secret-audit.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600) //nolint:gosec // the controller's data folder
 	if err != nil {
 		return err
-	}
-	who := "uid " + strconv.Itoa(os.Getuid())
-	if u, uerr := user.Current(); uerr == nil {
-		who = u.Username
 	}
 	if _, err := fmt.Fprintf(f, "%s export generation=%d key_id=%s by=%s\n", at.UTC().Format(time.RFC3339), g.N, g.ID(), who); err != nil {
 		_ = f.Close()

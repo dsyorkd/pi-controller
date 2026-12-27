@@ -1,0 +1,85 @@
+package controller
+
+import (
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dsyorkd/pi-controller/internal/config"
+)
+
+// serverCertFile writes the test server's certificate where the client expects the API certificate.
+func serverCertFile(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "server.crt")
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	require.NoError(t, os.WriteFile(path, pemBytes, 0o600))
+	return path
+}
+
+func exportServer(t *testing.T, seenAuth *string) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in["username"] != "alice" || in["password"] != "right-password" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "tok-1"})
+	})
+	mux.HandleFunc("/api/v1/fleet/secret/export", func(w http.ResponseWriter, r *http.Request) {
+		*seenAuth = r.Header.Get("Authorization")
+		_ = json.NewEncoder(w).Encode(map[string]any{"secret": "the-exported-secret", "generation": 1})
+	})
+	srv := httptest.NewTLSServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestTheClientSignsInAndAsksTheControllerOverTheCertificateItWasGiven(t *testing.T) {
+	var seen string
+	srv := exportServer(t, &seen)
+	a, err := newSecretAPI(&config.Config{}, srv.URL, serverCertFile(t, srv))
+	require.NoError(t, err)
+	t.Setenv(passwordEnv, "right-password")
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	require.NoError(t, a.signIn(cmd, "alice"))
+
+	var out struct{ Secret string }
+	require.NoError(t, a.do(t.Context(), http.MethodPost, "/api/v1/fleet/secret/export", struct{}{}, &out))
+	assert.Equal(t, "Bearer tok-1", seen)
+	assert.Equal(t, "the-exported-secret", out.Secret)
+}
+
+func TestAWrongPasswordGetsNoSecret(t *testing.T) {
+	var seen string
+	srv := exportServer(t, &seen)
+	a, err := newSecretAPI(&config.Config{}, srv.URL, serverCertFile(t, srv))
+	require.NoError(t, err)
+	t.Setenv(passwordEnv, "wrong-password")
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	require.Error(t, a.signIn(cmd, "alice"))
+	assert.Empty(t, seen, "the export was never asked for")
+}
+
+func TestTheClientRefusesAControllerThatShowsAnotherCertificate(t *testing.T) {
+	var seen string
+	srv := exportServer(t, &seen)
+	other := exportServer(t, &seen)
+	a, err := newSecretAPI(&config.Config{}, srv.URL, serverCertFile(t, other))
+	require.NoError(t, err)
+	err = a.do(t.Context(), http.MethodPost, "/api/v1/auth/login", map[string]string{"username": "alice", "password": "x"}, nil)
+	require.Error(t, err, "a different certificate than the one given is not trusted")
+}

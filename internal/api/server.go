@@ -40,6 +40,7 @@ type Server struct {
 	unifiService    *services.UnifiService
 	dnssdService    *services.DNSSDService
 	caService       *services.CAService
+	secretRot       handlers.SecretRotator
 	uiCert          *services.UICertService
 	enrol           *services.FleetEnrolService
 	certStatus      *services.CertStatus
@@ -139,6 +140,11 @@ func WithFleet(m handlers.FleetMembers) Option {
 // WithCA makes the fleet certificate authority available.
 func WithCA(c *services.CAService) Option {
 	return func(s *Server) { s.caService = c }
+}
+
+// WithSecretRotation makes changing the fleet secret on a running fleet available to admins.
+func WithSecretRotation(r handlers.SecretRotator) Option {
+	return func(s *Server) { s.secretRot = r }
 }
 
 // WithUICert lets this node's UI serve a certificate from the fleet CA once one is approved.
@@ -365,6 +371,14 @@ func (s *Server) adminFleetRoutes(v1 *gin.RouterGroup) {
 		v1.GET("/fleet/ca/holders", s.requireRole("admin"), holders.List)
 		v1.POST("/fleet/ca/holders", s.requireRole("admin"), holders.Add)
 		v1.DELETE("/fleet/ca/holders/:id", s.requireRole("admin"), holders.Remove)
+	}
+	if s.secretRot != nil {
+		rot := handlers.NewSecretRotationHandler(s.secretRot, s.logger)
+		v1.GET("/fleet/secret/rotation", s.requireRole("admin"), rot.Status)
+		v1.POST("/fleet/secret/rotation", s.requireRole("admin"), rot.Start)
+		v1.DELETE("/fleet/secret/rotation", s.requireRole("admin"), rot.Abort)
+		v1.POST("/fleet/secret/rotation/without", s.requireRole("admin"), rot.Without)
+		v1.POST("/fleet/secret/export", s.requireRole("admin"), rot.Export)
 	}
 	if s.enrol != nil {
 		v1.POST("/fleet/enrol-tokens", s.requireRole("admin"), handlers.NewEnrolHandler(s.enrol, s.logger).CreateToken)

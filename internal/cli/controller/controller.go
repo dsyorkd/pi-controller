@@ -320,7 +320,8 @@ func runServer(cmd *cobra.Command, args []string) error {
 		apiOpts = append(apiOpts, api.WithFleet(fl))
 	}
 	if secretSync != nil && enrolRevoker != nil {
-		secretSync.attachRotation(rotationParts{revoke: enrolRevoker, ca: caSvc, gossip: fl})
+		eng := secretSync.attachRotation(rotationParts{revoke: enrolRevoker, ca: caSvc, gossip: fl})
+		apiOpts = append(apiOpts, api.WithSecretRotation(secretRotator{eng: eng, secretFile: cfg.Fleet.SecretFile, dataDir: cfg.App.DataDir}))
 	}
 	if raftNode != nil {
 		caSvc.SetHolderHealth(holderHealth(raftNode, fl))
