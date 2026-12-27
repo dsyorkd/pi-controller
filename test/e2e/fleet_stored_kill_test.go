@@ -25,7 +25,7 @@ const storedKeyRoute = "/api/v1/fleet/keys/stored"
 // changeIsOver says whether no member reports a running change on the route.
 func (f *realFleet) changeIsOver(route string) bool {
 	for _, n := range f.nodes {
-		if running, _ := keyPhase(n, f.tokenOf(n), route); running {
+		if running, _, known := f.phase(n, route); !known || running {
 			return false
 		}
 	}
@@ -69,7 +69,7 @@ func (f *realFleet) cutAndFinish(t *testing.T, victim *fleetNode, route, phase s
 			continue
 		}
 		require.Eventually(t, func() bool {
-			running, _ := keyPhase(n, f.tokenOf(n), route)
+			running, _, _ := f.phase(n, route)
 			return running
 		}, time.Minute, time.Second, "%s keeps the change on record while %s is gone", n.id, victim.id)
 	}
