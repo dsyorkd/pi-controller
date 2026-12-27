@@ -11,73 +11,19 @@
 // Needs the same setup as node-page.mjs (run.sh starts it). Settings from the environment: PI_URL, PI_ADMIN_PASSWORD,
 // PI_NODE_NAME (the joined node's name, default browser-node), PI_BROWSER, PI_SCREENSHOT.
 
-import { chromium } from "playwright-core";
+import { allowed, failed, finish, launch, newPage, nodeName, noSidewaysScroll, problem, signIn, step, url } from "./harness.mjs";
 
-const url = (process.env.PI_URL ?? "").replace(/\/$/, "");
-const password = process.env.PI_ADMIN_PASSWORD ?? "";
-const nodeName = process.env.PI_NODE_NAME ?? "browser-node";
-if (!url || !password) {
-  console.error("PI_URL and PI_ADMIN_PASSWORD are required");
-  process.exit(2);
-}
-
-const problems = [];
-const problem = (text) => {
-  problems.push(text);
-  console.error(`PROBLEM: ${text}`);
-};
-const step = (text) => console.log(`  - ${text}`);
-
-const browser = await chromium.launch({
-  executablePath: process.env.PI_BROWSER || undefined,
-  channel: process.env.PI_BROWSER ? undefined : "chrome",
-  args: ["--no-proxy-server"],
-});
-
-let expectRefusal = false; // set while the test asks for a certificate it expects to be refused
-
-function watch(page, label) {
-  const at = (what) => `${label}: ${what}`;
-  const notIcon = (u) => !new URL(u).pathname.startsWith("/favicon");
-  page.on("response", (r) => {
-    if (expectRefusal && r.status() === 400 && new URL(r.url()).pathname === "/api/v1/ca/issue") return;
-    if (r.status() >= 400 && notIcon(r.url())) problem(at(`${r.request().method()} ${new URL(r.url()).pathname} answered ${r.status()}`));
-  });
-  page.on("requestfailed", (r) => {
-    const why = r.failure()?.errorText ?? "failed";
-    if (why !== "net::ERR_ABORTED") problem(at(`${r.method()} ${new URL(r.url()).pathname} failed: ${why}`));
-  });
-  page.on("pageerror", (e) => problem(at(`uncaught error in the page: ${e.message}`)));
-  page.on("console", (m) => {
-    if (m.type() !== "error") return;
-    if (m.text().startsWith("Failed to load resource") && m.location().url) return; // reported by the response handler
-    problem(at(`console error: ${m.text()}`));
-  });
-  return at;
-}
-
-async function noSidewaysScroll(page, at, where) {
-  const { sw, cw } = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
-  if (sw > cw) problem(at(`${where} is ${sw}px wide on a ${cw}px screen`));
-}
+const browser = await launch();
 
 async function noErrorBox(page, at, where) {
   if (await page.getByText("This page hit a problem").count()) problem(at(`${where} shows the error box`));
 }
 
 let fingerprint = "";
-const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
-const page = await context.newPage();
-page.setDefaultTimeout(20_000);
-const at = watch(page, "desktop");
+const { context, page, at } = await newPage(browser, "desktop", { width: 1280, height: 900 });
 try {
   step("sign in");
-  await page.goto(`${url}/`);
-  await page.waitForURL(/\/login/);
-  await page.fill("input[autocomplete=username]", "admin");
-  await page.fill("input[type=password]", password);
-  await page.click("button[type=submit]");
-  await page.getByText("Your fleet").waitFor();
+  await signIn(page);
 
   step("create the certificate authority and see the page that follows");
   // Reached by the sidebar link, as a person does: a full reload would sign the page out.
@@ -108,23 +54,19 @@ try {
   await noErrorBox(page, at, "the Certificates page after a certificate is issued");
 
   step("a name outside the root's limits is refused with a reason");
-  expectRefusal = true;
+  allowed.refusal = "/api/v1/ca/issue";
   await page.getByPlaceholder("pve.home.arpa").fill("grafana.example.com");
   await page.getByRole("button", { name: "Issue certificate" }).click();
   await page.getByText(/outside what this fleet's root may sign/).waitFor();
-  expectRefusal = false;
+  allowed.refusal = "";
 } catch (e) {
-  problem(at(`the test could not finish: ${e.message}`));
-  await page.screenshot({ path: process.env.PI_SCREENSHOT || "browser-failure.png", fullPage: true }).catch(() => {});
+  await failed(page, at, e);
 } finally {
   await context.close();
 }
 
 step("the public /trust page at a phone's width shows the same fingerprint and a QR code that loads");
-const phone = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-const p2 = await phone.newPage();
-p2.setDefaultTimeout(20_000);
-const at2 = watch(p2, "phone");
+const { context: phone, page: p2, at: at2 } = await newPage(browser, "phone", { width: 390, height: 844 }, true);
 try {
   await p2.goto(`${url}/trust`);
   await p2.getByText("Trust Pi Controller").waitFor();
@@ -137,14 +79,10 @@ try {
   if (!loaded) problem(at2("the QR code did not load"));
   await noSidewaysScroll(p2, at2, "the /trust page");
 } catch (e) {
-  problem(at2(`the test could not finish: ${e.message}`));
+  await failed(p2, at2, e);
 } finally {
   await phone.close();
   await browser.close();
 }
 
-if (problems.length > 0) {
-  console.error(`\n${problems.length} problem(s)`);
-  process.exit(1);
-}
-console.log("\nthe certificate authority path works against a real controller and agent");
+finish("the certificate authority path works against a real controller and agent");
