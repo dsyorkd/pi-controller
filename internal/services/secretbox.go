@@ -43,7 +43,16 @@ type SecretBox struct {
 	// kid names the current key; others holds the keys that only open (by name).
 	kid    string
 	others map[string]cipher.AEAD
+	// writeV2 makes SealBound name the key it uses (sealed:v2:). It is on while a change of the stored-secrets key has
+	// switched this box to the new key and off again when the old key is dropped.
+	writeV2 bool
 }
+
+// Files next to the key that hold the other key of a change under way: the new key before the switch, the old key after.
+const (
+	nextKeySuffix = ".next"
+	oldKeySuffix  = ".old"
+)
 
 // NewSecretBox loads the key from keyPath, creating it when missing. An empty
 // path gives a key that lasts only as long as the process (used in tests and
@@ -82,6 +91,9 @@ func NewSecretBox(keyPath string) (*SecretBox, error) {
 	}
 	box := &SecretBox{aead: aead, path: keyPath, kid: KeyID(key)}
 	if keyPath != "" {
+		if err := box.loadExtraKeys(); err != nil {
+			return nil, err
+		}
 		if info, serr := os.Stat(keyPath); serr == nil {
 			box.loaded = info.ModTime()
 		}
@@ -99,6 +111,81 @@ func NewSecretBoxFromKey(key []byte) (*SecretBox, error) {
 		return nil, err
 	}
 	return &SecretBox{aead: aead, kid: KeyID(key)}, nil
+}
+
+// loadExtraKeys picks up the keys of a change that was under way when the process stopped: the new key (before the
+// switch) and the old one (after it). Without them a restart in the middle would lose the ability to open values.
+func (s *SecretBox) loadExtraKeys() error {
+	for _, suffix := range []string{nextKeySuffix, oldKeySuffix} {
+		b, err := os.ReadFile(s.path + suffix)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			continue
+		case err != nil:
+			return fmt.Errorf("read secret key: %w", err)
+		case len(b) != 32:
+			return fmt.Errorf("secret key file %s has the wrong size", s.path+suffix)
+		}
+		if err := s.AddOpenKey(b); err != nil {
+			return err
+		}
+		if suffix == oldKeySuffix {
+			s.writeV2 = true // the switch happened: what is sealed from now on names its key
+		}
+	}
+	return nil
+}
+
+// UseKey makes key the one that seals from now on. The key it replaces stays as a key that only opens, and from now on
+// SealBound names its key (sealed:v2:), until DropOpenKeys.
+func (s *SecretBox) UseKey(key []byte) error {
+	if len(key) != 32 {
+		return errors.New("secret key must be 32 bytes")
+	}
+	aead, err := newAEAD(key)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.kid == KeyID(key) { // the key file was replaced first and the box has already picked it up
+		s.writeV2 = len(s.others) > 0
+		return nil
+	}
+	if s.others == nil {
+		s.others = map[string]cipher.AEAD{}
+	}
+	s.others[s.kid] = s.aead
+	s.aead, s.kid, s.writeV2 = aead, KeyID(key), true
+	delete(s.others, s.kid)
+	if s.path != "" {
+		if info, serr := os.Stat(s.path); serr == nil {
+			s.loaded = info.ModTime()
+		}
+	}
+	return nil
+}
+
+// DropOpenKeys forgets every key that only opens and goes back to the old value format.
+func (s *SecretBox) DropOpenKeys() {
+	s.mu.Lock()
+	s.others, s.writeV2 = nil, false
+	s.mu.Unlock()
+}
+
+// Holds says whether the box can open values sealed with a key of this id (current or open-only).
+func (s *SecretBox) Holds(kid string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.others[kid]
+	return ok || kid == s.kid
+}
+
+// CurrentKeyID is the id of the key that seals.
+func (s *SecretBox) CurrentKeyID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.kid
 }
 
 // AddOpenKey lets the box open v2 values sealed with another key. It is never used to seal.
@@ -172,11 +259,18 @@ func (s *SecretBox) Seal(plain string) (string, error) {
 // way start with sealed:v1: and are the ones the sealed package stores.
 func (s *SecretBox) SealBound(plain, aad string) (string, error) {
 	aead := s.current()
+	s.mu.RLock()
+	v2, kid := s.writeV2, s.kid
+	s.mu.RUnlock()
 	nonce := make([]byte, aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return "", fmt.Errorf("make nonce: %w", err)
 	}
-	return boundPrefix + base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, []byte(plain), []byte(aad))), nil
+	data := base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, []byte(plain), []byte(aad)))
+	if v2 {
+		return boundPrefixV2 + kid + ":" + data, nil
+	}
+	return boundPrefix + data, nil
 }
 
 // OpenBound reverses SealBound. It fails when the value, its key or its place is not the one it was sealed for.
@@ -194,6 +288,14 @@ func (s *SecretBox) OpenBound(sealed, aad string) (string, error) {
 	}
 	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(aad))
 	if err != nil {
+		// A v1 value does not name its key: while a change is under way it may be sealed with the other one.
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		for _, other := range s.others {
+			if p, oerr := other.Open(nil, raw[:other.NonceSize()], raw[other.NonceSize():], []byte(aad)); oerr == nil {
+				return string(p), nil
+			}
+		}
 		return "", errors.New("sealed value can't be opened with this key in this place")
 	}
 	return string(plain), nil

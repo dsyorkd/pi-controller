@@ -22,15 +22,22 @@ type KeyChanger interface {
 	Without(ids ...string) error
 }
 
-// KeyChangeHandler serves the admin routes for changing the signing key.
+// KeyChangeHandler serves the admin routes for changing one of the fleet's shared keys.
 type KeyChangeHandler struct {
-	keys KeyChanger
-	log  logger.Interface
+	keys   KeyChanger
+	log    logger.Interface
+	name   string // what the key is called in messages
+	stored bool   // the key seals stored values, so the change ends with a reseal and nobody signs in again
 }
 
-// NewKeyChangeHandler creates the handler.
+// NewKeyChangeHandler creates the handler for the sign-in signing key.
 func NewKeyChangeHandler(k KeyChanger, log logger.Interface) *KeyChangeHandler {
-	return &KeyChangeHandler{keys: k, log: log}
+	return &KeyChangeHandler{keys: k, log: log, name: "sign-in signing key"}
+}
+
+// NewStoredKeyChangeHandler creates the handler for the key that seals stored secrets.
+func NewStoredKeyChangeHandler(k KeyChanger, log logger.Interface) *KeyChangeHandler {
+	return &KeyChangeHandler{keys: k, log: log, name: "key that seals stored secrets", stored: true}
 }
 
 type keyStartRequest struct {
@@ -51,15 +58,18 @@ type keyStatusView struct {
 	OverdueAfter string   `json:"overdue_after,omitempty"`
 }
 
-func keyView(st keychange.Status) keyStatusView {
+func keyView(st keychange.Status, stored bool) keyStatusView {
 	if !st.Running {
 		return keyStatusView{}
 	}
 	v := keyStatusView{Running: true, Phase: string(st.Phase), Members: st.Members, Late: st.Late, Now: st.Now,
 		AgeSeconds: int64(st.Age / time.Second), Overdue: st.Overdue}
-	if st.Now {
+	switch {
+	case stored:
+		v.OldKeyUntil = "the change finishes, after every member has sealed its values again under the new key; nobody has to sign in again"
+	case st.Now:
 		v.OldKeyUntil = "the switch (members that have not switched yet refuse tokens made after it, and the other way round, until they have); everyone has to sign in again once the change is over"
-	} else {
+	default:
 		v.OldKeyUntil = "the change finishes; everyone has to sign in again then"
 	}
 	if st.Overdue {
@@ -81,7 +91,7 @@ func (h *KeyChangeHandler) Start(c *gin.Context) {
 		h.fail(c, err)
 		return
 	}
-	h.log.Warn("A change of the sign-in signing key was started", "by", middleware.GetUsername(c), "now", req.Now)
+	h.log.Warn("A change of a shared key was started", "key", h.name, "by", middleware.GetUsername(c), "now", req.Now)
 	h.Status(c)
 }
 
@@ -92,7 +102,7 @@ func (h *KeyChangeHandler) Status(c *gin.Context) {
 		h.fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, keyView(st))
+	c.JSON(http.StatusOK, keyView(st, h.stored))
 }
 
 // Abort ends a change that has not reached the switch.
@@ -101,7 +111,7 @@ func (h *KeyChangeHandler) Abort(c *gin.Context) {
 		h.fail(c, err)
 		return
 	}
-	h.log.Warn("A change of the sign-in signing key was aborted", "by", middleware.GetUsername(c))
+	h.log.Warn("A change of a shared key was aborted", "key", h.name, "by", middleware.GetUsername(c))
 	c.JSON(http.StatusOK, keyStatusView{})
 }
 
@@ -116,7 +126,7 @@ func (h *KeyChangeHandler) Without(c *gin.Context) {
 		h.fail(c, err)
 		return
 	}
-	h.log.Warn("Members were dropped from a change of the signing key", "by", middleware.GetUsername(c), "members", req.IDs)
+	h.log.Warn("Members were dropped from a change of a shared key", "key", h.name, "by", middleware.GetUsername(c), "members", req.IDs)
 	h.Status(c)
 }
 
@@ -125,15 +135,15 @@ func (h *KeyChangeHandler) fail(c *gin.Context, err error) {
 	case errors.Is(err, keychange.ErrNotLeader):
 		c.JSON(http.StatusConflict, gin.H{"error": "only the leader can do this; send it to the node that leads the fleet"})
 	case errors.Is(err, keychange.ErrRunning):
-		c.JSON(http.StatusConflict, gin.H{"error": "a change of the signing key is already running"})
+		c.JSON(http.StatusConflict, gin.H{"error": "a change of the " + h.name + " is already running"})
 	case errors.Is(err, keychange.ErrNoChange):
-		c.JSON(http.StatusNotFound, gin.H{"error": "no change of the signing key is running"})
+		c.JSON(http.StatusNotFound, gin.H{"error": "no change of the " + h.name + " is running"})
 	case errors.Is(err, keychange.ErrTooLate):
 		c.JSON(http.StatusConflict, gin.H{"error": "the change is past the switch and cannot be aborted; drop the members it waits for instead"})
 	case errors.Is(err, keychange.ErrStale):
 		c.JSON(http.StatusConflict, gin.H{"error": "the fleet changed while this was being done; read the status and try again"})
 	default:
-		h.log.Error("Change of the signing key failed", "error", err)
+		h.log.Error("Change of a shared key failed", "key", h.name, "error", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	}
 }

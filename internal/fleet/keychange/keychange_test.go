@@ -31,6 +31,7 @@ type member struct {
 	dropOld  bool
 	failUse  error
 	settled  int
+	resealed int
 	finished int
 }
 
@@ -65,6 +66,7 @@ func (m *member) DeleteRecord(old Record) error {
 }
 
 func (m *member) Barrier() error { return nil }
+func (m *member) Reseal() error  { m.resealed++; return nil }
 func (m *member) Make() error    { m.g.next = true; m.g.made++; return nil }
 func (m *member) Accept() error  { m.accepts = true; return nil }
 func (m *member) Use(drop bool) error {
@@ -270,3 +272,39 @@ type orderEnv struct {
 
 func (o *orderEnv) Barrier() error           { o.calls = append(o.calls, "barrier"); return nil }
 func (o *orderEnv) Blocked() (string, error) { o.calls = append(o.calls, "blocked"); return "", nil }
+
+func TestAKeyThatProtectsStoredValuesIsSealedAgainBeforeTheOldOneIsDropped(t *testing.T) {
+	g, ms, es := fleet(t, "a", "b")
+	for id := range es {
+		es[id] = NewWith(ms[id], Options{Reseal: true})
+	}
+	require.NoError(t, es["a"].Start(StartOptions{}))
+	var phases []Phase
+	for i := 0; i < 12 && g.rec != nil; i++ {
+		stepAll(t, es, []string{"a", "b"}, 1)
+		if g.rec != nil && (len(phases) == 0 || phases[len(phases)-1] != g.rec.Phase) {
+			phases = append(phases, g.rec.Phase)
+		}
+		if g.rec != nil && g.rec.Phase != PhaseReseal {
+			require.Zero(t, ms["a"].resealed+ms["b"].resealed, "no member seals again before every member has switched")
+		}
+	}
+	require.Nil(t, g.rec)
+	require.Equal(t, []Phase{PhasePrepare, PhaseSwitch, PhaseReseal}, phases)
+	require.Equal(t, "new", g.current)
+	require.NotZero(t, ms["a"].resealed)
+	require.NotZero(t, ms["b"].resealed)
+	require.ErrorIs(t, es["a"].Abort(), ErrNoChange)
+}
+
+func TestAnAbortAfterTheSwitchIsRefusedAlsoInTheResealPhase(t *testing.T) {
+	g, ms, es := fleet(t, "a", "b")
+	for id := range es {
+		es[id] = NewWith(ms[id], Options{Reseal: true})
+	}
+	require.NoError(t, es["a"].Start(StartOptions{}))
+	for g.rec == nil || g.rec.Phase != PhaseReseal {
+		stepAll(t, es, []string{"a", "b"}, 1)
+	}
+	require.ErrorIs(t, es["a"].Abort(), ErrTooLate)
+}

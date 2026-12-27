@@ -53,6 +53,11 @@ type sharedSecrets struct {
 	rot atomic.Pointer[rotation.Engine]
 	// keys runs a change of the signing key; set by attachKeychange.
 	keys atomic.Pointer[keychange.Engine]
+	// stored runs a change of the stored-secrets key; gossip says which members read the new sealed format.
+	stored atomic.Pointer[keychange.Engine]
+	gossip *fleet.Fleet
+	// sealedVersions says which sealed format each online member reads, as it told the fleet; set from gossip.
+	sealedVersions func() map[string]int
 	// memberID and memberKey are this member's id and its public key (base64), published so a secret can be sealed to it.
 	memberID   string
 	memberKey  string
@@ -221,10 +226,24 @@ func (s *sharedSecrets) attachRotation(p rotationParts) *rotation.Engine {
 }
 
 // attachKeychange lets this member take part in a change of the sign-in signing key. The engine runs on every tick.
-func (s *sharedSecrets) attachKeychange() *keychange.Engine {
-	eng := keychange.New(keychangeEnv{s})
-	s.keys.Store(eng)
-	return eng
+func (s *sharedSecrets) attachKeychange(gossip *fleet.Fleet) (signing, stored *keychange.Engine) {
+	s.gossip = gossip
+	s.sealedVersions = func() map[string]int {
+		out := map[string]int{}
+		if gossip != nil {
+			for _, m := range gossip.Members() {
+				if m.Online {
+					out[m.Name] = m.SealedVersion
+				}
+			}
+		}
+		return out
+	}
+	signing = keychange.New(newSigningEnv(s))
+	stored = keychange.NewWith(newStoredEnv(s), keychange.Options{Reseal: true})
+	s.keys.Store(signing)
+	s.stored.Store(stored)
+	return signing, stored
 }
 
 // applyKeyset installs a keyset in every keyring this process holds: gossip, the replicated records, the shared
@@ -290,6 +309,11 @@ func (s *sharedSecrets) tick() {
 			s.log.WithError(err).Warn("A change of the signing key could not take its next step; it is tried again")
 		}
 	}
+	if eng := s.stored.Load(); eng != nil && s.node.CaughtUp() {
+		if err := eng.Step(); err != nil {
+			s.log.WithError(err).Warn("A change of the key that seals stored secrets could not take its next step; it is tried again")
+		}
+	}
 	if err := s.publishMemberKey(); err != nil {
 		s.log.WithError(err).Warn("Could not publish this member's key to the fleet")
 	}
@@ -333,6 +357,9 @@ func (s *sharedSecrets) publish(setting, path string) error {
 }
 
 func (s *sharedSecrets) adopt(setting, path, sealed string) error {
+	if setting == settingSharedKey && newStoredEnv(s).running() {
+		return nil // the change owns secrets.key until it is over
+	}
 	enc, err := s.box.Open(sealed)
 	for _, old := range append(append([]*services.SecretBox{}, s.older...), s.legacy) {
 		if err == nil || old == nil {

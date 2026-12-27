@@ -85,3 +85,56 @@ func writeKeyFile(path string, key []byte) error {
 	later := time.Now().Add(time.Minute)
 	return os.Chtimes(path, later, later)
 }
+
+func TestAChangeOfTheBoxKeyKeepsEverythingOpenAndNamesTheKeyUntilTheOldOneIsDropped(t *testing.T) {
+	path := t.TempDir() + "/secrets.key"
+	box, err := NewSecretBox(path)
+	require.NoError(t, err)
+	oldKey, err := os.ReadFile(path)
+	require.NoError(t, err)
+	v1, err := box.SealBound("before", "p")
+	require.NoError(t, err)
+	assert.Contains(t, v1, boundPrefix)
+
+	next := newKey(t)
+	require.NoError(t, box.AddOpenKey(next)) // prepare
+	require.NoError(t, box.AddOpenKey(oldKey))
+	require.NoError(t, os.WriteFile(path+".old", oldKey, 0o600))
+	require.NoError(t, writeKeyFile(path, next)) // switch: the file is replaced first
+	require.NoError(t, box.UseKey(next))
+
+	v2, err := box.SealBound("after", "p")
+	require.NoError(t, err)
+	assert.Contains(t, v2, boundPrefixV2+KeyID(next)+":", "what is sealed now names the new key")
+	for v, want := range map[string]string{v1: "before", v2: "after"} {
+		got, oerr := box.OpenBound(v, "p")
+		require.NoError(t, oerr)
+		assert.Equal(t, want, got, "values of both keys open while the change runs")
+	}
+
+	// A restart in the middle keeps both keys through the files.
+	again, err := NewSecretBox(path)
+	require.NoError(t, err)
+	got, err := again.OpenBound(v1, "p")
+	require.NoError(t, err)
+	assert.Equal(t, "before", got)
+	again2, err := again.SealBound("x", "p")
+	require.NoError(t, err)
+	assert.Contains(t, again2, boundPrefixV2, "still naming its key after the restart")
+
+	// The end: the old key is dropped, so a value still under it no longer opens.
+	require.NoError(t, os.Remove(path+".old"))
+	box.DropOpenKeys()
+	_, err = box.OpenBound(v1, "p")
+	assert.Error(t, err)
+	got, err = box.OpenBound(v2, "p")
+	require.NoError(t, err)
+	assert.Equal(t, "after", got)
+	v3, err := box.SealBound("later", "p")
+	require.NoError(t, err)
+	assert.Contains(t, v3, boundPrefix+"", "back to the old format")
+	assert.NotContains(t, v3, boundPrefixV2)
+	assert.Equal(t, KeyID(next), box.CurrentKeyID())
+	assert.True(t, box.Holds(KeyID(next)))
+	assert.False(t, box.Holds(KeyID(oldKey)))
+}

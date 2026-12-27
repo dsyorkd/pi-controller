@@ -1,7 +1,7 @@
 // Package keychange replaces a key that every member of the fleet holds while the fleet keeps running: the key that
 // signs sign-in tokens, and later the key that seals stored secrets.
 //
-// A change has two phases that every listed member walks through in order, driven by one record that only the leader
+// A change has two or three phases that every listed member walks through in order, driven by one record that only the leader
 // writes and one acknowledgement per member (see package staged):
 //
 //	prepare: the new key is published to the members, sealed under the fleet secret. Each member accepts it but does not
@@ -9,8 +9,10 @@
 //	switch:  once every member has accepted it, each member starts using the new key and, unless the change was started
 //	         with Now, goes on accepting the old one until the change finishes, so that members that switch at different moments do not refuse each other
 //	         (everyone has to sign in again once the change is over).
+//	reseal:  only for a key that protects stored values (Options.Reseal): once every member has switched, each member
+//	         seals again, under the new key, everything it holds that is sealed under the old one, and says so.
 //
-// When every member has switched the leader finishes: the new key becomes the fleet's key, the old one is dropped on
+// When every member has finished the last phase the leader finishes: the new key becomes the fleet's key, the old one is dropped on
 // every member and the record is removed. A change may be abandoned until the switch phase starts; after that it can
 // only be finished. Nothing here touches settings, files or the network: everything it needs is the Env interface, so
 // every step and every crash point can be tested without a real fleet.
@@ -32,19 +34,25 @@ type Phase string
 const (
 	PhasePrepare Phase = "prepare"
 	PhaseSwitch  Phase = "switch"
+	PhaseReseal  Phase = "reseal"
 )
 
 // Levels a member acknowledges, one for each phase's work.
 const (
 	LevelPrepared = 1
 	LevelSwitched = 2
+	LevelResealed = 3
 )
 
 func (p Phase) level() int {
-	if p == PhaseSwitch {
+	switch p {
+	case PhaseSwitch:
 		return LevelSwitched
+	case PhaseReseal:
+		return LevelResealed
+	default:
+		return LevelPrepared
 	}
-	return LevelPrepared
 }
 
 // Record is the replicated record of a change under way. Only the leader writes it, and every write names the record it
@@ -91,6 +99,9 @@ type Env interface {
 	Accept() error
 	// Use makes this member sign with the new key; it keeps accepting the old one unless dropOld. Safe to repeat.
 	Use(dropOld bool) error
+	// Reseal seals again, under the new key, what this member holds under the old one. Only called when the engine was
+	// made with Options.Reseal. Safe to repeat.
+	Reseal() error
 	// Finish makes the new key the fleet's key and removes the shared copy of it. Leader only; safe to repeat.
 	Finish() error
 	// Settle drops what this member holds for a change that is not running (or was abandoned). On the leader it also
@@ -98,14 +109,24 @@ type Env interface {
 	Settle() error
 }
 
-// Engine runs a change from one member's point of view.
-type Engine struct {
-	env Env
-	mu  sync.Mutex
+// Options say what kind of key a change is for.
+type Options struct {
+	// Reseal adds the reseal phase after the switch, for a key that protects stored values.
+	Reseal bool
 }
 
-// New returns the engine for a member.
+// Engine runs a change from one member's point of view.
+type Engine struct {
+	env  Env
+	opts Options
+	mu   sync.Mutex
+}
+
+// New returns the engine for a member, for a key that protects nothing stored (the signing key).
 func New(env Env) *Engine { return &Engine{env: env} }
+
+// NewWith returns the engine for a member with options.
+func NewWith(env Env, opts Options) *Engine { return &Engine{env: env, opts: opts} }
 
 // StartOptions say how a change begins.
 type StartOptions struct {
@@ -253,11 +274,17 @@ func (e *Engine) memberStep(rec Record) error {
 		return fmt.Errorf("accept the new key: %w", err)
 	}
 	lvl := LevelPrepared
-	if rec.Phase == PhaseSwitch {
+	if rec.Phase == PhaseSwitch || rec.Phase == PhaseReseal {
 		if err := e.env.Use(rec.Now); err != nil {
 			return fmt.Errorf("start using the new key: %w", err)
 		}
 		lvl = LevelSwitched
+	}
+	if rec.Phase == PhaseReseal {
+		if err := e.env.Reseal(); err != nil {
+			return fmt.Errorf("seal again under the new key: %w", err)
+		}
+		lvl = LevelResealed
 	}
 	have, ok, err := e.env.Ack(e.env.Self())
 	if err != nil {
@@ -274,9 +301,14 @@ func (e *Engine) advance(rec Record) error {
 	if err != nil || len(late) > 0 {
 		return err
 	}
-	if rec.Phase == PhasePrepare {
+	switch {
+	case rec.Phase == PhasePrepare:
 		next := rec
 		next.Phase = PhaseSwitch
+		return e.env.ClaimRecord(&rec, next)
+	case rec.Phase == PhaseSwitch && e.opts.Reseal:
+		next := rec
+		next.Phase = PhaseReseal
 		return e.env.ClaimRecord(&rec, next)
 	}
 	if err := e.env.Finish(); err != nil {

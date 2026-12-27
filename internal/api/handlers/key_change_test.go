@@ -80,3 +80,24 @@ func TestTheSigningKeyChangeErrorsAreToldApart(t *testing.T) {
 	assert.Equal(t, []string{"pi-9"}, f.ids)
 	assert.Equal(t, http.StatusBadRequest, keyCall(t, f, http.MethodPost, "/k/without", `{}`).Code)
 }
+
+func TestTheStoredKeyStatusSaysNobodySignsInAgainAndNeverShowsAKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	f := &fakeKeys{status: keychange.Status{Running: true, Phase: keychange.PhaseReseal, Members: []string{"a", "b"}, Late: []string{"b"}}}
+	h := NewStoredKeyChangeHandler(f, logger.Default())
+	r := gin.New()
+	r.GET("/k", h.Status)
+	r.POST("/k", h.Start)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/k", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"phase":"reseal"`)
+	assert.Contains(t, w.Body.String(), "nobody has to sign in again")
+	assert.Contains(t, w.Body.String(), `"late":["b"]`)
+
+	f.err = assert.AnError
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/k", nil))
+	assert.Equal(t, http.StatusBadRequest, w.Code, "a refusal (for example a member that cannot read v2) is said as it is")
+	assert.Contains(t, w.Body.String(), assert.AnError.Error())
+}

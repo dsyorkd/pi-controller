@@ -59,6 +59,15 @@ func Swap(b Box) Box {
 	return old.box
 }
 
+// Installed returns the box that seals, or nil when sealing is off.
+func Installed() Box {
+	h := current.Load()
+	if h == nil {
+		return nil
+	}
+	return h.box
+}
+
 // Active reports whether new values are sealed.
 func Active() bool { return current.Load() != nil }
 
