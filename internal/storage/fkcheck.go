@@ -362,6 +362,22 @@ func backUpVerified(ctx context.Context, path, backup string) (err error) {
 	return nil
 }
 
+// countQueries are fixed statements, one per table whose rows are compared between
+// the database and its copy. They are constants on purpose: a table name read from
+// the database is never put into a statement. The copy is made by SQLite itself and
+// has passed its integrity check, so this compares the tables a repair touches or
+// that hold the controller's records, not a second proof of every table.
+var countQueries = map[string]string{
+	"clusters":      "SELECT COUNT(*) FROM clusters",
+	"nodes":         "SELECT COUNT(*) FROM nodes",
+	"gpio_devices":  "SELECT COUNT(*) FROM gpio_devices",
+	"gpio_readings": "SELECT COUNT(*) FROM gpio_readings",
+	"settings":      "SELECT COUNT(*) FROM settings",
+	"users":         "SELECT COUNT(*) FROM users",
+	"join_tokens":   "SELECT COUNT(*) FROM join_tokens",
+}
+
+// tableCounts returns the names of every table and the row counts of the ones in countQueries.
 func tableCounts(ctx context.Context, db *sql.DB) (map[string]int, error) {
 	rows, err := db.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
 	if err != nil {
@@ -381,8 +397,13 @@ func tableCounts(ctx context.Context, db *sql.DB) (map[string]int, error) {
 	}
 	out := map[string]int{}
 	for _, n := range names {
+		out[n] = -1 // present; counted below when there is a fixed statement for it
+		q, ok := countQueries[n]
+		if !ok {
+			continue
+		}
 		var c int
-		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quoteIdent(n)).Scan(&c); err != nil {
+		if err := db.QueryRowContext(ctx, q).Scan(&c); err != nil {
 			return nil, err
 		}
 		out[n] = c
