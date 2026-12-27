@@ -53,7 +53,25 @@ func (h *CAHandler) Info(c *gin.Context) {
 		respondServiceError(c, h.logger, err, "CA", "Failed to load the CA")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"exists": true, "fingerprint": root.Fingerprint()})
+	c.JSON(http.StatusOK, caInfo(root))
+}
+
+// nameLimits says which names the root may ever sign for: the same words the root's own certificate carries, so
+// nothing here is private. A root made before name limits existed has none ("limited": false), which means a stolen key
+// could impersonate any site to a device that trusts it.
+type nameLimits struct {
+	Limited bool     `json:"limited"`
+	Domains []string `json:"domains"`
+	Ranges  []string `json:"ranges"`
+}
+
+func caInfo(root *ca.CA) gin.H {
+	k := root.Constraints()
+	return gin.H{
+		"exists":      true,
+		"fingerprint": root.Fingerprint(),
+		"name_limits": nameLimits{Limited: k.Limited(), Domains: k.Domains(), Ranges: k.Ranges()},
+	}
 }
 
 // Certificate downloads the CA certificate (public: it holds no secret, and a
@@ -97,7 +115,7 @@ func (h *CAHandler) Init(c *gin.Context) {
 		respondServiceError(c, h.logger, err, "CA", "Failed to create the CA")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"exists": true, "fingerprint": root.Fingerprint()})
+	c.JSON(http.StatusOK, caInfo(root))
 }
 
 // SubmitBody is the body for POST /ca/requests.
