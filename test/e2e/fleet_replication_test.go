@@ -207,14 +207,21 @@ func freePorts(t *testing.T, count int, pair bool) []int {
 	return ports
 }
 
-// portFreeEverywhere says whether a port can be bound on every address the fleet nodes use.
+// portFreeEverywhere says whether a port can be bound, over TCP and UDP (gossip uses both), on every address the fleet
+// nodes use.
 func portFreeEverywhere(p int) bool {
 	for _, ip := range fleetNodeIPs {
-		l, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(p)))
+		addr := net.JoinHostPort(ip, strconv.Itoa(p))
+		l, err := net.Listen("tcp", addr)
 		if err != nil {
 			return false
 		}
 		_ = l.Close()
+		u, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return false
+		}
+		_ = u.Close()
 	}
 	return true
 }

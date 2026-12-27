@@ -136,3 +136,15 @@ func TestTheSealedVersionIsGossipedAndOldNodesReportNone(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"serves":true,"cmd_version":1}`), &old))
 	assert.Zero(t, old.SealedVersion, "a member that does not report one counts as not able")
 }
+
+func TestANodeThatStartedBeforeItsSeedKeepsTryingUntilTheSeedIsThere(t *testing.T) {
+	b := start(t, "pi-b", 17981, false, nil)
+	seeds := []string{"127.0.0.1:17980"}
+	_, err := b.Join(seeds)
+	require.Error(t, err, "nobody is listening at the seed yet")
+	b.Rejoin(seeds, 50*time.Millisecond)
+
+	a := start(t, "pi-a", 17980, true, nil)
+	require.Eventually(t, func() bool { return len(a.Members()) == 2 && len(b.Members()) == 2 }, 10*time.Second, 50*time.Millisecond,
+		"the node that was early finds the seed once it is up")
+}

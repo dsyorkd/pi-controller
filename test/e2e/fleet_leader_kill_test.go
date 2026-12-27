@@ -67,7 +67,7 @@ func (f *realFleet) startChangeOnTheLeader(t *testing.T, live []*fleetNode, rout
 			}
 		}
 		return false
-	}, 3*time.Minute, time.Second, "a change is started on the leader")
+	}, 2*time.Minute, time.Second, "a change is started on the leader")
 	return leader
 }
 

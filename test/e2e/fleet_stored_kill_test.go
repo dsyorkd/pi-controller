@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +30,33 @@ func (f *realFleet) changeIsOver(route string) bool {
 		}
 	}
 	return true
+}
+
+// waitForGossip waits until every node lists every node as online in gossip. A change of the stored-secrets key does not
+// start before each member has told the fleet which sealed format it reads.
+func (f *realFleet) waitForGossip(t *testing.T) {
+	t.Helper()
+	for _, n := range f.nodes {
+		require.Eventually(t, func() bool {
+			code, raw := n.call(http.MethodGet, "/api/v1/fleet/members", f.tokenOf(n), nil)
+			var v struct {
+				Members []struct {
+					Name   string `json:"name"`
+					Online bool   `json:"online"`
+				} `json:"members"`
+			}
+			if code != http.StatusOK || json.Unmarshal(raw, &v) != nil {
+				return false
+			}
+			online := 0
+			for _, m := range v.Members {
+				if m.Online {
+					online++
+				}
+			}
+			return online == len(f.nodes)
+		}, 2*time.Minute, time.Second, "%s sees every member online in gossip\n%s", n.id, n.tail())
+	}
 }
 
 // cutAndFinish stops the node as soon as it reports the phase, checks that the others keep the change on record, starts
@@ -122,11 +151,13 @@ func TestAMemberKilledInTheMiddleOfAStoredKeyChangeStillOpensItsSealedRows(t *te
 			"%s sees the joined node\n%s", n.id, n.tail())
 	}
 
+	f.waitForGossip(t)
 	leader := f.startChangeOnTheLeader(t, f.nodes, storedKeyRoute)
 	t.Logf("%s leads; it is killed while rows are sealed again", leader.id)
 	f.cutAndFinish(t, leader, storedKeyRoute, "reseal")
 	f.assertRowsOpen(t, "after the leader was killed", agentToken)
 
+	f.waitForGossip(t)
 	leader = f.startChangeOnTheLeader(t, f.nodes, storedKeyRoute)
 	var follower *fleetNode
 	for _, n := range f.nodes {
