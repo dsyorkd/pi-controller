@@ -1,0 +1,108 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// keysCmd runs `pi fleet keys ...` against a node, signed in as the admin.
+func (f *realFleet) keysCmd(n *fleetNode, args ...string) (string, error) {
+	full := append([]string{"fleet", "keys"}, args...)
+	full = append(full, "-c", n.cfgPath, "--url", n.url(""), "--cert", f.certFile, "--user", "admin")
+	cmd := exec.Command(f.piBin, full...)
+	cmd.Env = append(os.Environ(), "PI_CONTROLLER_PASSWORD="+f.password)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func signingKeyOf(t *testing.T, n *fleetNode) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(n.dir, "data", "jwt.secret"))
+	require.NoError(t, err)
+	return string(raw)
+}
+
+// accepted says whether a node lets this token in.
+func accepted(n *fleetNode, token string) bool {
+	code, _ := n.call(http.MethodGet, "/api/v1/users", token, nil)
+	return code == http.StatusOK
+}
+
+// The sign-in key is changed on three real processes through the signed-in command. The key file is the same new key
+// on every node, a token made under the old key is refused everywhere afterwards, a new sign-in works on every node,
+// and all of it still holds after every process is stopped and started again.
+func TestTheSigningKeyChangesOnThreeRealProcesses(t *testing.T) {
+	f := startRealFleet(t)
+	a := f.nodes[0]
+	for _, n := range f.nodes {
+		f.tokenOf(n)
+	}
+	oldKey := signingKeyOf(t, a)
+	old := f.tokens[f.nodes[1]]
+	for _, n := range f.nodes {
+		require.Equal(t, oldKey, signingKeyOf(t, n), "%s starts on the fleet's key", n.id)
+		require.True(t, accepted(n, old), "%s accepts a sign-in made on another node", n.id)
+	}
+
+	out, err := f.keysCmd(a, "rotate", "--signing")
+	require.NoError(t, err, out)
+	require.Eventually(t, func() bool {
+		out, err := f.keysCmd(a, "status")
+		return err == nil && strings.Contains(out, "No change of the sign-in key is running")
+	}, 3*time.Minute, 2*time.Second, "the change finishes\n%s\n%s", a.tail(), f.nodes[1].tail())
+
+	check := func(stage string) {
+		newKey := signingKeyOf(t, a)
+		assert.NotEqual(t, oldKey, newKey, "%s: the key changed", stage)
+		for _, n := range f.nodes {
+			assert.Equal(t, newKey, signingKeyOf(t, n), "%s: %s holds the new key", stage, n.id)
+			_, err := os.Stat(filepath.Join(n.dir, "data", "jwt.secret.next"))
+			assert.True(t, os.IsNotExist(err), "%s: %s keeps no extra key file", stage, n.id)
+			assert.False(t, accepted(n, old), "%s: %s refuses a token under the retired key", stage, n.id)
+		}
+	}
+	settled := func() bool {
+		for _, n := range f.nodes {
+			_, err := os.Stat(filepath.Join(n.dir, "data", "jwt.secret.next"))
+			if accepted(n, old) || !os.IsNotExist(err) || signingKeyOf(t, n) == oldKey {
+				return false
+			}
+		}
+		return true
+	}
+	// Each node tidies up on its next tick after the change is over.
+	require.Eventually(t, settled, time.Minute, time.Second, "every node holds the new key alone once the change is over")
+	check("after the change")
+
+	f.tokens = map[*fleetNode]string{}
+	fresh := f.tokenOf(f.nodes[2])
+	for _, n := range f.nodes {
+		assert.True(t, accepted(n, fresh), "%s accepts a sign-in made on another node under the new key", n.id)
+	}
+
+	for _, n := range f.nodes {
+		n.stop()
+	}
+	for _, n := range f.nodes {
+		n.start()
+	}
+	for _, n := range f.nodes {
+		n.waitReady(120 * time.Second)
+	}
+	for _, n := range f.nodes {
+		n := n
+		require.Eventually(t, func() bool { return accepted(n, fresh) }, 30*time.Second, 500*time.Millisecond,
+			"%s still accepts a sign-in made before the restart", n.id)
+	}
+	check("after a restart")
+}

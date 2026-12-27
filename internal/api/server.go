@@ -41,6 +41,8 @@ type Server struct {
 	dnssdService    *services.DNSSDService
 	caService       *services.CAService
 	secretRot       handlers.SecretRotator
+	keyChange       handlers.KeyChanger
+	compromised     handlers.CompromisedMarker
 	uiCert          *services.UICertService
 	enrol           *services.FleetEnrolService
 	certStatus      *services.CertStatus
@@ -145,6 +147,16 @@ func WithCA(c *services.CAService) Option {
 // WithSecretRotation makes changing the fleet secret on a running fleet available to admins.
 func WithSecretRotation(r handlers.SecretRotator) Option {
 	return func(s *Server) { s.secretRot = r }
+}
+
+// WithKeyChange makes changing the sign-in signing key on a running fleet available to admins.
+func WithKeyChange(k handlers.KeyChanger) Option {
+	return func(s *Server) { s.keyChange = k }
+}
+
+// WithCompromisedMarker records, when a node is removed as compromised, which fleet secret generation was current.
+func WithCompromisedMarker(m handlers.CompromisedMarker) Option {
+	return func(s *Server) { s.compromised = m }
 }
 
 // WithUICert lets this node's UI serve a certificate from the fleet CA once one is approved.
@@ -361,6 +373,7 @@ func (s *Server) adminFleetRoutes(v1 *gin.RouterGroup) {
 		return
 	}
 	voters := handlers.NewVoterHandler(s.raftNode, s.certRevoker(), s.logger)
+	voters.SetCompromisedMarker(s.compromised)
 	v1.POST("/fleet/voters", s.requireRole("admin"), voters.Admit)
 	v1.DELETE("/fleet/voters/:id", s.requireRole("admin"), voters.Remove)
 	if s.certStatus != nil {
@@ -379,6 +392,13 @@ func (s *Server) adminFleetRoutes(v1 *gin.RouterGroup) {
 		v1.DELETE("/fleet/secret/rotation", s.requireRole("admin"), rot.Abort)
 		v1.POST("/fleet/secret/rotation/without", s.requireRole("admin"), rot.Without)
 		v1.POST("/fleet/secret/export", s.requireRole("admin"), rot.Export)
+	}
+	if s.keyChange != nil {
+		keys := handlers.NewKeyChangeHandler(s.keyChange, s.logger)
+		v1.GET("/fleet/keys/signing", s.requireRole("admin"), keys.Status)
+		v1.POST("/fleet/keys/signing", s.requireRole("admin"), keys.Start)
+		v1.DELETE("/fleet/keys/signing", s.requireRole("admin"), keys.Abort)
+		v1.POST("/fleet/keys/signing/without", s.requireRole("admin"), keys.Without)
 	}
 	if s.enrol != nil {
 		v1.POST("/fleet/enrol-tokens", s.requireRole("admin"), handlers.NewEnrolHandler(s.enrol, s.logger).CreateToken)

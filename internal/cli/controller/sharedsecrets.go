@@ -16,6 +16,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleet"
+	"github.com/dsyorkd/pi-controller/internal/fleet/keychange"
 	"github.com/dsyorkd/pi-controller/internal/fleet/replicated"
 	"github.com/dsyorkd/pi-controller/internal/fleet/rotation"
 	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
@@ -50,6 +51,8 @@ type sharedSecrets struct {
 	log     logger.Interface
 	// rot runs a change of the fleet secret; set by attachRotation once the rest of the controller is up.
 	rot atomic.Pointer[rotation.Engine]
+	// keys runs a change of the signing key; set by attachKeychange.
+	keys atomic.Pointer[keychange.Engine]
 	// memberID and memberKey are this member's id and its public key (base64), published so a secret can be sealed to it.
 	memberID   string
 	memberKey  string
@@ -217,6 +220,13 @@ func (s *sharedSecrets) attachRotation(p rotationParts) *rotation.Engine {
 	return eng
 }
 
+// attachKeychange lets this member take part in a change of the sign-in signing key. The engine runs on every tick.
+func (s *sharedSecrets) attachKeychange() *keychange.Engine {
+	eng := keychange.New(keychangeEnv{s})
+	s.keys.Store(eng)
+	return eng
+}
+
 // applyKeyset installs a keyset in every keyring this process holds: gossip, the replicated records, the shared
 // secrets box and the certificate authority's seal. It runs on the tick goroutine, like every use of s.box.
 func (s *sharedSecrets) applyKeyset(ks *fleetsecret.Keyset, p rotationParts) error {
@@ -273,6 +283,11 @@ func (s *sharedSecrets) tick() {
 	if eng := s.rot.Load(); eng != nil && s.node.CaughtUp() {
 		if err := eng.Step(); err != nil {
 			s.log.WithError(err).Warn("A change of the fleet secret could not take its next step; it is tried again")
+		}
+	}
+	if eng := s.keys.Load(); eng != nil && s.node.CaughtUp() {
+		if err := eng.Step(); err != nil {
+			s.log.WithError(err).Warn("A change of the signing key could not take its next step; it is tried again")
 		}
 	}
 	if err := s.publishMemberKey(); err != nil {
@@ -343,7 +358,8 @@ func (s *sharedSecrets) adopt(setting, path, sealed string) error {
 	if err := writeFileAtomic(path, want); err != nil {
 		return err
 	}
-	if setting == settingSharedJWT && s.auth != nil {
+	if setting == settingSharedJWT && s.auth != nil && !s.keychangeRunning() {
+		// While the signing key is being changed the change owns the running keys; Settle puts them right afterwards.
 		s.auth.SetSecret(want)
 	}
 	s.log.WithField("setting", setting).Info("Now using the fleet's shared secret")

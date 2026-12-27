@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -177,4 +178,52 @@ func TestAddingAndRemovingAHolderGoThroughTheAdminRoutes(t *testing.T) {
 	cmd.SetArgs([]string{"add", "pi-b"})
 	cmd.SetContext(t.Context())
 	assert.ErrorContains(t, cmd.Execute(), "--fingerprint")
+}
+
+func TestTheKeysCommandsAskForTheSigningKeyAndGoThroughTheAdminRoutes(t *testing.T) {
+	var calls []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "tok-1"})
+	})
+	mux.HandleFunc("/api/v1/fleet/keys/signing", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, strings.TrimSpace(r.Method+" "+r.URL.Path+" "+strings.TrimSpace(string(body))))
+		_, _ = w.Write([]byte(`{"running":true,"phase":"prepare","members":["a","b"],"late":["b"],"old_key_until":"the switch: everyone is signed out then","age_seconds":3}`))
+	})
+	srv := httptest.NewTLSServer(mux)
+	t.Cleanup(srv.Close)
+	cfgFile := filepath.Join(t.TempDir(), "c.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("app: {data_dir: "+t.TempDir()+"}\n"), 0o600))
+	old := configFile
+	configFile = cfgFile
+	t.Cleanup(func() { configFile = old })
+	t.Setenv(passwordEnv, "right-password")
+
+	run := func(args ...string) (string, error) {
+		cmd := NewKeysCommand()
+		var out strings.Builder
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(append(args, "--url", srv.URL, "--cert", serverCertFile(t, srv)))
+		cmd.SetContext(t.Context())
+		err := cmd.Execute()
+		return out.String(), err
+	}
+
+	_, err := run("rotate")
+	require.Error(t, err, "which key has to be named")
+	assert.Empty(t, calls, "nothing was sent")
+
+	out, err := run("rotate", "--signing", "--now")
+	require.NoError(t, err)
+	assert.Equal(t, []string{`POST /api/v1/fleet/keys/signing {"now":true}`}, calls)
+	assert.Contains(t, out, "everyone is signed out")
+	assert.Contains(t, out, "Waiting for: b")
+
+	_, err = run("status")
+	require.NoError(t, err)
+	_, err = run("abort")
+	require.NoError(t, err)
+	assert.Equal(t, []string{`GET /api/v1/fleet/keys/signing`, `DELETE /api/v1/fleet/keys/signing`}, calls[1:])
 }

@@ -321,7 +321,10 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 	if secretSync != nil && enrolRevoker != nil {
 		eng := secretSync.attachRotation(rotationParts{revoke: enrolRevoker, ca: caSvc, gossip: fl})
-		apiOpts = append(apiOpts, api.WithSecretRotation(secretRotator{eng: eng, secretFile: cfg.Fleet.SecretFile, dataDir: cfg.App.DataDir}))
+		apiOpts = append(apiOpts, api.WithSecretRotation(secretRotator{eng: eng, secretFile: cfg.Fleet.SecretFile, dataDir: cfg.App.DataDir,
+			keysRunning: secretSync.keychangeRunning}),
+			api.WithKeyChange(keyChanger{eng: secretSync.attachKeychange()}),
+			api.WithCompromisedMarker(compromisedMarker{s: secretSync, secretFile: cfg.Fleet.SecretFile}))
 	}
 	if raftNode != nil {
 		caSvc.SetHolderHealth(holderHealth(raftNode, fl))
