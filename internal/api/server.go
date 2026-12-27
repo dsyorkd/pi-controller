@@ -434,6 +434,10 @@ func (s *Server) setupRoutes() {
 	caHandler := handlers.NewCAHandler(s.caService, s.uiCert, s.logger)
 	v1.GET("/ca", caHandler.Info)
 	v1.GET("/ca/certificate", caHandler.Certificate)
+	// A page a phone or laptop opens to trust the CA. It needs no login: the device has no account yet.
+	trustHandler := handlers.NewTrustHandler(s.caService, s.logger)
+	s.router.GET("/trust", trustHandler.Page)
+	s.router.GET("/trust/qr.png", trustHandler.QR)
 
 	// Joining is public: the single-use join token is the credential
 	joinService := services.NewJoinService(s.database, s.logger)

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Download is one way to hand the CA certificate to a device.
@@ -106,3 +107,9 @@ func (c *CA) Bytes(format string) ([]byte, bool) {
 	}
 	return nil, false
 }
+
+// Subject is the root's common name, for showing to a person who is asked to trust it.
+func (c *CA) Subject() string { return c.cert.Subject.CommonName }
+
+// NotAfter is when the root certificate expires.
+func (c *CA) NotAfter() time.Time { return c.cert.NotAfter }
