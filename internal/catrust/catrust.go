@@ -19,7 +19,13 @@ import (
 	"time"
 )
 
-const fileName = "pi-controller-ca.crt"
+// fileName is the one file older versions wrote. Newer ones write a file per certificate, named by its fingerprint, so a
+// node can trust the old and the new root together while a root is being replaced.
+const (
+	fileName   = "pi-controller-ca.crt"
+	filePrefix = "pi-controller-ca-"
+	fileSuffix = ".crt"
+)
 
 // Store describes where a distribution keeps extra CA certificates and how to
 // refresh its bundle.
@@ -129,11 +135,25 @@ func UnverifiedTLS(check func(leafDER []byte) error) *tls.Config {
 // the controller's own certificate may be self-signed: the fingerprint is what
 // you trust, so it is required.
 func Fetch(controller, wantFingerprint string) ([]byte, error) {
+	return FetchWhich(controller, wantFingerprint, "")
+}
+
+// FetchWhich is Fetch for one of the roots of a replacement: "next" is the new root before it signs, "old" the root
+// being replaced. "" and "current" are the root that signs now. The fingerprint check is the same for each.
+func FetchWhich(controller, wantFingerprint, which string) ([]byte, error) {
 	if wantFingerprint == "" {
 		return nil, errors.New("a fingerprint is required: copy it from the Certificates page")
 	}
+	query := ""
+	switch which {
+	case "", "current":
+	case "next", "old":
+		query = "?which=" + which
+	default:
+		return nil, fmt.Errorf("--which must be current, next or old, not %q", which)
+	}
 	client := UnverifiedClient(15 * time.Second)
-	resp, err := client.Get(strings.TrimRight(controller, "/") + "/api/v1/ca/certificate")
+	resp, err := client.Get(strings.TrimRight(controller, "/") + "/api/v1/ca/certificate" + query)
 	if err != nil {
 		return nil, err
 	}
@@ -160,35 +180,115 @@ func Fetch(controller, wantFingerprint string) ([]byte, error) {
 	return body, nil
 }
 
-// Install writes the certificate into the store and refreshes the bundle.
-// run is how the refresh command is executed (nil runs it for real).
-func (s Store) Install(certPEM []byte, run func(...string) error) error {
+// Add writes the certificate into the store, in a file named by its fingerprint, and refreshes the bundle. Other
+// certificates already there stay, so a node trusts the old and the new root together during a replacement. A file an
+// older version wrote for the same certificate is replaced by the new one. run is how the refresh command is executed
+// (nil runs it for real).
+func (s Store) Add(certPEM []byte, run func(...string) error) error {
 	cert, err := parseOne(certPEM)
 	if err != nil {
 		return err
 	}
 	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}) // write what was parsed, nothing else
-	if err := os.MkdirAll(s.Dir, 0o755); err != nil {                              //nolint:gosec // system trust directory
+	fp, err := Fingerprint(certPEM)
+	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(s.Dir, fileName), certPEM, 0o644); err != nil { //nolint:gosec // a CA certificate is public
+	if err := os.MkdirAll(s.Dir, 0o755); err != nil { //nolint:gosec // system trust directory
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, nameFor(fp)), certPEM, 0o644); err != nil { //nolint:gosec // a CA certificate is public
+		return err
+	}
+	if _, err := s.removeMatching(func(have string) bool { return have == fp }, fileName); err != nil { // the older single file
 		return err
 	}
 	return s.refresh(run)
 }
 
-// Remove takes the certificate out of the store and refreshes the bundle.
+// nameFor is the file a certificate with this fingerprint is kept in.
+func nameFor(fp string) string {
+	return filePrefix + strings.ToLower(strings.ReplaceAll(NormalizeFingerprint(fp), ":", ""))[:16] + fileSuffix
+}
+
+// ours lists the files this package wrote: the older single file and one per fingerprint.
+func (s Store) ours() []string {
+	entries, err := os.ReadDir(s.Dir)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		n := e.Name()
+		if !e.IsDir() && (n == fileName || (strings.HasPrefix(n, filePrefix) && strings.HasSuffix(n, fileSuffix))) {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+// removeMatching deletes our files whose certificate matches, limited to the names given when there are any. A file that
+// cannot be read as a certificate never matches.
+func (s Store) removeMatching(match func(fp string) bool, only ...string) (int, error) {
+	removed := 0
+	for _, n := range s.ours() {
+		if len(only) > 0 && n != only[0] {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(s.Dir, n))
+		if err != nil {
+			continue
+		}
+		fp, err := Fingerprint(raw)
+		if err != nil || !match(fp) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.Dir, n)); err != nil && !os.IsNotExist(err) {
+			return removed, err
+		}
+		removed++
+	}
+	return removed, nil
+}
+
+// RemoveFingerprint takes the one certificate with this fingerprint out of the store and refreshes the bundle. It
+// removes only what this package added, and fails when there is no such certificate, so a typo changes nothing.
+func (s Store) RemoveFingerprint(fingerprint string, run func(...string) error) error {
+	want := NormalizeFingerprint(fingerprint)
+	n, err := s.removeMatching(func(fp string) bool { return fp == want })
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("no certificate with fingerprint %s was added by pi ca trust on this node", want)
+	}
+	return s.refresh(run)
+}
+
+// Remove takes every certificate this package added out of the store and refreshes the bundle.
 func (s Store) Remove(run func(...string) error) error {
-	if err := os.Remove(filepath.Join(s.Dir, fileName)); err != nil && !os.IsNotExist(err) {
+	if _, err := s.removeMatching(func(string) bool { return true }); err != nil {
 		return err
 	}
 	return s.refresh(run)
 }
 
-// Installed reports whether the certificate is in the store.
+// Installed reports whether any certificate this package added is in the store.
 func (s Store) Installed() bool {
-	_, err := os.Stat(filepath.Join(s.Dir, fileName))
-	return err == nil
+	return len(s.ours()) > 0
+}
+
+// Has reports whether the certificate with this fingerprint is in the store.
+func (s Store) Has(fingerprint string) bool {
+	want := NormalizeFingerprint(fingerprint)
+	for _, n := range s.ours() {
+		if raw, err := os.ReadFile(filepath.Join(s.Dir, n)); err == nil {
+			if fp, err := Fingerprint(raw); err == nil && fp == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s Store) refresh(run func(...string) error) error {

@@ -84,8 +84,16 @@ request response and the controller log then carry a `warning`, and nodes instal
 
 ```
 sudo pi ca trust --controller https://pi-03:8080 --fingerprint AB:CD:...
+sudo pi ca trust --controller https://pi-03:8080 --fingerprint <new root> --which next   # while a root is being replaced
+sudo pi ca trust --remove <fingerprint of the old root>
 sudo pi ca untrust
 ```
+
+Each root is kept in its own file named by its fingerprint, so adding the new root never removes the old one, and a
+node trusts both while a root is being replaced. `--remove` takes out only the certificate with that fingerprint, only
+if `pi ca trust` added it, and fails if there is none, so a typo changes nothing. Remove the old root from a node only
+after the replacement is retired or nothing on that node still uses certificates from it. `untrust` removes every
+certificate `pi ca trust` added.
 
 `trust` downloads the CA certificate and installs it only if it matches the fingerprint
 from the Certificates page (the controller's own certificate may be self-signed, so the

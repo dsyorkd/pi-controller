@@ -46,15 +46,15 @@ func TestFetchRejectsNonCertificate(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestInstallAndRemove(t *testing.T) {
+func TestAddAndRemove(t *testing.T) {
 	c := newCA(t)
 	s := Store{Dir: filepath.Join(t.TempDir(), "certs"), Refresh: []string{"refresh", "now"}}
 	var ran [][]string
 	run := func(a ...string) error { ran = append(ran, a); return nil }
 
-	require.NoError(t, s.Install(c.CACertPEM(), run))
+	require.NoError(t, s.Add(c.CACertPEM(), run))
 	assert.True(t, s.Installed())
-	b, err := os.ReadFile(filepath.Join(s.Dir, fileName))
+	b, err := os.ReadFile(filepath.Join(s.Dir, nameFor(c.Fingerprint())))
 	require.NoError(t, err)
 	assert.Equal(t, c.CACertPEM(), b)
 	assert.Equal(t, [][]string{{"refresh", "now"}}, ran)
@@ -63,7 +63,7 @@ func TestInstallAndRemove(t *testing.T) {
 	assert.False(t, s.Installed())
 	require.NoError(t, s.Remove(run), "removing twice is fine")
 
-	assert.Error(t, s.Install([]byte("junk"), run))
+	assert.Error(t, s.Add([]byte("junk"), run))
 }
 
 func TestNormalizeFingerprint(t *testing.T) {
@@ -87,19 +87,72 @@ func TestABundleIsNeverTrustedBeyondItsFirstCertificate(t *testing.T) {
 			assert.ErrorContains(t, err, "more than one certificate")
 
 			s := Store{Dir: filepath.Join(t.TempDir(), "certs"), Refresh: []string{"refresh"}}
-			assert.Error(t, s.Install(body, func(...string) error { return nil }))
+			assert.Error(t, s.Add(body, func(...string) error { return nil }))
 			assert.False(t, s.Installed(), "nothing is written for a bundle")
 		})
 	}
 }
 
-func TestInstallWritesTheParsedCertificateOnly(t *testing.T) {
+func TestAddWritesTheParsedCertificateOnly(t *testing.T) {
 	c := newCA(t)
 	padded := append([]byte("\n\n"), c.CACertPEM()...)
 	padded = append(padded, '\n', '\n')
 	s := Store{Dir: filepath.Join(t.TempDir(), "certs"), Refresh: []string{"refresh"}}
-	require.NoError(t, s.Install(padded, func(...string) error { return nil }))
-	b, err := os.ReadFile(filepath.Join(s.Dir, fileName))
+	require.NoError(t, s.Add(padded, func(...string) error { return nil }))
+	b, err := os.ReadFile(filepath.Join(s.Dir, nameFor(c.Fingerprint())))
 	require.NoError(t, err)
 	assert.Equal(t, c.CACertPEM(), b, "re-encoded, without the surrounding whitespace")
+}
+
+func TestTwoRootsAreTrustedTogetherAndOneIsRemovedByFingerprint(t *testing.T) {
+	oldRoot, newRoot := newCA(t), newCA(t)
+	s := Store{Dir: filepath.Join(t.TempDir(), "certs"), Refresh: []string{"refresh"}}
+	run := func(...string) error { return nil }
+	// What an older version wrote: one file for the old root.
+	require.NoError(t, os.MkdirAll(s.Dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(s.Dir, fileName), oldRoot.CACertPEM(), 0o644))
+	// A certificate of someone else's in the same folder is never touched.
+	other := filepath.Join(s.Dir, "company-ca.crt")
+	require.NoError(t, os.WriteFile(other, newCA(t).CACertPEM(), 0o644))
+
+	require.NoError(t, s.Add(newRoot.CACertPEM(), run))
+	assert.True(t, s.Has(oldRoot.Fingerprint()), "adding the new root keeps the old one")
+	assert.True(t, s.Has(newRoot.Fingerprint()))
+
+	// Adding the old root again moves it to its own file and does not leave two copies.
+	require.NoError(t, s.Add(oldRoot.CACertPEM(), run))
+	_, err := os.Stat(filepath.Join(s.Dir, fileName))
+	assert.True(t, os.IsNotExist(err), "the older single file is replaced by one named by fingerprint")
+	assert.Len(t, s.ours(), 2)
+
+	assert.ErrorContains(t, s.RemoveFingerprint("00:11:22", run), "no certificate with fingerprint", "a typo changes nothing")
+	assert.True(t, s.Has(oldRoot.Fingerprint()))
+	require.NoError(t, s.RemoveFingerprint(oldRoot.Fingerprint(), run))
+	assert.False(t, s.Has(oldRoot.Fingerprint()))
+	assert.True(t, s.Has(newRoot.Fingerprint()), "only the one asked for goes")
+	_, err = os.Stat(other)
+	assert.NoError(t, err, "a certificate this package did not add is left alone")
+
+	require.NoError(t, s.Remove(run))
+	assert.False(t, s.Installed())
+	_, err = os.Stat(other)
+	assert.NoError(t, err)
+}
+
+func TestFetchWhichAsksForTheRightRootAndRefusesOtherWords(t *testing.T) {
+	c := newCA(t)
+	var query string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		_, _ = w.Write(c.CACertPEM())
+	}))
+	defer srv.Close()
+	_, err := FetchWhich(srv.URL, c.Fingerprint(), "next")
+	require.NoError(t, err)
+	assert.Equal(t, "which=next", query)
+	_, err = FetchWhich(srv.URL, c.Fingerprint(), "current")
+	require.NoError(t, err)
+	assert.Equal(t, "", query)
+	_, err = FetchWhich(srv.URL, c.Fingerprint(), "../x")
+	assert.ErrorContains(t, err, "--which must be")
 }
