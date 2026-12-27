@@ -178,17 +178,46 @@ func PinOwnKey(db *gorm.DB, repl Replicator, certPEM []byte) error {
 	return pinNodeKey(db, repl, certPEM, id, "self")
 }
 
-// PinStatus says which of the given members have a pinned key, and whether pins are required.
-func PinStatus(db *gorm.DB, members []string) (pinned, missing []string, required bool, err error) {
+// PinInfo is what an admin checks before requiring pins: which member, a short fingerprint of its current key, how the
+// pin was made (enrol, renewal, self) and when.
+type PinInfo struct {
+	ID          string    `json:"id"`
+	Fingerprint string    `json:"fingerprint"`
+	By          string    `json:"by"`
+	Since       time.Time `json:"since"`
+}
+
+// shortFingerprint writes a hash as colon-separated byte pairs, enough to compare by eye.
+func shortFingerprint(spki string) string {
+	if len(spki) > 16 {
+		spki = spki[:16]
+	}
+	var b strings.Builder
+	for i := 0; i+1 < len(spki); i += 2 {
+		if i > 0 {
+			b.WriteByte(':')
+		}
+		b.WriteString(spki[i : i+2])
+	}
+	return b.String()
+}
+
+// PinStatus says which of the given members have a pinned key (with a short fingerprint of its newest key and how it was
+// made), which do not, and whether pins are required.
+func PinStatus(db *gorm.DB, members []string) (pinned []PinInfo, missing []string, required bool, err error) {
 	required, err = nodeKeysRequired(db)
 	if err != nil {
 		return nil, nil, false, err
 	}
 	for _, id := range members {
-		_, lerr := loadNodeKeys(db, id)
+		rec, lerr := loadNodeKeys(db, id)
 		switch {
 		case lerr == nil:
-			pinned = append(pinned, id)
+			info := PinInfo{ID: id, By: rec.By, Since: rec.Since}
+			if len(rec.Keys) > 0 {
+				info.Fingerprint = shortFingerprint(rec.Keys[0].SPKI)
+			}
+			pinned = append(pinned, info)
 		case errors.Is(lerr, errNoPin):
 			missing = append(missing, id)
 		default:

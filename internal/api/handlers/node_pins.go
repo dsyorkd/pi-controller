@@ -12,9 +12,9 @@ import (
 
 // PinStatus is how far the pinning of members' public keys has got.
 type PinStatus struct {
-	Pinned   []string `json:"pinned"`
-	Missing  []string `json:"missing"`
-	Required bool     `json:"required"`
+	Pinned   []services.PinInfo `json:"pinned"`
+	Missing  []string           `json:"missing"`
+	Required bool               `json:"required"`
 }
 
 // NodePins is what the routes need to show and require pinned keys.
