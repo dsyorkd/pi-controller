@@ -15,6 +15,7 @@ import (
 	client "github.com/dsyorkd/pi-controller/internal/grpc/client"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/sealed"
 	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 )
@@ -173,5 +174,5 @@ func startFleet(cfg *config.Config, db *storage.Database, log logger.Interface) 
 	}
 	var ips []string
 	_ = db.DB().Model(&models.Node{}).Where("ip_address <> ''").Pluck("ip_address", &ips).Error
-	return fleet.StartFromConfig(cfg, name, fleet.Meta{Serves: true, APIPort: cfg.API.Port, CmdVersion: replicated.CommandVersion}, ips, log)
+	return fleet.StartFromConfig(cfg, name, fleet.Meta{Serves: true, APIPort: cfg.API.Port, CmdVersion: replicated.CommandVersion, SealedVersion: sealed.ReadVersion}, ips, log)
 }

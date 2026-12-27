@@ -370,3 +370,18 @@ func TestRestoringACopyThenStarting(t *testing.T) {
 	sealed.Use(nil)
 	require.ErrorContains(t, startSealing(cfg, restored, logger.Default(), time.Now()), "does not match")
 }
+
+func TestAV2ValueCountsAsSealedAndNeverAsPlainText(t *testing.T) {
+	_, db := sealFixture(t)
+	plain, err := countValues(db.DB(), kindPlain)
+	require.NoError(t, err)
+	require.Positive(t, plain)
+	require.NoError(t, db.DB().Exec("UPDATE nodes SET agent_token = ?", sealed.PrefixV2+"0123456789abcdef:data").Error)
+
+	local, err := countValues(db.DB(), kindLocal)
+	require.NoError(t, err)
+	assert.Equal(t, 1, local, "the v2 value is a locally sealed one")
+	after, err := countValues(db.DB(), kindPlain)
+	require.NoError(t, err)
+	assert.Equal(t, plain-1, after, "and no longer plain text, so no pass seals it again")
+}

@@ -59,14 +59,14 @@ type valueKind int
 
 const (
 	kindPlain    valueKind = iota // text from before sealing
-	kindLocal                     // sealed with this controller's key (sealed:v1:)
+	kindLocal                     // sealed with this controller's key (sealed:v1: or sealed:v2:)
 	kindEnvelope                  // an envelope from the replicated log, not yet sealed with the local key (sealed:fleet:)
 	kindSealed                    // either of the last two
 )
 
 // valueCond is the SQL condition for a non-empty value of the given kind in a column.
 func valueCond(column string, k valueKind) string {
-	local := fmt.Sprintf("%s LIKE '%s%%'", column, sealed.Prefix)
+	local := fmt.Sprintf("(%s LIKE '%s%%' OR %s LIKE '%s%%')", column, sealed.Prefix, column, sealed.PrefixV2)
 	envelope := fmt.Sprintf("%s LIKE '%s%%'", column, sealed.EnvelopePrefix)
 	switch k {
 	case kindLocal:

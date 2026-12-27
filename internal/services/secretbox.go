@@ -4,7 +4,9 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -17,7 +19,16 @@ import (
 const (
 	sealedPrefix = "enc:v1:"
 	boundPrefix  = "sealed:v1:"
+	// boundPrefixV2 starts a value that names its key: sealed:v2:<key id>:<data>. This build opens them; none is written.
+	boundPrefixV2 = "sealed:v2:"
 )
+
+// KeyID is the short name a v2 value gives for the key it was sealed with: derived from the key, so it needs no file
+// and cannot name a different key than the one that opens the value.
+func KeyID(key []byte) string {
+	sum := sha256.Sum256(append([]byte("pi-controller/sealed-key-id\x00"), key...))
+	return hex.EncodeToString(sum[:8])
+}
 
 // SecretBox encrypts small secrets, such as a router API key, before they are
 // stored in the database. The key lives in a separate 0600 file next to the
@@ -29,6 +40,9 @@ type SecretBox struct {
 	// key file that another part of the process replaced.
 	path   string
 	loaded time.Time
+	// kid names the current key; others holds the keys that only open (by name).
+	kid    string
+	others map[string]cipher.AEAD
 }
 
 // NewSecretBox loads the key from keyPath, creating it when missing. An empty
@@ -66,7 +80,7 @@ func NewSecretBox(keyPath string) (*SecretBox, error) {
 	if err != nil {
 		return nil, err
 	}
-	box := &SecretBox{aead: aead, path: keyPath}
+	box := &SecretBox{aead: aead, path: keyPath, kid: KeyID(key)}
 	if keyPath != "" {
 		if info, serr := os.Stat(keyPath); serr == nil {
 			box.loaded = info.ModTime()
@@ -84,7 +98,25 @@ func NewSecretBoxFromKey(key []byte) (*SecretBox, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SecretBox{aead: aead}, nil
+	return &SecretBox{aead: aead, kid: KeyID(key)}, nil
+}
+
+// AddOpenKey lets the box open v2 values sealed with another key. It is never used to seal.
+func (s *SecretBox) AddOpenKey(key []byte) error {
+	if len(key) != 32 {
+		return errors.New("secret key must be 32 bytes")
+	}
+	aead, err := newAEAD(key)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.others == nil {
+		s.others = map[string]cipher.AEAD{}
+	}
+	s.others[KeyID(key)] = aead
+	return nil
 }
 
 func newAEAD(key []byte) (cipher.AEAD, error) {
@@ -122,7 +154,7 @@ func (s *SecretBox) reload(mod time.Time) {
 		return
 	}
 	s.mu.Lock()
-	s.aead, s.loaded = aead, mod
+	s.aead, s.loaded, s.kid = aead, mod, KeyID(key)
 	s.mu.Unlock()
 }
 
@@ -149,11 +181,41 @@ func (s *SecretBox) SealBound(plain, aad string) (string, error) {
 
 // OpenBound reverses SealBound. It fails when the value, its key or its place is not the one it was sealed for.
 func (s *SecretBox) OpenBound(sealed, aad string) (string, error) {
+	if strings.HasPrefix(sealed, boundPrefixV2) {
+		return s.openBoundV2(sealed, aad)
+	}
 	aead := s.current()
 	if !strings.HasPrefix(sealed, boundPrefix) {
 		return "", errors.New("value is not sealed")
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(sealed, boundPrefix))
+	if err != nil || len(raw) < aead.NonceSize() {
+		return "", errors.New("sealed value is malformed")
+	}
+	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(aad))
+	if err != nil {
+		return "", errors.New("sealed value can't be opened with this key in this place")
+	}
+	return string(plain), nil
+}
+
+// openBoundV2 opens sealed:v2:<key id>:<data>: with the current key when the id is its, otherwise with the key of that id.
+func (s *SecretBox) openBoundV2(sealed, aad string) (string, error) {
+	kid, data, ok := strings.Cut(strings.TrimPrefix(sealed, boundPrefixV2), ":")
+	if !ok {
+		return "", errors.New("sealed value is malformed")
+	}
+	s.current() // picks up a key file that changed
+	s.mu.RLock()
+	aead := s.aead
+	if kid != s.kid {
+		aead = s.others[kid]
+	}
+	s.mu.RUnlock()
+	if aead == nil {
+		return "", errors.New("sealed value names a key this controller does not have")
+	}
+	raw, err := base64.StdEncoding.DecodeString(data)
 	if err != nil || len(raw) < aead.NonceSize() {
 		return "", errors.New("sealed value is malformed")
 	}
