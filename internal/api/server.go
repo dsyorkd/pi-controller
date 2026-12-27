@@ -463,6 +463,10 @@ func (s *Server) setupRoutes() {
 	joinService := services.NewJoinService(s.database, s.logger)
 	joinService.SetPublisher(s.hub)
 	s.shared(joinService)
+	if s.caService != nil {
+		// A stolen-key replacement of the CA root invalidates the join tokens nobody has used.
+		s.caService.SetOnStolenStart(joinService.InvalidateUnusedTokens)
+	}
 	agentPins := services.NewAgentPins(s.database)
 	s.shared(agentPins)
 	joinService.SetAgentPins(agentPins)
@@ -673,6 +677,9 @@ func (s *Server) setupRoutes() {
 
 		// Certificate authority: creating it and deciding requests is admin only
 		v1.POST("/ca", s.requireRole("admin"), caHandler.Init)
+		v1.GET("/ca/replacement", s.requireRole("admin"), caHandler.ReplaceStatus)
+		v1.POST("/ca/replacement", s.requireRole("admin"), caHandler.ReplaceStart)
+		v1.DELETE("/ca/replacement", s.requireRole("admin"), caHandler.ReplaceAbort)
 		v1.GET("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertStatus)
 		v1.POST("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertRequest)
 		v1.GET("/ca/requests", s.requireRole("admin"), caHandler.List)
