@@ -77,7 +77,6 @@ func queryTime(c *gin.Context, name string) (*time.Time, bool) {
 
 const badGatewayError = "Bad Gateway"
 
-// respondServiceError maps service-layer errors to HTTP responses.
 // respondBusy answers a request the database could not take in time: 503 with a
 // retry hint, not a 500 that looks like a bug.
 func respondBusy(c *gin.Context) {
@@ -85,6 +84,7 @@ func respondBusy(c *gin.Context) {
 	c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Service Unavailable", "code": "database_busy", "message": storage.BusyMessage})
 }
 
+// respondServiceError maps service-layer errors to HTTP responses.
 func respondServiceError(c *gin.Context, log logger.Interface, err error, resource, message string) {
 	log.WithError(err).Error(message)
 

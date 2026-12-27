@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 
 	"gorm.io/gorm"
 )
@@ -31,11 +32,49 @@ func (p *immediatePool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.
 	if err != nil {
 		return nil, err
 	}
+	relaxed := isRelaxed(ctx)
+	if relaxed {
+		if _, err := conn.ExecContext(ctx, pragmaNormal); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		p.release(conn, relaxed)
+		return nil, err
+	}
+	return &immediateTx{conn: conn, relaxed: relaxed, pool: p}, nil
+}
+
+// ExecContext runs a statement outside a transaction. Relaxed ones (see Relaxed)
+// run on a connection that is switched to synchronous=NORMAL for the statement.
+func (p *immediatePool) ExecContext(ctx context.Context, q string, args ...interface{}) (sql.Result, error) {
+	if !isRelaxed(ctx) {
+		return p.DB.ExecContext(ctx, q, args...)
+	}
+	conn, err := p.DB.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, pragmaNormal); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
-	return &immediateTx{conn: conn}, nil
+	res, err := conn.ExecContext(ctx, q, args...)
+	p.release(conn, true)
+	return res, err
+}
+
+// release returns conn to the pool. A relaxed connection goes back to the pool's
+// default (synchronous=FULL) first; if that fails the connection is discarded, so
+// a connection left on NORMAL can never serve a write that must reach the disk.
+func (p *immediatePool) release(conn *sql.Conn, relaxed bool) {
+	if relaxed {
+		if _, err := conn.ExecContext(context.Background(), pragmaFull); err != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}
+	_ = conn.Close()
 }
 
 // GetDBConn lets gorm hand out the underlying *sql.DB from db.DB().
@@ -46,7 +85,9 @@ func (p *immediatePool) GetDBConn() (*sql.DB, error) { return p.DB, nil }
 // It does not embed *sql.Conn: that would expose BeginTx, and gorm would then try
 // to start a transaction inside a transaction instead of a savepoint.
 type immediateTx struct {
-	conn *sql.Conn
+	conn    *sql.Conn
+	relaxed bool
+	pool    *immediatePool
 }
 
 func (t *immediateTx) PrepareContext(ctx context.Context, q string) (*sql.Stmt, error) {
@@ -75,9 +116,6 @@ func (t *immediateTx) finish(stmt string) error {
 	// A cancelled request must not leave the transaction open, so the statement
 	// runs on a context of its own.
 	_, err := t.conn.ExecContext(context.Background(), stmt)
-	closeErr := t.conn.Close()
-	if err != nil {
-		return err
-	}
-	return closeErr
+	t.pool.release(t.conn, t.relaxed)
+	return err
 }

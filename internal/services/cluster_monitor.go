@@ -203,7 +203,7 @@ func (m *ClusterMonitor) setCluster(c *models.Cluster, status models.ClusterStat
 	if c.Status == status && c.StatusMessage == msg {
 		return
 	}
-	if err := m.db.DB().Model(&models.Cluster{}).Where("id = ?", c.ID).
+	if err := storage.Relaxed(m.db.DB()).Model(&models.Cluster{}).Where("id = ?", c.ID).
 		Updates(map[string]interface{}{"status": status, "status_message": msg}).Error; err != nil {
 		m.logger.WithError(err).Warn("Could not record cluster status")
 		return
@@ -250,7 +250,7 @@ func (m *ClusterMonitor) syncNodes(c *models.Cluster, kubeNodes []k8s.NodeInfo) 
 		if kn.Ready {
 			fields["last_seen"] = time.Now()
 		}
-		if err := m.db.DB().Model(&models.Node{}).Where("id = ?", n.ID).
+		if err := storage.Relaxed(m.db.DB()).Model(&models.Node{}).Where("id = ?", n.ID).
 			Updates(fields).Error; err != nil {
 			m.logger.WithError(err).Warn("Could not record node status")
 			continue
@@ -263,7 +263,7 @@ func (m *ClusterMonitor) syncNodes(c *models.Cluster, kubeNodes []k8s.NodeInfo) 
 }
 
 func (m *ClusterMonitor) touchLastSeen(id uint) {
-	if err := m.db.DB().Model(&models.Node{}).Where("id = ?", id).Update("last_seen", time.Now()).Error; err != nil {
+	if err := storage.Relaxed(m.db.DB()).Model(&models.Node{}).Where("id = ?", id).Update("last_seen", time.Now()).Error; err != nil {
 		m.logger.WithError(err).Warn("Could not record when the node was last seen")
 	}
 }

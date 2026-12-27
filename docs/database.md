@@ -34,7 +34,7 @@ Agent tokens, K3s join tokens, kubeconfigs and the agent token a join request ho
 
 ## Journal mode and foreign keys
 
-- The database runs in WAL mode with `synchronous=NORMAL`. Readers and writers no longer block each other, and a commit costs fewer SD-card syncs. A crash can lose the last few commits but cannot corrupt the file. WAL adds `pi-controller.db-wal` and `pi-controller.db-shm` beside the database: copy all three (or stop the controller first) if you copy files by hand, or use `VACUUM INTO` for a consistent copy.
+- The database runs in WAL mode with `synchronous=FULL`. Readers and writers no longer block each other, and every commit is synced to the disk before it is reported done, so a power cut cannot undo an approval, a revocation, a password change, a used join token or a certificate change. Only writes the controller re-derives within seconds skip the sync (see "A slow disk"). Older builds used `synchronous=NORMAL`, where a power cut could lose the last few commits (never corrupt the file). WAL adds `pi-controller.db-wal` and `pi-controller.db-shm` beside the database: copy all three (or stop the controller first) if you copy files by hand, or use `VACUUM INTO` for a consistent copy.
 - The first time a database that was still in the old journal mode is opened, it is copied once to `pi-controller.db.before-wal` (mode `0600`) before it is switched. The copy is written to `pi-controller.db.before-wal.tmp`, checked with SQLite's integrity check, and renamed only if it passes; if the copy or the check fails, the temporary file is removed and the controller does not start (the database is left as it was), so a half-written copy is never mistaken for the backup. That copy is never overwritten and can be deleted once you are happy with the new mode.
 - Foreign keys are enforced, so a cluster or node cannot be left pointing at rows that were deleted. If an older database already contains rows that point at nothing, the controller logs how many and leaves enforcement off until they are cleaned up, rather than failing every write on those tables.
 
@@ -42,7 +42,8 @@ Agent tokens, K3s join tokens, kubeconfigs and the agent token a join request ho
 
 On a slow disk (for example a node that boots from the network) every commit holds the database for as long as the disk takes to finish. Older builds, in the old journal mode, then failed sign-ins and lookups with `database is locked` after five seconds. What the controller does now:
 
-- WAL with `synchronous=NORMAL` means a commit does not wait for the disk, so reads and sign-ins carry on while another write is slow.
+- Reads never wait for a slow commit (WAL), and writes that are cheap to lose skip the disk sync: a sign-in record, a node's last-seen time, agent and cluster status. Everything else keeps `synchronous=FULL`, so a slow disk makes approvals, joins and password changes slow but not unsafe. A write that is not marked is slow, never unsafe (`storage.Relaxed`).
+- The wait for a locked database is 15 seconds (it was 5), so a few queued commits on a slow disk do not fail each other.
 - A transaction that writes starts by taking the write lock (`BEGIN IMMEDIATE`), so two overlapping joins or cluster changes wait for each other instead of one failing at once.
 - When the database still cannot be written in time, the API answers `503` with code `database_busy`, a `Retry-After` header and a message that names the disk, instead of a generic `500`.
 - The cluster monitor rewrites a ready node's last-seen time at most every two minutes.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/logger"
@@ -31,23 +32,29 @@ func TestLoginOnSlowDisk(t *testing.T) {
 	_, err = svc.EnsureAdmin("initial-admin-pw")
 	require.NoError(t, err)
 
-	// A background writer, like the cluster monitor and agent watcher.
+	// Two background writers that must be durable, like joins and approvals,
+	// each writing every four seconds.
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-				_ = db.DB().Exec("CREATE TABLE IF NOT EXISTS bg (n INTEGER)").Error
-				_ = db.DB().Exec("INSERT INTO bg VALUES (1)").Error
+	require.NoError(t, db.DB().Exec("CREATE TABLE IF NOT EXISTS bg (n INTEGER)").Error)
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(4 * time.Second):
+					start := time.Now()
+					err := db.DB().Transaction(func(tx *gorm.DB) error { return tx.Exec("INSERT INTO bg VALUES (1)").Error })
+					t.Logf("durable write: %v err=%v", time.Since(start).Round(time.Millisecond), err)
+				}
 			}
-		}
-	}()
-	for i := 0; i < 4; i++ {
+		}()
+	}
+	for i := 0; i < 6; i++ {
+		time.Sleep(time.Second)
 		start := time.Now()
 		_, err := svc.Login("admin", "initial-admin-pw")
 		t.Logf("login %d: %v err=%v", i, time.Since(start).Round(time.Millisecond), err)
