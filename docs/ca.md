@@ -153,7 +153,10 @@ root to itself; where a fleet shares the root (shared secrets or holder keys on)
 - `POST /api/v1/ca/replacement/switch` (admin) makes the new root the one that signs. From then on every certificate
   this controller signs comes from the new root; what the old root signed keeps verifying against the old root for as long
   as a device trusts it. `GET /api/v1/ca` and the `/trust` page show the new root. After a restart the new root still signs;
-  if the record of the replacement cannot be read the controller refuses to start signing rather than fall back to the old root.
+  if the record of the replacement cannot be read, or the controller is started with the fleet secret or holder keys on
+  (replacing a shared root is not built yet), it refuses to sign rather than fall back to the old root, which after a theft
+  is the stolen one. Switching makes every new certificate come from the new root, so a device or node that trusts only
+  the old root will not accept them until it trusts the new one: add the new root everywhere first.
 - `POST /api/v1/ca/replacement/switch-back` (admin) returns signing to the old root. It works in a planned
   replacement before the old root is retired, and never after a theft, because that key is not to be used again.
 - `which=old` downloads the root being replaced, and `which=both` the old and the new in one `pem` or `chain` file

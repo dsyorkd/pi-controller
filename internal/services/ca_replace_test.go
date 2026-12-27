@@ -289,3 +289,32 @@ func TestSwitchBackOnlyInAPlannedReplacement(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, old.Fingerprint(), cur.Fingerprint())
 }
+
+func TestASwitchedControllerThatIsNoLongerStandaloneRefusesToSign(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	dir := t.TempDir()
+	svc := NewCAService(db, dir)
+	_, err := svc.Init("")
+	require.NoError(t, err)
+	_, err = svc.StartReplacement("admin", ReplaceStolen)
+	require.NoError(t, err)
+	_, err = svc.SwitchReplacement("admin")
+	require.NoError(t, err)
+
+	// Started again with the fleet secret on: the old, stolen root is in the folder and must not come back.
+	shared := NewCAService(db, dir)
+	shared.SetSealingSecret([]byte("0123456789abcdef0123456789abcdef"))
+	got, err := shared.Get()
+	assert.Nil(t, got)
+	assert.ErrorIs(t, err, ErrReplaceShared)
+	_, err = shared.Init("")
+	assert.Error(t, err)
+
+	// Back to standalone, the new root signs again.
+	alone := NewCAService(db, dir)
+	cur, err := alone.Get()
+	require.NoError(t, err)
+	next, err := alone.NextRoot()
+	require.NoError(t, err)
+	assert.Equal(t, next.Fingerprint(), cur.Fingerprint())
+}

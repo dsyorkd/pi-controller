@@ -317,15 +317,17 @@ func (s *CAService) SwitchBack() (*ReplaceState, error) {
 // the data directory. If the record cannot be read it fails instead of falling back to the old root, which may be the
 // stolen one. It returns nil, nil when no replacement has switched.
 func (s *CAService) switchedRoot() (*ca.CA, error) {
-	if !s.standalone() {
-		return nil, nil
-	}
 	st, err := s.replaceState()
 	if err != nil {
 		return nil, err
 	}
 	if st == nil || st.Phase != ReplaceSwitched {
 		return nil, nil
+	}
+	if !s.standalone() {
+		// The record says the new root signs, but this start has the fleet secret or holder keys on, whose paths load the
+		// old root. Signing with it again, which after a theft is the stolen one, is worse than not signing.
+		return nil, fmt.Errorf("%w: a replacement of the root has switched, and replacing a shared root is not built yet, so this controller will not sign until it runs standalone again", ErrReplaceShared)
 	}
 	return s.loadNext(st)
 }
