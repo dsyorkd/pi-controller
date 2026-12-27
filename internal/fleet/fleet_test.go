@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -122,4 +123,16 @@ func TestTheGossipKeysOfARunningNodeCanChangeAndTheOldKeyCanBeRetired(t *testing
 
 	var none *Fleet
 	assert.Error(t, none.SetKeys(newKey))
+}
+
+func TestTheSealedVersionIsGossipedAndOldNodesReportNone(t *testing.T) {
+	raw, err := json.Marshal(Meta{Serves: true, SealedVersion: 2})
+	require.NoError(t, err)
+	var m Meta
+	require.NoError(t, json.Unmarshal(raw, &m))
+	assert.Equal(t, 2, m.SealedVersion)
+
+	var old Meta
+	require.NoError(t, json.Unmarshal([]byte(`{"serves":true,"cmd_version":1}`), &old))
+	assert.Zero(t, old.SealedVersion, "a member that does not report one counts as not able")
 }

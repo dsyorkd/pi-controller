@@ -11,8 +11,17 @@ import (
 	"sync/atomic"
 )
 
-// Prefix starts every sealed value. A value without it is plaintext from before sealing was on.
+// Prefix starts every sealed value written so far. A value without it (or without PrefixV2) is plaintext from before
+// sealing was on.
 const Prefix = "sealed:v1:"
+
+// PrefixV2 starts a value that names the key it was sealed with: sealed:v2:<key id>:<data>. Every build from the one that
+// introduced this prefix reads such values; none writes them yet. The writer comes in a later release, once every member
+// of a fleet reports ReadVersion 2, so that no member ever meets a value it takes for plain text.
+const PrefixV2 = "sealed:v2:"
+
+// ReadVersion is the newest format of sealed values this build can read. Members tell the fleet through gossip.
+const ReadVersion = 2
 
 // ErrNoKey is returned for a sealed value that cannot be opened because no key is installed.
 var ErrNoKey = errors.New("sealed: this value is sealed but no key is available to open it")
@@ -53,8 +62,8 @@ func Swap(b Box) Box {
 // Active reports whether new values are sealed.
 func Active() bool { return current.Load() != nil }
 
-// IsLocal reports whether v is sealed with this controller's own key.
-func IsLocal(v string) bool { return strings.HasPrefix(v, Prefix) }
+// IsLocal reports whether v is sealed with this controller's own key, in either format.
+func IsLocal(v string) bool { return strings.HasPrefix(v, Prefix) || strings.HasPrefix(v, PrefixV2) }
 
 // IsSealed reports whether v is protected already, either way: sealed locally or an envelope for the replicated
 // records. Neither is plain text, and neither is sealed again.

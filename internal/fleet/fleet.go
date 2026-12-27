@@ -50,6 +50,10 @@ type Meta struct {
 	// CmdVersion is the newest replicated-log command format this node understands.
 	// The leader writes no format newer than every member has reported.
 	CmdVersion int `json:"cmd_version,omitempty"`
+	// SealedVersion is the newest format of sealed values in the database this node can read (see sealed.ReadVersion).
+	// A change of the key that seals stored secrets starts only when every member has reported at least 2; a member
+	// that reports nothing counts as not able.
+	SealedVersion int `json:"sealed_version,omitempty"`
 }
 
 // Member is one node as seen through gossip.
