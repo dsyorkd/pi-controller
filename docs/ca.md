@@ -14,6 +14,19 @@ certificates you control, with no Let's Encrypt or DNS provider involved.
   request once approved.
 - Requests are shared settings, so they follow the fleet when replication is on.
 
+## Quick start: trust your own CA at home
+
+This is the whole path, and it was walked through on a fresh controller.
+
+1. Open **Certificates** (the shield in the sidebar, or Nodes, then Certificates) and press **Create certificate authority**. Note the fingerprint.
+2. On each phone or laptop, open `https://<your controller>/trust`, or scan the QR code from the Certificates page's `/trust` link. Check the fingerprint on the page against the one you noted, download the file for your device and install it. On an iPhone also switch it on under Settings, General, About, Certificate Trust Settings.
+3. On the Certificates page, **Trust this authority on your nodes** previews what each ready node would change. Tick the box and apply. On a machine that is not a node, run `sudo pi ca trust --controller <url> --fingerprint <fingerprint>`.
+4. For a service such as Grafana, use **Issue a certificate for a service**: pick the product, give it a name under `home.arpa` (or an address), and issue. Download the full chain and the key now; the key is not kept. Install them with the steps shown for the product, and restart it.
+5. Anything that talks to that service must trust the CA too (steps 2 and 3). Check from a trusting machine: `curl https://grafana.home.arpa:3000` answers with no warning.
+6. About a month before a certificate expires the list flags it. Press **Reissue**, issue again, and install the new files the same way.
+
+If a name is refused, it is outside what the root may sign (see below): use a name under `home.arpa`, `lan`, `internal`, `local`, `localdomain`, `localhost` or `ts.net`, or an address in a private range.
+
 ## The /trust page
 
 Every node that serves the UI also serves `/trust`, a page a phone or laptop opens to trust the CA. It needs no login, because the device has no account yet. It shows the CA's name, SHA-256 fingerprint and expiry, picks out the download that suits the device from its browser, and has a QR code of its own address so a phone can scan it from a laptop screen. Behind a proxy, set `api.public_url` and the QR code uses that address instead of the one the request came to.
