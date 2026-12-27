@@ -33,7 +33,7 @@ func TestTrustPage(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 	svc := services.NewCAService(db, t.TempDir())
-	h := NewTrustHandler(svc, logger.Default())
+	h := NewTrustHandler(svc, "", logger.Default())
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.GET("/trust", h.Page)
@@ -71,6 +71,7 @@ func TestTrustPage(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "image/png", w.Header().Get("Content-Type"))
 	assert.Equal(t, "\x89PNG", w.Body.String()[:4])
+	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 	assert.Equal(t, http.StatusBadRequest, trustGet(r, "/trust/qr.png", "", "a b/<x>").Code)
 }
 
@@ -82,4 +83,28 @@ func countOf(s, sub string) int {
 		}
 	}
 	return n
+}
+
+func TestTrustQRUsesTheConfiguredAddress(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name, public, host, want string
+		ok                       bool
+	}{
+		{"request host", "", "pi-03.local:8080", "http://pi-03.local:8080/trust", true},
+		{"configured wins behind a proxy", "https://pi.home.arpa/", "10.0.0.2:8080", "https://pi.home.arpa/trust", true},
+		{"bad configured value falls back", "javascript:alert(1)", "pi-03.local", "http://pi-03.local/trust", true},
+		{"credentials are refused", "https://u:p@pi.home.arpa", "pi-03.local", "http://pi-03.local/trust", true},
+		{"nothing usable", "", "a b", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewTrustHandler(nil, tc.public, logger.Default())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodGet, "/trust/qr.png", nil)
+			c.Request.Host = tc.host
+			got, ok := h.pageURL(c)
+			assert.Equal(t, tc.ok, ok)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }

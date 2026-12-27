@@ -16,7 +16,7 @@ certificates you control, with no Let's Encrypt or DNS provider involved.
 
 ## The /trust page
 
-Every node that serves the UI also serves `/trust`, a page a phone or laptop opens to trust the CA. It needs no login, because the device has no account yet. It shows the CA's name, SHA-256 fingerprint and expiry, picks out the download that suits the device from its browser, and has a QR code of its own address so a phone can scan it from a laptop screen.
+Every node that serves the UI also serves `/trust`, a page a phone or laptop opens to trust the CA. It needs no login, because the device has no account yet. It shows the CA's name, SHA-256 fingerprint and expiry, picks out the download that suits the device from its browser, and has a QR code of its own address so a phone can scan it from a laptop screen. Behind a proxy, set `api.public_url` and the QR code uses that address instead of the one the request came to.
 
 It shows only what the CA's public certificate already says. It never reads or shows a private key, runs no scripts, and cannot be framed. Over plain HTTP the page itself could be swapped by someone on the network, so compare the fingerprint with the Certificates page before you install anything.
 
