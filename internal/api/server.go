@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -801,23 +803,43 @@ func (s *Server) Start() error {
 	s.logger.WithField("address", s.config.GetAddress()).Info("Starting API server")
 
 	if s.config.IsTLSEnabled() {
-		if s.uiCert != nil {
-			fallback, err := tls.LoadX509KeyPair(s.config.TLSCertFile, s.config.TLSKeyFile)
-			if err != nil {
-				return err
-			}
-			s.server.TLSConfig = &tls.Config{
-				MinVersion: tls.VersionTLS12,
-				GetCertificate: s.uiCert.GetCertificate(func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-					return &fallback, nil
-				}),
-			}
-			return s.server.ListenAndServeTLS("", "")
-		}
-		return s.server.ListenAndServeTLS(s.config.TLSCertFile, s.config.TLSKeyFile)
+		return s.serveTLS()
 	}
 
 	return s.server.ListenAndServe()
+}
+
+// serveTLS serves over TLS. A browser that types http:// on the same port is
+// redirected to https (see plainhttp.go); nothing else is served in plain text.
+func (s *Server) serveTLS() error {
+	certFile, keyFile := s.config.TLSCertFile, s.config.TLSKeyFile
+	if s.uiCert != nil {
+		fallback, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return err
+		}
+		s.server.TLSConfig = &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			GetCertificate: s.uiCert.GetCertificate(func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+				return &fallback, nil
+			}),
+		}
+		certFile, keyFile = "", ""
+	}
+	ln, err := net.Listen("tcp", s.server.Addr)
+	if err != nil {
+		return err
+	}
+	return s.server.ServeTLS(newPlainHTTPListener(ln, s.publicHostNames), certFile, keyFile)
+}
+
+// publicHostNames is the host name in api.public_url, if one is set.
+func (s *Server) publicHostNames() []string {
+	u, err := url.Parse(s.config.PublicURL)
+	if err != nil || u.Hostname() == "" {
+		return nil
+	}
+	return []string{u.Hostname()}
 }
 
 // Stop gracefully stops the HTTP server
