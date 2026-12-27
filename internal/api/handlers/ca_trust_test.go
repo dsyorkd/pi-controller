@@ -138,6 +138,7 @@ func TestTrustPageShowsAReplacementWithoutSayingWhy(t *testing.T) {
 	require.NoError(t, err)
 	body = trustGet(r, "/trust", "", "").Body.String()
 	assert.Contains(t, body, st.OldFingerprint, "the old root is named so it can be removed later")
-	assert.Contains(t, body, "keep the older one")
+	assert.Contains(t, body, "as soon as you are told")
+	assert.NotContains(t, body, "keep the older one")
 	assert.NotContains(t, body, "which=next", "once it signs, the current download is the new root")
 }

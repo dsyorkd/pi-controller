@@ -138,7 +138,7 @@ img{background:#fff;padding:.5rem;border-radius:.5rem}
 <p><code>{{.Fingerprint}}</code></p>
 <p class="muted">Valid until {{.Expires}}. This page is public and shows only what the certificate already says. It never holds a private key.</p></div>
 {{with .Replacing}}<div class="card rec"><p><strong>The certificate authority is being replaced</strong></p>
-{{if .Switched}}<p>The authority above is the new one and now signs everything. Install it, and keep the older one (<code>{{.Old}}</code>) until you are told to remove it.</p>
+{{if .Switched}}<p>The authority above is the new one and now signs everything. Install it. The older one is <code>{{.Old}}</code>. Your administrator will tell you when to remove it; do that as soon as you are told.</p>
 {{else}}<p>A new authority is being introduced beside the one above. Install it too, so nothing stops working when it takes over.</p>
 <p class="muted">New authority SHA-256 fingerprint. Compare it with the Certificates page before you install it.</p><p><code>{{.New}}</code></p>
 {{range .Downloads}}<a class="btn" href="/api/v1/ca/certificate?which=next&amp;format={{.Format}}">{{.Label}}</a> {{end}}{{end}}
