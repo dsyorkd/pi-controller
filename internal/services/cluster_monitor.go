@@ -19,7 +19,10 @@ import (
 
 const (
 	defaultMonitorInterval = 30 * time.Second
-	monitorCallTimeout     = 15 * time.Second
+	// lastSeenRefresh is how stale a Ready node's last-seen time may get before
+	// the monitor writes it again.
+	lastSeenRefresh    = 2 * time.Minute
+	monitorCallTimeout = 15 * time.Second
 )
 
 // KubeInspector reads live state from a cluster's Kubernetes API.
@@ -236,7 +239,9 @@ func (m *ClusterMonitor) syncNodes(c *models.Cluster, kubeNodes []k8s.NodeInfo) 
 		}
 		if n.Status == want && n.KubeVersion == kn.Version && n.NodeName == kn.Name {
 			// Nothing to announce, but a node Kubernetes sees as Ready was seen just now.
-			if kn.Ready {
+			// Each write is a commit, and on a slow disk commits are what hold the
+			// database up, so a minute-old time is left alone.
+			if kn.Ready && time.Since(n.LastSeen) > lastSeenRefresh {
 				m.touchLastSeen(n.ID)
 			}
 			continue

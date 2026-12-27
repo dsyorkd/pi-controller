@@ -38,6 +38,17 @@ Agent tokens, K3s join tokens, kubeconfigs and the agent token a join request ho
 - The first time a database that was still in the old journal mode is opened, it is copied once to `pi-controller.db.before-wal` (mode `0600`) before it is switched. The copy is written to `pi-controller.db.before-wal.tmp`, checked with SQLite's integrity check, and renamed only if it passes; if the copy or the check fails, the temporary file is removed and the controller does not start (the database is left as it was), so a half-written copy is never mistaken for the backup. That copy is never overwritten and can be deleted once you are happy with the new mode.
 - Foreign keys are enforced, so a cluster or node cannot be left pointing at rows that were deleted. If an older database already contains rows that point at nothing, the controller logs how many and leaves enforcement off until they are cleaned up, rather than failing every write on those tables.
 
+## A slow disk
+
+On a slow disk (for example a node that boots from the network) every commit holds the database for as long as the disk takes to finish. Older builds, in the old journal mode, then failed sign-ins and lookups with `database is locked` after five seconds. What the controller does now:
+
+- WAL with `synchronous=NORMAL` means a commit does not wait for the disk, so reads and sign-ins carry on while another write is slow.
+- A transaction that writes starts by taking the write lock (`BEGIN IMMEDIATE`), so two overlapping joins or cluster changes wait for each other instead of one failing at once.
+- When the database still cannot be written in time, the API answers `503` with code `database_busy`, a `Retry-After` header and a message that names the disk, instead of a generic `500`.
+- The cluster monitor rewrites a ready node's last-seen time at most every two minutes.
+
+To test a build against a slow disk without hardware, run `internal/services/slowdisk_test.go` under `strace -f --seccomp-bpf -e trace=fsync,fdatasync -e inject=fsync,fdatasync:delay_enter=2000000` (see the test's comment).
+
 ## Logging
 
 Queries are logged only at the `debug` level. A lookup that finds nothing (an unknown user name at sign-in, for example) is not logged as an error, because the statement would repeat what was typed.

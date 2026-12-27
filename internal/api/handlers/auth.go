@@ -11,6 +11,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
+	"github.com/dsyorkd/pi-controller/internal/storage"
 )
 
 // AuthHandler handles login and token refresh.
@@ -298,5 +299,9 @@ func (h *AuthHandler) respond(c *gin.Context, err error, message string) {
 		return
 	}
 	h.logger.WithError(err).Error(message)
+	if storage.IsBusy(err) {
+		respondBusy(c)
+		return
+	}
 	c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal Server Error", "message": message})
 }
