@@ -44,6 +44,7 @@ type Server struct {
 	secretRot       handlers.SecretRotator
 	keyChange       handlers.KeyChanger
 	storedKeyChange handlers.KeyChanger
+	nodePins        handlers.NodePins
 	compromised     handlers.CompromisedMarker
 	uiCert          *services.UICertService
 	enrol           *services.FleetEnrolService
@@ -159,6 +160,11 @@ func WithKeyChange(k handlers.KeyChanger) Option {
 // WithStoredKeyChange makes changing the key that seals stored secrets available to admins.
 func WithStoredKeyChange(k handlers.KeyChanger) Option {
 	return func(s *Server) { s.storedKeyChange = k }
+}
+
+// WithNodePins makes showing and requiring the pinned keys of fleet members available to admins.
+func WithNodePins(p handlers.NodePins) Option {
+	return func(s *Server) { s.nodePins = p }
 }
 
 // WithCompromisedMarker records, when a node is removed as compromised, which fleet secret generation was current.
@@ -413,6 +419,11 @@ func (s *Server) adminFleetRoutes(v1 *gin.RouterGroup) {
 		v1.POST("/fleet/keys/stored", s.requireRole("admin"), keys.Start)
 		v1.DELETE("/fleet/keys/stored", s.requireRole("admin"), keys.Abort)
 		v1.POST("/fleet/keys/stored/without", s.requireRole("admin"), keys.Without)
+	}
+	if s.nodePins != nil {
+		pins := handlers.NewNodePinHandler(s.nodePins, s.logger)
+		v1.GET("/fleet/pins", s.requireRole("admin"), pins.Status)
+		v1.POST("/fleet/pins/require", s.requireRole("admin"), pins.Require)
 	}
 	if s.enrol != nil {
 		v1.POST("/fleet/enrol-tokens", s.requireRole("admin"), handlers.NewEnrolHandler(s.enrol, s.logger).CreateToken)
