@@ -253,7 +253,20 @@ func repoRoot(t *testing.T) string {
 	}
 }
 
-func TestReplicatedFleetOfRealProcesses(t *testing.T) {
+// realFleet is three real controllers that have enrolled and been admitted, each with its own copy of the fleet secret.
+type realFleet struct {
+	t        *testing.T
+	root     string
+	piBin    string
+	certFile string
+	password string
+	nodes    []*fleetNode
+	tokens   map[*fleetNode]string
+}
+
+// startRealFleet builds the binaries, starts three nodes with shared state on and enrols the second and third.
+func startRealFleet(t *testing.T) *realFleet {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("starts real processes")
 	}
@@ -264,14 +277,14 @@ func TestReplicatedFleetOfRealProcesses(t *testing.T) {
 
 	ips := []string{"127.0.0.11", "127.0.0.12", "127.0.0.13"}
 	certFile, keyFile, pool := selfSignedFor(t, root, ips...)
-	secret := filepath.Join(root, "fleet.secret")
-	require.NoError(t, os.WriteFile(secret, []byte("a-fleet-secret-for-the-test-0123456789"), 0o600))
 	apiPorts, raftPorts, grpcPorts := freePorts(t, 3, false), freePorts(t, 3, true), freePorts(t, 3, false)
 
 	nodes := make([]*fleetNode, 3)
 	for i, id := range []string{"pi-a", "pi-b", "pi-c"} {
 		dir := filepath.Join(root, id)
 		require.NoError(t, os.MkdirAll(dir, 0o700))
+		secret := filepath.Join(dir, "fleet.secret") // each member holds its own copy, as on real nodes
+		require.NoError(t, os.WriteFile(secret, []byte("a-fleet-secret-for-the-test-0123456789"), 0o600))
 		n := &fleetNode{
 			t: t, id: id, ip: ips[i], api: apiPorts[i], raft: raftPorts[i], dir: dir, bin: ctlBin,
 			cfgPath: filepath.Join(dir, "config.yaml"), log: filepath.Join(dir, "controller.log"),
@@ -326,36 +339,51 @@ fleet:
 		require.Equal(t, http.StatusOK, code, string(raw))
 		n.waitReady(90 * time.Second)
 	}
+	return &realFleet{t: t, root: root, piBin: piBin, certFile: certFile, password: password, nodes: nodes, tokens: map[*fleetNode]string{a: token}}
+}
+
+// tokenOf signs the admin in on a node. Each node signs the admin in itself: the account and the signing keys are shared state.
+func (f *realFleet) tokenOf(n *fleetNode) string {
+	t := f.t
+	if f.tokens[n] == "" {
+		// A token made before the node takes over the fleet's shared signing key would stop working, so wait for that.
+		// (The first node made the key, so it has nothing to take over.)
+		require.Eventually(t, func() bool { return n == f.nodes[0] || n.logHas("setting=fleet.jwt_secret") }, 60*time.Second, 300*time.Millisecond, "%s uses the shared signing key", n.id)
+		f.tokens[n] = n.login(f.password)
+	}
+	return f.tokens[n]
+}
+
+// writeUser makes an account through one node, trying until the write is accepted.
+func (f *realFleet) writeUser(via *fleetNode, name string) {
+	t := f.t
+	t.Helper()
+	tok := f.tokenOf(via)
+	require.Eventually(t, func() bool {
+		code, raw := via.call(http.MethodPost, "/api/v1/users", tok, map[string]string{"username": name, "password": "A-Long-Passw0rd!", "role": "viewer"})
+		if code != http.StatusCreated && code != http.StatusOK {
+			t.Logf("write %s via %s: %d %s", name, via.id, code, raw)
+			return false
+		}
+		return true
+	}, 60*time.Second, time.Second, "the write via %s is accepted", via.id)
+}
+
+// seen waits until a node lists the account.
+func (f *realFleet) seen(n *fleetNode, name string) {
+	t := f.t
+	t.Helper()
+	tok := f.tokenOf(n)
+	require.Eventually(t, func() bool { return n.usernames(tok)[name] }, 60*time.Second, 500*time.Millisecond, "%s sees %s (it has %v)\n%s", n.id, name, n.usernames(tok), n.tail())
+}
+
+func TestReplicatedFleetOfRealProcesses(t *testing.T) {
+	f := startRealFleet(t)
+	nodes := f.nodes
+	a, b, c := nodes[0], nodes[1], nodes[2]
+	tokenOf, writeUser, seen := f.tokenOf, f.writeUser, f.seen
 
 	// A write sent to a follower reaches every node.
-	// Each node signs the admin in itself: the account and the signing keys are shared state.
-	tokens := map[*fleetNode]string{a: token}
-	tokenOf := func(n *fleetNode) string {
-		if tokens[n] == "" {
-			// A token made before the node takes over the fleet's shared signing key would stop working, so wait for that.
-			// (The first node made the key, so it has nothing to take over.)
-			require.Eventually(t, func() bool { return n == a || n.logHas("setting=fleet.jwt_secret") }, 60*time.Second, 300*time.Millisecond, "%s uses the shared signing key", n.id)
-			tokens[n] = n.login(password)
-		}
-		return tokens[n]
-	}
-	writeUser := func(via *fleetNode, name string) {
-		t.Helper()
-		tok := tokenOf(via)
-		require.Eventually(t, func() bool {
-			code, raw := via.call(http.MethodPost, "/api/v1/users", tok, map[string]string{"username": name, "password": "A-Long-Passw0rd!", "role": "viewer"})
-			if code != http.StatusCreated && code != http.StatusOK {
-				t.Logf("write %s via %s: %d %s", name, via.id, code, raw)
-				return false
-			}
-			return true
-		}, 60*time.Second, time.Second, "the write via %s is accepted", via.id)
-	}
-	seen := func(n *fleetNode, name string) {
-		t.Helper()
-		tok := tokenOf(n)
-		require.Eventually(t, func() bool { return n.usernames(tok)[name] }, 60*time.Second, 500*time.Millisecond, "%s sees %s (it has %v)\n%s", n.id, name, n.usernames(tok), n.tail())
-	}
 	writeUser(b, "via-follower")
 	for _, n := range nodes {
 		seen(n, "via-follower")
@@ -381,7 +409,7 @@ fleet:
 	for _, n := range nodes {
 		n.waitReady(120 * time.Second)
 	}
-	tokens = map[*fleetNode]string{} // sessions do not matter across a restart; sign in again
+	f.tokens = map[*fleetNode]string{} // sessions do not matter across a restart; sign in again
 	writeUser(a, "after-full-restart")
 	for _, n := range nodes {
 		seen(n, "after-full-restart")
