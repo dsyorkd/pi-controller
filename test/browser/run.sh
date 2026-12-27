@@ -97,6 +97,7 @@ api -o /dev/null "$URL/api/v1/nodes/1/system" -H "Authorization: Bearer $TOKEN" 
 echo "run the browser"
 [[ -d "$HERE/node_modules/playwright-core" ]] || (cd "$HERE" && npm ci --ignore-scripts --no-audit --no-fund)
 cd "$HERE"
-# The first-run path changes nothing, so it goes first; node-page.mjs then makes its one change and takes it away.
+# The first-run path and the certificate path change nothing on the node, so they go first; node-page.mjs then makes its one change and takes it away.
 PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_NAME=browser-node PI_SCREENSHOT="$HERE/browser-failure.png" node first-run.mjs
+PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_NAME=browser-node PI_SCREENSHOT="$HERE/browser-failure.png" node certificates.mjs
 PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_ID=1 PI_SCREENSHOT="$HERE/browser-failure.png" node node-page.mjs
