@@ -680,6 +680,8 @@ func (s *Server) setupRoutes() {
 		v1.GET("/ca/replacement", s.requireRole("admin"), caHandler.ReplaceStatus)
 		v1.POST("/ca/replacement", s.requireRole("admin"), caHandler.ReplaceStart)
 		v1.DELETE("/ca/replacement", s.requireRole("admin"), caHandler.ReplaceAbort)
+		v1.POST("/ca/replacement/switch", s.requireRole("admin"), caHandler.ReplaceSwitch)
+		v1.POST("/ca/replacement/switch-back", s.requireRole("admin"), caHandler.ReplaceSwitchBack)
 		v1.GET("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertStatus)
 		v1.POST("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertRequest)
 		v1.GET("/ca/requests", s.requireRole("admin"), caHandler.List)

@@ -150,4 +150,14 @@ root to itself; where a fleet shares the root (shared secrets or holder keys on)
 - `GET /api/v1/ca/certificate?which=next` downloads the new root in any format (the files are named `-next` so they never
   replace the current one on a device); `which=both` gives both roots in one `pem` or `chain` file.
 
-The new root's private key stays in the data directory (`ca/next`, mode 0600) and is never sent anywhere.
+- `POST /api/v1/ca/replacement/switch` (admin) makes the new root the one that signs. From then on every certificate
+  this controller signs comes from the new root; what the old root signed keeps verifying against the old root for as long
+  as a device trusts it. `GET /api/v1/ca` and the `/trust` page show the new root. After a restart the new root still signs;
+  if the record of the replacement cannot be read the controller refuses to start signing rather than fall back to the old root.
+- `POST /api/v1/ca/replacement/switch-back` (admin) returns signing to the old root. It works in a planned
+  replacement before the old root is retired, and never after a theft, because that key is not to be used again.
+- `which=old` downloads the root being replaced, and `which=both` the old and the new in one `pem` or `chain` file
+  (old first). `which=current` is whichever root signs now.
+
+The new root's private key stays in the data directory (`ca/next`, mode 0600) and is never sent anywhere. The old root's key
+stays where it was until the old root is retired (a later step).

@@ -34,8 +34,13 @@ const (
 // ReplacePhase is how far a replacement has got.
 type ReplacePhase string
 
-// ReplacePrepared is the first phase: the new root exists and can be trusted, and nothing is signed with it yet.
-const ReplacePrepared ReplacePhase = "prepared"
+const (
+	// ReplacePrepared is the first phase: the new root exists and can be trusted, and nothing is signed with it yet.
+	ReplacePrepared ReplacePhase = "prepared"
+	// ReplaceSwitched is the second: the new root signs. The old root's certificate is still handed out so devices that
+	// have not moved yet can be found, and its key is still on this machine until the old root is retired.
+	ReplaceSwitched ReplacePhase = "switched"
+)
 
 // ReplaceState is the record of a replacement under way.
 type ReplaceState struct {
@@ -45,6 +50,8 @@ type ReplaceState struct {
 	By             string       `json:"by"`
 	OldFingerprint string       `json:"old_fingerprint"`
 	NewFingerprint string       `json:"new_fingerprint"`
+	SwitchedAt     time.Time    `json:"switched_at,omitempty"`
+	SwitchedBy     string       `json:"switched_by,omitempty"`
 	// TokensRemoved is how many unused join tokens a stolen-key replacement invalidated when it started.
 	TokensRemoved int `json:"tokens_removed,omitempty"`
 }
@@ -191,6 +198,11 @@ func (s *CAService) NextRoot() (*ca.CA, error) {
 	if st == nil {
 		return nil, ErrNoReplacement
 	}
+	return s.loadNext(st)
+}
+
+// loadNext opens the new root's files and checks they are the ones the record names.
+func (s *CAService) loadNext(st *ReplaceState) (*ca.CA, error) {
 	c, err := ca.Load(s.nextDir())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -202,4 +214,118 @@ func (s *CAService) NextRoot() (*ca.CA, error) {
 		return nil, errors.New("the new root's files do not match the record of the replacement")
 	}
 	return c, nil
+}
+
+// loadOld opens the old root's files (they stay in the data directory until the old root is retired).
+func (s *CAService) loadOld(st *ReplaceState) (*ca.CA, error) {
+	c, err := ca.Load(s.dir)
+	if err != nil {
+		return nil, fmt.Errorf("the old root's files could not be read: %w", err)
+	}
+	if c.Fingerprint() != st.OldFingerprint {
+		return nil, errors.New("the old root's files do not match the record of the replacement")
+	}
+	return c, nil
+}
+
+// ReplacementRoots returns the old and the new root while a replacement is under way, whichever of them signs now.
+func (s *CAService) ReplacementRoots() (oldRoot, newRoot *ca.CA, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.replaceState()
+	if err != nil {
+		return nil, nil, err
+	}
+	if st == nil {
+		return nil, nil, ErrNoReplacement
+	}
+	if oldRoot, err = s.loadOld(st); err != nil {
+		return nil, nil, err
+	}
+	if newRoot, err = s.loadNext(st); err != nil {
+		return nil, nil, err
+	}
+	return oldRoot, newRoot, nil
+}
+
+// SwitchReplacement makes the new root the one that signs. From here on every certificate this controller signs, for an
+// approved request or for a service, comes from the new root; certificates the old root already signed keep working for
+// as long as devices trust the old root. The old root's key stays here until it is retired, so a planned replacement can
+// still go back (SwitchBack); a stolen-key replacement never can.
+func (s *CAService) SwitchReplacement(by string) (*ReplaceState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.standalone() {
+		return nil, ErrReplaceShared
+	}
+	st, err := s.replaceState()
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return nil, ErrNoReplacement
+	}
+	if st.Phase != ReplacePrepared {
+		return nil, fmt.Errorf("%w: the new root already signs", ErrConflict)
+	}
+	next, err := s.loadNext(st)
+	if err != nil {
+		return nil, err
+	}
+	st.Phase, st.SwitchedAt, st.SwitchedBy = ReplaceSwitched, time.Now().UTC(), by
+	if err := s.saveReplaceState(st); err != nil {
+		return nil, err
+	}
+	s.ca = next
+	return st, nil
+}
+
+// SwitchBack returns signing to the old root. It works only in a planned replacement and only before the old root is
+// retired: after a theft the old key is not to be used again.
+func (s *CAService) SwitchBack() (*ReplaceState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.standalone() {
+		return nil, ErrReplaceShared
+	}
+	st, err := s.replaceState()
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return nil, ErrNoReplacement
+	}
+	if st.Phase != ReplaceSwitched {
+		return nil, fmt.Errorf("%w: the new root has not started signing", ErrConflict)
+	}
+	if st.Mode == ReplaceStolen {
+		return nil, fmt.Errorf("%w: the old key was stolen, so it never signs again; go on with the new root", ErrConflict)
+	}
+	old, err := s.loadOld(st)
+	if err != nil {
+		return nil, err
+	}
+	st.Phase, st.SwitchedAt, st.SwitchedBy = ReplacePrepared, time.Time{}, ""
+	if err := s.saveReplaceState(st); err != nil {
+		return nil, err
+	}
+	s.ca = old
+	return st, nil
+}
+
+// switchedRoot is the root that signs after a restart when a replacement has switched: the new one, whatever else is in
+// the data directory. If the record cannot be read it fails instead of falling back to the old root, which may be the
+// stolen one. It returns nil, nil when no replacement has switched.
+func (s *CAService) switchedRoot() (*ca.CA, error) {
+	if !s.standalone() {
+		return nil, nil
+	}
+	st, err := s.replaceState()
+	if err != nil {
+		return nil, err
+	}
+	if st == nil || st.Phase != ReplaceSwitched {
+		return nil, nil
+	}
+	return s.loadNext(st)
 }

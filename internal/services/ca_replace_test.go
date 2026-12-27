@@ -1,6 +1,8 @@
 package services
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -167,4 +169,123 @@ func TestInvalidateUnusedTokensLeavesUsedOnes(t *testing.T) {
 	n, err = s.InvalidateUnusedTokens()
 	require.NoError(t, err)
 	assert.Zero(t, n, "calling it again changes nothing")
+}
+
+func signOne(t *testing.T, svc *CAService, name string) []byte {
+	t.Helper()
+	key, err := ca.NewKey()
+	require.NoError(t, err)
+	csr, err := ca.NewCSR(key, "n")
+	require.NoError(t, err)
+	r, err := svc.Submit(csr, "svc", []string{name}, nil, ca.UsageServer)
+	require.NoError(t, err)
+	r, err = svc.Approve(r.ID, "admin", 0)
+	require.NoError(t, err)
+	return []byte(r.Cert)
+}
+
+func verifiesAgainst(t *testing.T, certPEM []byte, root *ca.CA) bool {
+	t.Helper()
+	pool := x509.NewCertPool()
+	require.True(t, pool.AppendCertsFromPEM(root.CACertPEM()))
+	blk, _ := pem.Decode(certPEM)
+	require.NotNil(t, blk)
+	leaf, err := x509.ParseCertificate(blk.Bytes)
+	require.NoError(t, err)
+	_, err = leaf.Verify(x509.VerifyOptions{Roots: pool, DNSName: "grafana.home.arpa", KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
+	return err == nil
+}
+
+func TestSwitchMakesTheNewRootSignAndSurvivesARestart(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	dir := t.TempDir()
+	svc := NewCAService(db, dir)
+	old, err := svc.Init("Home CA")
+	require.NoError(t, err)
+	_, err = svc.SwitchReplacement("admin")
+	assert.ErrorIs(t, err, ErrNoReplacement)
+	_, err = svc.StartReplacement("admin", ReplacePlanned)
+	require.NoError(t, err)
+	next, err := svc.NextRoot()
+	require.NoError(t, err)
+
+	before := signOne(t, svc, "grafana.home.arpa")
+	assert.True(t, verifiesAgainst(t, before, old), "until the switch the old root signs")
+
+	st, err := svc.SwitchReplacement("admin")
+	require.NoError(t, err)
+	assert.Equal(t, ReplaceSwitched, st.Phase)
+	cur, err := svc.Get()
+	require.NoError(t, err)
+	assert.Equal(t, next.Fingerprint(), cur.Fingerprint())
+	after := signOne(t, svc, "grafana.home.arpa")
+	assert.True(t, verifiesAgainst(t, after, next))
+	assert.False(t, verifiesAgainst(t, after, old), "nothing new is signed by the old root")
+	assert.True(t, verifiesAgainst(t, before, old), "what the old root signed still verifies against it")
+
+	_, err = svc.SwitchReplacement("admin")
+	assert.ErrorIs(t, err, ErrConflict)
+	assert.ErrorIs(t, svc.AbortReplacement(), ErrConflict, "it cannot be dropped once it signs")
+
+	// The roots of the replacement are both still available, in their own order.
+	o, n, err := svc.ReplacementRoots()
+	require.NoError(t, err)
+	assert.Equal(t, old.Fingerprint(), o.Fingerprint())
+	assert.Equal(t, next.Fingerprint(), n.Fingerprint())
+
+	// A restart: a new service on the same data and database signs with the new root, not the old one in the folder.
+	again := NewCAService(db, dir)
+	got, err := again.Get()
+	require.NoError(t, err)
+	assert.Equal(t, next.Fingerprint(), got.Fingerprint())
+}
+
+func TestARestartWithADamagedRecordDoesNotFallBackToTheOldRoot(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	dir := t.TempDir()
+	svc := NewCAService(db, dir)
+	_, err := svc.Init("")
+	require.NoError(t, err)
+	_, err = svc.StartReplacement("admin", ReplaceStolen)
+	require.NoError(t, err)
+	_, err = svc.SwitchReplacement("admin")
+	require.NoError(t, err)
+	require.NoError(t, putSetting(db.DB(), nil, caReplaceSetting, "{not json"))
+
+	_, err = NewCAService(db, dir).Get()
+	require.Error(t, err, "the old root may be the stolen one: fail rather than sign with it")
+}
+
+func TestSwitchBackOnlyInAPlannedReplacement(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	svc := NewCAService(db, t.TempDir())
+	old, err := svc.Init("")
+	require.NoError(t, err)
+	_, err = svc.SwitchBack()
+	assert.ErrorIs(t, err, ErrNoReplacement)
+	_, err = svc.StartReplacement("admin", ReplacePlanned)
+	require.NoError(t, err)
+	_, err = svc.SwitchBack()
+	assert.ErrorIs(t, err, ErrConflict, "nothing to go back from yet")
+	_, err = svc.SwitchReplacement("admin")
+	require.NoError(t, err)
+
+	st, err := svc.SwitchBack()
+	require.NoError(t, err)
+	assert.Equal(t, ReplacePrepared, st.Phase)
+	cur, err := svc.Get()
+	require.NoError(t, err)
+	assert.Equal(t, old.Fingerprint(), cur.Fingerprint())
+	assert.NoError(t, svc.AbortReplacement(), "and it can be dropped again")
+
+	// After a theft the old key never signs again.
+	_, err = svc.StartReplacement("admin", ReplaceStolen)
+	require.NoError(t, err)
+	_, err = svc.SwitchReplacement("admin")
+	require.NoError(t, err)
+	_, err = svc.SwitchBack()
+	assert.ErrorIs(t, err, ErrConflict)
+	cur, err = svc.Get()
+	require.NoError(t, err)
+	assert.NotEqual(t, old.Fingerprint(), cur.Fingerprint())
 }

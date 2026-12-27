@@ -30,6 +30,8 @@ func replaceRouter(t *testing.T) *gin.Engine {
 	r.GET("/ca/replacement", h.ReplaceStatus)
 	r.POST("/ca/replacement", h.ReplaceStart)
 	r.DELETE("/ca/replacement", h.ReplaceAbort)
+	r.POST("/ca/replacement/switch", h.ReplaceSwitch)
+	r.POST("/ca/replacement/switch-back", h.ReplaceSwitchBack)
 	return r
 }
 
@@ -65,7 +67,7 @@ func TestReplacementRoutesAndDownloads(t *testing.T) {
 	assert.Equal(t, http.StatusOK, call(r, "GET", "/ca/certificate?which=next&format=der", "").Code)
 	assert.Contains(t, call(r, "GET", "/ca/certificate?which=next&format=mobileconfig", "").Body.String(), "com.apple.security.root")
 	assert.Equal(t, http.StatusBadRequest, call(r, "GET", "/ca/certificate?which=both&format=der", "").Code)
-	assert.Equal(t, http.StatusBadRequest, call(r, "GET", "/ca/certificate?which=old", "").Code)
+	assert.Equal(t, http.StatusBadRequest, call(r, "GET", "/ca/certificate?which=bogus", "").Code)
 
 	assert.Equal(t, http.StatusNoContent, call(r, "DELETE", "/ca/replacement", "").Code)
 	assert.Equal(t, http.StatusNotFound, call(r, "GET", "/ca/certificate?which=next", "").Code)
@@ -79,4 +81,44 @@ func TestReplacementStolenModeAndMalformedBody(t *testing.T) {
 	w := call(r, "POST", "/ca/replacement", `{"stolen":true}`)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), `"mode":"stolen"`)
+}
+
+func TestSwitchRoutesAndTheRootsAfterward(t *testing.T) {
+	r := replaceRouter(t)
+	require.Equal(t, http.StatusOK, call(r, "POST", "/ca", "{}").Code)
+	assert.Equal(t, http.StatusNotFound, call(r, "POST", "/ca/replacement/switch", "").Code, "nothing to switch to")
+	require.Equal(t, http.StatusCreated, call(r, "POST", "/ca/replacement", "{}").Code)
+	before := call(r, "GET", "/ca/certificate", "").Body.String()
+	assert.Equal(t, http.StatusConflict, call(r, "POST", "/ca/replacement/switch-back", "").Code)
+
+	w := call(r, "POST", "/ca/replacement/switch", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), `"phase":"switched"`)
+	assert.Equal(t, http.StatusConflict, call(r, "POST", "/ca/replacement/switch", "").Code)
+	assert.Equal(t, http.StatusConflict, call(r, "DELETE", "/ca/replacement", "").Code)
+
+	// The current root is now the new one; the old one is still handed out as old, and both together.
+	current := call(r, "GET", "/ca/certificate", "").Body.String()
+	assert.NotEqual(t, before, current)
+	old := call(r, "GET", "/ca/certificate?which=old", "")
+	assert.Equal(t, before, old.Body.String())
+	assert.Contains(t, old.Header().Get("Content-Disposition"), "pi-controller-ca-old.crt")
+	assert.Equal(t, current, call(r, "GET", "/ca/certificate?which=next", "").Body.String())
+	both := call(r, "GET", "/ca/certificate?which=both", "").Body.String()
+	assert.Equal(t, 2, strings.Count(both, "BEGIN CERTIFICATE"))
+	assert.True(t, strings.Index(both, strings.TrimSpace(before)) < strings.Index(both, strings.TrimSpace(current)), "old first, then new")
+	assert.NotContains(t, both, "PRIVATE KEY")
+
+	assert.Equal(t, http.StatusOK, call(r, "POST", "/ca/replacement/switch-back", "").Code)
+	assert.Equal(t, before, call(r, "GET", "/ca/certificate", "").Body.String())
+}
+
+func TestStolenSwitchCannotGoBack(t *testing.T) {
+	r := replaceRouter(t)
+	require.Equal(t, http.StatusOK, call(r, "POST", "/ca", "{}").Code)
+	require.Equal(t, http.StatusCreated, call(r, "POST", "/ca/replacement", `{"stolen":true}`).Code)
+	require.Equal(t, http.StatusOK, call(r, "POST", "/ca/replacement/switch", "").Code)
+	w := call(r, "POST", "/ca/replacement/switch-back", "")
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Contains(t, w.Body.String(), "never signs again")
 }
