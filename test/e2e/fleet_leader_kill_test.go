@@ -18,20 +18,26 @@ const (
 	secretRoute     = "/api/v1/fleet/secret/rotation"
 )
 
-// keyPhase reads how far a change (of the sign-in key or the fleet secret, by route) is, as one node sees it.
-func keyPhase(n *fleetNode, token, route string) (running bool, phase string) {
-	code, raw := n.call(http.MethodGet, route, token, nil)
+// phase reads how far a change (of the sign-in key or the fleet secret, by route) is, as one node sees it. A node that
+// does not answer with a status (it is catching up with the fleet, say) says nothing about the change: running and
+// phase are then both empty and known is false, so a caller never takes "no answer" for "the change is over". A token
+// made under a key that has since changed is refused (401): it is dropped, and the next call signs in again.
+func (f *realFleet) phase(n *fleetNode, route string) (running bool, phase string, known bool) {
+	code, raw := n.call(http.MethodGet, route, f.tokenOf(n), nil)
+	if code == http.StatusUnauthorized {
+		delete(f.tokens, n)
+	}
 	if code != http.StatusOK {
-		return false, ""
+		return false, "", false
 	}
 	var v struct {
 		Running bool   `json:"running"`
 		Phase   string `json:"phase"`
 	}
 	if json.Unmarshal(raw, &v) != nil {
-		return false, ""
+		return false, "", false
 	}
-	return v.Running, v.Phase
+	return v.Running, v.Phase, true
 }
 
 // startChangeOnTheLeader starts a change on whichever node leads and returns that node. A node
@@ -74,9 +80,8 @@ func (f *realFleet) startChangeOnTheLeader(t *testing.T, live []*fleetNode, rout
 // killWhen stops the node the moment its own view of the change reaches the phase.
 func killWhen(t *testing.T, f *realFleet, n *fleetNode, route, phase string) {
 	t.Helper()
-	token := f.tokenOf(n)
 	require.Eventually(t, func() bool {
-		running, got := keyPhase(n, token, route)
+		running, got, _ := f.phase(n, route)
 		return running && got == phase
 	}, 2*time.Minute, 50*time.Millisecond, "the change reaches %q on %s\n%s", phase, n.id, n.tail())
 	n.stop()
@@ -105,7 +110,7 @@ func TestTheLeaderIsKilledInTheMiddleOfAKeyChangeAndTheFleetFinishesIt(t *testin
 		// The two that are left elect a leader and keep the change on record, waiting for the one that is gone.
 		require.Eventually(t, func() bool {
 			for _, n := range rest {
-				if running, _ := keyPhase(n, f.tokenOf(n), signingKeyRoute); !running {
+				if running, _, known := f.phase(n, signingKeyRoute); !known || !running {
 					return false
 				}
 			}
@@ -117,7 +122,7 @@ func TestTheLeaderIsKilledInTheMiddleOfAKeyChangeAndTheFleetFinishesIt(t *testin
 		f.tokens = map[*fleetNode]string{}
 		require.Eventually(t, func() bool {
 			for _, n := range f.nodes {
-				if running, _ := keyPhase(n, f.tokenOf(n), signingKeyRoute); running {
+				if running, _, known := f.phase(n, signingKeyRoute); !known || running {
 					return false
 				}
 			}
@@ -162,7 +167,7 @@ func TestTheLeaderIsKilledInTheMiddleOfAFleetSecretChangeAndTheFleetFinishesIt(t
 	}
 	require.Eventually(t, func() bool {
 		for _, n := range rest {
-			if running, _ := keyPhase(n, f.tokenOf(n), secretRoute); !running {
+			if running, _, known := f.phase(n, secretRoute); !known || !running {
 				return false
 			}
 		}
@@ -173,7 +178,7 @@ func TestTheLeaderIsKilledInTheMiddleOfAFleetSecretChangeAndTheFleetFinishesIt(t
 	leader.waitReady(120 * time.Second)
 	require.Eventually(t, func() bool {
 		for _, n := range f.nodes {
-			if running, _ := keyPhase(n, f.tokenOf(n), secretRoute); running {
+			if running, _, known := f.phase(n, secretRoute); !known || running {
 				return false
 			}
 		}
@@ -183,9 +188,10 @@ func TestTheLeaderIsKilledInTheMiddleOfAFleetSecretChangeAndTheFleetFinishesIt(t
 	want := readKeyset(t, f.nodes[0])
 	assert.NotEqual(t, oldKeys.Secret, want.Secret, "the secret changed")
 	for _, n := range f.nodes {
-		k := readKeyset(t, n)
-		assert.Equal(t, 1, k.Count, "%s holds one generation", n.id)
-		assert.Equal(t, want.Secret, k.Secret, "%s holds the same secret as the others", n.id)
+		// A member drops the old generation when it retires it, which can be a moment after the record is gone.
+		require.Eventually(t, func() bool { return readKeyset(t, n).Count == 1 }, time.Minute, 500*time.Millisecond,
+			"%s holds one generation\n%s", n.id, n.tail())
+		assert.Equal(t, want.Secret, readKeyset(t, n).Secret, "%s holds the same secret as the others", n.id)
 	}
 	f.writeUser(f.nodes[2], "after-change")
 	for _, n := range f.nodes {

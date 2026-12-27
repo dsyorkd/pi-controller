@@ -20,6 +20,12 @@ refused. Without a `secret_file` anyone on the network can join the list, and
 the server logs a warning. Such a list is not trusted: its members are never
 published to DNS-SD as controllers (only this node is).
 
+A node tries its seeds when it starts and then again, for as long as one of them is not an online member: a node
+that started before its seeds, and two groups that a network split left apart, find each other again without a restart.
+The tries start 10 seconds apart and get further apart (up to 5 minutes) while a seed stays missing, and they write
+nothing to the log. After a long split, list at least one member of each side as a seed on every node; a seed that was
+removed for good is retried now and then, so take it out of `seeds` to stop that.
+
 `GET /api/v1/fleet/members` (viewer role) returns
 `{"enabled": true, "members": [{"name", "address", "port", "online", "self", "serves", "api_port", "version"}]}`.
 

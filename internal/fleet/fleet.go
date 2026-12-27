@@ -165,6 +165,83 @@ func Start(cfg Config) (*Fleet, error) {
 // many answered. An empty list is not an error: this node simply waits to be
 // found.
 func (f *Fleet) Join(seeds []string) (int, error) {
+	addrs := seedAddresses(seeds)
+	if len(addrs) == 0 {
+		return 0, nil
+	}
+	return f.list.Join(addrs)
+}
+
+// Rejoin keeps trying the seeds for as long as one of them is not an online member, so that a node that started before
+// its seeds (all of them restarting together, say) and two groups that were split by the network and each still have
+// members both find each other again. It starts at interval and doubles after each try that leaves a seed missing, up to
+// maxRejoinWait, so a seed that was removed for good costs one cheap try every few minutes and writes nothing to the log.
+// It does nothing while every seed is a member, and ends with Leave.
+func (f *Fleet) Rejoin(seeds []string, interval time.Duration) {
+	go func() {
+		wait := interval
+		for {
+			select {
+			case <-f.stop:
+				return
+			case <-time.After(wait):
+			}
+			if f.seedsMissing(seeds) == 0 {
+				wait = interval
+				continue
+			}
+			_, _ = f.Join(seeds) // the error is the same as at start; the next try comes later
+			if f.seedsMissing(seeds) == 0 {
+				wait = interval
+			} else if wait *= 2; wait > maxRejoinWait {
+				wait = maxRejoinWait
+			}
+		}
+	}()
+}
+
+// maxRejoinWait is the longest pause between two tries of Rejoin.
+const maxRejoinWait = 5 * time.Minute
+
+// seedsMissing counts the seeds that are neither this node nor an online member.
+func (f *Fleet) seedsMissing(seeds []string) int {
+	self := f.list.LocalNode()
+	known := map[string]bool{hostPort(self.Addr.String(), int(self.Port)): true}
+	for _, m := range f.list.Members() {
+		known[hostPort(m.Addr.String(), int(m.Port))] = true
+	}
+	missing := 0
+	for _, addr := range seedAddresses(seeds) {
+		if !seedKnown(addr, known) {
+			missing++
+		}
+	}
+	return missing
+}
+
+func hostPort(host string, port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
+
+// seedKnown says whether the seed (host:port, the host a name or an address) is one of the known addresses. A seed that
+// cannot be resolved right now counts as not known.
+func seedKnown(addr string, known map[string]bool) bool {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return true // not a usable seed: there is nothing to retry
+	}
+	ips, err := net.LookupHost(host)
+	if err != nil {
+		return false
+	}
+	for _, ip := range ips {
+		if known[net.JoinHostPort(ip, port)] {
+			return true
+		}
+	}
+	return false
+}
+
+// seedAddresses gives each seed ("host" or "host:port") as host:port, leaving out blanks.
+func seedAddresses(seeds []string) []string {
 	var addrs []string
 	for _, s := range seeds {
 		s = strings.TrimSpace(s)
@@ -176,30 +253,7 @@ func (f *Fleet) Join(seeds []string) (int, error) {
 		}
 		addrs = append(addrs, s)
 	}
-	if len(addrs) == 0 {
-		return 0, nil
-	}
-	return f.list.Join(addrs)
-}
-
-// Rejoin keeps trying the seeds, every interval, for as long as no other member is known. A node that started before
-// the others (all of them restarting together, say) would otherwise wait for ever for a join that happened once, at
-// start, while nobody was listening yet. It does nothing while another member is known, and ends with Leave.
-func (f *Fleet) Rejoin(seeds []string, interval time.Duration) {
-	go func() {
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-f.stop:
-				return
-			case <-t.C:
-				if len(f.list.Members()) <= 1 {
-					_, _ = f.Join(seeds) // still alone: the error is the same as at start, and the next tick tries again
-				}
-			}
-		}
-	}()
+	return addrs
 }
 
 // Members lists every node this one knows about, sorted by name.
