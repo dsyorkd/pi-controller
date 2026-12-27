@@ -28,6 +28,7 @@ type rotMember struct {
 	secretFile string
 	shared     *sharedSecrets
 	eng        *rotation.Engine
+	host       rotationHost
 	mu         sync.Mutex
 	applied    *fleetsecret.Keyset
 	resealed   int
@@ -100,6 +101,7 @@ func (m *rotMember) attach(t *testing.T) {
 			return m.node.ForceSnapshot()
 		},
 	}
+	m.host = host
 	m.eng = rotation.New(newRotationEnv(host))
 }
 
@@ -244,4 +246,44 @@ func TestApplyingAKeysetPutsTheNewGenerationFirstInEveryKeyring(t *testing.T) {
 	assert.Empty(t, s.older, "after the old generation is retired nothing is kept for it")
 	_, err = s.box.Open(old)
 	assert.Error(t, err)
+}
+
+// A leader that has not seen the newest record must not overwrite it: the claim carries what the caller read, and every
+// member compares that with what it holds when it applies the claim.
+func TestAClaimBuiltOnAnOlderRecordChangesNothing(t *testing.T) {
+	ms := newRotationGroup(t, 19580)
+	leader := leaderRot(ms)
+	require.NotNil(t, leader)
+	leader.attach(t)
+	env := newRotationEnv(leader.host)
+
+	first := rotation.Record{Epoch: 1, Nonce: "a", Phase: rotation.PhasePrepare}
+	require.NoError(t, env.ClaimRecord(nil, first))
+	second := first
+	second.Phase = rotation.PhaseSwitch
+	require.NoError(t, env.ClaimRecord(&first, second))
+
+	// A caller that still holds the first record, with the leader's own check bypassed (as a leader that is behind would
+	// have it), is refused by the claim itself and the stored record stays the second.
+	stale, err := encodeRecord(first)
+	require.NoError(t, err)
+	third, err := encodeRecord(rotation.Record{Epoch: 1, Nonce: "a", Phase: rotation.PhaseSnapshot})
+	require.NoError(t, err)
+	err = leader.node.ClaimExpecting(replicated.SecretRotationKey, third, &stale, services.ReplicateTimeout)
+	require.ErrorIs(t, err, replicated.ErrClaimed)
+	// A claim for "no record yet" is refused too while one exists.
+	err = leader.node.ClaimExpecting(replicated.SecretRotationKey, third, nil, services.ReplicateTimeout)
+	require.ErrorIs(t, err, replicated.ErrClaimed)
+
+	got, ok, err := env.Record()
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, rotation.PhaseSwitch, got.Phase)
+
+	// A follower cannot write the record at all.
+	for _, m := range ms {
+		if m != leader {
+			require.ErrorAs(t, m.node.ClaimExpecting(replicated.SecretRotationKey, third, nil, time.Second), new(replicated.ErrNotLeader))
+		}
+	}
 }
