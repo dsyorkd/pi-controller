@@ -30,6 +30,9 @@ const (
 	// NextStoredKey the new one while a change runs.
 	SharedStoredKey = "fleet.secrets_key"
 	NextStoredKey   = "fleet.secrets_key.next"
+	// NodeKeysRequiredKey says every member must have a pinned public key (setting fleet.nodekey.<id>, written by
+	// whichever member admits or renews a node: that member holds the CA's root key anyway).
+	NodeKeysRequiredKey = "fleet.nodekeys.required"
 	// CompromisedPrefix is followed by a node id: the fleet secret generation that was current when the node was
 	// removed as compromised. Until the fleet secret has moved past it, keys that node could read are not renewed.
 	CompromisedPrefix = "fleet.compromised."
@@ -45,6 +48,7 @@ var leaderOnlyKeys = map[string]bool{
 	StoredKeyChangeKey:  true,
 	SharedStoredKey:     true,
 	NextStoredKey:       true,
+	NodeKeysRequiredKey: true,
 }
 
 // GuardMemberRecords wraps a forward guard with the rules for the records above. A forwarded write is accepted only

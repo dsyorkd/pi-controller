@@ -38,6 +38,10 @@ type TLS struct {
 	// checkPeer), so one failed database read cannot cost the fleet its majority.
 	Revoked func(serial string) (bool, error)
 
+	// Pinned, when set, refuses a node certificate whose public key is not the one admitted for that node, whichever
+	// root signed it. It is checked beside Revoked, with the same rule when it cannot be answered.
+	Pinned func(c *x509.Certificate) error
+
 	mu   sync.RWMutex
 	node *Node
 }
@@ -74,6 +78,23 @@ func (t *TLS) checkRevoked(c *x509.Certificate, failOpen bool) error {
 	return nil
 }
 
+// checkPinned refuses a certificate whose key is not the admitted one. When the pin cannot be read, new connections
+// fail closed and the recheck of open ones fails open, as for the revoked list.
+func (t *TLS) checkPinned(c *x509.Certificate, failOpen bool) error {
+	if t.Pinned == nil {
+		return nil
+	}
+	err := t.Pinned(c)
+	if err != nil && failOpen && !errors.Is(err, ErrKeyNotAdmitted) {
+		return nil // the pin could not be read: keep the open connection
+	}
+	return err
+}
+
+// ErrKeyNotAdmitted is what a Pinned check answers when the certificate's key is definitely not the admitted one,
+// as opposed to the pin being unreadable.
+var ErrKeyNotAdmitted = errors.New("replicated: the peer's key was not admitted for its node id")
+
 // allowedPeer is the one check a peer must pass: a node identity the fleet
 // allows, with a certificate that has not been revoked.
 func (t *TLS) allowedPeer(cs tls.ConnectionState, allow func(id string) bool) error {
@@ -90,6 +111,9 @@ func (t *TLS) checkPeer(cs tls.ConnectionState, allow func(id string) bool, fail
 		return err
 	}
 	if err := t.checkRevoked(cs.PeerCertificates[0], failOpen); err != nil {
+		return err
+	}
+	if err := t.checkPinned(cs.PeerCertificates[0], failOpen); err != nil {
 		return err
 	}
 	id, _ := ca.NodeID(cs.PeerCertificates[0])
@@ -179,6 +203,9 @@ func (t *TLS) clientConfig(pool *x509.CertPool, host, dialed string) *tls.Config
 				return err
 			}
 			if err := t.checkRevoked(cs.PeerCertificates[0], false); err != nil {
+				return err
+			}
+			if err := t.checkPinned(cs.PeerCertificates[0], false); err != nil {
 				return err
 			}
 			if n := t.bound(); n != nil {

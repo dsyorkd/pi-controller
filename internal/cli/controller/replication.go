@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"crypto/x509"
 	"fmt"
 	"net"
 	"os"
@@ -122,6 +123,7 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		return nil, err
 	}
 	tc.Revoked = func(serial string) (bool, error) { return services.IsRevoked(db.DB(), serial) }
+	tc.Pinned = func(c *x509.Certificate) error { return services.CheckNodeKey(db.DB(), c) }
 	store := replicated.NewMultiStore(db.DB())
 	node, err := replicated.Start(replicated.Config{ID: id, Addr: addr, DataDir: dir, Store: store, Bootstrap: rc.Bootstrap, TLS: tc, Warn: func(m string) { log.Warn(m) }})
 	if err != nil {

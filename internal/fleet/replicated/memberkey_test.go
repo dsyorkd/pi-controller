@@ -28,6 +28,8 @@ func TestMemberRecordsCanBeWrittenOnlyByTheirOwnMember(t *testing.T) {
 		"the shared signing key":   {"pi-03", SharedSigningKey, false},
 		"the stored-key change":    {"pi-03", StoredKeyChangeKey, false},
 		"the shared stored key":    {"pi-03", SharedStoredKey, false},
+		"the pins-required flag":   {"pi-03", NodeKeysRequiredKey, false},
+		"a node's pinned key":      {"pi-03", "fleet.nodekey.pi-04", true},
 		"the next stored key":      {"pi-03", NextStoredKey, false},
 		"own stored-key ack":       {"pi-03", StoredKeyChangeAckPrefix + "pi-03", true},
 		"another's stored-key ack": {"pi-03", StoredKeyChangeAckPrefix + "pi-04", false},

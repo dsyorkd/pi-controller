@@ -128,6 +128,9 @@ func (s *CAService) SignRenewal(peer *x509.Certificate, csrPEM []byte) ([]byte, 
 	if revoked {
 		return nil, fmt.Errorf("%w: this certificate has been revoked", ErrUnauthorized)
 	}
+	if err := CheckNodeKey(s.db.DB(), peer); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnauthorized, err)
+	}
 	certPEM, err := root.Sign(csrPEM, ca.SignOptions{
 		Names: peer.DNSNames, IPs: peer.IPAddresses, URIs: []*url.URL{ca.NodeURI(id)},
 		TTL: NodeCertTTL, Usage: ca.UsageBoth,
@@ -142,6 +145,9 @@ func (s *CAService) SignRenewal(peer *x509.Certificate, csrPEM []byte) ([]byte, 
 		addr = peer.DNSNames[0]
 	}
 	if err := recordIssued(s.db.DB(), s.repl, certPEM, id, addr, "renewal"); err != nil {
+		return nil, err
+	}
+	if err := moveNodeKey(s.db.DB(), s.repl, peer, certPEM, id); err != nil {
 		return nil, err
 	}
 	return certPEM, nil
