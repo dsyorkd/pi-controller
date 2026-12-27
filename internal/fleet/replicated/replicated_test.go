@@ -24,6 +24,8 @@ type member struct {
 	db    *storage.Database
 	node  *Node
 	store MultiStore
+	// peers is the group this member was built in by threeNodes, so a write can go to whichever of them leads.
+	peers []*member
 }
 
 func newMember(t *testing.T, id, addr string, bootstrap bool) *member {
@@ -97,7 +99,55 @@ func threeNodes(t *testing.T, base int) (a, b, c *member) {
 		return false
 	}, 10*time.Second, 20*time.Millisecond, "the second node catches up")
 	addVoter(t, all, c)
+	for _, m := range all {
+		m.peers = all
+	}
+	// Return only once the group has settled. The test's election timeouts are a few tens of milliseconds, so on a
+	// busy runner a follower can miss a heartbeat and win an election right after the last voter joins; a test that
+	// then writes to `a` would be told the leader changed.
+	waitStableLeader(t, all)
 	return
+}
+
+// waitStableLeader waits until one member leads, every member names it as the leader, and that has held for a
+// full second of checks.
+func waitStableLeader(t *testing.T, members []*member) *member {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	var leader *member
+	held := 0
+	for time.Now().Before(deadline) {
+		var now *member
+		leaders := 0
+		for _, m := range members {
+			if m.node.IsLeader() {
+				now = m
+				leaders++
+			}
+		}
+		agreed := leaders == 1
+		if agreed {
+			for _, m := range members {
+				if m.node.Leader() != now.addr {
+					agreed = false
+				}
+			}
+		}
+		switch {
+		case !agreed:
+			held, leader = 0, nil
+		case now == leader:
+			held++
+		default:
+			held, leader = 1, now
+		}
+		if held >= 10 {
+			return leader
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("the group did not settle on one leader in 30s")
+	return nil
 }
 
 // addVoter makes m a voter through whichever of the members leads. With two voters a leader can step down when the new
@@ -131,7 +181,7 @@ func freeAddr(t *testing.T) string {
 func TestAWriteOnTheLeaderReachesEveryNode(t *testing.T) {
 	a, b, c := threeNodes(t, 18100)
 
-	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "netdata_url", Value: "http://10.0.0.5:19999"}, 5*time.Second))
+	mustApply(t, a, Command{Type: CmdSetSetting, Key: "netdata_url", Value: "http://10.0.0.5:19999"})
 
 	for _, m := range []*member{a, b, c} {
 		m := m
@@ -139,7 +189,7 @@ func TestAWriteOnTheLeaderReachesEveryNode(t *testing.T) {
 	}
 
 	// An update replaces the value everywhere.
-	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "netdata_url", Value: "http://10.0.0.6:19999"}, 5*time.Second))
+	mustApply(t, a, Command{Type: CmdSetSetting, Key: "netdata_url", Value: "http://10.0.0.6:19999"})
 	require.Eventually(t, func() bool { v, _ := c.setting("netdata_url"); return v == "http://10.0.0.6:19999" }, 5*time.Second, 50*time.Millisecond)
 }
 
@@ -156,13 +206,13 @@ func TestAFollowerRefusesWritesAndNamesTheLeader(t *testing.T) {
 
 func TestTheFleetKeepsWorkingAfterTheLeaderDies(t *testing.T) {
 	a, b, c := threeNodes(t, 18120)
-	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "before", Value: "1"}, 5*time.Second))
+	mustApply(t, a, Command{Type: CmdSetSetting, Key: "before", Value: "1"})
 	require.Eventually(t, func() bool { _, ok := c.setting("before"); return ok }, 5*time.Second, 50*time.Millisecond)
 
 	require.NoError(t, a.node.Close())
 
 	leader := waitLeader(t, b, c)
-	require.NoError(t, leader.node.Apply(Command{Type: CmdSetSetting, Key: "after", Value: "2"}, 5*time.Second))
+	mustApply(t, leader, Command{Type: CmdSetSetting, Key: "after", Value: "2"})
 	other := b
 	if leader == b {
 		other = c
@@ -229,4 +279,24 @@ func TestAGroupWithoutTLSIsRefusedUnlessATestAsksForIt(t *testing.T) {
 	_, err := Start(Config{ID: "a", Addr: "127.0.0.1:0", DataDir: filepath.Join(dir, "raft"), Store: NewMultiStore(nil), Bootstrap: true})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "TLS is required")
+}
+
+// A write made right after the leader steps down still lands, once. Leadership is moved on purpose here, the thing a
+// busy machine does by accident, and the write goes through the helper that follows the leader.
+func TestAWriteFollowsTheLeaderWhenItStepsDown(t *testing.T) {
+	a, b, c := threeNodes(t, 18170)
+	all := []*member{a, b, c}
+	first := waitStableLeader(t, all)
+	require.NoError(t, first.node.r.LeadershipTransfer().Error())
+	require.Eventually(t, func() bool { return !first.node.IsLeader() }, 10*time.Second, 20*time.Millisecond)
+
+	mustApply(t, first, Command{Type: CmdNodeUpsert, Node: pi("pi-09", "aa:00:00:00:00:09", "10.0.0.9")})
+	waitStableLeader(t, all)
+	for _, m := range all {
+		m := m
+		require.Eventually(t, func() bool { _, ok := m.nodeByMAC("aa:00:00:00:00:09"); return ok }, 5*time.Second, 50*time.Millisecond, m.id)
+		var count int64
+		m.db.DB().Model(&models.Node{}).Where("mac_address = ?", "aa:00:00:00:00:09").Count(&count)
+		assert.EqualValues(t, 1, count, "%s holds the node once", m.id)
+	}
 }

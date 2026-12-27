@@ -109,8 +109,9 @@ func TestNodesWithFleetCertificatesReplicateOverTLS(t *testing.T) {
 	serveForward(t, b, btc)
 	// AddVoter returns once b has caught up, so the next write has its majority.
 	require.NoError(t, a.node.AddVoter(b.id, b.addr))
+	a.peers, b.peers = []*member{a, b}, []*member{a, b}
 
-	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 5*time.Second))
+	mustApply(t, a, Command{Type: CmdSetSetting, Key: "k", Value: "v"})
 	require.Eventually(t, func() bool { v, ok := b.setting("k"); return ok && v == "v" }, 5*time.Second, 50*time.Millisecond)
 }
 

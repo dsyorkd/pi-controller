@@ -65,9 +65,7 @@ func onLeader(t *testing.T, members []*member, do func(*Node) error) {
 			if err = do(m.node); err == nil {
 				return
 			}
-			var nl ErrNotLeader
-			if !(errors.As(err, &nl) || errors.Is(err, ErrOutcomeUnknown) || errors.Is(err, raft.ErrNotLeader) ||
-				errors.Is(err, raft.ErrLeadershipLost) || strings.Contains(err.Error(), "not the leader")) {
+			if !leaderChanged(err) {
 				require.NoError(t, err) // a real failure, not a leader change
 			}
 		}
@@ -75,6 +73,13 @@ func onLeader(t *testing.T, members []*member, do func(*Node) error) {
 	}
 	require.NoError(t, err, "no leader accepted the change in 30s")
 	t.Fatal("no leader was elected in 30s")
+}
+
+// leaderChanged says whether err only means leadership moved while the command was being sent.
+func leaderChanged(err error) bool {
+	var nl ErrNotLeader
+	return errors.As(err, &nl) || errors.Is(err, ErrOutcomeUnknown) || errors.Is(err, raft.ErrNotLeader) ||
+		errors.Is(err, raft.ErrLeadershipLost) || strings.Contains(err.Error(), "not the leader")
 }
 
 func restartedFollower(t *testing.T, compactEvery, base int) {
