@@ -39,7 +39,7 @@ func newKeyGroup(t *testing.T, basePort int) *keyGroup {
 		box, err := fleetSecretBox(m.secretFile)
 		require.NoError(t, err)
 		m.shared.box = box
-		m.shared.attachKeychange()
+		m.shared.attachKeychange(nil)
 	}
 	require.NoError(t, g.leader().shared.publish(settingSharedJWT, g.leader().shared.jwtPath))
 	for _, m := range ms {

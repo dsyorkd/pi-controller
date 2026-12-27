@@ -140,7 +140,7 @@ func CompromisedChecklist(id string) []RenewStep {
 		{What: "Change the fleet secret, so that nothing written from now on can be opened with the copy " + id + " holds", How: "pi fleet secret rotate", Available: true},
 		{What: "Replace the root of the fleet's certificate authority if " + id + " could open its key (every serving node can unless holders were chosen); the removed node's certificates are revoked, but a copy of the root key would still sign", Available: false},
 		{What: "Replace the key that sign-ins are made with: it was on " + id + ". Change the fleet secret first; --now signs everyone out at once", How: "pi fleet keys rotate --signing --now", Available: true},
-		{What: "Replace the key that seals stored secrets: it was on " + id, Available: false},
+		{What: "Replace the key that seals stored secrets: it was on " + id + ". Change the fleet secret first; every member seals what it holds again", How: "pi fleet keys rotate --stored", Available: true},
 		{What: "Change every admin password, and delete join tokens that were not used", How: "the account page, or POST /api/v1/auth/password", Available: true},
 		{What: "Give new tokens to the agents and K3s clusters whose tokens " + id + " could read: register those nodes again", Available: false},
 		{What: "Wipe and reinstall the machine before it is used again", Available: true},

@@ -227,6 +227,19 @@ func sealAfterAdoption(db *gorm.DB, keyPath string, log logger.Interface, now ti
 		return err
 	}
 	sealed.Use(box)
+	if _, err := os.Stat(keyPath + services.OldKeySuffix); err == nil {
+		// This member held rows under its own key: they open through the kept key and are sealed again under the
+		// fleet's, then the kept key is removed. If that fails the file stays and is loaded at the next start.
+		if err := resealStored(db, box.CurrentKeyID()); err != nil {
+			return fmt.Errorf("seal this member's rows again under the fleet's key (its own key is kept in %s): %w", keyPath+services.OldKeySuffix, err)
+		}
+		box.DropOpenKeys()
+		if err := os.Remove(keyPath + services.OldKeySuffix); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		log.Info("This member's rows were sealed again under the fleet's key")
+		return finishSealing(db, log, now)
+	}
 	if err := db.Where("key = ?", sealCheckKey).Delete(&models.Setting{}).Error; err != nil {
 		return err
 	}
@@ -519,3 +532,6 @@ func runCopyExpiry(ctx context.Context, dataDir string, log logger.Interface) {
 func dropSealSettings(tx *gorm.DB) error {
 	return tx.Where("key IN ?", []string{sealedMarkerKey, sealCheckKey, sealCopyPendingKey}).Delete(&models.Setting{}).Error
 }
+
+// sealingActive says whether this member seals stored values with a key of its own.
+func sealingActive() bool { return sealed.Active() }

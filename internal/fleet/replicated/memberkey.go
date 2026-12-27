@@ -23,6 +23,13 @@ const (
 	SharedSigningKey = "fleet.jwt_secret"
 	// NextSigningKey is the new signing key while a change is under way, sealed the same way.
 	NextSigningKey = "fleet.jwt_secret.next"
+	// StoredKeyChangeKey and StoredKeyChangeAckPrefix are the same for the key that seals stored secrets.
+	StoredKeyChangeKey       = "fleet.keychange.stored"
+	StoredKeyChangeAckPrefix = "fleet.keychange.stored.ack."
+	// SharedStoredKey is the key that seals stored secrets, shared by every serving member (secrets.key), and
+	// NextStoredKey the new one while a change runs.
+	SharedStoredKey = "fleet.secrets_key"
+	NextStoredKey   = "fleet.secrets_key.next"
 	// CompromisedPrefix is followed by a node id: the fleet secret generation that was current when the node was
 	// removed as compromised. Until the fleet secret has moved past it, keys that node could read are not renewed.
 	CompromisedPrefix = "fleet.compromised."
@@ -35,6 +42,9 @@ var leaderOnlyKeys = map[string]bool{
 	SigningKeyChangeKey: true,
 	SharedSigningKey:    true,
 	NextSigningKey:      true,
+	StoredKeyChangeKey:  true,
+	SharedStoredKey:     true,
+	NextStoredKey:       true,
 }
 
 // GuardMemberRecords wraps a forward guard with the rules for the records above. A forwarded write is accepted only
@@ -58,7 +68,7 @@ func GuardMemberRecords(next ForwardGuard) ForwardGuard {
 }
 
 func checkMemberRecord(peerID, key string) error {
-	for _, prefix := range []string{MemberKeyPrefix, SecretAckPrefix, SigningKeyChangeAckPrefix} {
+	for _, prefix := range []string{MemberKeyPrefix, SecretAckPrefix, SigningKeyChangeAckPrefix, StoredKeyChangeAckPrefix} {
 		if strings.HasPrefix(key, prefix) {
 			if peerID == "" || strings.TrimPrefix(key, prefix) != peerID {
 				return fmt.Errorf("replicated: only member %q may change %s", strings.TrimPrefix(key, prefix), key)

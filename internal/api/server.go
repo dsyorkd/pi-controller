@@ -42,6 +42,7 @@ type Server struct {
 	caService       *services.CAService
 	secretRot       handlers.SecretRotator
 	keyChange       handlers.KeyChanger
+	storedKeyChange handlers.KeyChanger
 	compromised     handlers.CompromisedMarker
 	uiCert          *services.UICertService
 	enrol           *services.FleetEnrolService
@@ -152,6 +153,11 @@ func WithSecretRotation(r handlers.SecretRotator) Option {
 // WithKeyChange makes changing the sign-in signing key on a running fleet available to admins.
 func WithKeyChange(k handlers.KeyChanger) Option {
 	return func(s *Server) { s.keyChange = k }
+}
+
+// WithStoredKeyChange makes changing the key that seals stored secrets available to admins.
+func WithStoredKeyChange(k handlers.KeyChanger) Option {
+	return func(s *Server) { s.storedKeyChange = k }
 }
 
 // WithCompromisedMarker records, when a node is removed as compromised, which fleet secret generation was current.
@@ -399,6 +405,13 @@ func (s *Server) adminFleetRoutes(v1 *gin.RouterGroup) {
 		v1.POST("/fleet/keys/signing", s.requireRole("admin"), keys.Start)
 		v1.DELETE("/fleet/keys/signing", s.requireRole("admin"), keys.Abort)
 		v1.POST("/fleet/keys/signing/without", s.requireRole("admin"), keys.Without)
+	}
+	if s.storedKeyChange != nil {
+		keys := handlers.NewStoredKeyChangeHandler(s.storedKeyChange, s.logger)
+		v1.GET("/fleet/keys/stored", s.requireRole("admin"), keys.Status)
+		v1.POST("/fleet/keys/stored", s.requireRole("admin"), keys.Start)
+		v1.DELETE("/fleet/keys/stored", s.requireRole("admin"), keys.Abort)
+		v1.POST("/fleet/keys/stored/without", s.requireRole("admin"), keys.Without)
 	}
 	if s.enrol != nil {
 		v1.POST("/fleet/enrol-tokens", s.requireRole("admin"), handlers.NewEnrolHandler(s.enrol, s.logger).CreateToken)

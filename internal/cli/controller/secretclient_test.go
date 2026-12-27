@@ -186,11 +186,13 @@ func TestTheKeysCommandsAskForTheSigningKeyAndGoThroughTheAdminRoutes(t *testing
 	mux.HandleFunc("/api/v1/auth/login", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "tok-1"})
 	})
-	mux.HandleFunc("/api/v1/fleet/keys/signing", func(w http.ResponseWriter, r *http.Request) {
+	keysHandler := func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		calls = append(calls, strings.TrimSpace(r.Method+" "+r.URL.Path+" "+strings.TrimSpace(string(body))))
 		_, _ = w.Write([]byte(`{"running":true,"phase":"prepare","members":["a","b"],"late":["b"],"old_key_until":"the switch (members); everyone has to sign in again once the change is over","age_seconds":3}`))
-	})
+	}
+	mux.HandleFunc("/api/v1/fleet/keys/signing", keysHandler)
+	mux.HandleFunc("/api/v1/fleet/keys/stored", keysHandler)
 	srv := httptest.NewTLSServer(mux)
 	t.Cleanup(srv.Close)
 	cfgFile := filepath.Join(t.TempDir(), "c.yaml")
@@ -221,9 +223,26 @@ func TestTheKeysCommandsAskForTheSigningKeyAndGoThroughTheAdminRoutes(t *testing
 	assert.Contains(t, out, "the switch")
 	assert.Contains(t, out, "Waiting for: b")
 
-	_, err = run("status")
+	_, err = run("status", "--signing")
 	require.NoError(t, err)
-	_, err = run("abort")
+	_, err = run("abort", "--signing")
 	require.NoError(t, err)
 	assert.Equal(t, []string{`GET /api/v1/fleet/keys/signing`, `DELETE /api/v1/fleet/keys/signing`}, calls[1:])
+
+	calls = nil
+	out, err = run("status")
+	require.NoError(t, err)
+	assert.Equal(t, []string{`GET /api/v1/fleet/keys/signing`, `GET /api/v1/fleet/keys/stored`}, calls, "without a key named both are shown")
+	assert.Contains(t, out, "stored-secrets")
+
+	calls = nil
+	_, err = run("rotate", "--stored")
+	require.NoError(t, err)
+	_, err = run("rotate", "--stored", "--now")
+	require.Error(t, err, "--now is for the sign-in key")
+	_, err = run("abort")
+	require.Error(t, err, "abort has to name its key")
+	_, err = run("rotate", "--signing", "--stored")
+	require.Error(t, err, "one key at a time")
+	assert.Equal(t, []string{`POST /api/v1/fleet/keys/stored {"now":false}`}, calls)
 }

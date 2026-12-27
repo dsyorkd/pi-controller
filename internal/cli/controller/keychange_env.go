@@ -21,23 +21,51 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
 
-// signingKeyOwner is the owner written into the change's record, which is stored as a claim (see staged.Store).
-const signingKeyOwner = "fleet-signing-key-change"
-
 // signingKeyBytes is how many random bytes the new signing key is made of; the key is their hex text, like the one
 // EnsureSecretFile makes.
 const signingKeyBytes = 64
 
-// keychangeEnv is keychange.Env for the sign-in signing key, on top of the replicated settings, the jwt.secret file
-// and the running AuthManager.
-type keychangeEnv struct{ s *sharedSecrets }
+// keyKind says which shared key a change is about: the settings that carry it and how a new one is made.
+type keyKind struct {
+	name      string
+	owner     string // written into the record, which is stored as a claim (see staged.Store)
+	recordKey string
+	ackPrefix string
+	nextKey   string // the setting that holds the new key while a change runs
+	sharedKey string // the setting that holds the fleet's key
+	newKey    func() ([]byte, error)
+}
 
-func (e keychangeEnv) store() staged.Store {
-	return staged.Store{Owner: signingKeyOwner, Key: replicated.SigningKeyChangeKey, Node: e.s.node, Repl: e.s.repl,
+var (
+	signingKind = keyKind{name: "sign-in", owner: "fleet-signing-key-change", recordKey: replicated.SigningKeyChangeKey,
+		ackPrefix: replicated.SigningKeyChangeAckPrefix, nextKey: replicated.NextSigningKey, sharedKey: replicated.SharedSigningKey,
+		newKey: func() ([]byte, error) {
+			raw := make([]byte, signingKeyBytes)
+			_, err := rand.Read(raw)
+			return []byte(hex.EncodeToString(raw)), err
+		}}
+	storedKind = keyKind{name: "stored-secrets", owner: "fleet-stored-key-change", recordKey: replicated.StoredKeyChangeKey,
+		ackPrefix: replicated.StoredKeyChangeAckPrefix, nextKey: replicated.NextStoredKey, sharedKey: replicated.SharedStoredKey,
+		newKey: func() ([]byte, error) {
+			raw := make([]byte, 32)
+			_, err := rand.Read(raw)
+			return raw, err
+		}}
+)
+
+// keychangeBase is the part of keychange.Env that is the same for every key: the record, the acknowledgements and the
+// shared copies of the new key.
+type keychangeBase struct {
+	s    *sharedSecrets
+	kind keyKind
+}
+
+func (e keychangeBase) store() staged.Store {
+	return staged.Store{Owner: e.kind.owner, Key: e.kind.recordKey, Node: e.s.node, Repl: e.s.repl,
 		Setting: e.setting, Timeout: services.ReplicateTimeout}
 }
 
-func (e keychangeEnv) setting(key string) (string, bool, error) {
+func (e keychangeBase) setting(key string) (string, bool, error) {
 	var row models.Setting
 	err := e.s.db.DB().Where("key = ?", key).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -46,17 +74,14 @@ func (e keychangeEnv) setting(key string) (string, bool, error) {
 	return row.Value, err == nil, err
 }
 
-func (e keychangeEnv) nextPath() string { return e.s.jwtPath + ".next" }
+func (e keychangeBase) Self() string   { return e.s.memberID }
+func (e keychangeBase) IsLeader() bool { return e.s.node != nil && e.s.node.IsLeader() }
+func (e keychangeBase) Now() time.Time { return time.Now().UTC() }
+func (e keychangeBase) Barrier() error { return e.s.node.Barrier(staged.BarrierTimeout) }
 
-func (e keychangeEnv) Self() string   { return e.s.memberID }
-func (e keychangeEnv) IsLeader() bool { return e.s.node != nil && e.s.node.IsLeader() }
-func (e keychangeEnv) Now() time.Time { return time.Now().UTC() }
+func (e keychangeBase) Members() ([]string, error) { return e.s.node.MemberIDs() }
 
-func (e keychangeEnv) Barrier() error { return e.s.node.Barrier(staged.BarrierTimeout) }
-
-func (e keychangeEnv) Members() ([]string, error) { return e.s.node.MemberIDs() }
-
-func (e keychangeEnv) Record() (keychange.Record, bool, error) {
+func (e keychangeBase) Record() (keychange.Record, bool, error) {
 	var rec keychange.Record
 	found, err := e.store().Get(&rec)
 	if err != nil || !found {
@@ -65,17 +90,17 @@ func (e keychangeEnv) Record() (keychange.Record, bool, error) {
 	return rec, true, nil
 }
 
-func (e keychangeEnv) ClaimRecord(old *keychange.Record, next keychange.Record) error {
+func (e keychangeBase) ClaimRecord(old *keychange.Record, next keychange.Record) error {
 	if old == nil {
 		return e.store().Claim(nil, next)
 	}
 	return e.store().Claim(*old, next)
 }
 
-func (e keychangeEnv) DeleteRecord(old keychange.Record) error { return e.store().Delete(old) }
+func (e keychangeBase) DeleteRecord(old keychange.Record) error { return e.store().Delete(old) }
 
-func (e keychangeEnv) Ack(id string) (staged.Ack, bool, error) {
-	v, ok, err := e.setting(replicated.SigningKeyChangeAckPrefix + id)
+func (e keychangeBase) Ack(id string) (staged.Ack, bool, error) {
+	v, ok, err := e.setting(e.kind.ackPrefix + id)
 	if err != nil || !ok {
 		return staged.Ack{}, false, err
 	}
@@ -83,20 +108,23 @@ func (e keychangeEnv) Ack(id string) (staged.Ack, bool, error) {
 	return a, ok, nil // an unreadable acknowledgement counts as none
 }
 
-func (e keychangeEnv) PutAck(a staged.Ack) error {
-	return e.s.repl.Replicate(replicated.Command{Type: replicated.CmdSetSetting, Key: replicated.SigningKeyChangeAckPrefix + e.s.memberID, Value: a.String()})
+func (e keychangeBase) PutAck(a staged.Ack) error {
+	return e.s.repl.Replicate(replicated.Command{Type: replicated.CmdSetSetting, Key: e.kind.ackPrefix + e.s.memberID, Value: a.String()})
 }
 
-// Blocked says why the key may not be changed now.
-func (e keychangeEnv) Blocked() (string, error) {
-	if e.s.auth == nil || e.s.jwtPath == "" {
-		return "the sign-in key is set by the environment (PI_CONTROLLER_JWT_SECRET) on this node and cannot be changed from here", nil
-	}
-	if _, running, err := e.setting(replicated.SecretRotationKey); err != nil || running {
-		if err != nil {
+// commonBlocked is what stops any key change: another change of a key, a change of the fleet secret, or a node removed
+// as compromised while the fleet secret has not moved on since.
+func (e keychangeBase) commonBlocked() (string, error) {
+	for _, other := range []struct{ key, text string }{
+		{replicated.SecretRotationKey, "a change of the fleet secret is running; let it finish first"},
+		{replicated.SigningKeyChangeKey, "a change of the sign-in key is running; let it finish first"},
+		{replicated.StoredKeyChangeKey, "a change of the key that seals stored secrets is running; let it finish first"},
+	} {
+		if _, running, err := e.setting(other.key); err != nil {
 			return "", err
+		} else if running {
+			return other.text, nil
 		}
-		return "a change of the fleet secret is running; let it finish first", nil
 	}
 	keys, _, err := fleetsecret.LoadKeyset(e.s.secretFile)
 	if err != nil {
@@ -117,7 +145,7 @@ func (e keychangeEnv) Blocked() (string, error) {
 }
 
 // openShared opens a value sealed under the fleet secret, under any generation this member still holds.
-func (e keychangeEnv) openShared(sealed string) ([]byte, error) {
+func (e keychangeBase) openShared(sealed string) ([]byte, error) {
 	keys, _, err := fleetsecret.LoadKeyset(e.s.secretFile)
 	if err != nil {
 		return nil, err
@@ -139,26 +167,26 @@ func (e keychangeEnv) openShared(sealed string) ([]byte, error) {
 }
 
 // Make creates the new key and shares it, sealed under the fleet secret.
-func (e keychangeEnv) Make() error {
-	raw := make([]byte, signingKeyBytes)
-	if _, err := rand.Read(raw); err != nil {
+func (e keychangeBase) Make() error {
+	raw, err := e.kind.newKey()
+	if err != nil {
 		return err
 	}
 	box, err := fleetSecretBox(e.s.secretFile)
 	if err != nil {
 		return err
 	}
-	sealed, err := box.Seal(base64.StdEncoding.EncodeToString([]byte(hex.EncodeToString(raw))))
+	sealed, err := box.Seal(base64.StdEncoding.EncodeToString(raw))
 	if err != nil {
 		return err
 	}
-	return e.s.repl.Replicate(replicated.Command{Type: replicated.CmdSetSetting, Key: replicated.NextSigningKey, Value: sealed})
+	return e.s.repl.Replicate(replicated.Command{Type: replicated.CmdSetSetting, Key: e.kind.nextKey, Value: sealed})
 }
 
 // next is the new key. Its absence is an error: the record only exists after the key was shared, so a member that
 // cannot see it yet is behind and tries again.
-func (e keychangeEnv) next() ([]byte, error) {
-	sealed, ok, err := e.setting(replicated.NextSigningKey)
+func (e keychangeBase) next() ([]byte, error) {
+	sealed, ok, err := e.setting(e.kind.nextKey)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +194,64 @@ func (e keychangeEnv) next() ([]byte, error) {
 		return nil, errors.New("the new key has not reached this member yet")
 	}
 	return e.openShared(sealed)
+}
+
+// Finish makes the new key the fleet's key. The shared copy of the new key goes last, so a leader that fails halfway
+// finds the new key still there and repeats the first step.
+func (e keychangeBase) Finish() error {
+	if err := e.s.node.Barrier(staged.BarrierTimeout); err != nil {
+		return err
+	}
+	sealed, ok, err := e.setting(e.kind.nextKey)
+	if err != nil || !ok {
+		return err // already finished by an earlier attempt
+	}
+	if err := e.s.repl.Replicate(replicated.Command{Type: replicated.CmdSetSetting, Key: e.kind.sharedKey, Value: sealed}); err != nil {
+		return err
+	}
+	return e.s.repl.Replicate(replicated.Command{Type: replicated.CmdDeleteSetting, Key: e.kind.nextKey})
+}
+
+// dropAbandoned removes a new key that was shared but never used. Leader only.
+func (e keychangeBase) dropAbandoned() error {
+	if _, ok, err := e.setting(e.kind.nextKey); err != nil || !ok {
+		return err
+	}
+	// A leader that has not applied everything yet may not have seen the record: wait for it, then look again.
+	if err := e.s.node.Barrier(staged.BarrierTimeout); err != nil {
+		return err
+	}
+	if _, running, err := e.Record(); err != nil || running {
+		return err
+	}
+	return e.s.repl.Replicate(replicated.Command{Type: replicated.CmdDeleteSetting, Key: e.kind.nextKey})
+}
+
+// keychangeRunning says whether a change of this kind of key is under way, as this member sees it.
+func (e keychangeBase) running() bool {
+	_, ok, err := e.setting(e.kind.recordKey)
+	return err != nil || ok
+}
+
+// keychangeEnv is keychange.Env for the sign-in signing key, on top of the replicated settings, the jwt.secret file
+// and the running AuthManager.
+type keychangeEnv struct{ keychangeBase }
+
+func newSigningEnv(s *sharedSecrets) keychangeEnv {
+	return keychangeEnv{keychangeBase{s: s, kind: signingKind}}
+}
+
+func (e keychangeEnv) nextPath() string { return e.s.jwtPath + ".next" }
+
+// Reseal does nothing: the signing key protects nothing that is stored.
+func (e keychangeEnv) Reseal() error { return nil }
+
+// Blocked says why the key may not be changed now.
+func (e keychangeEnv) Blocked() (string, error) {
+	if e.s.auth == nil || e.s.jwtPath == "" {
+		return "the sign-in key is set by the environment (PI_CONTROLLER_JWT_SECRET) on this node and cannot be changed from here", nil
+	}
+	return e.commonBlocked()
 }
 
 func (e keychangeEnv) Accept() error {
@@ -218,22 +304,6 @@ func containsKey(list [][]byte, key []byte) bool {
 	return false
 }
 
-// Finish makes the new key the fleet's key. The shared copy of the new key goes last, so a leader that fails halfway
-// finds the new key still there and repeats the first step.
-func (e keychangeEnv) Finish() error {
-	if err := e.s.node.Barrier(staged.BarrierTimeout); err != nil {
-		return err
-	}
-	sealed, ok, err := e.setting(replicated.NextSigningKey)
-	if err != nil || !ok {
-		return err // already finished by an earlier attempt
-	}
-	if err := e.s.repl.Replicate(replicated.Command{Type: replicated.CmdSetSetting, Key: replicated.SharedSigningKey, Value: sealed}); err != nil {
-		return err
-	}
-	return e.s.repl.Replicate(replicated.Command{Type: replicated.CmdDeleteSetting, Key: replicated.NextSigningKey})
-}
-
 // Settle runs when no change is running. Every member goes back to the fleet's key alone and forgets the extra one; the
 // leader also removes a new key that was shared but never used.
 func (e keychangeEnv) Settle() error {
@@ -272,22 +342,10 @@ func (e keychangeEnv) Settle() error {
 	return nil
 }
 
-func (e keychangeEnv) dropAbandoned() error {
-	if _, ok, err := e.setting(replicated.NextSigningKey); err != nil || !ok {
-		return err
-	}
-	// A leader that has not applied everything yet may not have seen the record: wait for it, then look again.
-	if err := e.s.node.Barrier(staged.BarrierTimeout); err != nil {
-		return err
-	}
-	if _, running, err := e.Record(); err != nil || running {
-		return err
-	}
-	return e.s.repl.Replicate(replicated.Command{Type: replicated.CmdDeleteSetting, Key: replicated.NextSigningKey})
-}
+// keychangeRunning says whether a change of the signing key is under way, as this member sees it.
+func (s *sharedSecrets) keychangeRunning() bool { return newSigningEnv(s).running() }
 
-// running says whether a change of the signing key is under way, as this member sees it.
-func (s *sharedSecrets) keychangeRunning() bool {
-	_, ok, err := keychangeEnv{s}.setting(replicated.SigningKeyChangeKey)
-	return err != nil || ok
+// anyKeychangeRunning says whether a change of either shared key is under way.
+func (s *sharedSecrets) anyKeychangeRunning() bool {
+	return newSigningEnv(s).running() || newStoredEnv(s).running()
 }
