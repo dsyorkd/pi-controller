@@ -119,7 +119,7 @@ func (g *keyGroup) runUntilDone(t *testing.T, before func(round int), check func
 	}
 }
 
-func TestTheSigningKeyChangesOnARealGroupWithoutSigningAnyoneOut(t *testing.T) {
+func TestTheSigningKeyChangesOnARealGroupAndMembersNeverRefuseEachOther(t *testing.T) {
 	g := newKeyGroup(t, 19640)
 	old := g.token(t, g.ms[1])
 	for _, m := range g.ms {
@@ -136,7 +136,7 @@ func TestTheSigningKeyChangesOnARealGroupWithoutSigningAnyoneOut(t *testing.T) {
 		}
 	}, func() {
 		for _, m := range g.ms {
-			assert.True(t, accepts(m, old), "%s must still accept a sign-in made before the change", m.id)
+			assert.True(t, accepts(m, old), "%s must still accept a token made before the change while it runs", m.id)
 		}
 	})
 	require.True(t, switched, "the change went through the switch")
@@ -162,7 +162,7 @@ func TestTheSigningKeyChangesOnARealGroupWithoutSigningAnyoneOut(t *testing.T) {
 	}
 }
 
-func TestTheSigningKeyChangedNowSignsEveryoneOutAtTheSwitch(t *testing.T) {
+func TestTheSigningKeyChangedNowDropsTheOldKeyAtTheSwitch(t *testing.T) {
 	g := newKeyGroup(t, 19700)
 	old := g.token(t, g.ms[0])
 	require.NoError(t, g.leader().shared.keys.Load().Start(keychange.StartOptions{Now: true}))

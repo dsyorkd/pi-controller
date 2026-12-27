@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTheSigningKeyIsChangedWithoutSigningAnyoneOutUntilTheOldKeyRetires(t *testing.T) {
+func TestTheOldSigningKeyIsAcceptedOnlyUntilItRetires(t *testing.T) {
 	am := hardeningManager(t, DefaultAuthConfig())
 	oldKey, _ := am.Keys()
 	newKey := []byte(strings.Repeat("n", 40))
@@ -18,7 +18,7 @@ func TestTheSigningKeyIsChangedWithoutSigningAnyoneOutUntilTheOldKeyRetires(t *t
 
 	am.SetKeys(newKey, oldKey) // the switch: sign with the new key, still accept the old one
 	_, err = am.ValidateToken(old)
-	require.NoError(t, err, "a sign-in made before the switch still works")
+	require.NoError(t, err, "a token made before the switch still works until the old key retires")
 	fresh, err := am.GenerateToken("u1", RoleAdmin, TokenTypeAccess)
 	require.NoError(t, err)
 	_, err = am.ValidateToken(fresh)

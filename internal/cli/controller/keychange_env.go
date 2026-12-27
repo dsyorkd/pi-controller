@@ -52,6 +52,8 @@ func (e keychangeEnv) Self() string   { return e.s.memberID }
 func (e keychangeEnv) IsLeader() bool { return e.s.node != nil && e.s.node.IsLeader() }
 func (e keychangeEnv) Now() time.Time { return time.Now().UTC() }
 
+func (e keychangeEnv) Barrier() error { return e.s.node.Barrier(staged.BarrierTimeout) }
+
 func (e keychangeEnv) Members() ([]string, error) { return e.s.node.MemberIDs() }
 
 func (e keychangeEnv) Record() (keychange.Record, bool, error) {

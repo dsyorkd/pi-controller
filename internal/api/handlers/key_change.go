@@ -15,7 +15,7 @@ import (
 
 // KeyChanger is what the routes need from the controller to change the sign-in signing key on a running fleet.
 type KeyChanger interface {
-	// Start begins a change; now signs everyone out at the switch instead of letting the old key age out.
+	// Start begins a change; now drops the old key at the switch instead of keeping it until the change finishes.
 	Start(now bool) error
 	Status() (keychange.Status, error)
 	Abort() error
@@ -34,7 +34,7 @@ func NewKeyChangeHandler(k KeyChanger, log logger.Interface) *KeyChangeHandler {
 }
 
 type keyStartRequest struct {
-	// Now drops the old key at the switch: everyone is signed out. Use it after a compromise.
+	// Now drops the old key at the switch, not when the change finishes. Use it after a compromise.
 	Now bool `json:"now"`
 }
 
@@ -58,9 +58,9 @@ func keyView(st keychange.Status) keyStatusView {
 	v := keyStatusView{Running: true, Phase: string(st.Phase), Members: st.Members, Late: st.Late, Now: st.Now,
 		AgeSeconds: int64(st.Age / time.Second), Overdue: st.Overdue}
 	if st.Now {
-		v.OldKeyUntil = "the switch: everyone is signed out then"
+		v.OldKeyUntil = "the switch (members that have not switched yet refuse tokens made after it, and the other way round, until they have); everyone has to sign in again once the change is over"
 	} else {
-		v.OldKeyUntil = "the change finishes: sign-ins made before it keep working until then"
+		v.OldKeyUntil = "the change finishes; everyone has to sign in again then"
 	}
 	if st.Overdue {
 		v.OverdueAfter = staged.OverdueAfter.String()

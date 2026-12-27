@@ -60,7 +60,7 @@ func TestTheSigningKeyStatusSaysWhenTheOldKeyStopsAndNeverShowsAKey(t *testing.T
 	assert.Contains(t, body, `"late":["b"]`)
 	assert.Contains(t, body, `"overdue":true`)
 	f.status.Now = true
-	assert.Contains(t, keyCall(t, f, http.MethodGet, "/k", "").Body.String(), "everyone is signed out")
+	assert.Contains(t, keyCall(t, f, http.MethodGet, "/k", "").Body.String(), "the switch")
 	assert.Contains(t, keyCall(t, &fakeKeys{}, http.MethodGet, "/k", "").Body.String(), `"running":false`)
 }
 

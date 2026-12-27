@@ -64,8 +64,9 @@ func (m *member) DeleteRecord(old Record) error {
 	return nil
 }
 
-func (m *member) Make() error   { m.g.next = true; m.g.made++; return nil }
-func (m *member) Accept() error { m.accepts = true; return nil }
+func (m *member) Barrier() error { return nil }
+func (m *member) Make() error    { m.g.next = true; m.g.made++; return nil }
+func (m *member) Accept() error  { m.accepts = true; return nil }
 func (m *member) Use(drop bool) error {
 	if m.failUse != nil {
 		return m.failUse
@@ -253,3 +254,19 @@ func TestAnAcknowledgementOfAnEarlierAttemptCountsForNothing(t *testing.T) {
 		t.Fatal("an old attempt's acknowledgement was counted")
 	}
 }
+
+func TestTheLeaderCatchesUpBeforeItLooksAtWhatBlocksAChange(t *testing.T) {
+	g, ms, _ := fleet(t, "a", "b")
+	order := &orderEnv{member: ms["a"]}
+	require.NoError(t, New(order).Start(StartOptions{}))
+	require.Equal(t, []string{"barrier", "blocked"}, order.calls[:2], "the barrier comes before the check")
+	require.NotNil(t, g.rec)
+}
+
+type orderEnv struct {
+	*member
+	calls []string
+}
+
+func (o *orderEnv) Barrier() error           { o.calls = append(o.calls, "barrier"); return nil }
+func (o *orderEnv) Blocked() (string, error) { o.calls = append(o.calls, "blocked"); return "", nil }

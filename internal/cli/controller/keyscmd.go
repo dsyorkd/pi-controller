@@ -56,9 +56,10 @@ func newKeysRotateCommand() *cobra.Command {
 		Use:   "rotate --signing [--now]",
 		Short: "Change the key that sign-ins are made with (admin sign-in; run it against the node that leads)",
 		Long: `Makes a new sign-in key, shares it with every member sealed under the fleet secret, and switches the members to
-it in steps. Until the change finishes the old key is still accepted, so people who are signed in stay signed in.
+it in steps. When it finishes the old key is dropped everywhere, so everyone has to sign in again. Until then the old key is
+still accepted: that only avoids errors while members switch at different moments, it does not keep anyone signed in.
 
---now drops the old key at the switch instead: everyone is signed out and has to sign in again. Use it after a node was
+--now drops the old key at the switch instead of when the change finishes. Use it after a node was
 lost or taken over, because a copy of the old key would sign in as anyone. It is refused while a node removed as
 compromised is still waiting for the fleet secret to be changed (` + "`fleet secret rotate`" + `).
 

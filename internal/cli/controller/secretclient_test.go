@@ -189,7 +189,7 @@ func TestTheKeysCommandsAskForTheSigningKeyAndGoThroughTheAdminRoutes(t *testing
 	mux.HandleFunc("/api/v1/fleet/keys/signing", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		calls = append(calls, strings.TrimSpace(r.Method+" "+r.URL.Path+" "+strings.TrimSpace(string(body))))
-		_, _ = w.Write([]byte(`{"running":true,"phase":"prepare","members":["a","b"],"late":["b"],"old_key_until":"the switch: everyone is signed out then","age_seconds":3}`))
+		_, _ = w.Write([]byte(`{"running":true,"phase":"prepare","members":["a","b"],"late":["b"],"old_key_until":"the switch (members); everyone has to sign in again once the change is over","age_seconds":3}`))
 	})
 	srv := httptest.NewTLSServer(mux)
 	t.Cleanup(srv.Close)
@@ -218,7 +218,7 @@ func TestTheKeysCommandsAskForTheSigningKeyAndGoThroughTheAdminRoutes(t *testing
 	out, err := run("rotate", "--signing", "--now")
 	require.NoError(t, err)
 	assert.Equal(t, []string{`POST /api/v1/fleet/keys/signing {"now":true}`}, calls)
-	assert.Contains(t, out, "everyone is signed out")
+	assert.Contains(t, out, "the switch")
 	assert.Contains(t, out, "Waiting for: b")
 
 	_, err = run("status")

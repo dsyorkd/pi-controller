@@ -7,7 +7,8 @@
 //	prepare: the new key is published to the members, sealed under the fleet secret. Each member accepts it but does not
 //	         use it yet and says so.
 //	switch:  once every member has accepted it, each member starts using the new key and, unless the change was started
-//	         with Now, goes on accepting the old one so that people who are signed in stay signed in.
+//	         with Now, goes on accepting the old one until the change finishes, so that members that switch at different moments do not refuse each other
+//	         (everyone has to sign in again once the change is over).
 //
 // When every member has switched the leader finishes: the new key becomes the fleet's key, the old one is dropped on
 // every member and the record is removed. A change may be abandoned until the switch phase starts; after that it can
@@ -72,6 +73,8 @@ type Env interface {
 	Now() time.Time
 	// Members lists the members now in the group.
 	Members() ([]string, error)
+	// Barrier waits until this member has applied everything the group committed so far. Leader only.
+	Barrier() error
 	// Blocked says why a change may not start now, or "" when it may.
 	Blocked() (string, error)
 
@@ -106,7 +109,7 @@ func New(env Env) *Engine { return &Engine{env: env} }
 
 // StartOptions say how a change begins.
 type StartOptions struct {
-	// Now drops the old key as soon as the switch happens, so everyone is signed out. For after a compromise.
+	// Now drops the old key as soon as the switch happens, not when the change finishes. For after a compromise.
 	Now bool
 }
 
@@ -116,6 +119,10 @@ func (e *Engine) Start(opts StartOptions) error {
 	defer e.mu.Unlock()
 	if !e.env.IsLeader() {
 		return ErrNotLeader
+	}
+	// Wait until this leader has applied everything the group committed, so a fresh mark or record is not missed.
+	if err := e.env.Barrier(); err != nil {
+		return err
 	}
 	if _, ok, err := e.env.Record(); err != nil {
 		return err
