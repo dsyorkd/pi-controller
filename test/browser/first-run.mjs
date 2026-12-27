@@ -9,67 +9,20 @@
 // Needs the same setup as node-page.mjs (run.sh starts both). Settings from the environment: PI_URL,
 // PI_ADMIN_PASSWORD, PI_NODE_NAME (the joined node's name, default browser-node), PI_BROWSER, PI_SCREENSHOT.
 
-import { chromium } from "playwright-core";
+import { failed, finish, launch, newPage, nodeName, noSidewaysScroll, problem, signIn, step } from "./harness.mjs";
 
-const url = (process.env.PI_URL ?? "").replace(/\/$/, "");
-const password = process.env.PI_ADMIN_PASSWORD ?? "";
-const nodeName = process.env.PI_NODE_NAME ?? "browser-node";
-if (!url || !password) {
-  console.error("PI_URL and PI_ADMIN_PASSWORD are required");
-  process.exit(2);
-}
-
-const problems = [];
-const problem = (text) => {
-  problems.push(text);
-  console.error(`PROBLEM: ${text}`);
-};
-
-const browser = await chromium.launch({
-  executablePath: process.env.PI_BROWSER || undefined,
-  channel: process.env.PI_BROWSER ? undefined : "chrome",
-  args: ["--no-proxy-server"],
-});
+const browser = await launch();
 
 async function walk(label, viewport, mobile) {
   console.log(`${label} (${viewport.width}x${viewport.height})`);
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport, isMobile: mobile, hasTouch: mobile });
-  const page = await context.newPage();
-  page.setDefaultTimeout(20_000);
-  const at = (what) => `${label}: ${what}`;
-  // Pages are reached by clicking, as a person does: a full reload each time would trip the controller's rate limit.
-  // A missing favicon is not something a person sees.
-  const notIcon = (u) => !new URL(u).pathname.startsWith("/favicon");
-  page.on("response", (r) => {
-    if (r.status() >= 400 && notIcon(r.url())) problem(at(`${r.request().method()} ${new URL(r.url()).pathname} answered ${r.status()}`));
-  });
-  page.on("requestfailed", (r) => {
-    const why = r.failure()?.errorText ?? "failed";
-    if (why !== "net::ERR_ABORTED") problem(at(`${r.method()} ${new URL(r.url()).pathname} failed: ${why}`));
-  });
-  page.on("pageerror", (e) => problem(at(`uncaught error in the page: ${e.message}`)));
-  page.on("console", (m) => {
-    if (m.type() !== "error") return;
-    if (m.text().startsWith("Failed to load resource") && m.location().url) return; // reported by the response handler
-    problem(at(`console error: ${m.text()}`));
-  });
-  const noSidewaysScroll = async (where) => {
-    const { sw, cw } = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
-    if (sw > cw) problem(at(`${where} is ${sw}px wide on a ${cw}px screen`));
-  };
-  const step = (text) => console.log(`  - ${text}`);
+  const { context, page, at } = await newPage(browser, label, viewport, mobile);
+  const noScroll = (where) => noSidewaysScroll(page, at, where);
 
   try {
     step("sign in");
-    await page.goto(`${url}/`);
-    await page.waitForURL(/\/login/);
-    await noSidewaysScroll("the sign-in page");
-    await page.fill("input[autocomplete=username]", "admin");
-    await page.fill("input[type=password]", password);
-    await page.click("button[type=submit]");
-    await page.getByText("Your fleet").waitFor();
+    await signIn(page, () => noScroll("the sign-in page"));
     await page.getByText(nodeName).first().waitFor();
-    await noSidewaysScroll("the dashboard");
+    await noScroll("the dashboard");
 
     step("a new install greets the person, since this machine is the only node and nothing is built yet");
     await page.getByText("Welcome to Pi Controller").waitFor();
@@ -77,7 +30,7 @@ async function walk(label, viewport, mobile) {
     step("the Nodes page lists the node");
     await page.getByRole("link", { name: "Nodes", exact: true }).click();
     await page.locator(`a[href^="/nodes/"]:visible`, { hasText: nodeName }).first().waitFor();
-    await noSidewaysScroll("the Nodes page");
+    await noScroll("the Nodes page");
 
     // Below the small breakpoint the table is a list of cards, so there is no row to click.
     const row = page.locator("tbody tr:visible", { hasText: nodeName }).first();
@@ -98,13 +51,13 @@ async function walk(label, viewport, mobile) {
     for (const part of ["install.sh", "--server", "--token", "--pin"]) {
       if (!text.includes(part)) problem(at(`the install command has no ${part}: ${text.slice(0, 80)}`));
     }
-    await noSidewaysScroll("the Add a node page");
+    await noScroll("the Add a node page");
 
     step("the Projects page offers the first projects");
     await page.getByRole("link", { name: "Projects", exact: true }).click();
     await page.getByText("Your first Kubernetes cluster").first().waitFor();
     await page.getByText("Blink an LED").first().waitFor();
-    await noSidewaysScroll("the Projects page");
+    await noScroll("the Projects page");
 
     step("walk the Kubernetes project up to the build");
     await page.getByRole("link", { name: /Your first Kubernetes cluster/ }).first().click();
@@ -115,10 +68,9 @@ async function walk(label, viewport, mobile) {
     else await page.locator("select").selectOption({ index });
     await page.getByRole("button", { name: "Next" }).click();
     await page.getByRole("button", { name: "Build it" }).waitFor();
-    await noSidewaysScroll("the Review step");
+    await noScroll("the Review step");
   } catch (e) {
-    problem(at(`the test could not finish: ${e.message}`));
-    await page.screenshot({ path: process.env.PI_SCREENSHOT || "browser-failure.png", fullPage: true }).catch(() => {});
+    await failed(page, at, e);
   } finally {
     await context.close();
   }
@@ -131,8 +83,4 @@ try {
   await browser.close();
 }
 
-if (problems.length > 0) {
-  console.error(`\n${problems.length} problem(s)`);
-  process.exit(1);
-}
-console.log("\nthe first-run path works against a real controller and agent");
+finish("the first-run path works against a real controller and agent");

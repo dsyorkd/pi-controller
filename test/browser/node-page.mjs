@@ -15,28 +15,12 @@
 //   PI_SCREENSHOT        where to save a screenshot if the test fails
 
 import { readFileSync } from "node:fs";
-import { chromium } from "playwright-core";
+import { finish, launch, password, problem, url } from "./harness.mjs";
 
-const url = (process.env.PI_URL ?? "").replace(/\/$/, "");
-const password = process.env.PI_ADMIN_PASSWORD ?? "";
 const nodeId = process.env.PI_NODE_ID ?? "1";
 const hostsFile = process.env.PI_HOSTS_FILE ?? "/etc/hosts";
-if (!url || !password) {
-  console.error("PI_URL and PI_ADMIN_PASSWORD are required");
-  process.exit(2);
-}
 
-const problems = [];
-const problem = (text) => {
-  problems.push(text);
-  console.error(`PROBLEM: ${text}`);
-};
-
-const browser = await chromium.launch({
-  executablePath: process.env.PI_BROWSER || undefined,
-  channel: process.env.PI_BROWSER ? undefined : "chrome",
-  args: ["--no-proxy-server"],
-});
+const browser = await launch();
 const page = await (await browser.newContext({ ignoreHTTPSErrors: true })).newPage();
 page.setDefaultTimeout(20_000);
 
@@ -115,8 +99,4 @@ try {
   await browser.close();
 }
 
-if (problems.length > 0) {
-  console.error(`\n${problems.length} problem(s)`);
-  process.exit(1);
-}
-console.log("\nthe node page works against a real controller and agent");
+finish("the node page works against a real controller and agent");
