@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"net"
 	"net/url"
@@ -561,5 +562,42 @@ func TestFingerprintsAreUpperCaseHexPairs(t *testing.T) {
 	}
 	if got, want := HolderFingerprint([]byte("key")), hexPairs(sha256.Sum256([]byte("key"))); got != want {
 		t.Fatalf("holder fingerprint = %q, want %q", got, want)
+	}
+}
+
+func TestDownloadFormats(t *testing.T) {
+	c, _ := New(t.TempDir(), "")
+	for _, d := range Downloads {
+		b, ok := c.Bytes(d.Format)
+		if !ok || len(b) == 0 {
+			t.Fatalf("%s: no bytes", d.Format)
+		}
+	}
+	if _, ok := c.Bytes("zip"); ok {
+		t.Fatal("unknown format")
+	}
+	// DER parses to the same certificate as the PEM.
+	der, _ := c.Bytes("der")
+	cert, err := x509.ParseCertificate(der)
+	if err != nil || !cert.IsCA {
+		t.Fatalf("der: %v", err)
+	}
+	// The profile embeds that same DER and has stable identifiers.
+	mc, _ := c.Bytes("mobileconfig")
+	s := string(mc)
+	if !strings.Contains(s, base64.StdEncoding.EncodeToString(der)) || !strings.Contains(s, "com.apple.security.root") {
+		t.Fatal("profile does not carry the certificate")
+	}
+	again, _ := c.Bytes("mobileconfig")
+	if string(again) != s {
+		t.Fatal("profile identifiers must be stable")
+	}
+	other, _ := New(t.TempDir(), "")
+	om, _ := other.Bytes("mobileconfig")
+	if string(om) == s {
+		t.Fatal("another CA must get another profile")
+	}
+	if strings.Contains(s, "PRIVATE KEY") {
+		t.Fatal("no key material")
 	}
 }

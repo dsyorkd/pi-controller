@@ -41,6 +41,19 @@ func TestCAHandlerFlow(t *testing.T) {
 	assert.Equal(t, http.StatusOK, call(r, "POST", "/ca", "{}").Code)
 	assert.Contains(t, call(r, "GET", "/ca/certificate", "").Body.String(), "BEGIN CERTIFICATE")
 
+	// Other formats, each with a file name a phone or computer recognises.
+	for format, want := range map[string]string{
+		"der": "pi-controller-ca.cer", "mobileconfig": "pi-controller-ca.mobileconfig",
+		"chain": "pi-controller-ca-chain.pem", "pem": "pi-controller-ca.crt",
+	} {
+		w := call(r, "GET", "/ca/certificate?format="+format, "")
+		require.Equal(t, http.StatusOK, w.Code, format)
+		assert.Contains(t, w.Header().Get("Content-Disposition"), want, format)
+		assert.NotContains(t, w.Body.String(), "PRIVATE KEY", format)
+	}
+	assert.Contains(t, call(r, "GET", "/ca/certificate?format=mobileconfig", "").Body.String(), "com.apple.security.root")
+	assert.Equal(t, http.StatusBadRequest, call(r, "GET", "/ca/certificate?format=zip", "").Code)
+
 	key, _ := ca.NewKey()
 	csr, _ := ca.NewCSR(key, "n")
 	body, _ := json.Marshal(SubmitBody{CSR: string(csr), Label: "UI", Names: []string{"pi-03.fleet.lan"}, Usage: "server"})
