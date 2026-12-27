@@ -213,3 +213,22 @@ func TestAMemberPublishesItsKeyOnceAndWaitsQuietlyForALeader(t *testing.T) {
 	require.NoError(t, again.useMemberKey(cfg))
 	assert.Equal(t, s.memberKey, again.memberKey, "a restart keeps the same key")
 }
+
+// A member that holds only an older generation than the fleet is told how to get the current one.
+func TestAMemberOnAnOlderSecretIsToldToExportTheNewOne(t *testing.T) {
+	p := secretFile(t, keysetOldSecret)
+	box, err := fleetSecretBox(p)
+	require.NoError(t, err)
+	newBox, err := services.NewSecretBoxFromKey(fleetsecret.Derive([]byte(keysetNewSecret), sharedSecretsLabel))
+	require.NoError(t, err)
+	sealedValue, err := newBox.Seal(base64.StdEncoding.EncodeToString([]byte("signing-key")))
+	require.NoError(t, err)
+
+	s := &sharedSecrets{box: box, log: logger.Default(), secretFile: p}
+	err = s.adopt("shared.jwt", filepath.Join(t.TempDir(), "jwt.secret"), sealedValue)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "fleet secret export")
+	assert.Contains(t, err.Error(), p)
+	assert.NotContains(t, err.Error(), keysetOldSecret)
+	assert.NotContains(t, err.Error(), keysetNewSecret)
+}

@@ -329,7 +329,8 @@ func (s *sharedSecrets) adopt(setting, path, sealed string) error {
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("open the fleet's shared secret: %w", err)
+		return fmt.Errorf("open the fleet's shared secret: %w. If the fleet's secret was changed while this node was away (or it came back from an old backup), "+
+			"it holds an older one: get the current one from a healthy member with `pi fleet secret export`, put it in %s and restart", err, s.secretFile)
 	}
 	want, err := base64.StdEncoding.DecodeString(enc)
 	if err != nil {
