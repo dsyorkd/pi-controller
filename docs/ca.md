@@ -14,6 +14,14 @@ certificates you control, with no Let's Encrypt or DNS provider involved.
   request once approved.
 - Requests are shared settings, so they follow the fleet when replication is on.
 
+## The /trust page
+
+Every node that serves the UI also serves `/trust`, a page a phone or laptop opens to trust the CA. It needs no login, because the device has no account yet. It shows the CA's name, SHA-256 fingerprint and expiry, picks out the download that suits the device from its browser, and has a QR code of its own address so a phone can scan it from a laptop screen.
+
+It shows only what the CA's public certificate already says. It never reads or shows a private key, runs no scripts, and cannot be framed. Over plain HTTP the page itself could be swapped by someone on the network, so compare the fingerprint with the Certificates page before you install anything.
+
+On the Certificates page, "Trust this authority on your nodes" asks every ready node what it would change, shows the answers, and only after a tick adds the CA to each node's trusted list through the same audited change as the node page.
+
 ## Downloading the CA for your devices
 
 `GET /api/v1/ca/certificate?format=` (public, no login) offers the root certificate in the
