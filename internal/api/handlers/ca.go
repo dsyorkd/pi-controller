@@ -78,8 +78,9 @@ func caInfo(root *ca.CA) gin.H {
 // Certificate downloads the CA certificate (public: it holds no secret, and a
 // person checks its fingerprint before trusting it). ?format= picks pem (the
 // default), der, mobileconfig (iPhone, iPad, Mac) or chain (a CA file for
-// services). While the root is being replaced, ?which=next is the new root and
-// ?which=both is both (pem and chain only: a .cer or a profile holds one).
+// services). While the root is being replaced, ?which=next is the new root,
+// ?which=old the one it replaces and ?which=both is those two (pem and chain
+// only: a .cer or a profile holds one).
 func (h *CAHandler) Certificate(c *gin.Context) {
 	if !h.ready(c) {
 		return
@@ -91,8 +92,8 @@ func (h *CAHandler) Certificate(c *gin.Context) {
 		return
 	}
 	which := c.DefaultQuery("which", "current")
-	if which != "current" && which != "next" && which != "both" {
-		badRequest(c, "Unknown value for which: use current, next or both")
+	if which != "current" && which != "next" && which != "old" && which != "both" {
+		badRequest(c, "Unknown value for which: use current, next, old or both")
 		return
 	}
 	if which == "both" && format != "pem" && format != "chain" {
@@ -113,26 +114,31 @@ func (h *CAHandler) Certificate(c *gin.Context) {
 	c.Data(http.StatusOK, dl.ContentType, body)
 }
 
-// rootDownload picks the bytes and the file name for ?which=. It answers the request itself and returns nil when it
-// cannot give one. The new root's files carry "-next" so they never replace the current root's on a device.
+// rootDownload picks the bytes and the file name for ?which=: current is the root that signs now, next the new root of
+// a replacement, old the root it replaces, both those two. It answers the request itself and returns nil when it cannot
+// give one. The files carry "-next", "-old" or "-both" so they never replace the current root's on a device.
 func rootDownload(c *gin.Context, h *CAHandler, root *ca.CA, dl ca.Download, which string) ([]byte, string) {
 	if which == "current" {
 		body, _ := root.Bytes(dl.Format)
 		return body, dl.Filename
 	}
-	next, err := h.svc.NextRoot()
+	oldRoot, newRoot, err := h.svc.ReplacementRoots()
 	if err != nil {
-		respondServiceError(c, h.logger, err, caReplaceNoun, "Failed to load the new root")
+		respondServiceError(c, h.logger, err, caReplaceNoun, "Failed to load the roots of the replacement")
 		return nil, ""
 	}
-	name := strings.TrimSuffix(dl.Filename, filepath.Ext(dl.Filename)) + "-next" + filepath.Ext(dl.Filename)
-	if which == "next" {
-		body, _ := next.Bytes(dl.Format)
-		return body, name
+	stem, ext := strings.TrimSuffix(dl.Filename, filepath.Ext(dl.Filename)), filepath.Ext(dl.Filename)
+	switch which {
+	case "next":
+		body, _ := newRoot.Bytes(dl.Format)
+		return body, stem + "-next" + ext
+	case "old":
+		body, _ := oldRoot.Bytes(dl.Format)
+		return body, stem + "-old" + ext
 	}
-	both, _ := root.Bytes(dl.Format)
-	extra, _ := next.Bytes(dl.Format)
-	return append(append(both, '\n'), extra...), strings.TrimSuffix(dl.Filename, filepath.Ext(dl.Filename)) + "-both" + filepath.Ext(dl.Filename)
+	first, _ := oldRoot.Bytes(dl.Format)
+	second, _ := newRoot.Bytes(dl.Format)
+	return append(append(first, '\n'), second...), stem + "-both" + ext
 }
 
 // Init creates the CA when there is none (admin).

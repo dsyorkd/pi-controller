@@ -69,3 +69,31 @@ func (h *CAHandler) ReplaceAbort(c *gin.Context) {
 	}
 	c.Status(http.StatusNoContent)
 }
+
+// ReplaceSwitch makes the new root the one that signs (admin).
+func (h *CAHandler) ReplaceSwitch(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	st, err := h.svc.SwitchReplacement(decider(c))
+	if err != nil {
+		respondServiceError(c, h.logger, err, caReplaceNoun, "Failed to switch to the new root")
+		return
+	}
+	h.logger.WithField("new", st.NewFingerprint).Warn("The CA now signs with the new root")
+	c.JSON(http.StatusOK, st)
+}
+
+// ReplaceSwitchBack returns signing to the old root, in a planned replacement before the old root is retired (admin).
+func (h *CAHandler) ReplaceSwitchBack(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	st, err := h.svc.SwitchBack()
+	if err != nil {
+		respondServiceError(c, h.logger, err, caReplaceNoun, "Failed to go back to the old root")
+		return
+	}
+	h.logger.WithField("old", st.OldFingerprint).Warn("The CA signs with the old root again")
+	c.JSON(http.StatusOK, st)
+}
