@@ -77,11 +77,18 @@ func TestARenewalMovesThePinAndRefusesACallerWithAnotherKey(t *testing.T) {
 
 	rec, err := loadNodeKeys(svc.db.DB(), "pi-04")
 	require.NoError(t, err)
+	require.Len(t, rec.Keys, 2)
 	for _, k := range rec.Keys {
 		if k.SPKI == SPKIOf(old) {
-			assert.WithinDuration(t, time.Now().Add(renewalOverlap), k.Until, time.Minute)
+			assert.WithinDuration(t, old.NotAfter, k.Until, time.Second, "the old key lasts as long as its certificate")
 		}
 	}
+
+	// The renewal never reached the node: it still has only the old certificate and asks again over it.
+	again, err := svc.ca.SignRenewal(old, csr)
+	require.NoError(t, err, "the old key still renews, however long ago the first renewal was")
+	require.NoError(t, CheckNodeKey(svc.db.DB(), parseCertPEM(t, again)))
+	require.NoError(t, CheckNodeKey(svc.db.DB(), old))
 
 	// Someone holding only a copy of the root key cannot get a renewal for pi-04 either: its key is not the admitted one.
 	forged := signedFor(t, svc, "pi-04", "10.0.0.4")

@@ -22,9 +22,6 @@ const (
 	// NodeKeysRequiredKey says every member must have a pinned key: a member without one is refused. It is off until
 	// every current member has been pinned.
 	NodeKeysRequiredKey = replicated.NodeKeysRequiredKey
-	// renewalOverlap is how long the key a certificate had stays accepted after a renewal moved the node to a new one,
-	// so a connection or a restart in that moment is not refused.
-	renewalOverlap = 2 * time.Hour
 )
 
 // PinnedKey is one public key admitted for a node, and until when it is accepted.
@@ -95,7 +92,9 @@ func pinNodeKey(db *gorm.DB, repl Replicator, certPEM []byte, id, by string) err
 }
 
 // moveNodeKey is the pin's part of a renewal: the node proved it holds the pinned key (it connected with it), so the key
-// of the new certificate is admitted, and the key it had stays for a short overlap. A node with no pin is pinned.
+// of the new certificate is admitted. The key it had stays admitted until its own certificate runs out: if the new
+// certificate never reaches the node (a timeout, a stop at the wrong moment) the node still connects with the old
+// one and asks again, and a stolen copy of that key is covered by revoking the certificate. A node with no pin is pinned.
 func moveNodeKey(db *gorm.DB, repl Replicator, peer *x509.Certificate, fresh []byte, id string) error {
 	cert, err := certInfo(fresh)
 	if err != nil {
@@ -116,9 +115,6 @@ func moveNodeKey(db *gorm.DB, repl Replicator, peer *x509.Certificate, fresh []b
 	for _, k := range rec.Keys {
 		if k.SPKI == SPKIOf(cert) || !now.Before(k.Until) {
 			continue
-		}
-		if until := now.Add(renewalOverlap); until.Before(k.Until) {
-			k.Until = until
 		}
 		keep = append(keep, k)
 	}
