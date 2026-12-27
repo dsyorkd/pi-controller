@@ -129,8 +129,10 @@ type RenewStep struct {
 	What string `json:"what"`
 	// How is the command to run, empty when there is none yet.
 	How string `json:"how,omitempty"`
-	// Available is false for a step that has no command yet: the fleet is not clean until it is done some other way.
+	// Available is false for a step that cannot be done in this fleet yet: the fleet is not clean until it is done some other way.
 	Available bool `json:"available"`
+	// Limit says when the command cannot be used, in plain words.
+	Limit string `json:"limit,omitempty"`
 }
 
 // CompromisedChecklist lists what a removed node could read, and what has to be renewed before the fleet counts as clean.
@@ -138,7 +140,10 @@ type RenewStep struct {
 func CompromisedChecklist(id string) []RenewStep {
 	return []RenewStep{
 		{What: "Change the fleet secret, so that nothing written from now on can be opened with the copy " + id + " holds", How: "pi fleet secret rotate", Available: true},
-		{What: "Replace the root of the fleet's certificate authority if " + id + " could open its key (every serving node can unless holders were chosen); the removed node's certificates are revoked, but a copy of the root key would still sign", Available: false},
+		{What: "Replace the root of the fleet's certificate authority if " + id + " could open its key (every serving node can unless holders were chosen); the removed node's certificates are revoked, but a copy of the root key would still sign",
+			How:       "pi ca replace start --stolen",
+			Available: false,
+			Limit:     "This works only on a controller that keeps its root to itself. A fleet that shares the root (shared fleet data on) cannot replace it yet: the command is refused with a 409, and the fleet stays not clean until that is built."},
 		{What: "Replace the key that sign-ins are made with: it was on " + id + ". Change the fleet secret first; --now signs everyone out at once", How: "pi fleet keys rotate --signing --now", Available: true},
 		{What: "Replace the key that seals stored secrets: it was on " + id + ". Change the fleet secret first; every member seals what it holds again", How: "pi fleet keys rotate --stored", Available: true},
 		{What: "Change every admin password, and delete join tokens that were not used", How: "the account page, or POST /api/v1/auth/password", Available: true},

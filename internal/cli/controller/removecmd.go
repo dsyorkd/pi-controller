@@ -38,6 +38,7 @@ fleet counts as clean, and which of those steps have no command yet.`,
 					What      string `json:"what"`
 					How       string `json:"how"`
 					Available bool   `json:"available"`
+					Limit     string `json:"limit"`
 				} `json:"not_clean_until"`
 			}
 			if err := a.do(cmd.Context(), http.MethodDelete, path, nil, &out); err != nil {
@@ -53,6 +54,9 @@ fleet counts as clean, and which of those steps have no command yet.`,
 				switch {
 				case s.How != "":
 					fmt.Fprintf(w, "%d. %s\n   run: %s\n", i+1, s.What, s.How)
+					if s.Limit != "" {
+						fmt.Fprintf(w, "   note: %s\n", s.Limit)
+					}
 				case !s.Available:
 					fmt.Fprintf(w, "%d. %s\n   (no command for this yet)\n", i+1, s.What)
 				default:
