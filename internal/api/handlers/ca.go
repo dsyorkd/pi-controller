@@ -57,9 +57,17 @@ func (h *CAHandler) Info(c *gin.Context) {
 }
 
 // Certificate downloads the CA certificate (public: it holds no secret, and a
-// person checks its fingerprint before trusting it).
+// person checks its fingerprint before trusting it). ?format= picks pem (the
+// default), der, mobileconfig (iPhone, iPad, Mac) or chain (a CA file for
+// services).
 func (h *CAHandler) Certificate(c *gin.Context) {
 	if !h.ready(c) {
+		return
+	}
+	format := c.DefaultQuery("format", "pem")
+	dl, ok := ca.DownloadFor(format)
+	if !ok {
+		badRequest(c, "Unknown format: use pem, der, mobileconfig or chain")
 		return
 	}
 	root, err := h.svc.Get()
@@ -67,8 +75,10 @@ func (h *CAHandler) Certificate(c *gin.Context) {
 		respondServiceError(c, h.logger, err, "CA", "Failed to load the CA")
 		return
 	}
-	c.Header("Content-Disposition", `attachment; filename="pi-controller-ca.crt"`)
-	c.Data(http.StatusOK, "application/x-pem-file", root.CACertPEM())
+	body, _ := root.Bytes(dl.Format)
+	c.Header("Content-Disposition", `attachment; filename="`+dl.Filename+`"`)
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, dl.ContentType, body)
 }
 
 // Init creates the CA when there is none (admin).

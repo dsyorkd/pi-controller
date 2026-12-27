@@ -14,6 +14,29 @@ certificates you control, with no Let's Encrypt or DNS provider involved.
   request once approved.
 - Requests are shared settings, so they follow the fleet when replication is on.
 
+## Downloading the CA for your devices
+
+`GET /api/v1/ca/certificate?format=` (public, no login) offers the root certificate in the
+forms devices ask for. Always compare the fingerprint with the one on the Certificates page
+before you trust it.
+
+| `format` | File | For |
+| --- | --- | --- |
+| `pem` (default) | `pi-controller-ca.crt` | Linux, Firefox, most tools, Android |
+| `der` | `pi-controller-ca.cer` | Windows, macOS Keychain, Android |
+| `mobileconfig` | `pi-controller-ca.mobileconfig` | iPhone, iPad, Mac: opens as a profile |
+| `chain` | `pi-controller-ca-chain.pem` | the "CA file" setting of a service (Grafana, Prometheus, curl `--cacert`) |
+
+The fleet has one root. Certificates from a cluster's intermediate carry that intermediate
+with them, so the root is the whole chain a client needs. There is nothing to reach at check
+time (no revocation server), so a device that trusts the root keeps working when any part of
+your network, or the lab, is off.
+
+**iPhone and iPad**: open the `.mobileconfig` download, then Settings, Profile Downloaded,
+Install. Then the step people miss: Settings, General, About, Certificate Trust Settings, and
+switch on "Pi Controller CA". The profile shows as "Not Verified" because it is not signed
+by an Apple-known party; the fingerprint is how you know it is yours.
+
 ## Serving this node's UI with a CA certificate
 
 `POST /api/v1/ca/ui-cert` (admin) files a request, using the same key as `tls_key_file` when that is an
