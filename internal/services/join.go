@@ -312,3 +312,16 @@ func (s *JoinService) RegisterLocal(req JoinRequest) (*JoinResult, error) {
 	s.log.WithFields(map[string]interface{}{"node_id": result.Node.ID, "node": result.Node.Name}).Info("Local node registered")
 	return result, nil
 }
+
+// InvalidateUnusedTokens deletes every join token nobody has used yet and says how many there were. A stolen-key
+// replacement of the CA root calls it, because whoever took the key may have read a token that was never used.
+func (s *JoinService) InvalidateUnusedTokens() (int, error) {
+	if s.repl != nil {
+		return 0, fmt.Errorf("join tokens are shared across a fleet here: invalidating them is not built for that case")
+	}
+	res := s.db.DB().Where("used_at IS NULL").Delete(&models.JoinToken{})
+	if res.Error != nil {
+		return 0, errors.Wrap(res.Error, "failed to invalidate join tokens")
+	}
+	return int(res.RowsAffected), nil
+}

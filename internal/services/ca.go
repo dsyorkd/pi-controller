@@ -47,6 +47,8 @@ type CAService struct {
 	// joiner is set on a node that must never make a root of its own: with a
 	// shared fleet it takes the fleet's, and until that arrives it has none.
 	joiner bool
+	// onStolen runs when a stolen-key replacement starts (see ca_replace.go).
+	onStolen func() (int, error)
 }
 
 // SetJoiner marks this node as one that joins an existing fleet's CA rather than
