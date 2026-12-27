@@ -98,8 +98,7 @@ func restartedFollower(t *testing.T, compactEvery, base int) {
 	tcC := nodeTLS(t, fleetCA, root, "pi-05")
 	c := newTLSMember(t, "pi-05", addr(base+30), false, tcC, compact)
 	serveForward(t, c, tcC)
-	onLeader(t, []*member{a, b, c}, func(n *Node) error { return n.AddVoter(b.id, b.addr) })
-	onLeader(t, []*member{a, b, c}, func(n *Node) error { return n.AddVoter(c.id, c.addr) })
+	addVoters(t, []*member{a, b, c}, b, c)
 	require.Eventually(t, func() bool { return a.node.CaughtUp() && b.node.CaughtUp() && c.node.CaughtUp() }, 10*time.Second, 20*time.Millisecond)
 
 	// one follower goes down (the other two still have a majority); the leader

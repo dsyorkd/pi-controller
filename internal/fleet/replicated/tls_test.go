@@ -227,7 +227,7 @@ func leaderAndFollower(t *testing.T, base int) (leader, follower *member) {
 		if boot {
 			waitLeader(t, m)
 		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
+			addVoter(t, members, m)
 		}
 		members = append(members, m)
 	}
