@@ -310,8 +310,8 @@ config-example: ## Generate example configuration
 	@echo "api:" >> config/pi-controller.example.yaml
 	@echo "  host: \"0.0.0.0\"" >> config/pi-controller.example.yaml
 	@echo "  port: 8080" >> config/pi-controller.example.yaml
-	@echo "  read_timeout: \"30s\"" >> config/pi-controller.example.yaml
-	@echo "  write_timeout: \"30s\"" >> config/pi-controller.example.yaml
+	@echo "  read_timeout: \"60s\"" >> config/pi-controller.example.yaml
+	@echo "  write_timeout: \"60s\"" >> config/pi-controller.example.yaml
 	@echo "  cors_enabled: true" >> config/pi-controller.example.yaml
 	@echo "  auth_enabled: true" >> config/pi-controller.example.yaml
 	@echo "" >> config/pi-controller.example.yaml
