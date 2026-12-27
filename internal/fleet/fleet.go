@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/hashicorp/memberlist"
 )
@@ -73,6 +75,9 @@ type Fleet struct {
 	ring *memberlist.Keyring
 	// authenticated is true when gossip is encrypted with a shared secret.
 	authenticated bool
+	// stop ends the background retry of Rejoin.
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 // SetKeys changes the gossip keys of a running node: primary is the one it sends with, others are still accepted for
@@ -153,7 +158,7 @@ func Start(cfg Config) (*Fleet, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fleet: start gossip: %w", err)
 	}
-	return &Fleet{list: list, ring: ring, authenticated: len(cfg.SecretKey) > 0}, nil
+	return &Fleet{list: list, ring: ring, authenticated: len(cfg.SecretKey) > 0, stop: make(chan struct{})}, nil
 }
 
 // Join contacts any of the given nodes ("host" or "host:port") and returns how
@@ -177,6 +182,26 @@ func (f *Fleet) Join(seeds []string) (int, error) {
 	return f.list.Join(addrs)
 }
 
+// Rejoin keeps trying the seeds, every interval, for as long as no other member is known. A node that started before
+// the others (all of them restarting together, say) would otherwise wait for ever for a join that happened once, at
+// start, while nobody was listening yet. It does nothing while another member is known, and ends with Leave.
+func (f *Fleet) Rejoin(seeds []string, interval time.Duration) {
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-f.stop:
+				return
+			case <-t.C:
+				if len(f.list.Members()) <= 1 {
+					_, _ = f.Join(seeds) // still alone: the error is the same as at start, and the next tick tries again
+				}
+			}
+		}
+	}()
+}
+
 // Members lists every node this one knows about, sorted by name.
 func (f *Fleet) Members() []Member {
 	self := f.list.LocalNode().Name
@@ -192,6 +217,7 @@ func (f *Fleet) Members() []Member {
 
 // Leave tells the others this node is going away, then stops gossiping.
 func (f *Fleet) Leave() error {
+	f.stopOnce.Do(func() { close(f.stop) })
 	if err := f.list.Leave(0); err != nil {
 		return err
 	}

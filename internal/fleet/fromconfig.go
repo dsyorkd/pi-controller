@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
@@ -46,5 +47,9 @@ func StartFromConfig(cfg *config.Config, name string, meta Meta, extraSeeds []st
 	} else if n > 0 {
 		log.WithField("nodes", n).Info("Fleet: joined")
 	}
+	f.Rejoin(seeds, rejoinEvery)
 	return f, nil
 }
+
+// rejoinEvery is how often a node that is alone tries its seeds again.
+const rejoinEvery = 10 * time.Second
