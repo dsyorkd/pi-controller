@@ -128,7 +128,13 @@ func TestPinsCanOnlyBeRequiredOnceEveryMemberHasOne(t *testing.T) {
 
 	pinned, missing, required, err := PinStatus(svc.db.DB(), []string{"pi-04", "pi-05"})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"pi-04"}, pinned)
+	require.Len(t, pinned, 1)
+	assert.Equal(t, "pi-04", pinned[0].ID)
+	assert.Equal(t, "enrol", pinned[0].By, "how the pin was made is shown")
+	rec, lerr := loadNodeKeys(svc.db.DB(), "pi-04")
+	require.NoError(t, lerr)
+	assert.Equal(t, shortFingerprint(rec.Keys[0].SPKI), pinned[0].Fingerprint)
+	assert.Regexp(t, `^([0-9a-f]{2}:){7}[0-9a-f]{2}$`, pinned[0].Fingerprint, "eight bytes, written in pairs")
 	assert.Equal(t, []string{"pi-05"}, missing)
 	assert.False(t, required)
 

@@ -34,10 +34,12 @@ func pinCall(f *fakePins, method string) *httptest.ResponseRecorder {
 }
 
 func TestThePinRoutesShowWhoHasAPinAndRefuseToRequireTooEarly(t *testing.T) {
-	f := &fakePins{st: PinStatus{Pinned: []string{"a"}, Missing: []string{"b"}}}
+	f := &fakePins{st: PinStatus{Pinned: []services.PinInfo{{ID: "a", Fingerprint: "aa:bb", By: "enrol"}}, Missing: []string{"b"}}}
 	w := pinCall(f, http.MethodGet)
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Contains(t, w.Body.String(), `"missing":["b"]`)
+	assert.Contains(t, w.Body.String(), `"fingerprint":"aa:bb"`)
+	assert.Contains(t, w.Body.String(), `"by":"enrol"`)
 
 	f.err = services.ErrPinsMissing
 	w = pinCall(f, http.MethodPost)
