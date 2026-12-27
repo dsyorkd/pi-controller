@@ -41,12 +41,12 @@ func dsn(path string, foreignKeys bool) string {
 	}
 	// busy_timeout: wait for a concurrent writer instead of failing at once.
 	// _time_format: keep timestamps in the layout existing databases hold.
-	// WAL: readers and writers stop blocking each other, and a commit costs fewer
-	// SD-card syncs; synchronous=NORMAL is safe with WAL (a crash can lose the
-	// last commits but never corrupts the file).
-	opts := "_pragma=busy_timeout(5000)&_time_format=sqlite"
+	// WAL: readers and writers stop blocking each other. synchronous=FULL syncs the
+	// disk on every commit, so no commit that was reported done is lost to a power
+	// cut (see durability.go, which also says how cheap writes opt out).
+	opts := "_pragma=busy_timeout(15000)&_time_format=sqlite"
 	if !isMemory(path) {
-		opts += "&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+		opts += "&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
 	}
 	if foreignKeys {
 		opts += "&_pragma=foreign_keys(1)"

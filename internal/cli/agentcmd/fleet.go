@@ -119,7 +119,7 @@ func postEnrol(controller, tokenID string, csr []byte, mac string) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	client := catrust.UnverifiedClient(30 * time.Second)
+	client := catrust.UnverifiedClient(90 * time.Second) // the controller may wait 15 s for the database and sync each commit
 	resp, err := client.Post(strings.TrimRight(controller, "/")+"/api/v1/fleet/enrol", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, err

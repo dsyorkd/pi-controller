@@ -505,8 +505,8 @@ func getProductionDefaults() Config {
 		API: APIConfig{
 			Host:         "0.0.0.0",
 			Port:         8080,
-			ReadTimeout:  "30s",
-			WriteTimeout: "30s",
+			ReadTimeout:  "60s",
+			WriteTimeout: "60s",
 			TLSCertFile:  DefaultTLSCertFile,
 			TLSKeyFile:   DefaultTLSKeyFile,
 			CORSEnabled:  true,

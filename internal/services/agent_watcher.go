@@ -451,7 +451,7 @@ func (w *AgentWatcher) save(n *models.Node, cols map[string]interface{}) {
 	if len(cols) == 0 {
 		return
 	}
-	if err := w.db.DB().Model(&models.Node{}).Where("id = ?", n.ID).Updates(cols).Error; err != nil {
+	if err := storage.Relaxed(w.db.DB()).Model(&models.Node{}).Where("id = ?", n.ID).Updates(cols).Error; err != nil {
 		w.logger.WithError(err).Warn("Could not record agent state")
 		return
 	}

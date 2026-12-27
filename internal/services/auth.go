@@ -149,7 +149,7 @@ func (s *AuthService) Login(username, password string) (*TokenPair, error) {
 
 	now := time.Now().UTC()
 	user.LastLoginAt = &now
-	if err := s.db.DB().Model(&user).UpdateColumn("last_login_at", now).Error; err != nil {
+	if err := storage.Relaxed(s.db.DB()).Model(&user).UpdateColumn("last_login_at", now).Error; err != nil {
 		s.log.WithError(err).Warn("Failed to record last login time")
 	}
 
