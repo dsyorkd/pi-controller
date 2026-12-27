@@ -150,6 +150,9 @@ func revokeNode(db *gorm.DB, repl Replicator, id string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := deleteNodeKeys(db, repl, id); err != nil {
+		return 0, err
+	}
 	for _, r := range live {
 		raw, merr := json.Marshal(revokedRecord{ID: id, Revoked: time.Now().UTC(), Expires: r.Expires})
 		if merr != nil {

@@ -195,6 +195,12 @@ are recorded too, and a revoked certificate cannot be renewed. The first node's
 own certificate is made at first start and is not in these records; removing that
 node from the group still stops it.
 
+### Pinned keys: a certificate for a node must carry the key that was admitted
+
+When a node is enrolled the fleet records the public key of its certificate (`fleet.nodekey.<id>`, a hash of the key, not the certificate). From then on a certificate for that node id is accepted only if it carries a listed key, **whichever certificate authority root signed it**. Someone who holds a copy of the root key can sign a certificate that names any node, but cannot make it carry the key that node was admitted with, so such a certificate is refused on new connections, on open ones (checked every few seconds), on forwarded writes and when dialling. A renewal needs no action: the node connects with its pinned key, asks for a new certificate, and the new key is pinned; the key it had stays accepted until its own certificate runs out, so a renewal that never reached the node (a timeout, a stop at the wrong moment) does not shut it out: it asks again with the old key. Re-issuing a node's certificate with the same key (as a replacement of the root does) changes nothing. Removing a node, or enrolling its id again with `replace`, forgets the pin. The first node pins its own key about a minute after it starts. If the pins cannot be read, new connections are refused and open ones are kept, as for the revoked list.
+
+Limits, said plainly: a node with no pin passes until the fleet requires pins (`fleet.nodekeys.required`, leader only; nothing sets it yet, a following change will pin the members that were admitted before this and then turn it on). Pins are written by whichever serving member admits or renews a node, and those members hold the root key, so this does not protect against a compromised serving member; it protects against a root key that leaked from somewhere else (a backup, a disk). A thief who holds a node's own private key is the lost-node case: `fleet remove <id> --compromised`.
+
 ### When a write's outcome is unknown
 
 If the leader changes while a write is being committed, the write may or may not

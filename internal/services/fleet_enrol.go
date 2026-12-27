@@ -223,6 +223,9 @@ func (s *FleetEnrolService) Redeem(tokenID string, csrPEM []byte, mac string) (c
 	if err := recordIssued(s.db.DB(), s.repl, certPEM, rec.ID, rec.Address, rec.By); err != nil {
 		return nil, nil, err
 	}
+	if err := pinNodeKey(s.db.DB(), s.repl, certPEM, rec.ID, "enrol"); err != nil {
+		return nil, nil, err
+	}
 	return root.CACertPEM(), certPEM, nil
 }
 
