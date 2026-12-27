@@ -15,7 +15,7 @@ import (
 func TestTheSurvivorOfALostMajorityCanBeRecovered(t *testing.T) {
 	a, b, c := threeNodes(t, 18880)
 	leader := waitLeader(t, a, b, c)
-	require.NoError(t, leader.node.Apply(Command{Type: CmdSetSetting, Key: "kept", Value: "yes"}, 5*time.Second))
+	mustApply(t, leader, Command{Type: CmdSetSetting, Key: "kept", Value: "yes"})
 	survivor := a
 	for _, m := range []*member{a, b, c} {
 		m := m
