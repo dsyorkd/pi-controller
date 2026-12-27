@@ -39,12 +39,17 @@ func keyPhase(n *fleetNode, token, route string) (running bool, phase string) {
 func (f *realFleet) startChangeOnTheLeader(t *testing.T, live []*fleetNode, route string) *fleetNode {
 	t.Helper()
 	var leader *fleetNode
+	told := map[string]bool{}
 	require.Eventually(t, func() bool {
 		for _, n := range live {
 			code, raw := n.call(http.MethodPost, route, f.tokenOf(n), struct{}{})
 			if code == http.StatusOK {
 				leader = n
 				return true
+			}
+			if note := strings.TrimSpace(string(raw)); code != http.StatusServiceUnavailable && !told[note] {
+				told[note] = true
+				t.Logf("%s does not start the change yet: %d %s", n.id, code, note)
 			}
 			var v struct {
 				Leader string `json:"leader"`
@@ -62,7 +67,7 @@ func (f *realFleet) startChangeOnTheLeader(t *testing.T, live []*fleetNode, rout
 			}
 		}
 		return false
-	}, time.Minute, time.Second, "a change is started on the leader")
+	}, 3*time.Minute, time.Second, "a change is started on the leader")
 	return leader
 }
 

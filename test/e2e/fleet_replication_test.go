@@ -284,7 +284,11 @@ type realFleet struct {
 }
 
 // startRealFleet builds the binaries, starts three nodes with shared state on and enrols the second and third.
-func startRealFleet(t *testing.T) *realFleet {
+func startRealFleet(t *testing.T) *realFleet { return startRealFleetWith(t, false) }
+
+// startRealFleetWith is startRealFleet, and with gossip on when asked: members then tell each other which sealed format
+// they read, which the change of the stored-secrets key waits for.
+func startRealFleetWith(t *testing.T, gossip bool) *realFleet {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("starts real processes")
@@ -297,6 +301,7 @@ func startRealFleet(t *testing.T) *realFleet {
 	ips := []string{"127.0.0.11", "127.0.0.12", "127.0.0.13"}
 	certFile, keyFile, pool := selfSignedFor(t, root, ips...)
 	apiPorts, raftPorts, grpcPorts := freePorts(t, 3, false), freePorts(t, 3, true), freePorts(t, 3, false)
+	gossipPorts := freePorts(t, 3, false)
 
 	nodes := make([]*fleetNode, 3)
 	for i, id := range []string{"pi-a", "pi-b", "pi-c"} {
@@ -318,11 +323,13 @@ api: {host: %[2]s, port: %[3]d, auth_enabled: true, tls_cert_file: %[4]s, tls_ke
 grpc: {host: %[2]s, port: %[6]d}
 log: {level: info, format: text, output: stdout}
 fleet:
-  enabled: false
+  enabled: %[12]t
+  port: %[13]d
+  seeds: [%[14]s]
   advertise_addr: %[2]s
   secret_file: %[7]s
   replication: {enabled: true, port: %[8]d, bootstrap: %[9]t, node_id: %[10]s%[11]s}
-`, dir, n.ip, n.api, certFile, keyFile, grpcPorts[i], secret, n.raft, i == 0, id, map[bool]string{true: "", false: ", join_via: pi-a"}[i == 0])
+`, dir, n.ip, n.api, certFile, keyFile, grpcPorts[i], secret, n.raft, i == 0, id, map[bool]string{true: "", false: ", join_via: pi-a"}[i == 0], gossip, gossipPorts[i], fmt.Sprintf("%s:%d", ips[0], gossipPorts[0]))
 		require.NoError(t, os.WriteFile(n.cfgPath, []byte(cfg), 0o600))
 		t.Cleanup(func() {
 			n.stop()
@@ -438,30 +445,12 @@ func TestReplicatedFleetOfRealProcesses(t *testing.T) {
 
 	// A node that joins gets an agent token. It is never in plain text on any member's disk: the log holds an envelope
 	// and the database holds it sealed with that member's own key.
-	code, raw := a.call(http.MethodPost, "/api/v1/join-tokens", tokenOf(a), map[string]any{"description": "sealed secrets check"})
-	require.Equal(t, http.StatusCreated, code, string(raw))
-	var jt struct {
-		Token string `json:"token"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &jt), string(raw))
-	var joined struct {
-		AgentToken string `json:"agent_token"`
-	}
-	require.Eventually(t, func() bool {
-		code, raw := a.call(http.MethodPost, "/api/v1/join", "", map[string]any{
-			"join_token": jt.Token, "name": "pi-sealed", "mac_address": "02:00:00:00:5e:a1", "ip_address": "10.77.0.9",
-		})
-		if code != http.StatusOK && code != http.StatusCreated {
-			t.Logf("join: %d %s", code, raw)
-			return false
-		}
-		return json.Unmarshal(raw, &joined) == nil && joined.AgentToken != ""
-	}, 60*time.Second, time.Second, "the node joins and is given an agent token")
+	agentToken := joinSealedNode(t, a, tokenOf(a))
 	for _, n := range nodes {
 		require.Eventually(t, func() bool { return n.hasNode(tokenOf(n), "pi-sealed") }, 60*time.Second, 500*time.Millisecond, "%s sees the joined node\n%s", n.id, n.tail())
 	}
 	for _, n := range nodes {
-		n.assertSecretsSealed(joined.AgentToken)
+		n.assertSecretsSealed(agentToken)
 	}
 }
 
@@ -498,4 +487,30 @@ func (n *fleetNode) assertSecretsSealed(secret string) {
 	}
 	assert.True(n.t, sawEnvelope, "%s: the log holds the token as an envelope", n.id)
 	assert.True(n.t, sawLocal, "%s: the database holds it sealed with the member's own key", n.id)
+}
+
+// joinSealedNode joins a node called pi-sealed through the member and returns the agent token it was given. Every
+// member then keeps that token sealed in its own database.
+func joinSealedNode(t *testing.T, via *fleetNode, adminToken string) string {
+	t.Helper()
+	code, raw := via.call(http.MethodPost, "/api/v1/join-tokens", adminToken, map[string]any{"description": "sealed secrets check"})
+	require.Equal(t, http.StatusCreated, code, string(raw))
+	var jt struct {
+		Token string `json:"token"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &jt), string(raw))
+	var joined struct {
+		AgentToken string `json:"agent_token"`
+	}
+	require.Eventually(t, func() bool {
+		code, raw := via.call(http.MethodPost, "/api/v1/join", "", map[string]any{
+			"join_token": jt.Token, "name": "pi-sealed", "mac_address": "02:00:00:00:5e:a1", "ip_address": "10.77.0.9",
+		})
+		if code != http.StatusOK && code != http.StatusCreated {
+			t.Logf("join: %d %s", code, raw)
+			return false
+		}
+		return json.Unmarshal(raw, &joined) == nil && joined.AgentToken != ""
+	}, 60*time.Second, time.Second, "the node joins and is given an agent token")
+	return joined.AgentToken
 }

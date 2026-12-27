@@ -162,15 +162,29 @@ func retryLocalNode(ctx context.Context, start func() (func(), error), every tim
 	}
 }
 
+// gossipName is the name this member uses in gossip. It is the member's id in the replicated group when one is set, so
+// that what gossip says about a member (which sealed format it reads) can be matched to the member the group lists. By
+// default both are the host name.
+func gossipName(cfg *config.Config) (string, error) {
+	if id := cfg.Fleet.Replication.NodeID; id != "" {
+		return id, nil
+	}
+	name, err := os.Hostname()
+	if err != nil {
+		return "", fmt.Errorf("determine hostname: %w", err)
+	}
+	return name, nil
+}
+
 // startFleet joins this node to the fleet's gossip when it is enabled, trying
 // the nodes already known to the database as seeds.
 func startFleet(cfg *config.Config, db *storage.Database, log logger.Interface) (*fleet.Fleet, error) {
 	if !cfg.Fleet.Enabled {
 		return nil, nil
 	}
-	name, err := os.Hostname()
+	name, err := gossipName(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("determine hostname: %w", err)
+		return nil, err
 	}
 	var ips []string
 	_ = db.DB().Model(&models.Node{}).Where("ip_address <> ''").Pluck("ip_address", &ips).Error
