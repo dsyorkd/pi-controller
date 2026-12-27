@@ -116,7 +116,10 @@ func TestRemovingACompromisedNodeSaysWhatElseHasToBeRenewed(t *testing.T) {
 	assert.Contains(t, body, "not_clean_until")
 	assert.Contains(t, body, "pi fleet secret rotate")
 	assert.Contains(t, body, "root of the fleet's certificate authority")
-	assert.Contains(t, body, `"available":false`, "what has no command yet is said plainly")
+	assert.Contains(t, body, `"available":false`, "what cannot be done yet is said plainly")
+	assert.Contains(t, body, "pi ca replace start --stolen")
+	assert.Contains(t, body, "409", "a fleet that shares the root is told the command is refused")
+	assert.Contains(t, body, "keeps its root to itself")
 
 	assert.NotContains(t, removeCall(t, "").Body.String(), "not_clean_until", "an ordinary removal is unchanged")
 }

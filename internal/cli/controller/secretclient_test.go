@@ -109,7 +109,8 @@ func TestRemoveListsWhatToRenewForACompromisedNode(t *testing.T) {
 		gotPath = r.URL.RequestURI()
 		_, _ = w.Write([]byte(`{"removed":"pi-lost","revoked_certificates":2,"not_clean_until":[` +
 			`{"what":"Change the fleet secret","how":"pi fleet secret rotate","available":true},` +
-			`{"what":"Replace the root","available":false}]}`))
+			`{"what":"Replace the root","available":false},` +
+			`{"what":"Replace the CA root","how":"pi ca replace start --stolen","available":false,"limit":"A fleet that shares the root cannot do this yet."}]}`))
 	})
 	srv := httptest.NewTLSServer(mux)
 	t.Cleanup(srv.Close)
@@ -130,6 +131,8 @@ func TestRemoveListsWhatToRenewForACompromisedNode(t *testing.T) {
 	assert.Contains(t, out.String(), "revoked 2 certificate")
 	assert.Contains(t, out.String(), "run: pi fleet secret rotate")
 	assert.Contains(t, out.String(), "(no command for this yet)")
+	assert.Contains(t, out.String(), "run: pi ca replace start --stolen")
+	assert.Contains(t, out.String(), "note: A fleet that shares the root cannot do this yet.")
 }
 
 func TestAddingAndRemovingAHolderGoThroughTheAdminRoutes(t *testing.T) {

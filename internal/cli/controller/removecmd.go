@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	neturl "net/url"
 
@@ -31,38 +32,48 @@ fleet counts as clean, and which of those steps have no command yet.`,
 			if compromised {
 				path += "?compromised=true"
 			}
-			var out struct {
-				Removed       string `json:"removed"`
-				Revoked       int    `json:"revoked_certificates"`
-				NotCleanUntil []struct {
-					What      string `json:"what"`
-					How       string `json:"how"`
-					Available bool   `json:"available"`
-				} `json:"not_clean_until"`
-			}
+			var out removedView
 			if err := a.do(cmd.Context(), http.MethodDelete, path, nil, &out); err != nil {
 				return err
 			}
-			w := cmd.OutOrStdout()
-			fmt.Fprintf(w, "Removed %s from the fleet and revoked %d certificate(s).\n", out.Removed, out.Revoked)
-			if len(out.NotCleanUntil) == 0 {
-				return nil
-			}
-			fmt.Fprintln(w, "\nThe fleet is not clean until this is done:")
-			for i, s := range out.NotCleanUntil {
-				switch {
-				case s.How != "":
-					fmt.Fprintf(w, "%d. %s\n   run: %s\n", i+1, s.What, s.How)
-				case !s.Available:
-					fmt.Fprintf(w, "%d. %s\n   (no command for this yet)\n", i+1, s.What)
-				default:
-					fmt.Fprintf(w, "%d. %s\n", i+1, s.What)
-				}
-			}
+			printRemoved(cmd.OutOrStdout(), out)
 			return nil
 		},
 	}
 	f.add(c)
 	c.Flags().BoolVar(&compromised, "compromised", false, "the node was lost, stolen or taken over: also list what has to be renewed")
 	return c
+}
+
+// removedView is what the controller answers to a removal; with --compromised it lists what is left to renew.
+type removedView struct {
+	Removed       string `json:"removed"`
+	Revoked       int    `json:"revoked_certificates"`
+	NotCleanUntil []struct {
+		What      string `json:"what"`
+		How       string `json:"how"`
+		Available bool   `json:"available"`
+		Limit     string `json:"limit"`
+	} `json:"not_clean_until"`
+}
+
+func printRemoved(w io.Writer, out removedView) {
+	fmt.Fprintf(w, "Removed %s from the fleet and revoked %d certificate(s).\n", out.Removed, out.Revoked)
+	if len(out.NotCleanUntil) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nThe fleet is not clean until this is done:")
+	for i, s := range out.NotCleanUntil {
+		switch {
+		case s.How != "":
+			fmt.Fprintf(w, "%d. %s\n   run: %s\n", i+1, s.What, s.How)
+			if s.Limit != "" {
+				fmt.Fprintf(w, "   note: %s\n", s.Limit)
+			}
+		case !s.Available:
+			fmt.Fprintf(w, "%d. %s\n   (no command for this yet)\n", i+1, s.What)
+		default:
+			fmt.Fprintf(w, "%d. %s\n", i+1, s.What)
+		}
+	}
 }
