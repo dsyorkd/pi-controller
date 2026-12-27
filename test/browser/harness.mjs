@@ -42,6 +42,8 @@ function watch(page, label) {
   // A missing favicon is not something a person sees.
   const notIcon = (u) => !path(u).startsWith("/favicon");
   page.on("response", (r) => {
+    // "No replacement of the root is under way" is the normal answer on a fresh install, not a failure.
+    if (r.status() === 404 && r.request().method() === "GET" && path(r.url()) === "/api/v1/ca/replacement") return;
     if (allowed.refusal && r.status() === 400 && path(r.url()) === allowed.refusal) return;
     if (r.status() >= 400 && notIcon(r.url())) problem(at(`${r.request().method()} ${path(r.url())} answered ${r.status()}`));
   });
