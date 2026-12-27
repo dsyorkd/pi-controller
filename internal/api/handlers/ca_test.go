@@ -39,6 +39,7 @@ func TestCAHandlerFlow(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, call(r, "GET", "/ca/certificate", "").Code)
 
 	assert.Equal(t, http.StatusOK, call(r, "POST", "/ca", "{}").Code)
+	assert.Contains(t, call(r, "GET", "/ca", "").Body.String(), `"limited":true`, "a root made now has name limits")
 	assert.Contains(t, call(r, "GET", "/ca/certificate", "").Body.String(), "BEGIN CERTIFICATE")
 
 	// Other formats, each with a file name a phone or computer recognises.
@@ -109,4 +110,27 @@ func TestClusterCAEnableRefusesAMalformedBody(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, call(r, "POST", "/clusters/1/ca", `{"domains":`).Code)
 	assert.Equal(t, http.StatusBadRequest, call(r, "POST", "/clusters/1/ca", `{"domains":"apps.lab.home.arpa"}`).Code, "domains must be a list")
+}
+
+// The CA's public answer says whether the root has name limits and which. A root made before limits existed has none,
+// and the answer must say so plainly: that is the case where a stolen key could sign for any site.
+func TestCAInfoSaysWhatTheRootMayName(t *testing.T) {
+	limited, err := ca.NewConstrained(t.TempDir(), "limited", ca.DefaultConstraints())
+	require.NoError(t, err)
+	got := caInfo(limited)["name_limits"].(nameLimits)
+	assert.True(t, got.Limited)
+	assert.Contains(t, got.Domains, "home.arpa")
+	assert.Contains(t, got.Ranges, "192.168.0.0/16")
+
+	open, err := ca.New(t.TempDir(), "open")
+	require.NoError(t, err)
+	got = caInfo(open)["name_limits"].(nameLimits)
+	assert.False(t, got.Limited)
+	assert.Empty(t, got.Domains)
+	assert.Empty(t, got.Ranges)
+
+	b, err := json.Marshal(caInfo(open))
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"domains":[]`, "an empty list, never null")
+	assert.NotContains(t, string(b), "PRIVATE KEY")
 }
