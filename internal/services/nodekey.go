@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -175,4 +176,40 @@ func PinOwnKey(db *gorm.DB, repl Replicator, certPEM []byte) error {
 		return err
 	}
 	return pinNodeKey(db, repl, certPEM, id, "self")
+}
+
+// PinStatus says which of the given members have a pinned key, and whether pins are required.
+func PinStatus(db *gorm.DB, members []string) (pinned, missing []string, required bool, err error) {
+	required, err = nodeKeysRequired(db)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	for _, id := range members {
+		_, lerr := loadNodeKeys(db, id)
+		switch {
+		case lerr == nil:
+			pinned = append(pinned, id)
+		case errors.Is(lerr, errNoPin):
+			missing = append(missing, id)
+		default:
+			return nil, nil, false, lerr
+		}
+	}
+	return pinned, missing, required, nil
+}
+
+// ErrPinsMissing is returned when pins cannot be required yet because some members have none.
+var ErrPinsMissing = errors.New("some members have no pinned key yet")
+
+// RequirePins turns on the rule that every member must have a pinned key. It refuses, naming them, while any current
+// member has none: a member pins its own key shortly after it starts on a build that knows pins, so wait for that.
+func RequirePins(db *gorm.DB, repl Replicator, members []string) error {
+	_, missing, _, err := PinStatus(db, members)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: %s", ErrPinsMissing, strings.Join(missing, ", "))
+	}
+	return putSetting(db, repl, NodeKeysRequiredKey, time.Now().UTC().Format(time.RFC3339))
 }
