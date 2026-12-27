@@ -30,7 +30,12 @@ func TestIssueAndExpiryList(t *testing.T) {
 	_, err = svc.Init("Home CA")
 	require.NoError(t, err)
 
-	w := call(r, "POST", "/ca/issue", `{"label":"Grafana","names":["grafana.home.arpa"],"ttl_days":90}`)
+	// With nothing issued the list is an empty array, not null: the page maps over it.
+	w := call(r, "GET", "/ca/issued", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"certificates":[]`)
+
+	w = call(r, "POST", "/ca/issue", `{"label":"Grafana","names":["grafana.home.arpa"],"ttl_days":90}`)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 	var got struct {

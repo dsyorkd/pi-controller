@@ -96,7 +96,7 @@ func (s *CAService) IssuedCerts(now time.Time) ([]IssuedCert, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []IssuedCert
+	out := []IssuedCert{} // never nil: the page reads the list as JSON, where nil would be null
 	for _, r := range rs {
 		if r.State != ca.StateApproved || r.Cert == "" {
 			continue
