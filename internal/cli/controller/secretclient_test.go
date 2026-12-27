@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -95,4 +96,37 @@ func TestTheClientRefusesAnAddressThatIsNotHTTPSBeforeAnyPasswordIsAsked(t *test
 	}
 	_, err := newSecretAPI(&config.Config{}, srv.URL, cert)
 	require.NoError(t, err, "an https address is accepted")
+}
+
+func TestRemoveListsWhatToRenewForACompromisedNode(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotPath string
+	mux.HandleFunc("/api/v1/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "tok-1"})
+	})
+	mux.HandleFunc("/api/v1/fleet/voters/", func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.RequestURI()
+		_, _ = w.Write([]byte(`{"removed":"pi-lost","revoked_certificates":2,"not_clean_until":[` +
+			`{"what":"Change the fleet secret","how":"pi fleet secret rotate","available":true},` +
+			`{"what":"Replace the root","available":false}]}`))
+	})
+	srv := httptest.NewTLSServer(mux)
+	t.Cleanup(srv.Close)
+	cfgFile := filepath.Join(t.TempDir(), "c.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("app: {data_dir: "+t.TempDir()+"}\n"), 0o600))
+	old := configFile
+	configFile = cfgFile
+	t.Cleanup(func() { configFile = old })
+	t.Setenv(passwordEnv, "right-password")
+
+	cmd := NewRemoveCommand()
+	var out strings.Builder
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"pi-lost", "--compromised", "--url", srv.URL, "--cert", serverCertFile(t, srv)})
+	cmd.SetContext(t.Context())
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "/api/v1/fleet/voters/pi-lost?compromised=true", gotPath)
+	assert.Contains(t, out.String(), "revoked 2 certificate")
+	assert.Contains(t, out.String(), "run: pi fleet secret rotate")
+	assert.Contains(t, out.String(), "(no command for this yet)")
 }

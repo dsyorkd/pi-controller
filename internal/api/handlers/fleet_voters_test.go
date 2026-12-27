@@ -98,3 +98,25 @@ func TestARevocationFailureStopsTheRemovalAndIsReported(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "try again")
 	assert.False(t, f.removed, "the node is not removed if it could not be locked out first")
 }
+
+func removeCall(t *testing.T, query string) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.DELETE("/fleet/voters/:id", NewVoterHandler(&fakeVoters{}, nil, logger.Default()).Remove)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/fleet/voters/pi-lost"+query, nil))
+	return w
+}
+
+func TestRemovingACompromisedNodeSaysWhatElseHasToBeRenewed(t *testing.T) {
+	w := removeCall(t, "?compromised=true")
+	assert.Equal(t, http.StatusOK, w.Code)
+	body := w.Body.String()
+	assert.Contains(t, body, "not_clean_until")
+	assert.Contains(t, body, "pi fleet secret rotate")
+	assert.Contains(t, body, "root of the fleet's certificate authority")
+	assert.Contains(t, body, `"available":false`, "what has no command yet is said plainly")
+
+	assert.NotContains(t, removeCall(t, "").Body.String(), "not_clean_until", "an ordinary removal is unchanged")
+}

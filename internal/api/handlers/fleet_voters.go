@@ -101,5 +101,31 @@ func (h *VoterHandler) Remove(c *gin.Context) {
 		return
 	}
 	h.log.WithField("node", id).WithField("revoked", revoked).Warn("Node removed from the fleet")
-	c.JSON(http.StatusOK, gin.H{"removed": id, "revoked_certificates": revoked})
+	resp := gin.H{"removed": id, "revoked_certificates": revoked}
+	if c.Query("compromised") == "true" {
+		resp["not_clean_until"] = CompromisedChecklist(id)
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// RenewStep is one thing to renew after a node that held the fleet's secrets was lost or taken over.
+type RenewStep struct {
+	What string `json:"what"`
+	// How is the command to run, empty when there is none yet.
+	How string `json:"how,omitempty"`
+	// Available is false for a step that has no command yet: the fleet is not clean until it is done some other way.
+	Available bool `json:"available"`
+}
+
+// CompromisedChecklist lists what a removed node could read, and what has to be renewed before the fleet counts as clean.
+// Removing a node cuts off its certificates and its place in the group; it does not take back copies it made.
+func CompromisedChecklist(id string) []RenewStep {
+	return []RenewStep{
+		{What: "Change the fleet secret, so that nothing written from now on can be opened with the copy " + id + " holds", How: "pi fleet secret rotate", Available: true},
+		{What: "Replace the root of the fleet's certificate authority if " + id + " could open its key (every serving node can unless holders were chosen); the removed node's certificates are revoked, but a copy of the root key would still sign", Available: false},
+		{What: "Replace the signing key that sign-ins are made with, and the key that seals stored secrets: both were on " + id, Available: false},
+		{What: "Change every admin password, and delete join tokens that were not used", How: "the account page, or POST /api/v1/auth/password", Available: true},
+		{What: "Give new tokens to the agents and K3s clusters whose tokens " + id + " could read: register those nodes again", Available: false},
+		{What: "Wipe and reinstall the machine before it is used again", Available: true},
+	}
 }
