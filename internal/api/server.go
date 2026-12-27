@@ -435,7 +435,7 @@ func (s *Server) setupRoutes() {
 	v1.GET("/ca", caHandler.Info)
 	v1.GET("/ca/certificate", caHandler.Certificate)
 	// A page a phone or laptop opens to trust the CA. It needs no login: the device has no account yet.
-	trustHandler := handlers.NewTrustHandler(s.caService, s.logger)
+	trustHandler := handlers.NewTrustHandler(s.caService, s.config.PublicURL, s.logger)
 	s.router.GET("/trust", trustHandler.Page)
 	s.router.GET("/trust/qr.png", trustHandler.QR)
 
@@ -657,6 +657,8 @@ func (s *Server) setupRoutes() {
 		v1.POST("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertRequest)
 		v1.GET("/ca/requests", s.requireRole("admin"), caHandler.List)
 		v1.POST("/ca/requests", s.requireRole("admin"), caHandler.Submit)
+		v1.POST("/ca/issue", s.requireRole("admin"), caHandler.Issue)
+		v1.GET("/ca/issued", s.requireRole("admin"), caHandler.Issued)
 		v1.GET("/ca/requests/:id", s.requireRole("admin"), caHandler.Get)
 		v1.POST("/ca/requests/:id/approve", s.requireRole("admin"), caHandler.Approve)
 		v1.POST("/ca/requests/:id/deny", s.requireRole("admin"), caHandler.Deny)

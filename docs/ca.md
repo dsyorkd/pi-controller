@@ -16,7 +16,7 @@ certificates you control, with no Let's Encrypt or DNS provider involved.
 
 ## The /trust page
 
-Every node that serves the UI also serves `/trust`, a page a phone or laptop opens to trust the CA. It needs no login, because the device has no account yet. It shows the CA's name, SHA-256 fingerprint and expiry, picks out the download that suits the device from its browser, and has a QR code of its own address so a phone can scan it from a laptop screen.
+Every node that serves the UI also serves `/trust`, a page a phone or laptop opens to trust the CA. It needs no login, because the device has no account yet. It shows the CA's name, SHA-256 fingerprint and expiry, picks out the download that suits the device from its browser, and has a QR code of its own address so a phone can scan it from a laptop screen. Behind a proxy, set `api.public_url` and the QR code uses that address instead of the one the request came to.
 
 It shows only what the CA's public certificate already says. It never reads or shows a private key, runs no scripts, and cannot be framed. Over plain HTTP the page itself could be swapped by someone on the network, so compare the fingerprint with the Certificates page before you install anything.
 
@@ -104,3 +104,20 @@ five years. A CA created before this feature has no room for intermediates and a
 error: create a new one (nothing is signed with it yet).
 
 K3s's own internal certificates are not touched.
+
+## Certificates for services outside the fleet
+
+Proxmox, TrueNAS, Grafana, Prometheus and other services can use certificates from this CA. On the Certificates page, "Issue a certificate for a service" takes a name (for example `pve.home.arpa`) and optionally an IP, and you pick how long it lasts (one year by default, 825 days at most). Because you ask for it while signed in as an admin, that is the approval. The same thing is `POST /api/v1/ca/issue`.
+
+The controller makes the key and shows it **once**, with the certificate and a full chain (the certificate followed by the CA). It does not store the key or write it to a log; only the public certificate and the request are kept. Save it where you need it before you leave the page. If you would rather keep the key on the service, make a certificate request there and paste it instead; then only the certificate comes back.
+
+The names must fit what the root may sign: a name under `local`, `lan`, `home.arpa`, `internal`, `localdomain`, `localhost` or `ts.net`, or an address in a private range. The list on the page shows each certificate's expiry and flags those with 30 days or less left. Renewing is issuing again with the same names and installing the new files the same way; there is nothing to reach out and renew automatically, and nothing here changes the service for you.
+
+Install steps below come from each product's own documentation. They have not been run against real installs from here, so check them against your version.
+
+- **Proxmox VE**: Node, System, Certificates, Upload Custom Certificate, then paste the key and the full chain. Or put them at `/etc/pve/local/pveproxy-ssl.key` and `/etc/pve/local/pveproxy-ssl.pem` and run `systemctl restart pveproxy`.
+- **TrueNAS**: System, Certificates, Add, Import Certificate: paste the full chain and the key. Then System, General, GUI, and choose the certificate for the web interface.
+- **Grafana**: in `grafana.ini` under `[server]` set `protocol = https`, `cert_file` to the full chain and `cert_key` to the key, then restart Grafana.
+- **Prometheus**: in a web config file set `tls_server_config` with `cert_file` and `key_file`, and start Prometheus with `--web.config.file`. Anything that scrapes it over HTTPS uses the CA download as `tls_config.ca_file`.
+
+Anything that calls these services (Grafana reaching Prometheus, a node reaching TrueNAS) must also trust the CA. See "Downloading the CA for your devices" above, and `pi ca trust` for Linux machines.

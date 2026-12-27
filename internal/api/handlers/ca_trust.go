@@ -3,6 +3,7 @@ package handlers
 import (
 	"html/template"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -20,12 +21,35 @@ import (
 // and expiry) and links to the public downloads. It never reads, shows or accepts a key.
 type TrustHandler struct {
 	svc    *services.CAService
+	public string // the configured public address, or "" to use the one the request came to
 	logger logger.Interface
 }
 
-// NewTrustHandler creates the handler.
-func NewTrustHandler(svc *services.CAService, log logger.Interface) *TrustHandler {
-	return &TrustHandler{svc: svc, logger: log.WithField("handler", "trust")}
+// NewTrustHandler creates the handler. publicURL is the address people reach this
+// node at (api.public_url); the QR code uses it when set, which matters behind a
+// proxy where the request's own Host is not what a phone should open.
+func NewTrustHandler(svc *services.CAService, publicURL string, log logger.Interface) *TrustHandler {
+	return &TrustHandler{svc: svc, public: strings.TrimRight(strings.TrimSpace(publicURL), "/"), logger: log.WithField("handler", "trust")}
+}
+
+// pageURL is the address the QR code opens: the configured public address when it
+// is a plain http or https URL, otherwise this request's own address.
+func (h *TrustHandler) pageURL(c *gin.Context) (string, bool) {
+	if h.public != "" {
+		if u, err := url.Parse(h.public); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil && hostOK.MatchString(u.Host) {
+			return h.public + trustPath, true
+		}
+		h.logger.Warn("api.public_url is not a plain http or https address, so the trust page's QR code uses the request's own")
+	}
+	host := c.Request.Host
+	if host == "" || len(host) > trustHostMax || !hostOK.MatchString(host) {
+		return "", false
+	}
+	scheme := "http"
+	if c.Request.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + host + trustPath, true
 }
 
 // The download formats the trust page links to (see ca.Downloads).
@@ -161,20 +185,17 @@ func (h *TrustHandler) Page(c *gin.Context) {
 // QR serves a QR code of this page's address, so a laptop screen can hand it to a phone.
 func (h *TrustHandler) QR(c *gin.Context) {
 	h.headers(c)
-	host := c.Request.Host
-	if host == "" || len(host) > trustHostMax || !hostOK.MatchString(host) {
+	target, ok := h.pageURL(c)
+	if !ok {
 		c.String(http.StatusBadRequest, "Unusable host")
 		return
 	}
-	scheme := "http"
-	if c.Request.TLS != nil {
-		scheme = "https"
-	}
-	png, err := qrcode.Encode(scheme+"://"+host+trustPath, qrcode.Medium, trustQRSize)
+	png, err := qrcode.Encode(target, qrcode.Medium, trustQRSize)
 	if err != nil {
 		c.String(http.StatusInternalServerError, "QR code failed")
 		return
 	}
+	c.Header("Cache-Control", "no-store")
 	c.Data(http.StatusOK, "image/png", png)
 }
 
