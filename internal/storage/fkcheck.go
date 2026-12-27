@@ -53,6 +53,10 @@ type FKFinding struct {
 	Count  int
 	// RowIDs are the first few row numbers; the repair uses all of them.
 	RowIDs []int64
+	// Rows describes the first few rows in words a person can recognise (id, name,
+	// pin, when it was made), so the plan names what a repair would change. Only
+	// tables with a fixed description statement have them, and never a secret.
+	Rows []string
 	// Action is what the schema declares for this link.
 	Action FKAction
 	// Repairable says whether a repair would handle this link.
@@ -136,7 +140,9 @@ func CheckForeignKeys(ctx context.Context, q rowQuerier) ([]FKFinding, error) {
 	}
 	out := make([]FKFinding, 0, len(order))
 	for _, k := range order {
-		out = append(out, *byKey[k])
+		f := byKey[k]
+		f.Rows = describeRows(ctx, q, f)
+		out = append(out, *f)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Table != out[j].Table {
@@ -145,6 +151,37 @@ func CheckForeignKeys(ctx context.Context, q rowQuerier) ([]FKFinding, error) {
 		return out[i].Column < out[j].Column
 	})
 	return out, nil
+}
+
+// describeQueries name a row of a table in words. They are fixed statements with one
+// parameter (the row number), they select no secret, and a table without one is only
+// counted.
+var describeQueries = map[string]string{
+	"nodes":        "SELECT 'node ' || id || ' ' || name FROM nodes WHERE rowid = ?",
+	"gpio_devices": "SELECT 'device ' || id || ' ' || name || ', pin ' || pin_number || ', ' || device_type || ', ' || status || ', created ' || created_at FROM gpio_devices WHERE rowid = ?",
+}
+
+// describeRows returns a description of the first few rows of a finding.
+func describeRows(ctx context.Context, q rowQuerier, f *FKFinding) []string {
+	stmt, ok := describeQueries[f.Table]
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, id := range f.RowIDs {
+		rows, err := q.QueryContext(ctx, stmt, id)
+		if err != nil {
+			return out
+		}
+		if rows.Next() {
+			var d sql.NullString
+			if err := rows.Scan(&d); err == nil && d.Valid {
+				out = append(out, d.String)
+			}
+		}
+		_ = rows.Close()
+	}
+	return out
 }
 
 func actionOf(onDelete string) FKAction {

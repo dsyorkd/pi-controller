@@ -70,6 +70,10 @@ func TestCheckNamesTablesAndRowsWithoutValues(t *testing.T) {
 	for _, f := range findings {
 		assert.True(t, f.Repairable, f.Why)
 	}
+	// The plan names what it would change, in words and without secrets.
+	require.Len(t, byTable["gpio_devices"].Rows, 1)
+	assert.Contains(t, byTable["gpio_devices"].Rows[0], "device 1 led, pin 4")
+	assert.ElementsMatch(t, []string{"node 1 a", "node 2 b"}, byTable["nodes"].Rows)
 }
 
 func TestCheckLeavesTheFileAlone(t *testing.T) {

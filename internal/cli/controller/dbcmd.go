@@ -121,6 +121,12 @@ func printFindings(w io.Writer, findings []storage.FKFinding) {
 	for _, f := range findings {
 		fmt.Fprintf(w, "%s.%s -> %s: %d row(s), first row numbers %v\n", f.Table, f.Column, f.Parent, f.Count, f.RowIDs)
 		fmt.Fprintf(w, "  %s\n", describeAction(f))
+		for _, r := range f.Rows {
+			fmt.Fprintf(w, "    - %s\n", r)
+		}
+		if f.Count > len(f.RowIDs) {
+			fmt.Fprintf(w, "    ... and %d more\n", f.Count-len(f.RowIDs))
+		}
 	}
 }
 
