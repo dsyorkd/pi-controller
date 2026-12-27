@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -59,7 +60,7 @@ func open(config *Config, logger applogger.Interface, migrate bool) (*Database, 
 		case err != nil:
 			logger.WithError(err).Warn("Could not check the database's foreign keys; leaving them off")
 		case orphans > 0:
-			logger.Warnf("The database has %d rows that point at rows that no longer exist; foreign keys stay off until they are cleaned up", orphans)
+			logger.Warnf("The database has %d rows that point at rows that no longer exist (%s); foreign keys stay off until they are cleaned up. Run `pi db check` to list them and `pi db repair` to fix them.", orphans, describeFindings(database.db))
 		default:
 			_ = database.Close()
 			if database, err = connect(config, logger, true); err != nil {
@@ -166,6 +167,23 @@ func foreignKeyViolations(db *gorm.DB) (int, error) {
 		n++
 	}
 	return n, rows.Err()
+}
+
+// describeFindings names the tables and links behind the foreign key warning, for the log.
+func describeFindings(db *gorm.DB) string {
+	sqlDB, err := db.DB()
+	if err != nil {
+		return "which ones is unknown"
+	}
+	findings, err := CheckForeignKeys(context.Background(), sqlDB)
+	if err != nil || len(findings) == 0 {
+		return "which ones is unknown"
+	}
+	parts := make([]string, 0, len(findings))
+	for _, f := range findings {
+		parts = append(parts, fmt.Sprintf("%d in %s.%s", f.Count, f.Table, f.Column))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // backupBeforeWAL copies a database that is still in rollback-journal mode, and
