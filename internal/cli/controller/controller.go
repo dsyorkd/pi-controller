@@ -325,6 +325,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 		apiOpts = append(apiOpts, api.WithSecretRotation(secretRotator{eng: eng, secretFile: cfg.Fleet.SecretFile, dataDir: cfg.App.DataDir,
 			keysRunning: secretSync.anyKeychangeRunning}),
 			api.WithKeyChange(keyChanger{eng: signing}), api.WithStoredKeyChange(keyChanger{eng: stored}),
+			api.WithNodePins(nodePins{db: db, repl: repl, node: raftNode}),
 			api.WithCompromisedMarker(compromisedMarker{s: secretSync, secretFile: cfg.Fleet.SecretFile}))
 	}
 	if raftNode != nil {

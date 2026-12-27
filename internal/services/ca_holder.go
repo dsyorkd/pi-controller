@@ -518,7 +518,8 @@ func (s *CAService) GuardWrite(peerID string, cmd replicated.Command) error {
 	}
 	key := cmd.Key
 	guarded := key == caCertSetting || key == caRootSetting ||
-		strings.HasPrefix(key, caHolderPrefix) || strings.HasPrefix(key, caRootNodePrefix) || strings.HasPrefix(key, caAttestPrefix)
+		strings.HasPrefix(key, caHolderPrefix) || strings.HasPrefix(key, caRootNodePrefix) || strings.HasPrefix(key, caAttestPrefix) ||
+		strings.HasPrefix(key, nodeKeyPrefix)
 	if !guarded {
 		return nil
 	}
@@ -526,6 +527,11 @@ func (s *CAService) GuardWrite(peerID string, cmd replicated.Command) error {
 		return nil
 	}
 	if own := strings.TrimPrefix(key, caHolderPrefix); strings.HasPrefix(key, caHolderPrefix) && own == peerID {
+		return nil
+	}
+	// A member may pin its own key (the first node does, and so does a member the fleet knew before pins existed);
+	// another node's pin is written by a holder, which made or renewed its certificate.
+	if own := strings.TrimPrefix(key, nodeKeyPrefix); strings.HasPrefix(key, nodeKeyPrefix) && own == peerID {
 		return nil
 	}
 	// A fleet that still keeps its root sealed with the fleet secret lets every

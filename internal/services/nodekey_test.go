@@ -121,3 +121,26 @@ func TestTheFirstNodePinsItsOwnKeyOnceAndOnlyOnce(t *testing.T) {
 func certPEMOf(c *x509.Certificate) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
 }
+
+func TestPinsCanOnlyBeRequiredOnceEveryMemberHasOne(t *testing.T) {
+	svc := enrolService(t)
+	enrolNode(t, svc, "pi-04", "10.0.0.4", "spencer", false)
+
+	pinned, missing, required, err := PinStatus(svc.db.DB(), []string{"pi-04", "pi-05"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pi-04"}, pinned)
+	assert.Equal(t, []string{"pi-05"}, missing)
+	assert.False(t, required)
+
+	err = RequirePins(svc.db.DB(), nil, []string{"pi-04", "pi-05"})
+	require.ErrorIs(t, err, ErrPinsMissing)
+	assert.Contains(t, err.Error(), "pi-05", "the member without a pin is named")
+	_, _, required, err = PinStatus(svc.db.DB(), nil)
+	require.NoError(t, err)
+	assert.False(t, required, "nothing was turned on")
+
+	require.NoError(t, RequirePins(svc.db.DB(), nil, []string{"pi-04"}))
+	_, _, required, err = PinStatus(svc.db.DB(), nil)
+	require.NoError(t, err)
+	assert.True(t, required)
+}

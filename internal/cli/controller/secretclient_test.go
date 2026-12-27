@@ -246,3 +246,51 @@ func TestTheKeysCommandsAskForTheSigningKeyAndGoThroughTheAdminRoutes(t *testing
 	require.Error(t, err, "one key at a time")
 	assert.Equal(t, []string{`POST /api/v1/fleet/keys/stored {"now":false}`}, calls)
 }
+
+func TestThePinsCommandsShowAndRequire(t *testing.T) {
+	var calls []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/fleet/pins", func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		_, _ = w.Write([]byte(`{"pinned":["a"],"missing":["b"],"required":false}`))
+	})
+	mux.HandleFunc("/api/v1/fleet/pins/require", func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		_, _ = w.Write([]byte(`{"pinned":["a","b"],"missing":[],"required":true}`))
+	})
+	srv := adminCLIServer(t, mux)
+	run := func(args ...string) string {
+		cmd := NewPinsCommand()
+		var out strings.Builder
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(append(args, "--url", srv.URL, "--cert", serverCertFile(t, srv)))
+		cmd.SetContext(t.Context())
+		require.NoError(t, cmd.Execute())
+		return out.String()
+	}
+	out := run("status")
+	assert.Contains(t, out, "Members without one: b")
+	assert.Contains(t, out, "not required yet")
+	out = run("require")
+	assert.Contains(t, out, "are required")
+	assert.Equal(t, []string{"GET /api/v1/fleet/pins", "POST /api/v1/fleet/pins/require"}, calls)
+}
+
+// adminCLIServer serves mux over TLS with a sign-in route and points the command line at a throwaway config, so a
+// command can be run against it.
+func adminCLIServer(t *testing.T, mux *http.ServeMux) *httptest.Server {
+	t.Helper()
+	mux.HandleFunc("/api/v1/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "tok-1"})
+	})
+	srv := httptest.NewTLSServer(mux)
+	t.Cleanup(srv.Close)
+	cfgFile := filepath.Join(t.TempDir(), "c.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("app: {data_dir: "+t.TempDir()+"}\n"), 0o600))
+	old := configFile
+	configFile = cfgFile
+	t.Cleanup(func() { configFile = old })
+	t.Setenv(passwordEnv, "right-password")
+	return srv
+}
