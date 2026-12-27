@@ -171,5 +171,9 @@ root to itself; where a fleet shares the root (shared secrets or holder keys on)
   certificates you care about have been issued again. If the controller stops in the middle, the next start finishes it.
   Afterwards a short record (who, when, both fingerprints, no key) is kept as `ca.replaced.<new fingerprint>`.
 
+The same steps from a terminal on the controller (it asks for the admin password): `pi ca replace start [--stolen]`,
+`status`, `switch`, `switch-back`, `abort` and `retire --old-fingerprint <fingerprint>`. Each prints where the
+replacement stands and what to do next.
+
 The new root's private key stays in the data directory (`ca/next`, mode 0600) until it is retired, then takes the old one's
 place; no key is ever sent anywhere.
