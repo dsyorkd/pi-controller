@@ -71,10 +71,23 @@ async function walk(label, viewport, mobile) {
     await page.getByText(nodeName).first().waitFor();
     await noSidewaysScroll("the dashboard");
 
+    step("a new install greets the person, since this machine is the only node and nothing is built yet");
+    await page.getByText("Welcome to Pi Controller").waitFor();
+
     step("the Nodes page lists the node");
     await page.getByRole("link", { name: "Nodes", exact: true }).click();
     await page.locator(`a[href^="/nodes/"]:visible`, { hasText: nodeName }).first().waitFor();
     await noSidewaysScroll("the Nodes page");
+
+    // Below the small breakpoint the table is a list of cards, so there is no row to click.
+    const row = page.locator("tbody tr:visible", { hasText: nodeName }).first();
+    if (await row.count()) {
+      step("clicking anywhere on a node's row opens that node");
+      await row.locator("td").last().click();
+      await page.waitForURL(/\/nodes\/\d+/);
+      await page.getByRole("link", { name: "Nodes", exact: true }).click();
+      await page.locator(`a[href^="/nodes/"]:visible`, { hasText: nodeName }).first().waitFor();
+    }
 
     step("create a join token and read the install command");
     await page.getByRole("link", { name: "Add node" }).click();
