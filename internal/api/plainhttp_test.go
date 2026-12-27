@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,4 +114,57 @@ func TestPlainHTTPRedirectUsesTheConnectedAddressForOtherNames(t *testing.T) {
 	assert.Equal(t, mine.String(), l.knownHost(mine.String()+":8080", mine))
 	assert.Equal(t, "", l.knownHost(other.String(), mine))
 	assert.Equal(t, "", l.knownHost("", mine))
+}
+
+// flakyListener fails once with a temporary error, then hands out a connection.
+type flakyListener struct {
+	net.Listener
+	mu     sync.Mutex
+	failed bool
+}
+
+type tempErr struct{}
+
+func (tempErr) Error() string   { return "too many open files" }
+func (tempErr) Timeout() bool   { return false }
+func (tempErr) Temporary() bool { return true }
+
+func (f *flakyListener) Accept() (net.Conn, error) {
+	f.mu.Lock()
+	first := !f.failed
+	f.failed = true
+	f.mu.Unlock()
+	if first {
+		return nil, tempErr{}
+	}
+	return f.Listener.Accept()
+}
+
+func TestPlainHTTPListenerSurvivesATemporaryAcceptError(t *testing.T) {
+	inner, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", "0"))
+	require.NoError(t, err)
+	l := newPlainHTTPListener(&flakyListener{Listener: inner}, nil)
+	t.Cleanup(func() { _ = l.Close() })
+
+	_, err = l.Accept()
+	require.Error(t, err, "the temporary error is passed on")
+
+	port := inner.Addr().(*net.TCPAddr).Port
+	out := rawPlain(t, port, "GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+	assert.Contains(t, out, "Location: https://127.0.0.1:"+strconv.Itoa(port)+"/x\r\n", "the loop kept accepting")
+}
+
+func TestPlainHTTPListenerStopsWhenClosed(t *testing.T) {
+	inner, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", "0"))
+	require.NoError(t, err)
+	l := newPlainHTTPListener(inner, nil)
+	require.NoError(t, l.Close())
+	_, err = l.Accept()
+	assert.ErrorIs(t, err, net.ErrClosed)
+}
+
+func TestPlainHTTPQueryIsPercentEncoded(t *testing.T) {
+	_, port := plainHTTPServer(t, nil)
+	out := rawPlain(t, port, "GET /s?q=caf\xc3\xa9 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+	assert.Contains(t, out, "?q=caf%C3%A9\r\n")
 }

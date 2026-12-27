@@ -3,6 +3,8 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -48,7 +50,7 @@ func newPlainHTTPListener(inner net.Listener, names func() []string) *plainHTTPL
 		Listener: inner,
 		names:    names,
 		conns:    make(chan net.Conn),
-		errs:     make(chan error, 1),
+		errs:     make(chan error),
 		done:     make(chan struct{}),
 	}
 	go l.acceptLoop()
@@ -73,18 +75,57 @@ func (l *plainHTTPListener) Close() error {
 	return l.Listener.Close()
 }
 
+// acceptLoop keeps accepting. A temporary error (such as running out of file
+// handles) is passed on and retried after a short back-off, as net/http does;
+// only a closed or permanent error ends the loop.
 func (l *plainHTTPListener) acceptLoop() {
+	var delay time.Duration
 	for {
 		c, err := l.Listener.Accept()
-		if err != nil {
-			select {
-			case l.errs <- err:
-			default:
-			}
+		if err == nil {
+			delay = 0
+			go l.classify(c)
+			continue
+		}
+		if !l.report(err) || !isTemporary(err) {
 			return
 		}
-		go l.classify(c)
+		delay = nextAcceptDelay(delay)
+		select {
+		case <-time.After(delay):
+		case <-l.done:
+			return
+		}
 	}
+}
+
+// report hands an Accept error to the caller; false means the listener is closed.
+func (l *plainHTTPListener) report(err error) bool {
+	select {
+	case l.errs <- err:
+		return true
+	case <-l.done:
+		return false
+	}
+}
+
+func isTemporary(err error) bool {
+	if errors.Is(err, net.ErrClosed) {
+		return false
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Temporary() //nolint:staticcheck // same test net/http uses
+}
+
+// nextAcceptDelay doubles from 5 ms up to 1 s.
+func nextAcceptDelay(d time.Duration) time.Duration {
+	if d == 0 {
+		return 5 * time.Millisecond
+	}
+	if d *= 2; d > time.Second {
+		return time.Second
+	}
+	return d
 }
 
 // bufferedConn replays bytes already read while looking at the first one.
@@ -154,7 +195,7 @@ func (l *plainHTTPListener) redirectTarget(c net.Conn, req *http.Request) string
 	out := url.URL{Scheme: "https", Host: net.JoinHostPort(host, strconv.Itoa(local.Port))}
 	target := out.String() + path
 	if req.URL.RawQuery != "" {
-		target += "?" + req.URL.RawQuery
+		target += "?" + escapeQuery(req.URL.RawQuery)
 	}
 	return target
 }
@@ -209,4 +250,17 @@ func validHostName(h string) bool {
 		}
 	}
 	return h != ""
+}
+
+// escapeQuery percent-encodes bytes that must not appear raw in a Location header.
+func escapeQuery(q string) string {
+	var b strings.Builder
+	for i := 0; i < len(q); i++ {
+		if c := q[i]; c <= 0x20 || c >= 0x7f {
+			b.WriteString("%" + strings.ToUpper(hex.EncodeToString([]byte{c})))
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
