@@ -136,3 +136,18 @@ Install steps below come from each product's own documentation. They have not be
 - **Prometheus**: in a web config file set `tls_server_config` with `cert_file` and `key_file`, and start Prometheus with `--web.config.file`. Anything that scrapes it over HTTPS uses the CA download as `tls_config.ca_file`.
 
 Anything that calls these services (Grafana reaching Prometheus, a node reaching TrueNAS) must also trust the CA. See "Downloading the CA for your devices" above, and `pi ca trust` for Linux machines.
+
+## Replacing the root (under way)
+
+The root can be replaced, after its key was stolen or just because. This is the first part: a new root is made **beside** the
+current one, handed out for devices to trust, and nothing is signed with it yet. It works on a controller that keeps its
+root to itself; where a fleet shares the root (shared secrets or holder keys on) it answers 409, because that part is not built.
+
+- `POST /api/v1/ca/replacement` (admin) starts it. `{"stolen": true}` is for a stolen key: it also invalidates every join
+  token nobody has used yet, because whoever took the key may have read one. The new root has the same name limits as the
+  current one, or the default limits when the current root has none; it is never wider.
+- `GET /api/v1/ca/replacement` (admin) shows where it stands. `DELETE` drops the new root, while nothing has been signed with it.
+- `GET /api/v1/ca/certificate?which=next` downloads the new root in any format (the files are named `-next` so they never
+  replace the current one on a device); `which=both` gives both roots in one `pem` or `chain` file.
+
+The new root's private key stays in the data directory (`ca/next`, mode 0600) and is never sent anywhere.
