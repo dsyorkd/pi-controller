@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 CGO_ENABLED=0 go test -c -o "$out/agent.test" ./internal/agent
 status=0
-sudo env PI_UNIT_REAL=1 "$out/agent.test" -test.run '^(TestRealAnInstallerSurvivesTheAgentBeingKilled)$' -test.v >"$out/unit.log" 2>&1 || status=1
+sudo env PI_UNIT_REAL=1 "$out/agent.test" -test.run '^(TestRealAnInstallerSurvivesTheAgentBeingKilled|TestRealAnInstallerCanReadItsScriptFromAnAgentWithAPrivateTmp)$' -test.v >"$out/unit.log" 2>&1 || status=1
 cat "$out/unit.log"
 # A test that skipped, or a name that matches nothing, did not test systemd: that is a failure
 if grep -E -- '^\s*--- SKIP|no tests to run' "$out/unit.log"; then

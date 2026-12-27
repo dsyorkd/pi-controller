@@ -272,7 +272,11 @@ func (m *K3sManager) install(req *pb.InstallK3SRequest) error {
 	if err != nil {
 		return fmt.Errorf("install script: %w", err)
 	}
-	f, err := os.CreateTemp(m.paths.ScriptDir, "k3s-install-*.sh")
+	dir, err := m.units.scriptDir(m.paths.ScriptDir)
+	if err != nil {
+		return fmt.Errorf("write install script: %w", err)
+	}
+	f, err := os.CreateTemp(dir, "k3s-install-*.sh")
 	if err != nil {
 		return fmt.Errorf("write install script: %w", err)
 	}

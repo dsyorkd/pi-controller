@@ -188,3 +188,17 @@ func TestUninstallWaitsForAnInstallThatOutlivedTheAgent(t *testing.T) {
 	require.NoError(t, m.Uninstall(), "once the install is over the uninstall goes ahead")
 	m.Wait()
 }
+
+func TestScriptDirIsTheStateDirOnlyWithSystemd(t *testing.T) {
+	u := unitsIn(t)
+	dir, err := u.scriptDir("/fallback")
+	require.NoError(t, err)
+	assert.Equal(t, u.dir, dir, "the unit cannot see the agent's private /tmp, so the script goes where both can see it")
+	st, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), st.Mode().Perm())
+
+	dir, err = installUnits{}.scriptDir("/fallback")
+	require.NoError(t, err)
+	assert.Equal(t, "/fallback", dir, "without systemd the installer is the agent's child and shares its /tmp")
+}

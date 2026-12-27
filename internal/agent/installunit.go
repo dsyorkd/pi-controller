@@ -40,6 +40,23 @@ func systemdRunAvailable() bool {
 	return err == nil && st.IsDir()
 }
 
+// scriptDir is where an installer's script is written before it runs. The unit does not share the agent's /tmp (the
+// agent's own unit has PrivateTmp=yes, so a script written there is invisible to the installer), so with systemd the
+// script goes in the state directory, which both sides see. Without systemd the installer is a child of the agent and
+// fallback (the agent's temporary directory) is fine.
+func (u installUnits) scriptDir(fallback string) (string, error) {
+	if u.available == nil || !u.available() {
+		return fallback, nil
+	}
+	if err := os.MkdirAll(u.dir, 0o700); err != nil {
+		return "", fmt.Errorf("cannot keep the installer's files safely: %w", err)
+	}
+	if err := os.Chmod(u.dir, 0o700); err != nil {
+		return "", fmt.Errorf("cannot keep the installer's files safely: %w", err)
+	}
+	return u.dir, nil
+}
+
 // errInstallRunning is returned when the same install is already running in its unit.
 var errInstallRunning = errors.New("this install is already running on the node")
 
