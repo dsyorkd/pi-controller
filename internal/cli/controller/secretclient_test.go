@@ -130,3 +130,51 @@ func TestRemoveListsWhatToRenewForACompromisedNode(t *testing.T) {
 	assert.Contains(t, out.String(), "run: pi fleet secret rotate")
 	assert.Contains(t, out.String(), "(no command for this yet)")
 }
+
+func TestAddingAndRemovingAHolderGoThroughTheAdminRoutes(t *testing.T) {
+	var calls []string
+	var body map[string]string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "tok-1"})
+	})
+	mux.HandleFunc("/api/v1/fleet/ca/holders", func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = w.Write([]byte(`{"holders":["pi-a","pi-b"],"warnings":[]}`))
+	})
+	mux.HandleFunc("/api/v1/fleet/ca/holders/", func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		_, _ = w.Write([]byte(`{"holders":["pi-a"],"warnings":["only one holder"]}`))
+	})
+	srv := httptest.NewTLSServer(mux)
+	t.Cleanup(srv.Close)
+	cfgFile := filepath.Join(t.TempDir(), "c.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("app: {data_dir: "+t.TempDir()+"}\n"), 0o600))
+	old := configFile
+	configFile = cfgFile
+	t.Cleanup(func() { configFile = old })
+	t.Setenv(passwordEnv, "right-password")
+	cert := serverCertFile(t, srv)
+
+	run := func(args ...string) string {
+		cmd := NewHoldersCommand()
+		var out strings.Builder
+		cmd.SetOut(&out)
+		cmd.SetArgs(append(args, "--url", srv.URL, "--cert", cert))
+		cmd.SetContext(t.Context())
+		require.NoError(t, cmd.Execute())
+		return out.String()
+	}
+	out := run("add", "pi-b", "--fingerprint", "aa:bb")
+	assert.Contains(t, out, "pi-a, pi-b")
+	assert.Equal(t, map[string]string{"id": "pi-b", "fingerprint": "aa:bb"}, body)
+	out = run("remove", "pi-b")
+	assert.Contains(t, out, "WARNING: only one holder")
+	assert.Equal(t, []string{"POST /api/v1/fleet/ca/holders", "DELETE /api/v1/fleet/ca/holders/pi-b"}, calls)
+
+	cmd := NewHoldersCommand()
+	cmd.SetArgs([]string{"add", "pi-b"})
+	cmd.SetContext(t.Context())
+	assert.ErrorContains(t, cmd.Execute(), "--fingerprint")
+}
