@@ -162,5 +162,14 @@ root to itself; where a fleet shares the root (shared secrets or holder keys on)
 - `which=old` downloads the root being replaced, and `which=both` the old and the new in one `pem` or `chain` file
   (old first). `which=current` is whichever root signs now.
 
-The new root's private key stays in the data directory (`ca/next`, mode 0600) and is never sent anywhere. The old root's key
-stays where it was until the old root is retired (a later step).
+- `POST /api/v1/ca/replacement/retire` (admin) ends the replacement: the old root's key file is replaced and the new root takes
+  its place in the data directory. The replacement is a file rename, not a secure wipe, so remnants of the old key may stay on
+  the disk; after a theft assume the thief's copy is the one that matters and treat the disk like any other. It cannot be undone, so the body must carry the old root's fingerprint
+  (`{"old_fingerprint": "..."}`) as proof you mean that one. It is refused while a cluster set up through this controller
+  still holds an intermediate from the old root (moving those is not built yet), and also when a cluster cannot be reached,
+  because it cannot then be shown to be free of it. With no such check wired in, it refuses. Do it only after every device and service trusts the new root and the
+  certificates you care about have been issued again. If the controller stops in the middle, the next start finishes it.
+  Afterwards a short record (who, when, both fingerprints, no key) is kept as `ca.replaced.<new fingerprint>`.
+
+The new root's private key stays in the data directory (`ca/next`, mode 0600) until it is retired, then takes the old one's
+place; no key is ever sent anywhere.

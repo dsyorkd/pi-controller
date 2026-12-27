@@ -40,7 +40,13 @@ const (
 	// ReplaceSwitched is the second: the new root signs. The old root's certificate is still handed out so devices that
 	// have not moved yet can be found, and its key is still on this machine until the old root is retired.
 	ReplaceSwitched ReplacePhase = "switched"
+	// ReplaceRetiring is the last, short one: the old root's key is being replaced by the new root's in the data
+	// directory. A restart finishes it.
+	ReplaceRetiring ReplacePhase = "retiring"
 )
+
+// caReplacedPrefix names the record kept after a replacement is finished: who, when, both fingerprints. No key.
+const caReplacedPrefix = "ca.replaced."
 
 // ReplaceState is the record of a replacement under way.
 type ReplaceState struct {
@@ -313,6 +319,91 @@ func (s *CAService) SwitchBack() (*ReplaceState, error) {
 	return st, nil
 }
 
+// SetRetireCheck sets what is asked before the old root is retired: it lists what still depends on the old root, for
+// example clusters that hold an intermediate signed by it. An error means the answer is unknown, and retiring is refused.
+func (s *CAService) SetRetireCheck(f func() ([]string, error)) {
+	s.mu.Lock()
+	s.retireCheck = f
+	s.mu.Unlock()
+}
+
+// RetireOldRoot ends a replacement: the old root's key is destroyed and the new root takes its place in the data
+// directory. Devices and services that still trust only the old root stop being accepted for anything new from here on,
+// and nothing can bring it back, so the caller must give the old root's fingerprint as proof it means this one.
+// A planned replacement keeps no copy; after a theft the thief's copy is the only one left.
+func (s *CAService) RetireOldRoot(by, oldFingerprint string) (*ReplaceState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.standalone() {
+		return nil, ErrReplaceShared
+	}
+	st, err := s.replaceState()
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return nil, ErrNoReplacement
+	}
+	if st.Phase != ReplaceSwitched {
+		return nil, fmt.Errorf("%w: the new root must be signing before the old one can be retired", ErrConflict)
+	}
+	if sameFingerprintText(oldFingerprint) != sameFingerprintText(st.OldFingerprint) {
+		return nil, fmt.Errorf("%w: give the fingerprint of the old root (%s) to confirm it is the one to retire", ErrInvalidInput, st.OldFingerprint)
+	}
+	// No check wired means nobody can say what depends on the old root, and this cannot be undone: refuse.
+	if s.retireCheck == nil {
+		return nil, fmt.Errorf("%w: nothing is set up to check whether clusters still depend on the old root, so it was not retired", ErrConflict)
+	}
+	using, err := s.retireCheck()
+	if err != nil {
+		return nil, fmt.Errorf("%w: it could not be checked whether anything still depends on the old root, so it was not retired: %v", ErrConflict, err)
+	}
+	if len(using) > 0 {
+		return nil, fmt.Errorf("%w: still depends on the old root: %s", ErrConflict, strings.Join(using, ", "))
+	}
+	next, err := s.loadNext(st)
+	if err != nil {
+		return nil, err
+	}
+	st.Phase = ReplaceRetiring
+	if err := s.saveReplaceState(st); err != nil {
+		return nil, err
+	}
+	if err := s.finishRetire(st, next, by); err != nil {
+		return nil, fmt.Errorf("the old root is being retired and will finish when the controller restarts: %w", err)
+	}
+	return st, nil
+}
+
+func sameFingerprintText(f string) string {
+	return strings.ToUpper(strings.NewReplacer(":", "", " ", "").Replace(f))
+}
+
+// finishRetire puts the new root where the old one was and removes what is left of both. Every step can run again, so a
+// crash at any point is finished by the next start. The record of what happened is written before the working record goes.
+func (s *CAService) finishRetire(st *ReplaceState, next *ca.CA, by string) error {
+	if err := next.Save(s.dir); err != nil { // certificate first, key last, each in one step
+		return err
+	}
+	done := map[string]any{"mode": st.Mode, "started_at": st.StartedAt, "started_by": st.By, "retired_at": time.Now().UTC(), "retired_by": by,
+		"old_fingerprint": st.OldFingerprint, "new_fingerprint": st.NewFingerprint}
+	b, err := json.Marshal(done)
+	if err != nil {
+		return err
+	}
+	if err := putSetting(s.db.DB(), s.repl, caReplacedPrefix+strings.ToLower(sameFingerprintText(st.NewFingerprint))[:16], string(b)); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(s.nextDir()); err != nil {
+		return err
+	}
+	if err := deleteSettings(s.db.DB(), s.repl, caReplaceSetting); err != nil {
+		return err
+	}
+	s.ca = next
+	return nil
+}
+
 // switchedRoot is the root that signs after a restart when a replacement has switched: the new one, whatever else is in
 // the data directory. If the record cannot be read it fails instead of falling back to the old root, which may be the
 // stolen one. It returns nil, nil when no replacement has switched.
@@ -321,7 +412,7 @@ func (s *CAService) switchedRoot() (*ca.CA, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st == nil || st.Phase != ReplaceSwitched {
+	if st == nil || (st.Phase != ReplaceSwitched && st.Phase != ReplaceRetiring) {
 		return nil, nil
 	}
 	if !s.standalone() {
@@ -329,5 +420,14 @@ func (s *CAService) switchedRoot() (*ca.CA, error) {
 		// old root. Signing with it again, which after a theft is the stolen one, is worse than not signing.
 		return nil, fmt.Errorf("%w: a replacement of the root has switched, and replacing a shared root is not built yet, so this controller will not sign until it runs standalone again", ErrReplaceShared)
 	}
-	return s.loadNext(st)
+	next, err := s.loadNext(st)
+	if err != nil {
+		return nil, err
+	}
+	if st.Phase == ReplaceRetiring { // a retirement that a crash interrupted: finish it
+		if err := s.finishRetire(st, next, st.By); err != nil && s.warn != nil {
+			s.warn("The retirement of the old CA root could not be finished; it will be tried again at the next start", err)
+		}
+	}
+	return next, nil
 }

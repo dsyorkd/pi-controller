@@ -97,3 +97,24 @@ func (h *CAHandler) ReplaceSwitchBack(c *gin.Context) {
 	h.logger.WithField("old", st.OldFingerprint).Warn("The CA signs with the old root again")
 	c.JSON(http.StatusOK, st)
 }
+
+// ReplaceRetire destroys the old root's key and ends the replacement (admin). It cannot be undone, so the body must
+// carry the old root's fingerprint, and it is refused while anything still depends on the old root.
+func (h *CAHandler) ReplaceRetire(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	var body struct {
+		OldFingerprint string `json:"old_fingerprint"`
+	}
+	if !bindOptionalJSON(c, &body) {
+		return
+	}
+	st, err := h.svc.RetireOldRoot(decider(c), body.OldFingerprint)
+	if err != nil {
+		respondServiceError(c, h.logger, err, caReplaceNoun, "Failed to retire the old root")
+		return
+	}
+	h.logger.WithField("old", st.OldFingerprint).WithField("new", st.NewFingerprint).Warn("The old CA root was retired")
+	c.JSON(http.StatusOK, st)
+}
