@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dsyorkd/pi-controller/internal/fleet/staged"
 	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
 )
 
@@ -108,7 +109,7 @@ var (
 	ErrRunning    = errors.New("a change of the fleet secret is already running")
 	ErrNoRotation = errors.New("no change of the fleet secret is running")
 	ErrTooLate    = errors.New("the new secret is already in use on some members: it can only be finished, or members dropped")
-	ErrStale      = errors.New("the record changed while it was being written")
+	ErrStale      = staged.ErrStale
 	ErrNotLeader  = errors.New("only the leader runs a change of the fleet secret")
 )
 
@@ -117,6 +118,8 @@ type Ack struct {
 	Nonce string
 	Level Level
 }
+
+func (a Ack) Staged() staged.Ack { return staged.Ack{Nonce: a.Nonce, Level: int(a.Level)} }
 
 // Env is everything a change needs from the outside.
 type Env interface {
@@ -175,24 +178,9 @@ type StartOptions struct {
 	Without []string
 }
 
-func has(list []string, id string) bool {
-	for _, s := range list {
-		if s == id {
-			return true
-		}
-	}
-	return false
-}
+func has(list []string, id string) bool { return staged.Has(list, id) }
 
-func remove(list []string, drop ...string) []string {
-	var out []string
-	for _, s := range list {
-		if !has(drop, s) {
-			out = append(out, s)
-		}
-	}
-	return out
-}
+func remove(list []string, drop ...string) []string { return staged.Without(list, drop...) }
 
 // Start begins a change. The leader only. It fails, naming the member, when a member that should get the secret has no
 // key, and with ErrRunning when a change is under way.
@@ -342,7 +330,7 @@ type Status struct {
 }
 
 // OverdueAfter is how long a change may run before status says so.
-const OverdueAfter = 24 * time.Hour
+const OverdueAfter = staged.OverdueAfter
 
 // Status reads where a change is. It never includes a secret.
 func (e *Engine) Status() (Status, error) {
@@ -358,17 +346,10 @@ func (e *Engine) Status() (Status, error) {
 }
 
 func (e *Engine) late(rec Record) ([]string, error) {
-	var late []string
-	for _, id := range rec.Members {
+	return staged.Late(rec.Members, rec.Nonce, int(rec.Phase.level()), func(id string) (staged.Ack, bool, error) {
 		a, ok, err := e.env.Ack(id)
-		if err != nil {
-			return nil, err
-		}
-		if !ok || a.Nonce != rec.Nonce || a.Level < rec.Phase.level() {
-			late = append(late, id)
-		}
-	}
-	return late, nil
+		return a.Staged(), ok, err
+	})
 }
 
 // Step does what this member has to do now, then, on the leader, moves the change on if every listed member has
