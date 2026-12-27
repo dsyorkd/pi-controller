@@ -1,0 +1,83 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+
+	"gorm.io/gorm"
+)
+
+// immediatePool starts every write transaction with BEGIN IMMEDIATE.
+//
+// A transaction that reads first and writes later starts as a reader. If another
+// writer commits in between, SQLite refuses the upgrade at once with
+// SQLITE_BUSY (or SQLITE_BUSY_SNAPSHOT in WAL mode) and the busy timeout does not
+// apply, so joins, token use and cluster creation failed whenever two of them
+// overlapped. Taking the write lock at the start makes the second one wait its
+// turn, and the busy timeout covers that wait.
+//
+// The SQLite driver has a _txlock option for this, but it ignores the option
+// whenever _time_format is also given, and the timestamps need _time_format.
+type immediatePool struct {
+	*sql.DB
+}
+
+// BeginTx implements gorm.ConnPoolBeginner.
+func (p *immediatePool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+	if opts != nil && opts.ReadOnly {
+		return p.DB.BeginTx(ctx, opts)
+	}
+	conn, err := p.DB.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return &immediateTx{conn: conn}, nil
+}
+
+// GetDBConn lets gorm hand out the underlying *sql.DB from db.DB().
+func (p *immediatePool) GetDBConn() (*sql.DB, error) { return p.DB, nil }
+
+// immediateTx is one open transaction, bound to one pooled connection.
+//
+// It does not embed *sql.Conn: that would expose BeginTx, and gorm would then try
+// to start a transaction inside a transaction instead of a savepoint.
+type immediateTx struct {
+	conn *sql.Conn
+}
+
+func (t *immediateTx) PrepareContext(ctx context.Context, q string) (*sql.Stmt, error) {
+	return t.conn.PrepareContext(ctx, q)
+}
+
+func (t *immediateTx) ExecContext(ctx context.Context, q string, args ...interface{}) (sql.Result, error) {
+	return t.conn.ExecContext(ctx, q, args...)
+}
+
+func (t *immediateTx) QueryContext(ctx context.Context, q string, args ...interface{}) (*sql.Rows, error) {
+	return t.conn.QueryContext(ctx, q, args...)
+}
+
+func (t *immediateTx) QueryRowContext(ctx context.Context, q string, args ...interface{}) *sql.Row {
+	return t.conn.QueryRowContext(ctx, q, args...)
+}
+
+// Commit ends the transaction and returns the connection to the pool.
+func (t *immediateTx) Commit() error { return t.finish("COMMIT") }
+
+// Rollback abandons the transaction and returns the connection to the pool.
+func (t *immediateTx) Rollback() error { return t.finish("ROLLBACK") }
+
+func (t *immediateTx) finish(stmt string) error {
+	// A cancelled request must not leave the transaction open, so the statement
+	// runs on a context of its own.
+	_, err := t.conn.ExecContext(context.Background(), stmt)
+	closeErr := t.conn.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
+}
