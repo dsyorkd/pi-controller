@@ -34,6 +34,10 @@ func (g *storedGroup) as(m *rotMember, fn func()) {
 	old := sealed.Swap(g.boxes[m.id])
 	defer sealed.Swap(old)
 	fn()
+	// Taking over the fleet's key installs a new box; keep it as this member's.
+	if b, ok := sealed.Installed().(*services.SecretBox); ok {
+		g.boxes[m.id] = b
+	}
 }
 
 func (g *storedGroup) tick(t *testing.T, m *rotMember) {
@@ -68,6 +72,13 @@ func newStoredGroup(t *testing.T, basePort int) *storedGroup {
 		require.NoError(t, err)
 		m.shared.box = box
 		m.shared.attachKeychange(nil)
+		path := g.paths[m.id]
+		db := m.db.DB()
+		m.shared.afterKeyAdopted = func() {
+			if err := sealAfterAdoption(db, path, m.shared.log, time.Now()); err != nil {
+				t.Errorf("%s: %v", path, err)
+			}
+		}
 		m.shared.sealedVersions = func() map[string]int {
 			out := map[string]int{}
 			for _, o := range ms {
@@ -240,4 +251,41 @@ func TestTheStoredKeyChangeWaitsForEveryMemberToReadTheNewFormat(t *testing.T) {
 	l.shared.sealedVersions = func() map[string]int { return map[string]int{} } // nobody reports
 	g.as(l, func() { err = l.shared.stored.Load().Start(keychange.StartOptions{}) })
 	require.Error(t, err, "a member that reports nothing counts as not able")
+}
+
+func TestAMemberThatMissedAWholeStoredKeyChangeStillOpensItsRowsWhenItComesBack(t *testing.T) {
+	g := newStoredGroup(t, 20060)
+	l := g.leader()
+	away := g.ms[0]
+	if away == l {
+		away = g.ms[1]
+	}
+	var err error
+	g.as(l, func() { err = l.shared.stored.Load().Start(keychange.StartOptions{}) })
+	require.NoError(t, err)
+	g.as(l, func() { err = l.shared.stored.Load().Without(away.id) })
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		for _, m := range g.ms {
+			if m != away {
+				g.tick(t, m)
+			}
+		}
+		return !newStoredEnv(l.shared).running()
+	}, 120*time.Second, 100*time.Millisecond, "the change finishes without the member that is away")
+	have, err := os.ReadFile(g.paths[away.id])
+	require.NoError(t, err)
+	require.Equal(t, g.key, have, "the member that was away still holds its own key")
+
+	now, err := os.ReadFile(g.paths[l.id])
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		g.tick(t, away) // it comes back and takes over the fleet's key
+		got, rerr := os.ReadFile(g.paths[away.id])
+		_, serr := os.Stat(g.paths[away.id] + services.OldKeySuffix)
+		return rerr == nil && string(got) == string(now) && os.IsNotExist(serr)
+	}, 30*time.Second, 100*time.Millisecond, "it holds the fleet's key and has dropped its own once its rows are sealed again")
+	assert.True(t, strings.HasPrefix(rawToken(t, away), sealed.PrefixV2+services.KeyID(now)+":"), "its rows are under the fleet's key")
+	g.reopen(t, away)
+	g.rowsOpen(t)
 }

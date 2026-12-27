@@ -382,6 +382,13 @@ func (s *sharedSecrets) adopt(setting, path, sealed string) error {
 	if rerr == nil && string(have) == string(want) {
 		return nil
 	}
+	if setting == settingSharedKey && rerr == nil && sealingActive() {
+		// This member may hold rows sealed under the key it is about to lose (it missed a whole change, or was left
+		// out of one). Keep that key for opening only until the rows are sealed again under the fleet's.
+		if err := writeFileAtomic(path+services.OldKeySuffix, have); err != nil {
+			return fmt.Errorf("keep this member's own key for opening before taking over the fleet's: %w", err)
+		}
+	}
 	if err := writeFileAtomic(path, want); err != nil {
 		return err
 	}

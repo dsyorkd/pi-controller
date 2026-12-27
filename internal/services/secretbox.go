@@ -52,6 +52,8 @@ type SecretBox struct {
 const (
 	nextKeySuffix = ".next"
 	oldKeySuffix  = ".old"
+	// OldKeySuffix is the file next to secrets.key that holds a key kept only for opening what was sealed under it.
+	OldKeySuffix = oldKeySuffix
 )
 
 // NewSecretBox loads the key from keyPath, creating it when missing. An empty
