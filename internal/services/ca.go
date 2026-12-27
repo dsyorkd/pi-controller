@@ -232,6 +232,9 @@ func (s *CAService) Init(commonName string) (*ca.CA, error) {
 }
 
 func (s *CAService) loadOrCreate(commonName string) (*ca.CA, error) {
+	if c, err := s.switchedRoot(); c != nil || err != nil {
+		return c, err
+	}
 	if h := s.holder; h != nil {
 		return s.loadOrCreateHolder(h, commonName)
 	}
