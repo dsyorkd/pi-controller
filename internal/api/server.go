@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -535,6 +536,7 @@ func (s *Server) setupRoutes() {
 		var clusterCA *services.ClusterCAService
 		if s.caService != nil && s.explorer != nil {
 			clusterCA = services.NewClusterCAService(s.caService, s.explorer)
+			s.caService.SetRetireCheck(s.clustersOnTheOldRoot(clusterCA))
 			if s.dnssdService != nil {
 				clusterCA.FleetDomain = func() string {
 					d, err := s.dnssdService.Get()
@@ -694,6 +696,7 @@ func (s *Server) setupRoutes() {
 		v1.POST("/ca/replacement", s.requireRole("admin"), caHandler.ReplaceStart)
 		v1.DELETE("/ca/replacement", s.requireRole("admin"), caHandler.ReplaceAbort)
 		v1.POST("/ca/replacement/switch", s.requireRole("admin"), caHandler.ReplaceSwitch)
+		v1.POST("/ca/replacement/retire", s.requireRole("admin"), caHandler.ReplaceRetire)
 		v1.POST("/ca/replacement/switch-back", s.requireRole("admin"), caHandler.ReplaceSwitchBack)
 		v1.GET("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertStatus)
 		v1.POST("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertRequest)
@@ -855,4 +858,29 @@ func (s *Server) requireRole(role string) gin.HandlerFunc {
 	}
 
 	return s.authManager.RequireRole(role)
+}
+
+// clustersOnTheOldRoot answers what still depends on the CA root being retired: a cluster with cert-manager set up
+// through this controller holds an intermediate signed by it, and moving those is not built yet. A cluster that cannot be
+// reached counts too, because it cannot be shown to be free of it.
+func (s *Server) clustersOnTheOldRoot(clusterCA *services.ClusterCAService) func() ([]string, error) {
+	return func() ([]string, error) {
+		clusters, _, err := s.clusterService.List(services.ClusterListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		var using []string
+		for _, cl := range clusters {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			uses, err := clusterCA.UsesCertManager(ctx, cl.ID)
+			cancel()
+			switch {
+			case err != nil:
+				using = append(using, fmt.Sprintf("cluster %s (could not be reached: %v)", cl.Name, err))
+			case uses:
+				using = append(using, fmt.Sprintf("cluster %s (its certificate issuer holds an intermediate from the old root)", cl.Name))
+			}
+		}
+		return using, nil
+	}
 }

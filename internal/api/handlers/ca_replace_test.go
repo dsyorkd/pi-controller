@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,7 @@ func replaceRouter(t *testing.T) *gin.Engine {
 	r.DELETE("/ca/replacement", h.ReplaceAbort)
 	r.POST("/ca/replacement/switch", h.ReplaceSwitch)
 	r.POST("/ca/replacement/switch-back", h.ReplaceSwitchBack)
+	r.POST("/ca/replacement/retire", h.ReplaceRetire)
 	return r
 }
 
@@ -121,4 +123,35 @@ func TestStolenSwitchCannotGoBack(t *testing.T) {
 	w := call(r, "POST", "/ca/replacement/switch-back", "")
 	assert.Equal(t, http.StatusConflict, w.Code)
 	assert.Contains(t, w.Body.String(), "never signs again")
+}
+
+func TestRetireNeedsTheOldFingerprintAndLeavesOnlyTheNewRoot(t *testing.T) {
+	r := replaceRouter(t)
+	require.Equal(t, http.StatusOK, call(r, "POST", "/ca", "{}").Code)
+	require.Equal(t, http.StatusCreated, call(r, "POST", "/ca/replacement", "{}").Code)
+	assert.Equal(t, http.StatusConflict, call(r, "POST", "/ca/replacement/retire", "{}").Code, "not before the switch")
+	old := call(r, "GET", "/ca/certificate", "").Body.String()
+	require.Equal(t, http.StatusOK, call(r, "POST", "/ca/replacement/switch", "").Code)
+	st := call(r, "GET", "/ca/replacement", "").Body.String()
+	assert.Equal(t, http.StatusBadRequest, call(r, "POST", "/ca/replacement/retire", "{}").Code, "no fingerprint, no retirement")
+	assert.Equal(t, http.StatusBadRequest, call(r, "POST", "/ca/replacement/retire", `{"old_fingerprint":"AA"}`).Code)
+
+	var rec struct {
+		Replacement struct {
+			OldFingerprint string `json:"old_fingerprint"`
+		} `json:"replacement"`
+		OldFingerprint string `json:"old_fingerprint"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(st), &rec))
+	fp := rec.OldFingerprint
+	if fp == "" {
+		fp = rec.Replacement.OldFingerprint
+	}
+	require.NotEmpty(t, fp, st)
+	w := call(r, "POST", "/ca/replacement/retire", `{"old_fingerprint":"`+fp+`"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.NotContains(t, w.Body.String(), "PRIVATE KEY")
+	assert.NotEqual(t, old, call(r, "GET", "/ca/certificate", "").Body.String())
+	assert.Equal(t, http.StatusNotFound, call(r, "POST", "/ca/replacement/switch-back", "").Code)
+	assert.Equal(t, http.StatusNotFound, call(r, "POST", "/ca/replacement/retire", `{"old_fingerprint":"`+fp+`"}`).Code)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -317,4 +318,78 @@ func TestASwitchedControllerThatIsNoLongerStandaloneRefusesToSign(t *testing.T) 
 	next, err := alone.NextRoot()
 	require.NoError(t, err)
 	assert.Equal(t, next.Fingerprint(), cur.Fingerprint())
+}
+
+func TestRetireNeedsTheFingerprintAndACleanCheckThenKeepsOnlyTheNewRoot(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	dir := t.TempDir()
+	svc := NewCAService(db, dir)
+	old, err := svc.Init("Home CA")
+	require.NoError(t, err)
+	_, err = svc.RetireOldRoot("admin", old.Fingerprint())
+	assert.ErrorIs(t, err, ErrNoReplacement)
+	_, err = svc.StartReplacement("admin", ReplacePlanned)
+	require.NoError(t, err)
+	_, err = svc.RetireOldRoot("admin", old.Fingerprint())
+	assert.ErrorIs(t, err, ErrConflict, "the new root must be signing first")
+	next, err := svc.NextRoot()
+	require.NoError(t, err)
+	_, err = svc.SwitchReplacement("admin")
+	require.NoError(t, err)
+
+	_, err = svc.RetireOldRoot("admin", "00:11")
+	assert.ErrorIs(t, err, ErrInvalidInput, "the wrong fingerprint retires nothing")
+
+	svc.SetRetireCheck(func() ([]string, error) { return []string{"cluster lab"}, nil })
+	_, err = svc.RetireOldRoot("admin", old.Fingerprint())
+	assert.ErrorIs(t, err, ErrConflict)
+	assert.Contains(t, err.Error(), "cluster lab")
+	svc.SetRetireCheck(func() ([]string, error) { return nil, errors.New("unreachable") })
+	_, err = svc.RetireOldRoot("admin", old.Fingerprint())
+	assert.ErrorIs(t, err, ErrConflict, "a check that cannot be answered refuses")
+
+	svc.SetRetireCheck(func() ([]string, error) { return nil, nil })
+	st, err := svc.RetireOldRoot("admin", strings.ToUpper(old.Fingerprint()))
+	require.NoError(t, err)
+	assert.Equal(t, ReplaceRetiring, st.Phase)
+
+	// A new start holds the new root alone: no record, no next directory, no old key.
+	again := NewCAService(db, dir)
+	cur, err := again.Get()
+	require.NoError(t, err)
+	assert.Equal(t, next.Fingerprint(), cur.Fingerprint())
+	rec, err := again.ReplaceStatus()
+	require.NoError(t, err)
+	assert.Nil(t, rec)
+	_, err = os.Stat(filepath.Join(dir, "ca", "next"))
+	assert.True(t, os.IsNotExist(err))
+	_, err = again.SwitchBack()
+	assert.ErrorIs(t, err, ErrNoReplacement, "there is no way back")
+	assert.True(t, verifiesAgainst(t, signOne(t, again, "grafana.home.arpa"), next))
+}
+
+func TestRetireInterruptedIsFinishedByTheNextStart(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	dir := t.TempDir()
+	svc := NewCAService(db, dir)
+	_, err := svc.Init("")
+	require.NoError(t, err)
+	_, err = svc.StartReplacement("admin", ReplacePlanned)
+	require.NoError(t, err)
+	next, err := svc.NextRoot()
+	require.NoError(t, err)
+	_, err = svc.SwitchReplacement("admin")
+	require.NoError(t, err)
+	st, err := svc.replaceState()
+	require.NoError(t, err)
+	st.Phase = ReplaceRetiring // the controller stopped right after writing this
+	require.NoError(t, svc.saveReplaceState(st))
+
+	again := NewCAService(db, dir)
+	cur, err := again.Get()
+	require.NoError(t, err)
+	assert.Equal(t, next.Fingerprint(), cur.Fingerprint())
+	rec, err := again.ReplaceStatus()
+	require.NoError(t, err)
+	assert.Nil(t, rec)
 }

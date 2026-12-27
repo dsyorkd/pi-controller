@@ -49,6 +49,8 @@ type CAService struct {
 	joiner bool
 	// onStolen runs when a stolen-key replacement starts (see ca_replace.go).
 	onStolen func() (int, error)
+	// retireCheck lists what still depends on the old root when it is about to be retired.
+	retireCheck func() ([]string, error)
 }
 
 // SetJoiner marks this node as one that joins an existing fleet's CA rather than
