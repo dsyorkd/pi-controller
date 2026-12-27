@@ -79,3 +79,37 @@ func TestRelaxedWriteSkipsTheSyncAndGivesTheConnectionBack(t *testing.T) {
 	}))
 	require.Equal(t, synchronousFull, plain)
 }
+
+// A switch to NORMAL that reports an error may still have taken effect (a context
+// cancelled just after the statement ran). Such a connection must not go back to
+// the pool on NORMAL, where a revocation or a used token would then skip the sync.
+func TestFailedSwitchToRelaxedNeverLeavesAConnectionOnNormal(t *testing.T) {
+	raw, err := sql.Open(sqliteDriverName, dsn(filepath.Join(t.TempDir(), "f.db"), false))
+	require.NoError(t, err)
+	defer raw.Close()
+	raw.SetMaxOpenConns(8)
+	pool := &immediatePool{DB: raw}
+	pool.setRelaxed = func(_ context.Context, c *sql.Conn) error {
+		_, _ = c.ExecContext(context.Background(), pragmaNormal) // takes effect...
+		return context.Canceled                                  // ...and still reports failure
+	}
+	ctx := context.WithValue(context.Background(), relaxedKey{}, true)
+
+	_, err = pool.BeginTx(ctx, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = pool.ExecContext(ctx, "CREATE TABLE t (n INTEGER)")
+	require.ErrorIs(t, err, context.Canceled)
+
+	var held []*sql.Conn
+	for i := 0; i < 8; i++ {
+		c, err := raw.Conn(context.Background())
+		require.NoError(t, err)
+		held = append(held, c)
+		var v int
+		require.NoError(t, c.QueryRowContext(context.Background(), "PRAGMA synchronous").Scan(&v))
+		require.Equal(t, synchronousFull, v, "connection %d was left on NORMAL", i)
+	}
+	for _, c := range held {
+		require.NoError(t, c.Close())
+	}
+}

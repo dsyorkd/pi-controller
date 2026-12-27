@@ -784,12 +784,12 @@ func skipForUI(mw gin.HandlerFunc) gin.HandlerFunc {
 func (s *Server) Start() error {
 	readTimeout, err := time.ParseDuration(s.config.ReadTimeout)
 	if err != nil {
-		readTimeout = 30 * time.Second
+		readTimeout = 60 * time.Second
 	}
 
 	writeTimeout, err := time.ParseDuration(s.config.WriteTimeout)
 	if err != nil {
-		writeTimeout = 30 * time.Second
+		writeTimeout = 60 * time.Second
 	}
 
 	s.server = &http.Server{

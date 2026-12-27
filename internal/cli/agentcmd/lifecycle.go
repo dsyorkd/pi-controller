@@ -173,7 +173,7 @@ Upgrade mode ends on its own after the time you give (default 15m, at most
 		Use:   "start",
 		Short: "Enter upgrade mode",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			api, err := f.api(30 * time.Second)
+			api, err := f.api(90 * time.Second)
 			if err != nil {
 				return err
 			}
@@ -189,7 +189,7 @@ Upgrade mode ends on its own after the time you give (default 15m, at most
 		Use:   "end",
 		Short: "Leave upgrade mode",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			api, err := f.api(30 * time.Second)
+			api, err := f.api(90 * time.Second)
 			if err != nil {
 				return err
 			}

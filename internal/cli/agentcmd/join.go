@@ -203,8 +203,15 @@ func finishJoin(respBody []byte, tokenFile string) error {
 	return nil
 }
 
+// joinTimeout is how long the node waits for the controller to answer a join. The
+// controller may wait up to 15 s for the database lock and then sync the disk on
+// each commit (about 2 s each on a slow disk), and its own write timeout is 60 s.
+// Giving up sooner would report a failure for a join the controller then finishes,
+// and the retry would meet a used token.
+const joinTimeout = 90 * time.Second
+
 func joinHTTPClient(caFile, pin string) (*http.Client, error) {
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := &http.Client{Timeout: joinTimeout}
 	if pin != "" {
 		if caFile != "" {
 			return nil, fmt.Errorf("use either --pin or --ca-file, not both")

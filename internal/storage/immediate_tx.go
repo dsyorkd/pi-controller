@@ -21,6 +21,17 @@ import (
 // whenever _time_format is also given, and the timestamps need _time_format.
 type immediatePool struct {
 	*sql.DB
+	// setRelaxed switches a connection to synchronous=NORMAL; tests replace it to
+	// make the switch fail after it has taken effect.
+	setRelaxed func(ctx context.Context, c *sql.Conn) error
+}
+
+func (p *immediatePool) relax(ctx context.Context, c *sql.Conn) error {
+	if p.setRelaxed != nil {
+		return p.setRelaxed(ctx, c)
+	}
+	_, err := c.ExecContext(ctx, pragmaNormal)
+	return err
 }
 
 // BeginTx implements gorm.ConnPoolBeginner.
@@ -34,8 +45,10 @@ func (p *immediatePool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.
 	}
 	relaxed := isRelaxed(ctx)
 	if relaxed {
-		if _, err := conn.ExecContext(ctx, pragmaNormal); err != nil {
-			_ = conn.Close()
+		if err := p.relax(ctx, conn); err != nil {
+			// The switch may have taken effect before it reported an error, so the
+			// connection is reset to FULL, or discarded, never just returned.
+			p.release(conn, true)
 			return nil, err
 		}
 	}
@@ -56,8 +69,8 @@ func (p *immediatePool) ExecContext(ctx context.Context, q string, args ...inter
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.ExecContext(ctx, pragmaNormal); err != nil {
-		_ = conn.Close()
+	if err := p.relax(ctx, conn); err != nil {
+		p.release(conn, true)
 		return nil, err
 	}
 	res, err := conn.ExecContext(ctx, q, args...)
