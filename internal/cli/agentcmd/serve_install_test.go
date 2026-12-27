@@ -103,3 +103,28 @@ func TestInstallServerFailsWhenTheServiceDoesNotStayUp(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "did not stay up")
 }
+
+func TestInstallServerPointsAtTheFirstPasswordFileWithoutPrintingIt(t *testing.T) {
+	root := t.TempDir()
+	pw := filepath.Join(root, "var/lib/pi/initial-admin-password")
+	require.NoError(t, os.MkdirAll(filepath.Dir(pw), 0o700))
+	require.NoError(t, os.WriteFile(pw, []byte("hunter2-secret\n"), 0o600))
+
+	var ran []string
+	var out strings.Builder
+	s := fakeServerSystem(t, root, &ran)
+	s.stdout = &out
+	require.NoError(t, runInstallServer(s))
+	assert.Contains(t, out.String(), "/var/lib/pi/initial-admin-password")
+	assert.NotContains(t, out.String(), "hunter2-secret", "the password itself is never printed")
+}
+
+func TestInstallServerSaysNothingAboutAPasswordFileThatIsGone(t *testing.T) {
+	root := t.TempDir()
+	var ran []string
+	var out strings.Builder
+	s := fakeServerSystem(t, root, &ran)
+	s.stdout = &out
+	require.NoError(t, runInstallServer(s))
+	assert.NotContains(t, out.String(), "first password")
+}
