@@ -119,10 +119,11 @@ func mayRepair(cfg *config.Config) error {
 
 func printFindings(w io.Writer, findings []storage.FKFinding) {
 	for _, f := range findings {
-		fmt.Fprintf(w, "%s.%s -> %s: %d row(s), first row numbers %v\n", f.Table, f.Column, f.Parent, f.Count, f.RowIDs)
+		fmt.Fprintf(w, "%s.%s -> %s: %d row(s), first row numbers %v\n",
+			storage.PlainText(f.Table), storage.PlainText(f.Column), storage.PlainText(f.Parent), f.Count, f.RowIDs)
 		fmt.Fprintf(w, "  %s\n", describeAction(f))
 		for _, r := range f.Rows {
-			fmt.Fprintf(w, "    - %s\n", r)
+			fmt.Fprintf(w, "    - %s\n", storage.PlainText(r)) // already plain; stays safe if a caller builds a finding by hand
 		}
 		if f.Count > len(f.RowIDs) {
 			fmt.Fprintf(w, "    ... and %d more\n", f.Count-len(f.RowIDs))

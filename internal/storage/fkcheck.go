@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -176,7 +177,7 @@ func describeRows(ctx context.Context, q rowQuerier, f *FKFinding) []string {
 		if rows.Next() {
 			var d sql.NullString
 			if err := rows.Scan(&d); err == nil && d.Valid {
-				out = append(out, d.String)
+				out = append(out, PlainText(d.String))
 			}
 		}
 		_ = rows.Close()
@@ -260,9 +261,49 @@ func columnNullable(ctx context.Context, q rowQuerier, table, column string) (bo
 
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
-// openReadOnly opens the database file without any way to change it.
-func openReadOnly(path string) (*sql.DB, error) {
-	return sql.Open(sqliteDriverName, "file:"+path+"?mode=ro&_pragma=busy_timeout(15000)")
+// fileURI makes a file: URI for path; the characters a URI treats specially are escaped.
+func fileURI(path string) string {
+	return "file:" + strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+}
+
+// hasWALFiles reports whether SQLite's write-ahead log or its shared-memory file
+// exists beside the database, which is so while a controller has it open.
+func hasWALFiles(path string) bool {
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Lstat(path + suffix); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// errChangedWhileReading is returned when a controller opened the database while
+// it was being read without locks.
+var errChangedWhileReading = errors.New("the controller started while the database was being read, so the result may be wrong: run the command again")
+
+// openReadOnly opens the database file without any way to change it. A read-only
+// open of a database in WAL mode creates the -wal and -shm files beside it (owned
+// by whoever runs the command, so root-owned under sudo, and in the way of the
+// controller's own user). When neither exists, nothing has the database open, so it
+// is opened immutable: no files are created and no locks are taken. The second
+// result says so; the caller must then check that the files are still absent when
+// it is done (see changedWhileReading).
+func openReadOnly(path string) (*sql.DB, bool, error) {
+	q := "?mode=ro&_pragma=busy_timeout(15000)"
+	immutable := !hasWALFiles(path)
+	if immutable {
+		q = "?mode=ro&immutable=1&_pragma=busy_timeout(15000)"
+	}
+	db, err := sql.Open(sqliteDriverName, fileURI(path)+q)
+	return db, immutable, err
+}
+
+// afterImmutableRead is a seam for tests, which start a "controller" here.
+var afterImmutableRead = func() {}
+
+// changedWhileReading says whether a controller started during an immutable read.
+func changedWhileReading(path string, immutable bool) bool {
+	return immutable && hasWALFiles(path)
 }
 
 // CheckDatabaseFile lists the broken links in the database file at path. It opens
@@ -271,12 +312,20 @@ func CheckDatabaseFile(ctx context.Context, path string) ([]FKFinding, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("the database %s: %w", path, err)
 	}
-	db, err := openReadOnly(path)
+	db, immutable, err := openReadOnly(path)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	return CheckForeignKeys(ctx, db)
+	findings, err := CheckForeignKeys(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	afterImmutableRead()
+	if changedWhileReading(path, immutable) {
+		return nil, errChangedWhileReading
+	}
+	return findings, nil
 }
 
 // RepairReport is what a repair found and did.
@@ -316,6 +365,9 @@ func RepairDatabaseFile(ctx context.Context, path, backupPath string, apply bool
 	}
 	rep.Backup = backupPath
 	if err := repairInTransaction(ctx, path, rep); err != nil {
+		// Everything was rolled back, so the copy is of an unchanged database.
+		_ = os.Remove(backupPath)
+		rep.Backup = ""
 		return rep, err
 	}
 	rep.Applied = true
@@ -360,7 +412,7 @@ func backUpVerified(ctx context.Context, path, backup string) (err error) {
 			_ = os.Remove(backup)
 		}
 	}()
-	src, err := openReadOnly(path)
+	src, srcImmutable, err := openReadOnly(path)
 	if err != nil {
 		return err
 	}
@@ -371,7 +423,7 @@ func backUpVerified(ctx context.Context, path, backup string) (err error) {
 	if err := os.Chmod(backup, 0o600); err != nil {
 		return fmt.Errorf("protect the backup %s: %w", backup, err)
 	}
-	cp, err := openReadOnly(backup)
+	cp, _, err := openReadOnly(backup)
 	if err != nil {
 		return err
 	}
@@ -395,6 +447,9 @@ func backUpVerified(ctx context.Context, path, backup string) (err error) {
 	}
 	if len(a) != len(b) {
 		return fmt.Errorf("the copy %s does not hold the same tables as the database", backup)
+	}
+	if changedWhileReading(path, srcImmutable) {
+		return errChangedWhileReading
 	}
 	return nil
 }
@@ -453,16 +508,24 @@ func tableCounts(ctx context.Context, db *sql.DB) (map[string]int, error) {
 const repairPasses = 5
 
 func repairInTransaction(ctx context.Context, path string, rep *RepairReport) (err error) {
-	raw, err := sql.Open(sqliteDriverName, "file:"+path+"?_pragma=busy_timeout(15000)")
+	// A short wait: if anything else has the database open, the repair gives up.
+	raw, err := sql.Open(sqliteDriverName, fileURI(path)+"?_pragma=busy_timeout(3000)")
 	if err != nil {
 		return err
 	}
 	defer raw.Close()
+	raw.SetMaxOpenConns(1)
 	conn, err := raw.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	// Exclusive locking mode makes SQLite itself refuse while any other connection,
+	// in this process or another, has the database open: the guard that does not
+	// depend on the controller listening on a particular address.
+	if _, err := conn.ExecContext(ctx, "PRAGMA locking_mode=EXCLUSIVE"); err != nil {
+		return fmt.Errorf("nothing was changed: %w", err)
+	}
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return fmt.Errorf("nothing was changed: could not lock the database (is the controller still running?): %w", err)
 	}

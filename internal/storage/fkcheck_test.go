@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -213,4 +215,103 @@ func TestACleanDatabaseHasNothingToRepair(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, rep.Before)
 	assert.False(t, rep.Applied)
+}
+
+func TestPlainTextShowsNoControlOrDirectionCharacters(t *testing.T) {
+	for name, in := range map[string]string{
+		"escape sequence": "led\x1b[2J\x1b[H",
+		"window title":    "led\x1b]0;pwned\x07",
+		"carriage return": "ok\rfake line",
+		"newline":         "a\nb",
+		"C1 control":      "x\u009by",
+		"delete":          "x\x7fy",
+		"text direction":  "gpio\u202eevil",
+		"isolate":         "a\u2066b\u2069c",
+		"line separator":  "a\u2028b",
+		"zero width":      "a\u200bb",
+		"invalid UTF-8":   "a\xffb",
+		"mark and tab":    "tab\there",
+	} {
+		out := PlainText(in)
+		for _, r := range out {
+			assert.False(t, unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r), "%s: %q", name, out)
+		}
+		assert.NotEqual(t, in, out, name)
+	}
+	assert.Equal(t, "plain name, pin 4", PlainText("plain name, pin 4"))
+	assert.Equal(t, "caf\u00e9 \u30ce\u30fc\u30c9", PlainText("caf\u00e9 \u30ce\u30fc\u30c9"), "ordinary Unicode is kept")
+	assert.Contains(t, PlainText("x\x1b[2J"), `\u001b`)
+	long := PlainText(strings.Repeat("a", 500))
+	assert.LessOrEqual(t, len([]rune(long)), maxPlainRunes+1)
+	assert.True(t, strings.HasSuffix(long, "…"))
+}
+
+func TestACheckNeverPrintsAStoredEscapeSequence(t *testing.T) {
+	path := orphanedDB(t)
+	raw, err := sql.Open(sqliteDriverName, "file:"+path)
+	require.NoError(t, err)
+	_, err = raw.Exec("UPDATE gpio_devices SET name = char(27) || '[2J' || char(27) || ']0;pwned' || char(7) || char(13) || 'fake' WHERE id = 1")
+	require.NoError(t, err)
+	_, err = raw.Exec("UPDATE nodes SET name = 'n' || char(27) || '[31m' || char(8238) WHERE id = 1")
+	require.NoError(t, err)
+	require.NoError(t, raw.Close())
+
+	findings, err := CheckDatabaseFile(context.Background(), path)
+	require.NoError(t, err)
+	for _, f := range findings {
+		for _, r := range f.Rows {
+			assert.NotContains(t, r, "\x1b")
+			assert.NotContains(t, r, "\r")
+			assert.NotContains(t, r, "\x07")
+			assert.NotContains(t, r, "\u202e")
+		}
+	}
+}
+
+func hasSidecars(path string) bool {
+	for _, s := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Lstat(path + s); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func TestACheckOfAStoppedDatabaseCreatesNoFiles(t *testing.T) {
+	path := orphanedDB(t)
+	require.False(t, hasSidecars(path), "the test database must start without sidecar files")
+	_, err := CheckDatabaseFile(context.Background(), path)
+	require.NoError(t, err)
+	assert.False(t, hasSidecars(path), "pi db check must not leave -wal or -shm beside the database")
+	_, err = RepairDatabaseFile(context.Background(), path, "", false)
+	require.NoError(t, err)
+	assert.False(t, hasSidecars(path), "nor must the plan")
+}
+
+func TestACheckSaysSoWhenAControllerStartsDuringIt(t *testing.T) {
+	path := orphanedDB(t)
+	afterImmutableRead = func() { _ = os.WriteFile(path+"-shm", nil, 0o600) } // a controller opens the database now
+	t.Cleanup(func() { afterImmutableRead = func() {} })
+	_, err := CheckDatabaseFile(context.Background(), path)
+	assert.ErrorIs(t, err, errChangedWhileReading)
+}
+
+func TestRepairRefusesWhileAnotherConnectionHasTheDatabaseOpen(t *testing.T) {
+	path := orphanedDB(t)
+	// A controller: a normal connection in WAL mode that has read from the database.
+	live, err := sql.Open(sqliteDriverName, "file:"+path+"?_pragma=journal_mode(WAL)")
+	require.NoError(t, err)
+	defer live.Close()
+	var n int
+	require.NoError(t, live.QueryRow("SELECT COUNT(*) FROM nodes").Scan(&n))
+
+	backup, err := BackupPath(filepath.Join(filepath.Dir(path), "backups"), "pre-repair", time.Now())
+	require.NoError(t, err)
+	_, err = RepairDatabaseFile(context.Background(), path, backup, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "nothing was changed")
+	_, serr := os.Stat(backup)
+	assert.True(t, os.IsNotExist(serr), "a copy of an unchanged database is not kept")
+	assert.Equal(t, 3, rowsIn(t, path, "nodes"))
+	assert.Equal(t, 1, rowsIn(t, path, "gpio_devices"))
 }
