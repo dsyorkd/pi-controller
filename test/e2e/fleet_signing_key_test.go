@@ -38,6 +38,30 @@ func accepted(n *fleetNode, token string) bool {
 	return code == http.StatusOK
 }
 
+// holdsOnlyTheNewKey says whether every node has the same key, which is not old, has no extra key file and refuses the
+// token made under the old key.
+func holdsOnlyTheNewKey(t *testing.T, f *realFleet, oldKey, oldToken string) bool {
+	for _, n := range f.nodes {
+		_, err := os.Stat(filepath.Join(n.dir, "data", "jwt.secret.next"))
+		if accepted(n, oldToken) || !os.IsNotExist(err) || signingKeyOf(t, n) == oldKey {
+			return false
+		}
+	}
+	return true
+}
+
+func assertOnlyTheNewKey(t *testing.T, f *realFleet, stage, oldKey, oldToken string) {
+	t.Helper()
+	newKey := signingKeyOf(t, f.nodes[0])
+	assert.NotEqual(t, oldKey, newKey, "%s: the key changed", stage)
+	for _, n := range f.nodes {
+		assert.Equal(t, newKey, signingKeyOf(t, n), "%s: %s holds the new key", stage, n.id)
+		_, err := os.Stat(filepath.Join(n.dir, "data", "jwt.secret.next"))
+		assert.True(t, os.IsNotExist(err), "%s: %s keeps no extra key file", stage, n.id)
+		assert.False(t, accepted(n, oldToken), "%s: %s refuses a token under the retired key", stage, n.id)
+	}
+}
+
 // The sign-in key is changed on three real processes through the signed-in command. The key file is the same new key
 // on every node, a token made under the old key is refused everywhere afterwards, a new sign-in works on every node,
 // and all of it still holds after every process is stopped and started again.
@@ -47,8 +71,7 @@ func TestTheSigningKeyChangesOnThreeRealProcesses(t *testing.T) {
 	for _, n := range f.nodes {
 		f.tokenOf(n)
 	}
-	oldKey := signingKeyOf(t, a)
-	old := f.tokens[f.nodes[1]]
+	oldKey, old := signingKeyOf(t, a), f.tokens[f.nodes[1]]
 	for _, n := range f.nodes {
 		require.Equal(t, oldKey, signingKeyOf(t, n), "%s starts on the fleet's key", n.id)
 		require.True(t, accepted(n, old), "%s accepts a sign-in made on another node", n.id)
@@ -60,29 +83,10 @@ func TestTheSigningKeyChangesOnThreeRealProcesses(t *testing.T) {
 		out, err := f.keysCmd(a, "status")
 		return err == nil && strings.Contains(out, "No change of the sign-in key is running")
 	}, 3*time.Minute, 2*time.Second, "the change finishes\n%s\n%s", a.tail(), f.nodes[1].tail())
-
-	check := func(stage string) {
-		newKey := signingKeyOf(t, a)
-		assert.NotEqual(t, oldKey, newKey, "%s: the key changed", stage)
-		for _, n := range f.nodes {
-			assert.Equal(t, newKey, signingKeyOf(t, n), "%s: %s holds the new key", stage, n.id)
-			_, err := os.Stat(filepath.Join(n.dir, "data", "jwt.secret.next"))
-			assert.True(t, os.IsNotExist(err), "%s: %s keeps no extra key file", stage, n.id)
-			assert.False(t, accepted(n, old), "%s: %s refuses a token under the retired key", stage, n.id)
-		}
-	}
-	settled := func() bool {
-		for _, n := range f.nodes {
-			_, err := os.Stat(filepath.Join(n.dir, "data", "jwt.secret.next"))
-			if accepted(n, old) || !os.IsNotExist(err) || signingKeyOf(t, n) == oldKey {
-				return false
-			}
-		}
-		return true
-	}
 	// Each node tidies up on its next tick after the change is over.
-	require.Eventually(t, settled, time.Minute, time.Second, "every node holds the new key alone once the change is over")
-	check("after the change")
+	require.Eventually(t, func() bool { return holdsOnlyTheNewKey(t, f, oldKey, old) }, time.Minute, time.Second,
+		"every node holds the new key alone once the change is over")
+	assertOnlyTheNewKey(t, f, "after the change", oldKey, old)
 
 	f.tokens = map[*fleetNode]string{}
 	fresh := f.tokenOf(f.nodes[2])
@@ -104,5 +108,5 @@ func TestTheSigningKeyChangesOnThreeRealProcesses(t *testing.T) {
 		require.Eventually(t, func() bool { return accepted(n, fresh) }, 30*time.Second, 500*time.Millisecond,
 			"%s still accepts a sign-in made before the restart", n.id)
 	}
-	check("after a restart")
+	assertOnlyTheNewKey(t, f, "after a restart", oldKey, old)
 }

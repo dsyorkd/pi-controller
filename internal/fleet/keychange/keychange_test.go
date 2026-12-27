@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/dsyorkd/pi-controller/internal/fleet/staged"
 )
 
@@ -109,40 +111,28 @@ func stepAll(t *testing.T, es map[string]*Engine, ids []string, rounds int) {
 
 func TestAChangeWalksEveryMemberThroughBothPhases(t *testing.T) {
 	g, ms, es := fleet(t, "a", "b", "c")
-	if err := es["a"].Start(StartOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := es["a"].Start(StartOptions{}); !errors.Is(err, ErrRunning) {
-		t.Fatalf("second start: %v", err)
-	}
+	require.NoError(t, es["a"].Start(StartOptions{}))
+	require.ErrorIs(t, es["a"].Start(StartOptions{}), ErrRunning)
 	stepAll(t, es, []string{"b", "c"}, 1)
-	if g.rec.Phase != PhasePrepare {
-		t.Fatal("moved on before the leader saw every member")
-	}
+	require.Equal(t, PhasePrepare, g.rec.Phase, "moved on before the leader saw every member")
 	for _, m := range ms {
-		if m.uses {
-			t.Fatal("a member used the new key before the switch")
-		}
+		require.False(t, m.uses, "a member used the new key before the switch")
 	}
 	stepAll(t, es, []string{"a", "b", "c"}, 1)
-	if g.rec.Phase != PhaseSwitch {
-		t.Fatalf("phase %s", g.rec.Phase)
-	}
+	require.Equal(t, PhaseSwitch, g.rec.Phase)
 	stepAll(t, es, []string{"b", "c"}, 1)
-	for id, m := range ms {
-		if id != "a" && (!m.uses || m.dropOld) {
-			t.Fatalf("%s uses=%v dropOld=%v: the old key must stay accepted until the end", id, m.uses, m.dropOld)
-		}
+	for _, id := range []string{"b", "c"} {
+		require.True(t, ms[id].uses, id)
+		require.False(t, ms[id].dropOld, "%s: the old key must stay accepted until the end", id)
 	}
 	stepAll(t, es, []string{"a"}, 1)
-	if g.rec != nil || g.current != "new" || g.next {
-		t.Fatalf("not finished: rec=%v current=%s next=%v", g.rec, g.current, g.next)
-	}
+	require.Nil(t, g.rec)
+	require.Equal(t, "new", g.current)
+	require.False(t, g.next)
 	stepAll(t, es, []string{"a", "b", "c"}, 1)
 	for id, m := range ms {
-		if m.accepts || m.uses || m.settled == 0 {
-			t.Fatalf("%s kept keys after the end: %+v", id, m)
-		}
+		require.False(t, m.accepts || m.uses, "%s kept keys after the end", id)
+		require.NotZero(t, m.settled, id)
 	}
 }
 
