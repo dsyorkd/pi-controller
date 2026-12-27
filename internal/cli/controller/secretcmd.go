@@ -162,5 +162,10 @@ func auditSecretExportBy(dataDir string, g fleetsecret.Generation, at time.Time,
 		_ = f.Close()
 		return err
 	}
+	// On disk before the secret is returned: a crash after the answer must not leave an export with no line.
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
 	return f.Close()
 }

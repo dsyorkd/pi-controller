@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -71,6 +72,10 @@ func newSecretAPI(cfg *config.Config, url, certFile string) (*secretAPI, error) 
 			host = "127.0.0.1"
 		}
 		url = "https://" + net.JoinHostPort(host, strconv.Itoa(cfg.API.Port))
+	}
+	u, err := neturl.Parse(url)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return nil, fmt.Errorf("the controller's address must be an https:// address (the admin password and the secret are never sent in the clear), not %q", url)
 	}
 	if certFile == "" {
 		certFile = cfg.API.TLSCertFile

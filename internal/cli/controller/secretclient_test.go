@@ -83,3 +83,16 @@ func TestTheClientRefusesAControllerThatShowsAnotherCertificate(t *testing.T) {
 	err = a.do(t.Context(), http.MethodPost, "/api/v1/auth/login", map[string]string{"username": "alice", "password": "x"}, nil)
 	require.Error(t, err, "a different certificate than the one given is not trusted")
 }
+
+func TestTheClientRefusesAnAddressThatIsNotHTTPSBeforeAnyPasswordIsAsked(t *testing.T) {
+	var seen string
+	srv := exportServer(t, &seen)
+	cert := serverCertFile(t, srv)
+	for _, bad := range []string{"http://127.0.0.1:8080", "HTTP://127.0.0.1:8080", "ftp://127.0.0.1", "127.0.0.1:8080", "//127.0.0.1:8080", "https://", "https:///x", ":8080"} {
+		_, err := newSecretAPI(&config.Config{}, bad, cert)
+		require.Error(t, err, bad)
+		assert.Contains(t, err.Error(), "https://", bad)
+	}
+	_, err := newSecretAPI(&config.Config{}, srv.URL, cert)
+	require.NoError(t, err, "an https address is accepted")
+}
