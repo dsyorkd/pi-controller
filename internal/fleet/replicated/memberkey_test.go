@@ -17,16 +17,23 @@ func TestMemberRecordsCanBeWrittenOnlyByTheirOwnMember(t *testing.T) {
 		peer, key string
 		ok        bool
 	}{
-		"own key":                {"pi-03", MemberKeyPrefix + "pi-03", true},
-		"someone else's key":     {"pi-03", MemberKeyPrefix + "pi-04", false},
-		"own acknowledgement":    {"pi-03", SecretAckPrefix + "pi-03", true},
-		"another's ack":          {"pi-03", SecretAckPrefix + "pi-04", false},
-		"no peer id":             {"", MemberKeyPrefix + "", false},
-		"the rotation record":    {"pi-03", SecretRotationKey, false},
-		"a wrap for oneself":     {"pi-03", SecretWrapPrefix + "pi-03", false},
-		"an unrelated setting":   {"pi-03", "fleet.something", true},
-		"a look-alike prefix":    {"pi-03", "fleet.member.keys.pi-04", true},
-		"a key with a long tail": {"pi-03", MemberKeyPrefix + "pi-03/x", false},
+		"own key":                  {"pi-03", MemberKeyPrefix + "pi-03", true},
+		"someone else's key":       {"pi-03", MemberKeyPrefix + "pi-04", false},
+		"own acknowledgement":      {"pi-03", SecretAckPrefix + "pi-03", true},
+		"another's ack":            {"pi-03", SecretAckPrefix + "pi-04", false},
+		"no peer id":               {"", MemberKeyPrefix + "", false},
+		"the rotation record":      {"pi-03", SecretRotationKey, false},
+		"a wrap for oneself":       {"pi-03", SecretWrapPrefix + "pi-03", false},
+		"the signing-key change":   {"pi-03", SigningKeyChangeKey, false},
+		"the shared signing key":   {"pi-03", SharedSigningKey, false},
+		"the next signing key":     {"pi-03", NextSigningKey, false},
+		"a compromised mark":       {"pi-03", CompromisedPrefix + "pi-04", false},
+		"own key-change ack":       {"pi-03", SigningKeyChangeAckPrefix + "pi-03", true},
+		"another's key-change ack": {"pi-03", SigningKeyChangeAckPrefix + "pi-04", false},
+		"a look-alike of the key":  {"pi-03", SharedSigningKey + ".other", true},
+		"an unrelated setting":     {"pi-03", "fleet.something", true},
+		"a look-alike prefix":      {"pi-03", "fleet.member.keys.pi-04", true},
+		"a key with a long tail":   {"pi-03", MemberKeyPrefix + "pi-03/x", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := guard(tc.peer, set(tc.key))
