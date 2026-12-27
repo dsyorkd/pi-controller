@@ -8,6 +8,9 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/services"
 )
 
+// caReplaceNoun names the replacement of the root in error answers.
+const caReplaceNoun = "CA replacement"
+
 // replaceBody is the body for POST /ca/replacement.
 type replaceBody struct {
 	// Stolen says the root's key was stolen or may have been: the replacement is faster, never widens the limits, and
@@ -23,11 +26,11 @@ func (h *CAHandler) ReplaceStatus(c *gin.Context) {
 	}
 	st, err := h.svc.ReplaceStatus()
 	if err != nil {
-		respondServiceError(c, h.logger, err, "CA replacement", "Failed to read the replacement")
+		respondServiceError(c, h.logger, err, caReplaceNoun, "Failed to read the replacement")
 		return
 	}
 	if st == nil {
-		respondServiceError(c, h.logger, services.ErrNoReplacement, "CA replacement", "")
+		respondServiceError(c, h.logger, services.ErrNoReplacement, caReplaceNoun, "")
 		return
 	}
 	c.JSON(http.StatusOK, st)
@@ -48,7 +51,7 @@ func (h *CAHandler) ReplaceStart(c *gin.Context) {
 	}
 	st, err := h.svc.StartReplacement(decider(c), mode)
 	if err != nil {
-		respondServiceError(c, h.logger, err, "CA replacement", "Failed to start the replacement")
+		respondServiceError(c, h.logger, err, caReplaceNoun, "Failed to start the replacement")
 		return
 	}
 	h.logger.WithField("mode", st.Mode).WithField("new", st.NewFingerprint).Warn("A replacement of the CA root was started")
@@ -61,7 +64,7 @@ func (h *CAHandler) ReplaceAbort(c *gin.Context) {
 		return
 	}
 	if err := h.svc.AbortReplacement(); err != nil {
-		respondServiceError(c, h.logger, err, "CA replacement", "Failed to drop the replacement")
+		respondServiceError(c, h.logger, err, caReplaceNoun, "Failed to drop the replacement")
 		return
 	}
 	c.Status(http.StatusNoContent)

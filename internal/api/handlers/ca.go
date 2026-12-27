@@ -122,7 +122,7 @@ func rootDownload(c *gin.Context, h *CAHandler, root *ca.CA, dl ca.Download, whi
 	}
 	next, err := h.svc.NextRoot()
 	if err != nil {
-		respondServiceError(c, h.logger, err, "CA replacement", "Failed to load the new root")
+		respondServiceError(c, h.logger, err, caReplaceNoun, "Failed to load the new root")
 		return nil, ""
 	}
 	name := strings.TrimSuffix(dl.Filename, filepath.Ext(dl.Filename)) + "-next" + filepath.Ext(dl.Filename)
