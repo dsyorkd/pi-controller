@@ -448,6 +448,8 @@ func fileEditRefusal(p string, fi os.FileInfo, text []byte) string {
 	switch {
 	case fileSecretReason(p) != "":
 		return fileSecretReason(p) + ", so it is not edited here"
+	case inSSHDir(p) && path.Base(p) != "authorized_keys" && path.Base(p) != "config":
+		return "only authorized_keys and config are edited in an .ssh folder"
 	case fi == nil:
 		return ""
 	case fi.Mode()&os.ModeSymlink != 0:

@@ -1675,3 +1675,28 @@ func TestARouteChangeCarriesItsFieldsToTheAgent(t *testing.T) {
 	assert.Equal(t, int32(50), c.RouteMetric)
 	assert.Equal(t, int32(1400), c.RouteMtu)
 }
+
+func TestASavedFileReachesTheNodeWithItsTextAndOnlyThePathIsRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"file","file_action":"write","file_path":"/etc/motd","file_content":"line one\nline two with a secret-looking token\n","file_base_sha256":"` + strings.Repeat("a", 64) + `"}`
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+	require.NotNil(t, agent.lastChange)
+	assert.Equal(t, "write", agent.lastChange.FileAction)
+	assert.Equal(t, "/etc/motd", agent.lastChange.FilePath)
+	assert.Equal(t, "line one\nline two with a secret-looking token\n", agent.lastChange.FileContent, "line breaks in the text are kept")
+	assert.Equal(t, strings.Repeat("a", 64), agent.lastChange.FileBaseSha256)
+	var act models.NodeAction
+	require.NoError(t, db.DB().Order("id desc").First(&act).Error)
+	assert.Equal(t, "save /etc/motd", act.Target)
+	assert.NotContains(t, act.Detail+act.Target, "secret-looking", "the text is never in the audit record")
+
+	// a text with a NUL byte, or one that is too long, never reaches the node
+	agent.calls = nil
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"file","file_action":"write","file_path":"/etc/motd","file_content":"a\u0000b"}`).Code)
+	big := strings.Repeat("x", 256<<10+1)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"file","file_action":"write","file_path":"/etc/motd","file_content":"`+big+`"}`).Code)
+	assert.Empty(t, agent.calls)
+}

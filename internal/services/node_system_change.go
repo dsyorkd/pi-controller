@@ -123,6 +123,11 @@ type SystemChangeRequest struct {
 	CertAction      string `json:"cert_action,omitempty"`      // add or remove
 	CertPEM         string `json:"cert_pem,omitempty"`         // add: one CA certificate in PEM form
 	CertFingerprint string `json:"cert_fingerprint,omitempty"` // remove: SHA-256 of a certificate added from here
+	// the file editor
+	FileAction     string `json:"file_action,omitempty"`      // write
+	FilePath       string `json:"file_path,omitempty"`        // an absolute path
+	FileContent    string `json:"file_content,omitempty"`     // write: the whole new text; never logged or audited
+	FileBaseSHA256 string `json:"file_base_sha256,omitempty"` // write: the checksum of the text that was opened; empty for a new file
 }
 
 // String is what a log line or an error shows for a request: never the passphrase.
@@ -161,12 +166,13 @@ type SystemChangeView struct {
 const (
 	maxChangeList  = 10
 	maxChangeValue = 253
-	maxChangeCert  = 16384 // one CA certificate in PEM form
-	maxChangeKey   = 8192  // a public key line (a 4096-bit RSA key is about 750 characters)
-	changeConfirm  = 120   // seconds the node waits for a confirmation before rolling back
+	maxChangeFile  = 256 << 10 // the file editor's text
+	maxChangeCert  = 16384     // one CA certificate in PEM form
+	maxChangeKey   = 8192      // a public key line (a 4096-bit RSA key is about 750 characters)
+	changeConfirm  = 120       // seconds the node waits for a confirmation before rolling back
 )
 
-var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true, "sysctl": true, "wifi": true, "account": true, "hosts": true, "swap": true, "locale": true, "module": true, "certificate": true, "mac": true, "firmware": true, "cpu": true, "journald": true, "route": true, "smart": true, "watchdog": true}
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true, "sysctl": true, "wifi": true, "account": true, "hosts": true, "swap": true, "locale": true, "module": true, "certificate": true, "mac": true, "firmware": true, "cpu": true, "journald": true, "route": true, "smart": true, "watchdog": true, "file": true}
 
 // toPB checks a request's shape (the node checks its meaning) so the audit
 // trail and the agent only ever see short, plain values.
@@ -180,7 +186,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		}
 	}
 	// Every value is limited in length and may not hold a line break.
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP, r.JailSetting, r.JailValue, r.WifiAction, r.WifiSSID, r.WifiSecurity, r.WifiProfile, r.AccountAction, r.AccountName, r.AccountGroup, r.AccountShell, r.AccountComment, r.AccountSudo, r.HostsAction, r.HostsIP, r.SwapAction, r.LocaleAction, r.LocaleName, r.ModuleAction, r.ModuleName, r.CertAction, r.CertFingerprint, r.MacAction, r.MacName, r.FirmwareAction, r.FirmwareChannel, r.CPUAction, r.CPUGovernor, r.JournaldAction, r.RouteAction, r.RouteDev, r.RouteDest, r.RouteVia, r.SmartAction, r.SmartDev, r.WatchdogAction}, r.AccountGroups, r.HostsNames} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP, r.JailSetting, r.JailValue, r.WifiAction, r.WifiSSID, r.WifiSecurity, r.WifiProfile, r.AccountAction, r.AccountName, r.AccountGroup, r.AccountShell, r.AccountComment, r.AccountSudo, r.HostsAction, r.HostsIP, r.SwapAction, r.LocaleAction, r.LocaleName, r.ModuleAction, r.ModuleName, r.CertAction, r.CertFingerprint, r.MacAction, r.MacName, r.FirmwareAction, r.FirmwareChannel, r.CPUAction, r.CPUGovernor, r.JournaldAction, r.RouteAction, r.RouteDev, r.RouteDest, r.RouteVia, r.SmartAction, r.SmartDev, r.WatchdogAction, r.FileAction, r.FilePath, r.FileBaseSHA256}, r.AccountGroups, r.HostsNames} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
@@ -189,6 +195,9 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 	}
 	if len(r.WifiPassphrase) > 128 || strings.ContainsAny(r.WifiPassphrase, "\r\n\x00") {
 		return nil, fmt.Errorf("%w: the passphrase is too long or has a line break", ErrInvalidInput)
+	}
+	if len(r.FileContent) > maxChangeFile || strings.ContainsRune(r.FileContent, 0) {
+		return nil, fmt.Errorf("%w: the text is too long (256 KB at most) or is not text", ErrInvalidInput)
 	}
 	if len(r.CertPEM) > maxChangeCert || strings.ContainsRune(r.CertPEM, 0) {
 		return nil, fmt.Errorf("%w: give one certificate in PEM form, up to 16 KB", ErrInvalidInput)
@@ -204,7 +213,7 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint, SecurityAction: r.SecurityAction, SecurityEnabled: r.SecurityEnabled,
 		SysctlAction: r.SysctlAction, SysctlKey: r.SysctlKey, SysctlValue: r.SysctlValue, AckRisk: r.AckRisk, SecurityJail: r.SecurityJail, SecurityIp: r.SecurityIP, JailSetting: r.JailSetting, JailValue: r.JailValue,
 		WifiAction: r.WifiAction, WifiSsid: r.WifiSSID, WifiPassphrase: r.WifiPassphrase, WifiSecurity: r.WifiSecurity, WifiHidden: r.WifiHidden, WifiProfile: r.WifiProfile,
-		AccountAction: r.AccountAction, AccountName: r.AccountName, AccountGroup: r.AccountGroup, AccountShell: r.AccountShell, AccountComment: r.AccountComment, AccountGroups: r.AccountGroups, AccountSudo: r.AccountSudo, HostsAction: r.HostsAction, HostsIp: r.HostsIP, HostsNames: r.HostsNames, SwapAction: r.SwapAction, SwapMb: r.SwapMB, LocaleAction: r.LocaleAction, LocaleName: r.LocaleName, ModuleAction: r.ModuleAction, ModuleName: r.ModuleName, CertAction: r.CertAction, CertPem: r.CertPEM, CertFingerprint: r.CertFingerprint, MacAction: r.MacAction, MacName: r.MacName, FirmwareAction: r.FirmwareAction, FirmwareChannel: r.FirmwareChannel, CpuAction: r.CPUAction, CpuGovernor: r.CPUGovernor, JournaldAction: r.JournaldAction, JournaldMaxUseMb: r.JournaldMaxUseMB, JournaldMaxAgeDays: r.JournaldMaxAgeDays, RouteAction: r.RouteAction, RouteDev: r.RouteDev, RouteMtu: r.RouteMTU, RouteDest: r.RouteDest, RouteVia: r.RouteVia, RouteMetric: r.RouteMetric, SmartAction: r.SmartAction, SmartDev: r.SmartDev, WatchdogAction: r.WatchdogAction, WatchdogSeconds: r.WatchdogSeconds}, nil
+		AccountAction: r.AccountAction, AccountName: r.AccountName, AccountGroup: r.AccountGroup, AccountShell: r.AccountShell, AccountComment: r.AccountComment, AccountGroups: r.AccountGroups, AccountSudo: r.AccountSudo, HostsAction: r.HostsAction, HostsIp: r.HostsIP, HostsNames: r.HostsNames, SwapAction: r.SwapAction, SwapMb: r.SwapMB, LocaleAction: r.LocaleAction, LocaleName: r.LocaleName, ModuleAction: r.ModuleAction, ModuleName: r.ModuleName, CertAction: r.CertAction, CertPem: r.CertPEM, CertFingerprint: r.CertFingerprint, MacAction: r.MacAction, MacName: r.MacName, FirmwareAction: r.FirmwareAction, FirmwareChannel: r.FirmwareChannel, CpuAction: r.CPUAction, CpuGovernor: r.CPUGovernor, JournaldAction: r.JournaldAction, JournaldMaxUseMb: r.JournaldMaxUseMB, JournaldMaxAgeDays: r.JournaldMaxAgeDays, RouteAction: r.RouteAction, RouteDev: r.RouteDev, RouteMtu: r.RouteMTU, RouteDest: r.RouteDest, RouteVia: r.RouteVia, RouteMetric: r.RouteMetric, SmartAction: r.SmartAction, SmartDev: r.SmartDev, WatchdogAction: r.WatchdogAction, WatchdogSeconds: r.WatchdogSeconds, FileAction: r.FileAction, FilePath: r.FilePath, FileContent: r.FileContent, FileBaseSha256: r.FileBaseSHA256}, nil
 }
 
 // target is a short description for the audit trail.
@@ -236,6 +245,8 @@ func (r SystemChangeRequest) target() string {
 		return "set the bootloader release channel to " + r.FirmwareChannel
 	case "cpu":
 		return "set the CPU frequency governor to " + r.CPUGovernor
+	case "file":
+		return "save " + r.FilePath
 	case "watchdog":
 		if r.WatchdogAction == "remove" {
 			return "remove the hardware watchdog"

@@ -587,6 +587,10 @@ message SystemChange {
   string smart_dev = 82;         // the whole disk, /dev/sda or /dev/nvme0n1
   string watchdog_action = 83;   // set or remove
   int32 watchdog_seconds = 84;   // set: the timeout, 10 or more
+  string file_action = 85;       // kind "file": write
+  string file_path = 86;         // the file, an absolute clean path
+  string file_content = 87;      // write: the whole new text; never logged or audited
+  string file_base_sha256 = 88;  // write: SHA-256 of the text the editor opened; empty to make a new file
 }
 
 // SystemChangePlan is what a change would do, worked out without doing it.
