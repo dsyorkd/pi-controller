@@ -31,6 +31,7 @@ var (
 	joinInsecure   bool
 	joinPin        string
 	joinRequest    bool
+	joinNoTrustCA  bool
 )
 
 // NewJoinCommand builds the `join` command.
@@ -41,6 +42,11 @@ func NewJoinCommand() *cobra.Command {
 		Long: `Enroll this node with a control plane. The control plane issues this node its
 own agent token, which is written to the agent token file (mode 0600). Start the
 agent afterwards to begin serving.
+
+After a join over a verified https connection, the node also puts the fleet's
+certificate authority in its trust store (when run as root and no root
+replacement is under way), so tools here accept certificates the fleet signed.
+Pass --no-trust-ca to skip that; remove it later with pi ca untrust.
 
 Without --controller, the node looks for a control plane on the local network
 (mDNS) and uses it if exactly one answers. Anyone on the network can claim to be
@@ -55,6 +61,7 @@ with --pin or --ca-file, or over plain http when you pass --insecure.`,
 	joinCmd.Flags().StringVar(&joinPin, "pin", "", "trust the control plane by its public key pin (sha256//...), for self-signed certificates")
 	joinCmd.Flags().BoolVar(&joinInsecure, "insecure", false, "allow an http:// controller URL (the join token and agent token are sent unencrypted)")
 	joinCmd.Flags().BoolVar(&joinRequest, "request", false, "ask to join without a token: an admin approves this node in the web UI")
+	joinCmd.Flags().BoolVar(&joinNoTrustCA, "no-trust-ca", false, "do not put the fleet CA in this node's trust store after joining")
 	joinCmd.Flags().StringVar(&joinName, "name", "", "node name (default: hostname)")
 	joinCmd.Flags().StringVarP(&configFile, "config", "c", "", "config file path")
 	return joinCmd
@@ -130,7 +137,11 @@ func runJoin(cmd *cobra.Command, args []string) error {
 	}
 	base := strings.TrimRight(joinController, "/") + "/api/v1"
 	if joinRequest {
-		return runRequestFlow(cmd.Context(), httpClient, base, fields, tokenFile)
+		if err := runRequestFlow(cmd.Context(), httpClient, base, fields, tokenFile); err != nil {
+			return err
+		}
+		maybeTrustCA(cmd.OutOrStdout(), httpClient, joinController, joinInsecure, joinNoTrustCA)
+		return nil
 	}
 
 	fields["join_token"] = token
@@ -141,7 +152,11 @@ func runJoin(cmd *cobra.Command, args []string) error {
 	if status != http.StatusCreated {
 		return refusal("join", status, respBody)
 	}
-	return finishJoin(respBody, tokenFile)
+	if err := finishJoin(respBody, tokenFile); err != nil {
+		return err
+	}
+	maybeTrustCA(cmd.OutOrStdout(), httpClient, joinController, joinInsecure, joinNoTrustCA)
+	return nil
 }
 
 // addAgentFingerprint puts the fingerprint of the agent's own TLS certificate
