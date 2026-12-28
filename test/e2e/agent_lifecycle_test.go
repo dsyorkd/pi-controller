@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,7 +79,19 @@ func (a *lifeAgent) removedNodes() []string {
 	return append([]string(nil), a.removed...)
 }
 
+// testClock is the watcher's wall and steady clock in these tests: it moves only when a test says so. The watcher
+// measures silence on its steady clock, so a test cannot fake silence by editing a saved last-seen time.
+type testClock struct {
+	start  time.Time
+	offset atomic.Int64
+}
+
+func (c *testClock) wall() time.Time         { return c.start.Add(time.Duration(c.offset.Load())) }
+func (c *testClock) steady() time.Duration   { return time.Duration(c.offset.Load()) }
+func (c *testClock) advance(d time.Duration) { c.offset.Add(int64(d)) }
+
 type lifeEnv struct {
+	clock   *testClock
 	t       *testing.T
 	srv     *api.Server
 	db      *storage.Database
@@ -123,12 +136,14 @@ func newLifeEnv(t *testing.T) *lifeEnv {
 		c.SetDrainTimeout(4 * time.Second)
 		return c, nil
 	}
+	clock := &testClock{start: time.Now()}
 	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"}, log, db,
-		api.WithK3sAgent(agent), api.WithKubeNodes(kubeNodes), api.WithAgentGrace(10*time.Minute))
+		api.WithK3sAgent(agent), api.WithKubeNodes(kubeNodes), api.WithAgentGrace(10*time.Minute),
+		api.WithAgentClocksForTests(clock.wall, clock.steady, time.Hour)) // an hour: the passes below are minutes apart
 
 	cluster := &models.Cluster{Name: "e2e-life", Status: models.ClusterStatusActive, KubeConfig: base64.StdEncoding.EncodeToString(raw)}
 	require.NoError(t, db.DB().Create(cluster).Error)
-	return &lifeEnv{t: t, srv: srv, db: db, agent: agent, kube: kube, dyn: dyn, cluster: cluster}
+	return &lifeEnv{clock: clock, t: t, srv: srv, db: db, agent: agent, kube: kube, dyn: dyn, cluster: cluster}
 }
 
 // addNode registers a node in the controller and a matching stand-in Node in
@@ -212,9 +227,11 @@ func unstructuredString(obj map[string]interface{}, path ...string) (string, boo
 	return "", false, nil
 }
 
-func (e *lifeEnv) silence(id uint, since time.Duration) {
+// pass lets d of the watcher's time go by and runs one pass of it.
+func (e *lifeEnv) pass(ctx context.Context, d time.Duration) {
 	e.t.Helper()
-	require.NoError(e.t, e.db.DB().Model(&models.Node{}).Where("id = ?", id).Update("agent_seen_at", time.Now().Add(-since)).Error)
+	e.clock.advance(d)
+	e.srv.CheckAgents(ctx)
 }
 
 func (e *lifeEnv) call(method, path, node, token string, body interface{}) *httptest.ResponseRecorder {
@@ -267,16 +284,15 @@ func TestAgentLifecycleAgainstRealK3s(t *testing.T) {
 	t.Run("upgrade mode keeps a quiet node", func(t *testing.T) {
 		rec := e.call("POST", "/api/v1/agent/maintenance", "e2e-upgrading", "tok-e2e-upgrading", map[string]string{"duration": "30m"})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		e.silence(upgrading.ID, time.Hour)
-		e.srv.CheckAgents(ctx)
+		e.pass(ctx, 5*time.Minute) // both agents are down; this is the first pass that finds them silent
 		assert.True(t, e.nodeExists("e2e-upgrading"))
 		assert.NotNil(t, e.reload(upgrading.ID).ClusterID)
 		assert.Equal(t, "Upgrading", e.piNodePhase("e2e-upgrading"))
 	})
 
 	t.Run("a node that stays silent is drained, deleted and unlinked", func(t *testing.T) {
-		e.silence(silent.ID, time.Hour)
-		e.srv.CheckAgents(ctx)
+		assert.True(t, e.nodeExists("e2e-silent"), "five minutes of silence is inside the grace period")
+		e.pass(ctx, 6*time.Minute) // eleven minutes in all, past the ten-minute grace
 
 		assert.False(t, e.nodeExists("e2e-silent"), "node deleted from Kubernetes")
 		assert.False(t, e.passwordExists("e2e-silent"), "K3s node password removed so the name can rejoin")
@@ -292,7 +308,8 @@ func TestAgentLifecycleAgainstRealK3s(t *testing.T) {
 		assert.Equal(t, models.NodeStatusDiscovered, got.Status)
 		assert.True(t, got.K3sCleanupPending)
 		assert.True(t, e.nodeExists("e2e-srv"), "the others are untouched")
-		assert.True(t, e.nodeExists("e2e-upgrading"))
+		assert.True(t, e.nodeExists("e2e-upgrading"), "a node in upgrade mode is kept past the grace period")
+		assert.NotNil(t, e.reload(upgrading.ID).ClusterID)
 	})
 
 	t.Run("a deliberate uninstall removes the node at once", func(t *testing.T) {

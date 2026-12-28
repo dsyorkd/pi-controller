@@ -57,6 +57,9 @@ type AgentWatcher struct {
 	gate   LeaderGate
 
 	wasOpen bool
+	// passMu keeps the background loop and a pass called by hand (the API's
+	// CheckAgents, used by tests) from running at the same time.
+	passMu sync.Mutex
 
 	// Silence is measured with the process's monotonic clock, never with saved
 	// or wall-clock times: a Pi without a battery clock can read a date weeks
@@ -97,6 +100,12 @@ func NewAgentWatcher(db *storage.Database, log logger.Interface, agent K3sAgent,
 		interval: defaultWatchInterval, grace: grace, now: time.Now, crdReady: map[uint]bool{},
 		heard: map[uint]time.Duration{}, mono: func() time.Duration { return time.Since(started) },
 	}
+}
+
+// SetClocksForTests replaces the wall clock, the steady clock and the pass interval, so a test can move time without
+// waiting. Only tests call it; nothing in the configuration reaches it.
+func (w *AgentWatcher) SetClocksForTests(wall func() time.Time, mono func() time.Duration, interval time.Duration) {
+	w.now, w.mono, w.interval = wall, mono, interval
 }
 
 // SetGate makes the watcher act only where g is open (the fleet leader).
@@ -178,6 +187,8 @@ func isLocalNode(n *models.Node) bool {
 // CheckAll probes every node with an agent, records the outcome and acts on
 // agents that have been silent too long.
 func (w *AgentWatcher) CheckAll(ctx context.Context) {
+	w.passMu.Lock()
+	defer w.passMu.Unlock()
 	if !w.gate.Open() {
 		w.wasOpen, w.passed = false, false
 		return // only the fleet's leader probes and removes, so a node is not removed twice
