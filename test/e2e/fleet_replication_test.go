@@ -193,22 +193,31 @@ var fleetNodeIPs = []string{"127.0.0.1", "127.0.0.11", "127.0.0.12", "127.0.0.13
 // free port (Raft uses port and port+1). They come from a range the system does not hand out to outgoing connections.
 func freePorts(t *testing.T, count int, pair bool) []int {
 	t.Helper()
+	handedOut.Lock()
+	defer handedOut.Unlock()
 	var ports []int
-	taken := map[int]bool{}
 	for tries := 0; len(ports) < count; tries++ {
 		require.Less(t, tries, 1000, "no free ports in %d-%d", fleetPortLow, fleetPortHigh)
 		p := fleetPortLow + mrand.IntN(fleetPortHigh-fleetPortLow)
-		if taken[p] || (pair && taken[p+1]) || !portFreeEverywhere(p) || (pair && !portFreeEverywhere(p+1)) {
+		if handedOut.ports[p] || (pair && handedOut.ports[p+1]) || !portFreeEverywhere(p) || (pair && !portFreeEverywhere(p+1)) {
 			continue
 		}
-		taken[p] = true
+		handedOut.ports[p] = true
 		if pair {
-			taken[p+1] = true
+			handedOut.ports[p+1] = true
 		}
 		ports = append(ports, p)
 	}
 	return ports
 }
+
+// handedOut remembers every port freePorts gave out in this process, across calls. A port that is only handed out is not
+// yet bound, so a later call could otherwise pick it again, or the second half of a pair (Raft's port+1), for another
+// listener of the same fleet: pi-c's gRPC port was once Raft's port+1 and the node could not start.
+var handedOut = struct {
+	sync.Mutex
+	ports map[int]bool
+}{ports: map[int]bool{}}
 
 // portFreeEverywhere says whether a port can be bound, over TCP and UDP (gossip uses both), on every address the fleet
 // nodes use.
