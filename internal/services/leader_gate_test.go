@@ -81,7 +81,6 @@ func TestAWatcherThatLosesTheLeadMidPassRemovesNobody(t *testing.T) {
 	f.advance(2 * testGrace)
 	var calls atomic.Int32
 	f.watcher.SetGate(func() bool { return calls.Add(1) <= 1 }) // open when the pass starts, closed after
-	f.watcher.openedAt = time.Time{}
 	f.check()
 	assert.Empty(t, f.agent.removed)
 	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID)

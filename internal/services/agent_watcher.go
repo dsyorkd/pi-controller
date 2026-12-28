@@ -34,6 +34,11 @@ const (
 	DefaultAgentGrace = 10 * time.Minute
 	watchProbeTimeout = 8 * time.Second
 	watchCallTimeout  = 3 * time.Minute
+	// A pass that comes more than this many intervals after the previous one
+	// (the process was stopped or starved), or a wall clock that moved this
+	// much differently from the monotonic one, restarts every grace period.
+	maxMissedIntervals = 3
+	clockStepSlack     = time.Minute
 )
 
 // AgentWatcher keeps track of every node's agent. The watching runs on the
@@ -51,14 +56,27 @@ type AgentWatcher struct {
 	kube   KubeNodeFactory
 	gate   LeaderGate
 
-	// openedAt is when this node started acting as the leader. What it knows of
-	// the agents' silence is only its own, so it counts from there.
-	openedAt time.Time
-	wasOpen  bool
+	wasOpen bool
+
+	// Silence is measured with the process's monotonic clock, never with saved
+	// or wall-clock times: a Pi without a battery clock can read a date weeks
+	// in the past at boot and step to the right one minutes later, and every
+	// agent would then look as if it had been silent for weeks. heard holds,
+	// for each node, the mono reading when this process last heard from its
+	// agent (or first found it silent). It starts empty when this node becomes
+	// the leader, on a restart, and after a gap or a clock step (see CheckAll),
+	// so the grace period then starts again. The times saved on the node row
+	// are for display only.
+	heard    map[uint]time.Duration
+	passMono time.Duration // mono reading of the pass in progress
+	passed   bool
+	lastMono time.Duration // mono reading and wall time of the previous pass
+	lastWall time.Time
 
 	interval time.Duration
 	grace    time.Duration
-	now      func() time.Time
+	now      func() time.Time // wall clock: stamps shown to people and saved on rows
+	mono     func() time.Duration
 
 	crdMu    sync.Mutex
 	crdReady map[uint]bool
@@ -73,9 +91,11 @@ func NewAgentWatcher(db *storage.Database, log logger.Interface, agent K3sAgent,
 	if grace <= 0 {
 		grace = DefaultAgentGrace
 	}
+	started := time.Now()
 	return &AgentWatcher{
 		db: db, logger: log.WithField("service", "agent-watcher"), agent: agent, decm: decm, kube: kube,
 		interval: defaultWatchInterval, grace: grace, now: time.Now, crdReady: map[uint]bool{},
+		heard: map[uint]time.Duration{}, mono: func() time.Duration { return time.Since(started) },
 	}
 }
 
@@ -159,13 +179,15 @@ func isLocalNode(n *models.Node) bool {
 // agents that have been silent too long.
 func (w *AgentWatcher) CheckAll(ctx context.Context) {
 	if !w.gate.Open() {
-		w.wasOpen = false
+		w.wasOpen, w.passed = false, false
 		return // only the fleet's leader probes and removes, so a node is not removed twice
 	}
+	w.passMono = w.mono()
 	if !w.wasOpen {
 		w.wasOpen = true
-		w.openedAt = w.now()
+		w.heard = map[uint]time.Duration{} // what this node knows of the agents' silence is only its own
 	}
+	w.guardAgainstGaps(w.now())
 	var nodes []models.Node
 	if err := w.db.DB().Where("agent_token <> ''").Find(&nodes).Error; err != nil {
 		w.logger.WithError(err).Warn("Could not list nodes to watch")
@@ -210,6 +232,25 @@ func (w *AgentWatcher) CheckAll(ctx context.Context) {
 	w.syncCRs(ctx)
 }
 
+// guardAgainstGaps starts every grace period again when this pass cannot be
+// trusted to follow the last one: it came much later than it should have (the
+// process was stopped or the machine slept), or the wall clock moved by a
+// different amount than the monotonic clock (the clock was stepped).
+func (w *AgentWatcher) guardAgainstGaps(wall time.Time) {
+	if w.passed {
+		gap, wallGap := w.passMono-w.lastMono, wall.Sub(w.lastWall)
+		switch {
+		case gap > maxMissedIntervals*w.interval:
+			w.logger.WithField("gap", gap.Round(time.Second).String()).Warn("The agent watcher did not run for a long time; grace periods start again")
+			w.heard = map[uint]time.Duration{}
+		case wallGap-gap > clockStepSlack || gap-wallGap > clockStepSlack:
+			w.logger.WithField("step", (wallGap - gap).Round(time.Second).String()).Warn("The clock was stepped; grace periods start again")
+			w.heard = map[uint]time.Duration{}
+		}
+	}
+	w.passed, w.lastMono, w.lastWall = true, w.passMono, wall
+}
+
 func (w *AgentWatcher) probeAll(ctx context.Context, nodes []models.Node) []probeResult {
 	out := make([]probeResult, len(nodes))
 	var wg sync.WaitGroup
@@ -236,27 +277,20 @@ func (w *AgentWatcher) probeAll(ctx context.Context, nodes []models.Node) []prob
 	return out
 }
 
-// silentSince is when the node's silence counts from: its last answer, or the
-// end of upgrade mode if that is later.
-func (w *AgentWatcher) silentSince(n *models.Node) time.Time {
-	t := silentSince(n)
-	// In a fleet this node only knows what it saw itself, so a node that
-	// became the leader waits a full grace period before it removes anyone.
-	if w.gate != nil && w.openedAt.After(t) {
-		t = w.openedAt
+// silentFor is how long this process has gone without hearing from the node's
+// agent, on the monotonic clock. A node it has not looked at yet is not silent.
+func (w *AgentWatcher) silentFor(n *models.Node) time.Duration {
+	h, ok := w.heard[n.ID]
+	if !ok {
+		return 0
 	}
-	return t
+	return w.passMono - h
 }
 
-func silentSince(n *models.Node) time.Time {
-	var t time.Time
-	if n.AgentSeenAt != nil {
-		t = *n.AgentSeenAt
-	}
-	if n.MaintenanceUntil != nil && n.MaintenanceUntil.After(t) {
-		t = *n.MaintenanceUntil
-	}
-	return t
+// silentSince is when the node's silence began, as a wall-clock time for
+// people to read. Removal never uses it.
+func (w *AgentWatcher) silentSince(n *models.Node) time.Time {
+	return w.now().Add(-w.silentFor(n))
 }
 
 // evaluate records one node's probe and reports whether it removed the node.
@@ -270,6 +304,7 @@ func (w *AgentWatcher) evaluate(ctx context.Context, r probeResult, removalsAllo
 	case r.st.ok:
 		cols["agent_seen_at"] = now
 		n.AgentSeenAt = &now
+		w.heard[n.ID] = w.passMono
 		if n.K3sCleanupPending {
 			w.finishCleanup(ctx, n, r.st.k3sNotFound)
 		}
@@ -277,6 +312,7 @@ func (w *AgentWatcher) evaluate(ctx context.Context, r probeResult, removalsAllo
 		// Heard from, but not usable: not silence, so the grace clock restarts.
 		cols["agent_seen_at"] = now
 		n.AgentSeenAt = &now
+		w.heard[n.ID] = w.passMono
 		state = AgentStateRejected
 	case n.AgentSeenAt == nil:
 		// First look at a node we have not heard from yet, such as one that
@@ -287,6 +323,9 @@ func (w *AgentWatcher) evaluate(ctx context.Context, r probeResult, removalsAllo
 	default:
 		state = AgentStateUnreachable
 	}
+	if _, ok := w.heard[n.ID]; !ok {
+		w.heard[n.ID] = w.passMono // silent from the first look at it in this process: the count starts now
+	}
 
 	if n.MaintenanceUntil != nil && !n.InMaintenance(now) && r.st.ok {
 		cols["maintenance_until"] = nil // upgrade mode ran out and the agent is back
@@ -294,6 +333,7 @@ func (w *AgentWatcher) evaluate(ctx context.Context, r probeResult, removalsAllo
 	}
 	if n.InMaintenance(now) {
 		state = AgentStateUpgrading
+		w.heard[n.ID] = w.passMono // upgrade mode: the silence counts from its end
 	}
 
 	if state == AgentStateUnreachable && removalsAllowed && w.shouldRemove(n, now) && w.kubernetesAgrees(ctx, n) {
@@ -357,7 +397,7 @@ func (w *AgentWatcher) shouldRemove(n *models.Node, now time.Time) bool {
 	if n.ClusterID == nil || n.IsMaster() || n.InMaintenance(now) {
 		return false
 	}
-	return now.After(w.silentSince(n).Add(w.grace))
+	return w.silentFor(n) > w.grace
 }
 
 func (w *AgentWatcher) remove(ctx context.Context, n *models.Node) {

@@ -149,6 +149,7 @@ type lifeFixture struct {
 	watcher *AgentWatcher
 	life    *AgentLifecycle
 	clock   time.Time
+	skew    time.Duration // how far the wall clock the watcher reads is ahead of the steady clock
 	cluster *models.Cluster
 	master  *models.Node
 	worker  *models.Node
@@ -172,7 +173,10 @@ func newLifeFixture(t *testing.T) *lifeFixture {
 	t.Cleanup(f.k3s.Close)
 
 	f.watcher = NewAgentWatcher(db, log, f.agent, f.k3s, factory, testGrace)
-	f.watcher.now = func() time.Time { return f.clock }
+	f.watcher.now = func() time.Time { return f.clock.Add(f.skew) }
+	start := f.clock
+	f.watcher.mono = func() time.Duration { return f.clock.Sub(start) }
+	f.watcher.interval = time.Hour // these tests move the clock by minutes between passes
 	f.life = NewAgentLifecycle(db, f.k3s)
 	f.life.now = func() time.Time { return f.clock }
 
@@ -486,4 +490,77 @@ func TestWatcher_UnknownKubernetesNameMeansNoRemoval(t *testing.T) {
 	f.advance(testGrace + time.Minute)
 	f.check()
 	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID)
+}
+
+// The lab case: a node without a battery clock boots reading a date two weeks old, and the clock is stepped to the
+// right date five minutes later. The agents look silent for two weeks, but only five minutes have passed.
+func TestWatcher_AClockStepNeverCountsAsSilence(t *testing.T) {
+	f := newLifeFixture(t)
+	f.skew = -14 * 24 * time.Hour // booted on December 6 instead of December 20
+	f.check()
+	f.agent.setDown("worker", true) // and its kubelet is NotReady too (the fake reports every node NotReady)
+
+	f.advance(5 * time.Minute)
+	f.skew = 0 // the clock steps forward by two weeks
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID, "the step is not silence")
+	assert.Empty(t, f.agent.removed)
+
+	f.advance(testGrace / 2)
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID, "the grace period started again at the step")
+
+	f.advance(testGrace)
+	f.check()
+	assert.Nil(t, f.node(t, f.worker.ID).ClusterID, "a node that stays silent after that is still removed")
+}
+
+// A saved last-seen time says nothing after a restart: the controller counts the silence it has seen itself.
+func TestWatcher_ARestartedControllerIgnoresTheSavedLastSeenTime(t *testing.T) {
+	f := newLifeFixture(t)
+	old := f.clock.Add(-30 * 24 * time.Hour)
+	require.NoError(t, f.db.DB().Model(&models.Node{}).Where("id = ?", f.worker.ID).Update("agent_seen_at", old).Error)
+	f.agent.setDown("worker", true)
+
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID, "a month-old stamp is not a month of silence")
+	f.advance(testGrace - time.Minute)
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID)
+	f.advance(2 * time.Minute)
+	f.check()
+	assert.Nil(t, f.node(t, f.worker.ID).ClusterID, "the silence this controller has seen does count")
+}
+
+// A watcher that did not run for a long time (stopped, starved, the machine slept) cannot say how long an agent was
+// silent, so it counts again from the next pass.
+func TestWatcher_AGapBetweenPassesRestartsTheGracePeriod(t *testing.T) {
+	f := newLifeFixture(t)
+	f.watcher.interval = 30 * time.Second
+	f.check()
+	f.agent.setDown("worker", true)
+
+	f.advance(testGrace + time.Minute) // one pass, long after the last
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID, "the gap is not silence")
+	f.advance(time.Minute)
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID)
+}
+
+// Becoming the leader (or a restart) starts every grace period too.
+func TestWatcher_ANewLeaderCountsOnlyWhatItHasSeen(t *testing.T) {
+	f := newLifeFixture(t)
+	f.check()
+	f.agent.setDown("worker", true)
+	f.advance(testGrace + time.Minute)
+	open := false
+	f.watcher.SetGate(func() bool { return open })
+	f.check()
+	open = true
+	f.check()
+	assert.NotNil(t, f.node(t, f.worker.ID).ClusterID, "a new leader waits a full grace period")
+	f.advance(testGrace + time.Minute)
+	f.check()
+	assert.Nil(t, f.node(t, f.worker.ID).ClusterID)
 }
