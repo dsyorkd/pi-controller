@@ -33,9 +33,24 @@ func signingKeyOf(t *testing.T, n *fleetNode) string {
 }
 
 // accepted says whether a node lets this token in.
-func accepted(n *fleetNode, token string) bool {
+func accepted(n *fleetNode, token string) bool { return answerTo(n, token) == http.StatusOK }
+
+// answerTo is the status a node gives this token. 503 means the node is still catching up with the fleet, which says
+// nothing about the token.
+func answerTo(n *fleetNode, token string) int {
 	code, _ := n.call(http.MethodGet, "/api/v1/users", token, nil)
-	return code == http.StatusOK
+	return code
+}
+
+// waitAccepts waits for a node to let a token in, and says what the node last answered when it never does.
+func waitAccepts(t *testing.T, n *fleetNode, token string) {
+	t.Helper()
+	code := answerTo(n, token)
+	for deadline := time.Now().Add(time.Minute); code != http.StatusOK && time.Now().Before(deadline); {
+		time.Sleep(500 * time.Millisecond)
+		code = answerTo(n, token)
+	}
+	require.Equal(t, http.StatusOK, code, "%s accepts a sign-in made on another node\n%s", n.id, n.tail())
 }
 
 // holdsOnlyTheNewKey says whether every node has the same key, which is not old, has no extra key file and refuses the
@@ -74,7 +89,7 @@ func TestTheSigningKeyChangesOnThreeRealProcesses(t *testing.T) {
 	oldKey, old := signingKeyOf(t, a), f.tokens[f.nodes[1]]
 	for _, n := range f.nodes {
 		require.Equal(t, oldKey, signingKeyOf(t, n), "%s starts on the fleet's key", n.id)
-		require.True(t, accepted(n, old), "%s accepts a sign-in made on another node", n.id)
+		waitAccepts(t, n, old)
 	}
 
 	out, err := f.keysCmd(a, "rotate", "--signing")

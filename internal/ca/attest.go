@@ -17,6 +17,9 @@ const attestDomain = "pi-controller root attestation v1\x00"
 
 // Attest signs msg with the root key.
 func (c *CA) Attest(msg []byte) ([]byte, error) {
+	if c.key == nil {
+		return nil, ErrPublicOnly
+	}
 	sum := sha256.Sum256(append([]byte(attestDomain), msg...))
 	return ecdsa.SignASN1(rand.Reader, c.key, sum[:])
 }

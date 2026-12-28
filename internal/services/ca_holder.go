@@ -347,7 +347,30 @@ func (s *CAService) requireHolder() error {
 	if s.IsHolder() {
 		return nil
 	}
-	return fmt.Errorf("%w (holders: %s)", ErrNotHolder, strings.Join(s.Holders(), ", "))
+	return s.notHolderError()
+}
+
+// PublicRoot is the root for showing and handing out (the trust page, the download, the name limits). A node that
+// is not a holder has it too, from the fleet's public certificate record; it cannot sign with it.
+func (s *CAService) PublicRoot() (*ca.CA, error) {
+	root, err := s.Get()
+	if !errors.Is(err, ErrNotHolder) {
+		return root, err
+	}
+	pemBytes, ok := s.SharedRootCertPEM()
+	if !ok {
+		return nil, err
+	}
+	return ca.PublicRoot(pemBytes)
+}
+
+// notHolderError is ErrNotHolder with the nodes that do hold the root, so a page served by a node that does not can
+// tell the admin where to go.
+func (s *CAService) notHolderError() error {
+	if holders := s.Holders(); len(holders) > 0 {
+		return fmt.Errorf("%w (holders: %s)", ErrNotHolder, strings.Join(holders, ", "))
+	}
+	return ErrNotHolder
 }
 
 // AddHolder makes another node a holder: the root is sealed to the key that node
