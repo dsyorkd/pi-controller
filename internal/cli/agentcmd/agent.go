@@ -116,23 +116,6 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		cfg.GRPCClient.NodeID = nodeID
 	}
 
-	// Create gRPC client configuration
-	grpcConfig, err := client.ConfigFromYAML(cfg.GRPCClient)
-	if err != nil {
-		return fmt.Errorf("invalid gRPC client config: %w", err)
-	}
-
-	// Validate the configuration
-	if err := client.ValidateConfig(grpcConfig); err != nil {
-		return fmt.Errorf("gRPC client config validation failed: %w", err)
-	}
-
-	// Create gRPC client
-	grpcClient, err := client.NewClient(grpcConfig, structuredLogger)
-	if err != nil {
-		return fmt.Errorf("failed to create gRPC client: %w", err)
-	}
-
 	// Collect node information
 	nodeInfo, err := client.CollectNodeInfo(cfg.GRPCClient.NodeID, cfg.GRPCClient.NodeName)
 	if err != nil {
@@ -142,9 +125,6 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			Name: cfg.GRPCClient.NodeName,
 		}
 	}
-
-	// Set node info in client
-	grpcClient.SetNodeInfo(nodeInfo)
 
 	structuredLogger.WithFields(map[string]interface{}{
 		"node_id":      nodeInfo.ID,
@@ -172,14 +152,11 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
-	// Start gRPC client (this will connect and begin heartbeat). The control
-	// plane dials the agent, not the other way round, so a connection that
-	// fails here (for example to a TLS control plane) must not stop the agent.
-	go func() {
-		if err := grpcClient.Start(ctx); err != nil {
-			structuredLogger.WithError(err).Warn("Could not connect to the control plane; no heartbeat will be sent")
-		}
-	}()
+	// The agent does not connect to the control plane. The control plane dials the agent (the watcher probes it, and
+	// every action goes to its own address over TLS), and an earlier heartbeat to the control plane's port only called
+	// an unauthenticated health check that nothing recorded. It had no TLS support, so it could never connect to a
+	// control plane that serves TLS and logged "failed to connect" for ever. grpc_client.server_address is still read:
+	// the agent's gossip uses it to find the fleet.
 
 	// Nodes enroll with 'pi-agent join', which issues the agent token; the
 	// agent no longer registers itself over the (now authenticated) gRPC API.
@@ -237,9 +214,6 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			if stopErr := agentServer.Stop(); stopErr != nil {
 				structuredLogger.WithError(stopErr).Error("Error stopping agent server")
 			}
-			if stopErr := grpcClient.Stop(); stopErr != nil {
-				structuredLogger.WithError(stopErr).Error("Error stopping gRPC client")
-			}
 			cancel()
 			return fmt.Errorf("agent server stopped: %w", err)
 
@@ -251,11 +225,6 @@ func runAgent(cmd *cobra.Command, args []string) error {
 				if err := agentServer.Stop(); err != nil {
 					structuredLogger.WithError(err).Error("Error stopping agent server")
 				}
-			}
-
-			// Stop the gRPC client
-			if err := grpcClient.Stop(); err != nil {
-				structuredLogger.WithError(err).Error("Error stopping gRPC client")
 			}
 
 			cancel()
