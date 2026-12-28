@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -41,10 +42,20 @@ var filePseudoRoots = []string{"/proc", "/sys", "/dev"}
 var fileSecretPrefixes = []string{
 	"/etc/ssl/private", "/etc/NetworkManager/system-connections", "/etc/wpa_supplicant", "/etc/pi-controller", "/etc/pi/",
 	"/var/lib/pi-agent", "/var/lib/pi-controller", "/var/lib/pi/",
+	// cluster, VPN and certificate secrets
+	"/etc/rancher", "/var/lib/rancher", "/etc/kubernetes", "/etc/wireguard", "/etc/openvpn", "/etc/letsencrypt", "/etc/samba/private", "/etc/ppp/chap-secrets", "/etc/ppp/pap-secrets",
+	// first-boot and cloud-init files that can hold passwords and Wi-Fi passphrases; netplan keeps Wi-Fi passphrases in plain text
+	"/etc/cloud", "/var/lib/cloud", "/etc/netplan",
+	"/boot/firmware/user-data", "/boot/user-data", "/boot/firmware/wpa_supplicant.conf", "/boot/wpa_supplicant.conf",
+	"/boot/firmware/custom.toml", "/boot/custom.toml", "/boot/firmware/firstrun.sh", "/boot/firstrun.sh",
 }
 
 // fileSecretBases are file names that hold secrets wherever they are.
-var fileSecretBases = []string{"shadow", "shadow-", "gshadow", "gshadow-", ".pgpass", ".netrc", ".git-credentials"}
+var fileSecretBases = []string{
+	"shadow", "shadow-", "gshadow", "gshadow-", ".pgpass", ".netrc", ".git-credentials", ".htpasswd",
+	"k3s.yaml", "node-token", "agent-token", "kubeconfig",
+	".bash_history", ".zsh_history", ".sh_history", ".python_history", ".mysql_history", ".psql_history", ".node_repl_history", ".lesshst", ".viminfo",
+}
 
 // fileSecretDirs are folders of secrets in a home directory: everything under one is hidden.
 var fileSecretDirs = []string{".aws", ".kube", ".docker", ".gnupg", ".password-store"}
@@ -89,16 +100,40 @@ func fileSecretReason(p string) string {
 			}
 		}
 	}
-	dir := path.Base(path.Dir(p))
 	switch {
 	case strings.HasPrefix(base, "ssh_host_") && strings.HasSuffix(base, "_key"):
 		return "this is an SSH host private key"
-	case dir == ".ssh" && strings.HasPrefix(base, "id_") && !strings.HasSuffix(base, ".pub"):
-		return "this is an SSH private key"
+	case inSSHDir(p) && !sshPublicName(base):
+		return "this is in an .ssh folder and is not a public key, a known-hosts list or a client config, so it may be a private key"
+	case base == ".env" || strings.HasPrefix(base, ".env.") || strings.HasSuffix(base, ".env"):
+		return "this is an environment file, which usually holds passwords and tokens"
 	case strings.HasSuffix(base, ".key") || strings.HasSuffix(base, ".pem") && strings.Contains(base, "key"):
 		return "this looks like a private key"
+	case strings.HasSuffix(base, ".pfx") || strings.HasSuffix(base, ".p12") || strings.HasSuffix(base, ".jks"):
+		return "this is a key store"
 	}
 	return ""
+}
+
+// inSSHDir says a path is inside a folder called .ssh (the folder itself may be listed).
+func inSSHDir(p string) bool {
+	parts := strings.Split(p, "/")
+	for _, c := range parts[:len(parts)-1] {
+		if c == ".ssh" {
+			return true
+		}
+	}
+	return false
+}
+
+// sshPublicName says a file in an .ssh folder is one that is shown: the allow-list, not a list of private key names,
+// because a key can be called anything.
+func sshPublicName(base string) bool {
+	switch base {
+	case "authorized_keys", "authorized_keys2", "known_hosts", "config":
+		return true
+	}
+	return strings.HasSuffix(base, ".pub")
 }
 
 // fileReal resolves the folders in front of the last name, so a link through a folder cannot reach a place that the
@@ -231,10 +266,16 @@ func withFileDeadline[T any](ctx context.Context, f func() (T, error)) (T, error
 }
 
 func listDir(e sysEnv, dirPath string) (*pb.ListFilesResponse, error) {
-	des, err := os.ReadDir(e.fs.path(dirPath))
+	d, err := openChecked(e, dirPath, true)
 	if err != nil {
 		return nil, err
 	}
+	defer d.Close()
+	des, err := d.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(des, func(i, j int) bool { return des[i].Name() < des[j].Name() })
 	out := &pb.ListFilesResponse{Path: dirPath}
 	for _, de := range des {
 		if len(out.Entries) >= maxFileListing {
@@ -279,9 +320,47 @@ func listFiles(ctx context.Context, e sysEnv, req *pb.ListFilesRequest) (*pb.Lis
 	return out, nil
 }
 
-// readText reads a regular file without following a link in the last name or waiting on a pipe.
-func readText(full string) ([]byte, error) {
-	f, err := os.OpenFile(full, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+// afterFileCheck is called between the path checks and the open; a test uses it to swap a folder for a link.
+var afterFileCheck = func() {}
+
+// openChecked opens a path without following a link in the last name or waiting on a pipe, and then asks the
+// kernel what was really opened (/proc/self/fd): the folder that was checked can have been swapped for a link in
+// between, so the pseudo-root and secret rules are applied again to the result. A file with more than one hard
+// link is refused, because a link to a hidden file looks just like any other name.
+func openChecked(e sysEnv, real string, wantDir bool) (*os.File, error) {
+	afterFileCheck()
+	flags := os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if wantDir {
+		flags |= syscall.O_DIRECTORY
+	}
+	f, err := os.OpenFile(e.fs.path(real), flags, 0)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd())))
+	if err == nil {
+		opened, err = inRoot(e, opened)
+	}
+	if err != nil {
+		f.Close()
+		return nil, errors.New("what was opened could not be confirmed")
+	}
+	if _, perr := cleanFilePath(opened); perr != nil || fileSecretReason(opened) != "" {
+		f.Close()
+		return nil, errors.New("the path led somewhere that is not shown, so nothing was read")
+	}
+	if fi, serr := f.Stat(); serr == nil && !wantDir {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+			f.Close()
+			return nil, errors.New("the file has more than one hard link, so it is not shown: a link to a hidden file looks the same")
+		}
+	}
+	return f, nil
+}
+
+// readText reads a regular file that openChecked accepts.
+func readText(e sysEnv, real string) ([]byte, error) {
+	f, err := openChecked(e, real, false)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +408,7 @@ func readFile(ctx context.Context, e sysEnv, req *pb.ReadFileRequest) (*pb.ReadF
 	case fileSecretReason(real) != "":
 		r.Unreadable = "hidden: " + fileSecretReason(real)
 	default:
-		b, err := withFileDeadline(ctx, func() ([]byte, error) { return readText(full) })
+		b, err := withFileDeadline(ctx, func() ([]byte, error) { return readText(e, real) })
 		switch {
 		case err != nil:
 			r.Unreadable = "could not be read: " + err.Error()

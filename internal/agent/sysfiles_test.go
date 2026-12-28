@@ -154,3 +154,72 @@ func TestAFileReachedThroughALinkedFolderIsHeldToTheSameRules(t *testing.T) {
 	_, err = readFile(context.Background(), e, &pb.ReadFileRequest{Path: "/proc/cpuinfo"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
+
+func TestWhatAClusterNodeHoldsIsHiddenAndAnSshFolderIsAnAllowList(t *testing.T) {
+	for _, secret := range []string{
+		"/etc/rancher/k3s/k3s.yaml", "/var/lib/rancher/k3s/server/token", "/var/lib/rancher/k3s/server/node-token", "/home/pi/k3s.yaml",
+		"/etc/wireguard/wg0.conf", "/etc/openvpn/client.conf", "/etc/letsencrypt/live/x/privkey.pem",
+		"/boot/firmware/user-data", "/boot/firmware/wpa_supplicant.conf", "/boot/firmware/firstrun.sh", "/etc/cloud/cloud.cfg.d/90_dpkg.cfg", "/var/lib/cloud/instance/user-data.txt", "/etc/netplan/50-cloud-init.yaml",
+		"/home/pi/.ssh/github", "/home/pi/.ssh/id_custom", "/home/pi/.ssh/anything_else", "/root/.ssh/deploy",
+		"/home/pi/.bash_history", "/root/.zsh_history", "/home/pi/.mysql_history", "/srv/app/.env", "/srv/app/.env.production", "/srv/app/prod.env", "/etc/ssl/site.pfx",
+	} {
+		assert.NotEmpty(t, fileSecretReason(secret), secret)
+	}
+	for _, fine := range []string{"/home/pi/.ssh/authorized_keys", "/home/pi/.ssh/known_hosts", "/home/pi/.ssh/config", "/home/pi/.ssh/github.pub", "/home/pi/.ssh", "/etc/rancherx/y", "/etc/netplanx", "/boot/firmware/config.txt", "/boot/firmware/cmdline.txt"} {
+		assert.Empty(t, fileSecretReason(fine), fine)
+	}
+}
+
+func TestAHardLinkToAFileIsNotReadBecauseItCouldBeAHiddenOne(t *testing.T) {
+	e := filesNode(t)
+	require.NoError(t, os.Link(filepath.Join(e.fs.root, "etc/shadow"), filepath.Join(e.fs.root, "etc/innocent.txt")))
+	r, err := readFile(context.Background(), e, &pb.ReadFileRequest{Path: "/etc/innocent.txt"})
+	require.NoError(t, err)
+	assert.Contains(t, r.Unreadable, "more than one hard link")
+	assert.Empty(t, r.Content)
+	assert.False(t, r.CanEdit)
+}
+
+func TestALinkedFolderThatLeadsToAHiddenFolderIsRefusedForListingAndReading(t *testing.T) {
+	e := filesNode(t)
+	writeFile(t, e.fs.root, "etc/ssl/private/site.key", "k")
+	writeFile(t, e.fs.root, "etc/ssl/private/notes.txt", "n")
+	require.NoError(t, os.MkdirAll(filepath.Join(e.fs.root, "srv"), 0o755))
+	require.NoError(t, os.Symlink("../etc/ssl/private", filepath.Join(e.fs.root, "srv/shortcut")))
+	l, err := listFiles(context.Background(), e, &pb.ListFilesRequest{Path: "/srv/shortcut"})
+	require.NoError(t, err)
+	assert.NotEmpty(t, l.Refused)
+	assert.Empty(t, l.Entries)
+	r, err := readFile(context.Background(), e, &pb.ReadFileRequest{Path: "/srv/shortcut/notes.txt"})
+	require.NoError(t, err)
+	assert.Empty(t, r.Content, "a plain name in a hidden folder is still not shown")
+	assert.NotEmpty(t, r.Unreadable)
+}
+
+func TestAFolderSwappedForALinkAfterTheChecksIsCaughtWhenTheFileIsOpened(t *testing.T) {
+	e := filesNode(t)
+	writeFile(t, e.fs.root, "etc/ssl/private/key.txt", "private")
+	writeFile(t, e.fs.root, "srv/data/key.txt", "harmless")
+	afterFileCheck = func() {
+		dir := filepath.Join(e.fs.root, "srv/data")
+		_ = os.RemoveAll(dir)
+		_ = os.Symlink("../etc/ssl/private", dir)
+	}
+	t.Cleanup(func() { afterFileCheck = func() {} })
+	r, err := readFile(context.Background(), e, &pb.ReadFileRequest{Path: "/srv/data/key.txt"})
+	require.NoError(t, err)
+	assert.Empty(t, r.Content, "the swapped folder is not read")
+	assert.Contains(t, r.Unreadable, "not shown")
+
+	afterFileCheck = func() {} // and the same swap on a listing
+	writeFile(t, e.fs.root, "srv/other/x", "x")
+	afterFileCheck = func() {
+		dir := filepath.Join(e.fs.root, "srv/other")
+		_ = os.RemoveAll(dir)
+		_ = os.Symlink("../etc/ssl/private", dir)
+	}
+	l, err := listFiles(context.Background(), e, &pb.ListFilesRequest{Path: "/srv/other"})
+	require.NoError(t, err)
+	assert.Empty(t, l.Entries)
+	assert.NotEmpty(t, l.Refused)
+}
