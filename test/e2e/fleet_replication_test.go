@@ -178,9 +178,12 @@ func (n *fleetNode) usernames(token string) map[string]bool {
 // The fixed range the fleet tests pick their ports from. It lies below the system's range for outgoing connections
 // (32768 and up on Linux): a port chosen from that range and released can be taken by someone's outgoing connection
 // before the process that was meant to listen on it starts, which showed up as "address already in use" in CI.
+// The range also stops below 30000, where K3s's NodePort range (30000-32767) begins: the real K3s in this job hands
+// those ports to services, which made a restarted fleet member fail with "address already in use". The highest port
+// a test can get is fleetPortHigh-1, and a pair's second port is one more, so both stay below 30000.
 const (
 	fleetPortLow  = 21000
-	fleetPortHigh = 31000
+	fleetPortHigh = 29999
 )
 
 // fleetNodeIPs are the loopback addresses the three real nodes listen on.
