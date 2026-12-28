@@ -290,7 +290,9 @@ func (m *K3sManager) install(req *pb.InstallK3SRequest) error {
 	}
 
 	// The token travels in the environment, never on the command line.
-	env := []string{}
+	// SELinux stays on. The install script puts K3s's own policy package on a node that has SELinux, unless these two
+	// variables say otherwise, and a node's own environment would reach it: so they are set here, to the safe values.
+	env := []string{"INSTALL_K3S_SKIP_SELINUX_RPM=false", "INSTALL_K3S_SELINUX_WARN=false"}
 	if req.Version != "" {
 		env = append(env, "INSTALL_K3S_VERSION="+req.Version)
 	}
