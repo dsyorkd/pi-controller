@@ -456,29 +456,90 @@ func (s *GPIOService) GetReadings(filter GPIOReadingFilter) ([]models.GPIOReadin
 
 // RunRetention deletes readings older than retention now and then every hour
 // until ctx ends. A retention of zero keeps readings forever. The first pass
-// logs what it removed and which cutoff it used.
+// logs what it removed and which cutoff it used. It does not trim for one
+// retention period after the clock was stepped (see retentionGuard).
 func (s *GPIOService) RunRetention(ctx context.Context, retention time.Duration) {
 	if retention <= 0 {
 		s.logger.Info(`GPIO readings are kept forever (gpio.retention_period is "0")`)
 		return
 	}
 	go func() {
-		t := time.NewTicker(time.Hour)
-		defer t.Stop()
-		for first := true; ; first = false {
-			n, err := s.CleanupOldReadingsContext(ctx, retention)
-			if first && err == nil {
-				s.logger.Infof(`GPIO readings older than %s (before %s) were trimmed: %d deleted. Each device keeps its newest reading, and a reading is stored only when the value changes. Set gpio.retention_period to "0" to keep everything.`,
-					retention, time.Now().Add(-retention).UTC().Format(time.RFC3339), n)
-			}
+		guard := newRetentionGuard(retention, time.Now, steadyClock())
+		trim, watch := time.NewTicker(time.Hour), time.NewTicker(retentionWatchEvery)
+		defer trim.Stop()
+		defer watch.Stop()
+		s.trimIfSafe(ctx, retention, guard, true)
+		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-t.C:
+			case <-watch.C:
+				guard.observe()
+			case <-trim.C:
+				s.trimIfSafe(ctx, retention, guard, false)
 			}
 		}
 	}()
 }
+
+// trimIfSafe runs one trim unless the clock was stepped within the last retention period.
+func (s *GPIOService) trimIfSafe(ctx context.Context, retention time.Duration, g *retentionGuard, first bool) {
+	g.observe()
+	if !g.safe() {
+		s.logger.Warn("GPIO readings are not trimmed for now: the clock was stepped, and readings stamped before the step may be newer than they look")
+		return
+	}
+	n, err := s.CleanupOldReadingsContext(ctx, retention)
+	if first && err == nil {
+		s.logger.Infof(`GPIO readings older than %s (before %s) were trimmed: %d deleted. Each device keeps its newest reading, and a reading is stored only when the value changes. Set gpio.retention_period to "0" to keep everything.`,
+			retention, time.Now().Add(-retention).UTC().Format(time.RFC3339), n)
+	}
+}
+
+// retentionWatchEvery is how often the guard compares the wall clock with the steady one.
+const retentionWatchEvery = time.Minute
+
+// retentionStepSlack is how far the two clocks may drift apart between two looks before it counts as a step.
+const retentionStepSlack = time.Minute
+
+// steadyClock returns the time since now on the process's monotonic clock.
+func steadyClock() func() time.Duration {
+	start := time.Now()
+	return func() time.Duration { return time.Since(start) }
+}
+
+// retentionGuard keeps readings from being deleted because of a clock step. A Pi without a battery clock can stamp
+// readings with a date weeks old and then step to the right one: those readings then look older than the retention
+// period though they were taken minutes ago, and a trim would delete them for good. Once a step is seen (the wall
+// clock moved by a different amount than the steady one) nothing is trimmed for one retention period, by which time
+// every reading stamped before the step really is that old. A late trim does no harm.
+type retentionGuard struct {
+	retention time.Duration
+	wall      func() time.Time
+	mono      func() time.Duration
+
+	lastWall  time.Time
+	lastMono  time.Duration
+	quietTill time.Duration // steady-clock reading before which nothing is trimmed
+	stepped   bool
+}
+
+func newRetentionGuard(retention time.Duration, wall func() time.Time, mono func() time.Duration) *retentionGuard {
+	return &retentionGuard{retention: retention, wall: wall, mono: mono, lastWall: wall(), lastMono: mono()}
+}
+
+// observe compares how far the wall clock and the steady clock moved since the last look.
+func (g *retentionGuard) observe() {
+	wall, mono := g.wall(), g.mono()
+	moved, steady := wall.Sub(g.lastWall), mono-g.lastMono
+	if moved-steady > retentionStepSlack || steady-moved > retentionStepSlack {
+		g.stepped, g.quietTill = true, mono+g.retention
+	}
+	g.lastWall, g.lastMono = wall, mono
+}
+
+// safe says whether a trim may run now.
+func (g *retentionGuard) safe() bool { return !g.stepped || g.mono() >= g.quietTill }
 
 // retentionBatch is how many rows one delete removes, so a large first clean-up
 // does not hold the database for long.

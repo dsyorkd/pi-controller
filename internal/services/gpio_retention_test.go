@@ -127,3 +127,38 @@ func TestACleanupLargerThanOneBatchFinishesAndStopsWhenCancelled(t *testing.T) {
 	assert.EqualValues(t, 2499, n)
 	assert.EqualValues(t, 1, readingCount(t, db))
 }
+
+// A clock that steps forward makes readings stamped before the step look old: nothing is trimmed for one retention
+// period after it, and trimming goes on after that.
+func TestTheRetentionGuardWaitsOutAClockStep(t *testing.T) {
+	wall := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	var mono time.Duration
+	g := newRetentionGuard(24*time.Hour, func() time.Time { return wall }, func() time.Duration { return mono })
+
+	mono, wall = mono+time.Hour, wall.Add(time.Hour+20*time.Second) // a little drift is not a step
+	g.observe()
+	assert.True(t, g.safe(), "no step: trimming is fine")
+
+	mono, wall = mono+5*time.Minute, wall.Add(5*time.Minute+14*24*time.Hour) // the lab case: two weeks in five minutes
+	g.observe()
+	assert.False(t, g.safe(), "the clock was stepped")
+
+	mono += 23 * time.Hour
+	wall = wall.Add(23 * time.Hour)
+	g.observe()
+	assert.False(t, g.safe(), "still inside one retention period after the step")
+
+	mono += 2 * time.Hour
+	wall = wall.Add(2 * time.Hour)
+	g.observe()
+	assert.True(t, g.safe(), "readings stamped before the step are now really old: trimming goes on")
+}
+
+func TestTheRetentionGuardAlsoSeesAStepBack(t *testing.T) {
+	wall := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	var mono time.Duration
+	g := newRetentionGuard(24*time.Hour, func() time.Time { return wall }, func() time.Duration { return mono })
+	mono, wall = mono+time.Minute, wall.Add(-48*time.Hour)
+	g.observe()
+	assert.False(t, g.safe())
+}
