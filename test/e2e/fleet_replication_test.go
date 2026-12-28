@@ -299,7 +299,15 @@ func startRealFleet(t *testing.T) *realFleet { return startRealFleetWith(t, fals
 // startRealFleetWith is startRealFleet, and with gossip on when asked: members then tell each other which sealed format
 // they read, which the change of the stored-secrets key waits for.
 func startRealFleetWith(t *testing.T, gossip bool) *realFleet {
+	return startRealFleetOpts(t, fleetOptions{gossip: gossip})
+}
+
+// fleetOptions are the switches of a real fleet: gossip, and holder keys (only the first node then holds the root key).
+type fleetOptions struct{ gossip, holderKeys bool }
+
+func startRealFleetOpts(t *testing.T, opts fleetOptions) *realFleet {
 	t.Helper()
+	gossip := opts.gossip
 	if testing.Short() {
 		t.Skip("starts real processes")
 	}
@@ -338,8 +346,8 @@ fleet:
   seeds: [%[14]s]
   advertise_addr: %[2]s
   secret_file: %[7]s
-  replication: {enabled: true, port: %[8]d, bootstrap: %[9]t, node_id: %[10]s%[11]s}
-`, dir, n.ip, n.api, certFile, keyFile, grpcPorts[i], secret, n.raft, i == 0, id, map[bool]string{true: "", false: ", join_via: pi-a"}[i == 0], gossip, gossipPorts[i], fmt.Sprintf("%s:%d", ips[0], gossipPorts[0]))
+  replication: {enabled: true, port: %[8]d, bootstrap: %[9]t, node_id: %[10]s%[11]s%[15]s}
+`, dir, n.ip, n.api, certFile, keyFile, grpcPorts[i], secret, n.raft, i == 0, id, map[bool]string{true: "", false: ", join_via: pi-a"}[i == 0], gossip, gossipPorts[i], fmt.Sprintf("%s:%d", ips[0], gossipPorts[0]), map[bool]string{true: ", ca_holder_keys: true", false: ""}[opts.holderKeys])
 		require.NoError(t, os.WriteFile(n.cfgPath, []byte(cfg), 0o600))
 		t.Cleanup(func() {
 			n.stop()

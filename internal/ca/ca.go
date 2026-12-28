@@ -128,6 +128,20 @@ func generate(commonName string, k Constraints) (*CA, error) {
 	return fromDER(der, key)
 }
 
+// ErrPublicOnly answers anything that needs the root key when only the root certificate is loaded.
+var ErrPublicOnly = errors.New("ca: only the public certificate is loaded here; this node cannot sign")
+
+// PublicRoot loads a root from its certificate alone, for a node that may show and
+// hand out the root but never sign with it. Anything that needs the key fails with
+// ErrPublicOnly.
+func PublicRoot(certPEM []byte) (*CA, error) {
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return nil, errors.New("ca: bad certificate PEM")
+	}
+	return fromDER(block.Bytes, nil)
+}
+
 func fromDER(der []byte, key *ecdsa.PrivateKey) (*CA, error) {
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
@@ -172,6 +186,9 @@ func Exists(dir string) bool {
 }
 
 func (c *CA) save(dir string) error {
+	if c.key == nil {
+		return ErrPublicOnly
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("ca: create dir: %w", err)
 	}
@@ -245,6 +262,9 @@ func (c *CA) Fingerprint() string {
 // Sign issues a certificate for the public key in csrPEM. The names and IPs
 // come from opts, never from the request, so whoever approves decides them.
 func (c *CA) Sign(csrPEM []byte, opts SignOptions) ([]byte, error) {
+	if c.key == nil {
+		return nil, ErrPublicOnly
+	}
 	csr, err := ParseCSR(csrPEM)
 	if err != nil {
 		return nil, err
@@ -400,6 +420,9 @@ type IntermediateOptions struct {
 // root, for a cluster to sign its own service certificates with. The root key
 // stays here. It returns the intermediate certificate and its private key, PEM.
 func (c *CA) IssueIntermediate(commonName string, opts IntermediateOptions) (certPEM, keyPEM []byte, err error) {
+	if c.key == nil {
+		return nil, nil, ErrPublicOnly
+	}
 	if c.cert.MaxPathLen != 1 {
 		return nil, nil, ErrNoIntermediates
 	}

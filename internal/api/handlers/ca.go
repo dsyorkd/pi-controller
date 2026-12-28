@@ -45,7 +45,7 @@ func (h *CAHandler) Info(c *gin.Context) {
 	if !h.ready(c) {
 		return
 	}
-	root, err := h.svc.Get()
+	root, err := h.svc.PublicRoot()
 	if err != nil {
 		if services.IsNotFound(err) {
 			c.JSON(http.StatusOK, gin.H{"exists": false})
@@ -100,7 +100,7 @@ func (h *CAHandler) Certificate(c *gin.Context) {
 		badRequest(c, "Both roots fit in one file only as pem or chain: download the others one at a time with which=current and which=next")
 		return
 	}
-	root, err := h.svc.Get()
+	root, err := h.svc.PublicRoot()
 	if err != nil {
 		respondServiceError(c, h.logger, err, "CA", "Failed to load the CA")
 		return

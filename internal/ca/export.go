@@ -53,6 +53,9 @@ func Import(blob, secret []byte) (*CA, error) {
 
 // marshalPlain is the certificate and key in the form every export seals.
 func (c *CA) marshalPlain() ([]byte, error) {
+	if c.key == nil {
+		return nil, ErrPublicOnly
+	}
 	keyDER, err := x509.MarshalECPrivateKey(c.key)
 	if err != nil {
 		return nil, err

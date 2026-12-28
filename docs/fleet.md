@@ -437,6 +437,38 @@ Nodes that are not holders still work:
 - The UI certificate and a cluster's intermediate CA still need the root key and
   say which node to use when the node is not a holder.
 
+### A holder in the house
+
+The lab can be switched off. If every holder lives in the lab, nothing outside it can get a new or renewed certificate
+until the lab is back (certificates already issued keep working). So make one trusted node on the house network a
+holder as well: set `fleet.replication.ca_holder_keys: true` on every node, start the house node, read its
+fingerprint with `pi fleet holders` on that node, and on the first holder run
+`pi fleet holders add <house node> --fingerprint <what it showed>`. Then check `pi fleet holders` again: two holders,
+no warning.
+
+What a node that is not a holder does and does not do:
+
+- It serves the UI and the API, shows the public root certificate (the `/trust` page works on every node), takes part
+  in the fleet and redeems enrolment tokens by asking a holder.
+- Anything that needs the root key itself (issuing a certificate for a service, deciding a request, making an
+  enrolment token, a node's UI certificate, a cluster's CA) answers 409 and names the holders, for example
+  `holders: pi-a, pi-house`. Open the UI on one of those nodes for these.
+
+Limits, said plainly:
+
+- Signing also writes shared records (the request, the audit line), and shared records need a majority of the
+  fleet's voting members. A holder that is alone cannot sign while most of the fleet is off. The test below stops one
+  holder of three and the other still signs; a fleet whose majority lives in the lab will not sign from the house
+  while the lab is off. Put enough voting members in the house, or accept that signing waits for the lab.
+- A holder's key (`<data>/ca-holder`) is as good as the root. Keep it out of backups that are shared, and treat the
+  house holder like the most trusted machine you have: anyone who gets into it can issue certificates for any name the
+  CA allows (its name limits are shown by `GET /api/v1/ca`). Pins protect against a root key that leaked, not against
+  a compromised holder. If a holder is lost, `pi fleet remove <id> --compromised` lists what to renew; replacing the
+  root of a fleet that shares it is not built yet.
+- Tested on three real processes on one machine (`test/e2e/fleet_holder_test.go`): the first node holds alone and the
+  fleet says that is a risk, a second node cannot sign and names the holder, an admin adds it, the first holder is
+  stopped, and the second signs. Not tried on real nodes.
+
 ### Managing holders
 
 `pi fleet holders` on any node reads that node's copy of the records and shows
