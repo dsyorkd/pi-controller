@@ -331,7 +331,18 @@ func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 		return 0, err
 	}
 	f := n.r.Apply(data, timeout)
-	if err := f.Error(); err != nil {
+	// Raft answers a command's future when it is applied or leadership is lost, but a command queued as the node shuts
+	// down can be left unanswered for good, and so would this call, and whatever waits on it (a service closing). A node
+	// that closes while the command is in flight reports that it cannot tell what became of it.
+	answered := make(chan error, 1)
+	go func() { answered <- f.Error() }()
+	var ferr error
+	select {
+	case ferr = <-answered:
+	case <-n.stopReady:
+		return 0, ErrOutcomeUnknown
+	}
+	if err := ferr; err != nil {
 		if errors.Is(err, raft.ErrLeadershipLost) {
 			return 0, ErrOutcomeUnknown
 		}
