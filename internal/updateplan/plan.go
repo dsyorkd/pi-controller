@@ -127,10 +127,15 @@ func Build(nodes []Node, o Options) Plan {
 		byCluster[n.Cluster] = append(byCluster[n.Cluster], n)
 	}
 	sort.Strings(names)
+	keep := map[string]bool{}
 	for _, c := range names {
-		planCluster(&p, c, byCluster[c], o)
+		for _, k := range planCluster(&p, c, byCluster[c], o) {
+			keep[k] = true
+		}
 	}
-	moveToEnd(&p, apiHost)
+	if !keep[apiHost] {
+		moveToEnd(&p, apiHost)
+	}
 	return p
 }
 
@@ -171,7 +176,9 @@ func moveToEnd(p *Plan, name string) {
 	p.Batches = append(batches, Batch{Cluster: cluster, Steps: []Step{*last}})
 }
 
-func planCluster(p *Plan, cluster string, ns []Node, o Options) {
+// planCluster plans one cluster. It returns the nodes that must stay where they
+// are in the plan instead of moving to the very end.
+func planCluster(p *Plan, cluster string, ns []Node, o Options) (stay []string) {
 	var workers, servers, loose []Node
 	for _, n := range ns {
 		switch {
@@ -208,12 +215,12 @@ func planCluster(p *Plan, cluster string, ns []Node, o Options) {
 		}
 		if hasRefusal(p, cluster, servers, workers) {
 			p.Warnings = append(p.Warnings, fmt.Sprintf("cluster %q: nothing is planned until the refusals above are fixed", cluster))
-			return
+			return nil
 		}
 	}
 
 	addLoose := func() { addBatches(p, cluster, loose, o, o.MaxUnavailable) }
-	addServers := func() {
+	addServers := func() []Step {
 		if len(servers) > 0 && len(servers) < 3 && !o.AllowLowQuorum && anyWork(servers, o) {
 			why := "only server of its cluster: the cluster API will be down while it updates. Confirm to continue"
 			if len(servers) == 2 {
@@ -224,21 +231,41 @@ func planCluster(p *Plan, cluster string, ns []Node, o Options) {
 					p.Refusals = append(p.Refusals, Refusal{s.Name, why})
 				}
 			}
-			return
+			return nil
 		}
-		addBatches(p, cluster, servers, o, 1) // strictly one at a time
+		return addBatches(p, cluster, servers, o, 1) // strictly one at a time
 	}
-	addWorkers := func() { addBatches(p, cluster, workers, o, o.MaxUnavailable) }
+	addWorkers := func(o Options) { addBatches(p, cluster, workers, o, o.MaxUnavailable) }
 	addLoose()
-	if anyK3s(servers, workers, o) {
-		// K3s: servers first, an agent must never be newer than the servers.
+	if !anyK3s(servers, workers, o) {
+		addWorkers(o)
 		addServers()
-		addWorkers()
-	} else {
-		addWorkers()
-		addServers()
+		checkK3sSkew(p, servers, workers, o)
+		return nil
+	}
+	// K3s: servers first, an agent must never be newer than the servers.
+	planned := map[string]bool{}
+	for _, st := range addServers() {
+		planned[st.Node] = st.K3s
+	}
+	wo := o
+	for _, sv := range servers {
+		if wantK3s(sv, o) && !planned[sv.Name] {
+			wo.TargetK3s = ""
+			p.Warnings = append(p.Warnings, fmt.Sprintf("cluster %q: the K3s update of server %s is not planned, so workers get package updates only (an agent must not be newer than the servers)", cluster, sv.Name))
+			break
+		}
+	}
+	addWorkers(wo)
+	for _, sv := range servers {
+		if sv.ServesAPI && len(workers) > 0 {
+			// it stays ahead of the workers; the plan cannot end with it
+			stay = append(stay, sv.Name)
+			p.Warnings = append(p.Warnings, fmt.Sprintf("%s serves this UI and is a server in a K3s update: it is updated before the workers, so the rollout must be handed to another node first", sv.Name))
+		}
 	}
 	checkK3sSkew(p, servers, workers, o)
+	return stay
 }
 
 func hasRefusal(p *Plan, cluster string, groups ...[]Node) bool {
@@ -291,7 +318,7 @@ func wantK3s(n Node, o Options) bool {
 	return o.TargetK3s != "" && n.K3sVersion != "" && n.K3sVersion != o.TargetK3s
 }
 
-func addBatches(p *Plan, cluster string, ns []Node, o Options, width int) {
+func addBatches(p *Plan, cluster string, ns []Node, o Options, width int) (planned []Step) {
 	var cur []Step
 	flush := func() {
 		if len(cur) > 0 {
@@ -309,11 +336,13 @@ func addBatches(p *Plan, cluster string, ns []Node, o Options, width int) {
 			continue
 		}
 		cur = append(cur, *st)
+		planned = append(planned, *st)
 		if len(cur) >= width {
 			flush()
 		}
 	}
 	flush()
+	return planned
 }
 
 func stepFor(n Node, o Options) (*Step, string) {

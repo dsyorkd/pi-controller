@@ -148,7 +148,7 @@ func TestMinorK3sNeedsYesAndIsMarkedNotUndoable(t *testing.T) {
 	w := n("w1", RoleWorker)
 	w.SecurityUpdates = 0
 	p := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, o)
-	if !strings.Contains(refusalFor(p, "w1"), "minor") {
+	if !strings.Contains(refusalFor(p, "s1"), "minor") {
 		t.Fatalf("refusals %v", p.Refusals)
 	}
 	o.AllowMinorK3s = true
@@ -281,5 +281,57 @@ func TestK3sBuildDowngradeAndDuplicates(t *testing.T) {
 	p := Build([]Node{a, b}, DefaultOptions())
 	if len(p.Warnings) != 1 || len(order(p)) != 1 {
 		t.Fatalf("plan %v warnings %v", order(p), p.Warnings)
+	}
+}
+
+func TestWorkersGetNoK3sWhileAServerIsRefused(t *testing.T) {
+	o := DefaultOptions()
+	o.TargetK3s = "v1.34.3+k3s1"
+	// two servers: both refused (quorum), the worker must not move ahead on K3s
+	p := Build([]Node{n("w1", RoleWorker), n("s1", RoleServer), n("s2", RoleServer)}, o)
+	for _, b := range p.Batches {
+		for _, st := range b.Steps {
+			if st.K3s {
+				t.Fatalf("%s got a K3s step while the servers are refused", st.Node)
+			}
+		}
+	}
+	if len(p.Warnings) == 0 {
+		t.Fatal("expected a warning")
+	}
+	// one of three servers refused (no restore point): workers get packages only
+	s3 := n("s3", RoleServer)
+	s3.RestorePointOK = false
+	p = Build([]Node{n("w1", RoleWorker), n("s1", RoleServer), n("s2", RoleServer), s3}, o)
+	if got := strings.Join(order(p), ","); got != "s1,s2,w1" {
+		t.Fatalf("got %s", got)
+	}
+	for _, b := range p.Batches {
+		for _, st := range b.Steps {
+			if st.Node == "w1" && st.K3s {
+				t.Fatal("worker got K3s although s3 is held")
+			}
+		}
+	}
+	if refusalFor(p, "s3") == "" || len(p.Warnings) == 0 {
+		t.Fatalf("refusals %v warnings %v", p.Refusals, p.Warnings)
+	}
+}
+
+func TestAPIServerStaysAheadOfWorkersInK3sUpdate(t *testing.T) {
+	o := DefaultOptions()
+	o.TargetK3s = "v1.34.3+k3s1"
+	api := n("s1", RoleServer)
+	api.ServesAPI = true
+	p := Build([]Node{n("w1", RoleWorker), api, n("s2", RoleServer), n("s3", RoleServer)}, o)
+	if got := strings.Join(order(p), ","); got != "s2,s3,s1,w1" {
+		t.Fatalf("got %s", got)
+	}
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "handed to another node") {
+		t.Fatalf("warnings %v", p.Warnings)
+	}
+	// packages only: the API server can still be the last step of the plan
+	if got := strings.Join(order(Build([]Node{n("w1", RoleWorker), api, n("s2", RoleServer), n("s3", RoleServer)}, DefaultOptions())), ","); got != "w1,s2,s3,s1" {
+		t.Fatalf("packages only: got %s", got)
 	}
 }
