@@ -241,6 +241,7 @@ func TestTheViewShowsAStagedUpdateAndALetItFlashAtOnceSetting(t *testing.T) {
 	bl := collectPiBootloader(ctx, n.sysEnv)
 	assert.True(t, bl.Staged)
 	assert.True(t, bl.ImmediateUpdate)
+	assert.False(t, n.ran("rpi-eeprom-update -b"), "reading the firmware does not start another program to find the boot folder")
 
 	// when -b does not answer the two usual places are looked at
 	m := newStageNode(t)

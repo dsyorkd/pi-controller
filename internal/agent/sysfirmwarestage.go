@@ -65,12 +65,9 @@ func eepromBootDirs(ctx context.Context, e sysEnv) []string {
 	return []string{"/boot/firmware", "/boot"}
 }
 
-// eepromStaged says whether an update is waiting in the boot partition.
-func eepromStaged(ctx context.Context, e sysEnv) bool {
-	if !e.has(rpiEepromUpdate) {
-		return false
-	}
-	for _, dir := range eepromBootDirs(ctx, e) {
+// stagedIn says whether a staged update file is in any of the folders.
+func stagedIn(e sysEnv, dirs []string) bool {
+	for _, dir := range dirs {
 		for _, f := range stagedFiles {
 			if pathExists(e.fs.path(dir + "/" + f)) {
 				return true
@@ -78,6 +75,18 @@ func eepromStaged(ctx context.Context, e sysEnv) bool {
 		}
 	}
 	return false
+}
+
+// eepromStaged says whether an update is waiting in the boot partition. It asks the tool where the boot folder is,
+// so a change uses it; the page's read does not (see eepromStagedQuick).
+func eepromStaged(ctx context.Context, e sysEnv) bool {
+	return e.has(rpiEepromUpdate) && stagedIn(e, eepromBootDirs(ctx, e))
+}
+
+// eepromStagedQuick looks only in the two usual boot folders and starts no program, so reading a node's firmware
+// stays as fast as before: a small board answers every page load with it.
+func eepromStagedQuick(e sysEnv) bool {
+	return e.has(rpiEepromUpdate) && stagedIn(e, []string{"/boot/firmware", "/boot"})
 }
 
 func noFirmwareChannel(c *pb.SystemChange) error {
