@@ -18,6 +18,9 @@ type GPIOService struct {
 	db     *storage.Database
 	logger logger.Interface
 	agent  AgentGPIO
+
+	// startQuiet is how long after start nothing is trimmed (a test sets it to zero).
+	startQuiet time.Duration
 }
 
 // AgentGPIO performs GPIO operations on a node's agent. When a GPIOService has
@@ -37,6 +40,8 @@ func NewGPIOService(db *storage.Database, logger logger.Interface) *GPIOService 
 	return &GPIOService{
 		db:     db,
 		logger: logger.WithField("service", "gpio"),
+
+		startQuiet: retentionStartQuiet,
 	}
 }
 
@@ -454,30 +459,78 @@ func (s *GPIOService) GetReadings(filter GPIOReadingFilter) ([]models.GPIOReadin
 	return readings, total, nil
 }
 
-// RunRetention deletes readings older than retention now and then every hour
-// until ctx ends. A retention of zero keeps readings forever. The first pass
-// logs what it removed and which cutoff it used.
+// RunRetention deletes readings older than retention every hour until ctx
+// ends. A retention of zero keeps readings forever. Nothing is trimmed for the
+// first minutes after start, and not for one retention period after a clock
+// step, even across a restart (see retentionGuard). The first trim logs what it
+// removed and which cutoff it used.
 func (s *GPIOService) RunRetention(ctx context.Context, retention time.Duration) {
 	if retention <= 0 {
 		s.logger.Info(`GPIO readings are kept forever (gpio.retention_period is "0")`)
 		return
 	}
 	go func() {
-		t := time.NewTicker(time.Hour)
-		defer t.Stop()
-		for first := true; ; first = false {
-			n, err := s.CleanupOldReadingsContext(ctx, retention)
-			if first && err == nil {
-				s.logger.Infof(`GPIO readings older than %s (before %s) were trimmed: %d deleted. Each device keeps its newest reading, and a reading is stored only when the value changes. Set gpio.retention_period to "0" to keep everything.`,
-					retention, time.Now().Add(-retention).UTC().Format(time.RFC3339), n)
-			}
+		guard := s.newGuard(retention, time.Now, steadyClock())
+		trim, watch := time.NewTicker(retentionTrimEvery), time.NewTicker(retentionWatchEvery)
+		defer trim.Stop()
+		defer watch.Stop()
+		first := true
+		if s.startQuiet <= 0 {
+			s.trimIfSafe(ctx, retention, guard, true)
+			first = false
+		}
+		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-t.C:
+			case <-watch.C:
+				guard.observe()
+				if first && guard.safe() {
+					s.trimIfSafe(ctx, retention, guard, true)
+					first = false
+				}
+			case <-trim.C:
+				s.trimIfSafe(ctx, retention, guard, false)
 			}
 		}
 	}()
+}
+
+// retentionTrimEvery is how often a trim is tried.
+const retentionTrimEvery = time.Hour
+
+// trimIfSafe runs one trim unless the guard says to wait.
+func (s *GPIOService) trimIfSafe(ctx context.Context, retention time.Duration, g *retentionGuard, first bool) {
+	g.observe()
+	if !g.safe() {
+		wait := g.wait().Round(time.Minute)
+		s.logger.Warnf("GPIO readings are not trimmed for the next %s (until %s): the process has just started or the clock was stepped, and readings stamped before the step may be newer than they look",
+			wait, time.Now().Add(wait).UTC().Format(time.RFC3339))
+		return
+	}
+	n, err := s.CleanupOldReadingsContext(ctx, retention)
+	if first && err == nil {
+		s.logger.Infof(`GPIO readings older than %s (before %s) were trimmed: %d deleted. Each device keeps its newest reading, and a reading is stored only when the value changes. Set gpio.retention_period to "0" to keep everything.`,
+			retention, time.Now().Add(-retention).UTC().Format(time.RFC3339), n)
+	}
+}
+
+// newGuard makes the guard, honouring a quiet period saved by an earlier run and saving each new one.
+func (s *GPIOService) newGuard(retention time.Duration, wall func() time.Time, mono func() time.Duration) *retentionGuard {
+	var saved time.Time
+	var row models.Setting
+	if err := s.db.DB().Where("key = ?", retentionQuietKey).Limit(1).Find(&row).Error; err == nil && row.Value != "" {
+		if t, perr := time.Parse(time.RFC3339, row.Value); perr == nil {
+			saved = t
+		}
+	}
+	g := newRetentionGuard(retention, wall, mono, s.startQuiet, saved)
+	g.save = func(until time.Time) {
+		if err := putSetting(s.db.DB(), nil, retentionQuietKey, until.UTC().Format(time.RFC3339)); err != nil {
+			s.logger.Warnf("could not save the GPIO trimming pause, a restart will not remember it: %v", err)
+		}
+	}
+	return g
 }
 
 // retentionBatch is how many rows one delete removes, so a large first clean-up

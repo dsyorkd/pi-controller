@@ -526,6 +526,11 @@ What a wrong or stepped clock does:
   start of the next. A node is removed only when the same pass's own probe of it failed. A clock that steps by more
   than a minute more often than every 10 minutes keeps resetting the grace, which is the safe direction: nothing is
   removed. The "last seen" time on a node is for display only.
+- **GPIO history.** Old readings are trimmed by their saved time, so a node that boots with a wrong date would
+  delete good readings. Nothing is trimmed in the first 15 minutes after start (time for a normal sync). The trimmer
+  also watches the wall clock against the steady clock every minute; after a step of more than a minute in either
+  direction it trims nothing for one retention period. That pause is saved, so a restart keeps it, and a saved pause
+  further ahead than one retention period is cut back to one period from now. The log says how long trimming waits.
 - **Certificates.** A certificate is valid from five minutes (CA) or an hour (agent) before it was made. A node whose
   clock is behind sees a newer peer's certificate as not yet valid and its fleet connections fail until the clock is
   right; they recover by themselves.
