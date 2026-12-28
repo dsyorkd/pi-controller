@@ -253,11 +253,11 @@ func applyFirmwareCancel(ctx context.Context, e sysEnv, c *pb.SystemChange, s *s
 
 func verifyFirmwareStaged(ctx context.Context, e sysEnv, c *pb.SystemChange) error {
 	want := c.GetFirmwareAction() == fwActionStage
-	if got := eepromStaged(ctx, e); got != want {
-		if want {
-			return errors.New("no update file is in the boot partition")
-		}
-		return errors.New("an update file is still in the boot partition")
+	switch got := eepromStaged(ctx, e); {
+	case got == want:
+		return nil
+	case want:
+		return errors.New("no update file is in the boot partition")
 	}
-	return nil
+	return errors.New("an update file is still in the boot partition")
 }
