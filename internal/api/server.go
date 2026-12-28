@@ -780,6 +780,24 @@ func skipForUI(mw gin.HandlerFunc) gin.HandlerFunc {
 	}
 }
 
+// readHeaderTimeout is how long a client has to send its request headers. The
+// read timeout covers the whole request and is 60 s so that a join that waits for
+// a slow disk is not cut off; headers need nowhere near that, and without this a
+// slow client could hold a connection that long before sending a single header.
+const readHeaderTimeout = 15 * time.Second
+
+// newHTTPServer builds the API's HTTP server with its timeouts.
+func newHTTPServer(addr string, h http.Handler, read, write, header time.Duration) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadTimeout:       read,
+		ReadHeaderTimeout: header,
+		WriteTimeout:      write,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
 // Start starts the HTTP server
 func (s *Server) Start() error {
 	readTimeout, err := time.ParseDuration(s.config.ReadTimeout)
@@ -792,13 +810,7 @@ func (s *Server) Start() error {
 		writeTimeout = 60 * time.Second
 	}
 
-	s.server = &http.Server{
-		Addr:         s.config.GetAddress(),
-		Handler:      s.router,
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  60 * time.Second,
-	}
+	s.server = newHTTPServer(s.config.GetAddress(), s.router, readTimeout, writeTimeout, readHeaderTimeout)
 
 	s.logger.WithField("address", s.config.GetAddress()).Info("Starting API server")
 
