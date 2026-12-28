@@ -238,6 +238,20 @@ func (f *fakeSystemAgent) StorageLayout(context.Context, *models.Node) (*pb.GetS
 	return &pb.GetStorageLayoutResponse{Disks: []*pb.StorageDisk{{Path: "/dev/sda", SizeBytes: 1 << 30, Table: "gpt", TableKnown: true}}, RaidKnown: true}, nil
 }
 
+func (f *fakeSystemAgent) ListFiles(_ context.Context, _ *models.Node, dir string) (*pb.ListFilesResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.ListFilesResponse{Path: dir, Entries: []*pb.FileEntry{{Name: "hostname", Kind: "file", Size: 5}}}, nil
+}
+
+func (f *fakeSystemAgent) ReadFile(_ context.Context, _ *models.Node, file string) (*pb.ReadFileResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.ReadFileResponse{Path: file, Kind: "file", Content: "pi-04\n", Sha256: "abc"}, nil
+}
+
 func (f *fakeSystemAgent) Firmware(context.Context, *models.Node) (*pb.GetFirmwareResponse, error) {
 	f.calls = append(f.calls, "firmware")
 	if f.err != nil {
@@ -596,7 +610,7 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 	} {
 		assert.Equal(t, c.want, post(srv, c.method, c.path, tokens[c.role], "").Code, c.method+" "+c.path+" as "+c.role)
 	}
-	for _, read := range []string{"network"} {
+	for _, read := range []string{"network", "files?path=/etc", "files/content?path=/etc/hostname"} {
 		for role, want := range map[string]int{"viewer": http.StatusForbidden, "operator": http.StatusForbidden, "admin": http.StatusOK} {
 			assert.Equal(t, want, post(srv, "GET", "/api/v1/nodes/1/system/"+read, tokens[role], "").Code, read+" as "+role)
 		}
@@ -1250,6 +1264,18 @@ func TestTheNetworkViewListsInterfacesAndRoutes(t *testing.T) {
 	addNode(t, db)
 	body := rawCall(srv, "GET", "/api/v1/nodes/1/system/network", "", "").Body.String()
 	assert.Contains(t, body, "10.20.0.0/16")
+}
+
+func TestTheFileViewsPassThePathAndTheAnswerBack(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	list := rawCall(srv, "GET", "/api/v1/nodes/1/system/files?path=/etc", "", "").Body.String()
+	assert.Contains(t, list, `"path":"/etc"`)
+	assert.Contains(t, list, "hostname")
+	assert.Contains(t, rawCall(srv, "GET", "/api/v1/nodes/1/system/files", "", "").Body.String(), `"path":"/"`, "no path means the root")
+	file := rawCall(srv, "GET", "/api/v1/nodes/1/system/files/content?path=/etc/hostname", "", "").Body.String()
+	assert.Contains(t, file, "pi-04")
+	assert.Contains(t, file, `"sha256":"abc"`)
 }
 
 func TestASelfTestChangeCarriesItsFields(t *testing.T) {

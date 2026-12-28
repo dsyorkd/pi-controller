@@ -943,6 +943,36 @@ func (c *Client) Firmware(ctx context.Context, node *models.Node) (*pb.GetFirmwa
 	return resp, nil
 }
 
+// ListFiles lists one folder on the node, for the file browser.
+func (c *Client) ListFiles(ctx context.Context, node *models.Node, dir string) (*pb.ListFilesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ListFiles(ctx, &pb.ListFilesRequest{Path: dir})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s list files: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// ReadFile reads one text file on the node, for the file browser.
+func (c *Client) ReadFile(ctx context.Context, node *models.Node, file string) (*pb.ReadFileResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ReadFile(ctx, &pb.ReadFileRequest{Path: file})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s read file: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // AccessControl reads the node's SELinux and AppArmor state.
 func (c *Client) AccessControl(ctx context.Context, node *models.Node) (*pb.GetAccessControlResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)

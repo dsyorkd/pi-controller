@@ -46,6 +46,8 @@ type SystemAgent interface {
 	Certificates(ctx context.Context, node *models.Node) (*pb.GetCertificatesResponse, error)
 	Devices(ctx context.Context, node *models.Node) (*pb.GetDevicesResponse, error)
 	Firmware(ctx context.Context, node *models.Node) (*pb.GetFirmwareResponse, error)
+	ListFiles(ctx context.Context, node *models.Node, dir string) (*pb.ListFilesResponse, error)
+	ReadFile(ctx context.Context, node *models.Node, file string) (*pb.ReadFileResponse, error)
 	StorageLayout(ctx context.Context, node *models.Node) (*pb.GetStorageLayoutResponse, error)
 	AccessControl(ctx context.Context, node *models.Node) (*pb.GetAccessControlResponse, error)
 	Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error)
@@ -278,6 +280,16 @@ func (s *NodeSystemService) Swap(ctx context.Context, nodeID uint) (*pb.GetSwapR
 // Network reads a node's interfaces and routes, for the page that sets an MTU or a static route. It only reads.
 func (s *NodeSystemService) Network(ctx context.Context, nodeID uint) (*pb.GetNetworkInfoResponse, error) {
 	return readNode(s, nodeID, func(n *models.Node) (*pb.GetNetworkInfoResponse, error) { return s.agent.NetworkInfo(ctx, n) })
+}
+
+// Files lists one folder on a node, for the file browser. It only reads.
+func (s *NodeSystemService) Files(ctx context.Context, nodeID uint, dir string) (*pb.ListFilesResponse, error) {
+	return readNode(s, nodeID, func(n *models.Node) (*pb.ListFilesResponse, error) { return s.agent.ListFiles(ctx, n, dir) })
+}
+
+// FileContent reads one text file on a node. It only reads.
+func (s *NodeSystemService) FileContent(ctx context.Context, nodeID uint, file string) (*pb.ReadFileResponse, error) {
+	return readNode(s, nodeID, func(n *models.Node) (*pb.ReadFileResponse, error) { return s.agent.ReadFile(ctx, n, file) })
 }
 
 // readNode loads the node, asks its agent and turns a failure into the error the API shows.

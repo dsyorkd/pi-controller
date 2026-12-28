@@ -57,6 +57,8 @@ const (
 	PiAgentService_PlanRaid_FullMethodName                  = "/pi_agent.PiAgentService/PlanRaid"
 	PiAgentService_ApplyRaid_FullMethodName                 = "/pi_agent.PiAgentService/ApplyRaid"
 	PiAgentService_GetFirmware_FullMethodName               = "/pi_agent.PiAgentService/GetFirmware"
+	PiAgentService_ListFiles_FullMethodName                 = "/pi_agent.PiAgentService/ListFiles"
+	PiAgentService_ReadFile_FullMethodName                  = "/pi_agent.PiAgentService/ReadFile"
 	PiAgentService_GetStorageLayout_FullMethodName          = "/pi_agent.PiAgentService/GetStorageLayout"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
 	PiAgentService_GetPackageJob_FullMethodName             = "/pi_agent.PiAgentService/GetPackageJob"
@@ -135,6 +137,8 @@ type PiAgentServiceClient interface {
 	PlanRaid(ctx context.Context, in *RaidRequest, opts ...grpc.CallOption) (*RaidPlan, error)
 	ApplyRaid(ctx context.Context, in *RaidRequest, opts ...grpc.CallOption) (*RaidResult, error)
 	GetFirmware(ctx context.Context, in *GetFirmwareRequest, opts ...grpc.CallOption) (*GetFirmwareResponse, error)
+	ListFiles(ctx context.Context, in *ListFilesRequest, opts ...grpc.CallOption) (*ListFilesResponse, error)
+	ReadFile(ctx context.Context, in *ReadFileRequest, opts ...grpc.CallOption) (*ReadFileResponse, error)
 	GetStorageLayout(ctx context.Context, in *GetStorageLayoutRequest, opts ...grpc.CallOption) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
@@ -561,6 +565,26 @@ func (c *piAgentServiceClient) GetFirmware(ctx context.Context, in *GetFirmwareR
 	return out, nil
 }
 
+func (c *piAgentServiceClient) ListFiles(ctx context.Context, in *ListFilesRequest, opts ...grpc.CallOption) (*ListFilesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListFilesResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_ListFiles_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) ReadFile(ctx context.Context, in *ReadFileRequest, opts ...grpc.CallOption) (*ReadFileResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadFileResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_ReadFile_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) GetStorageLayout(ctx context.Context, in *GetStorageLayoutRequest, opts ...grpc.CallOption) (*GetStorageLayoutResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetStorageLayoutResponse)
@@ -880,6 +904,8 @@ type PiAgentServiceServer interface {
 	PlanRaid(context.Context, *RaidRequest) (*RaidPlan, error)
 	ApplyRaid(context.Context, *RaidRequest) (*RaidResult, error)
 	GetFirmware(context.Context, *GetFirmwareRequest) (*GetFirmwareResponse, error)
+	ListFiles(context.Context, *ListFilesRequest) (*ListFilesResponse, error)
+	ReadFile(context.Context, *ReadFileRequest) (*ReadFileResponse, error)
 	GetStorageLayout(context.Context, *GetStorageLayoutRequest) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
@@ -1039,6 +1065,12 @@ func (UnimplementedPiAgentServiceServer) ApplyRaid(context.Context, *RaidRequest
 }
 func (UnimplementedPiAgentServiceServer) GetFirmware(context.Context, *GetFirmwareRequest) (*GetFirmwareResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetFirmware not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ListFiles(context.Context, *ListFilesRequest) (*ListFilesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListFiles not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ReadFile(context.Context, *ReadFileRequest) (*ReadFileResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReadFile not implemented")
 }
 func (UnimplementedPiAgentServiceServer) GetStorageLayout(context.Context, *GetStorageLayoutRequest) (*GetStorageLayoutResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetStorageLayout not implemented")
@@ -1823,6 +1855,42 @@ func _PiAgentService_GetFirmware_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_ListFiles_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListFilesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ListFiles(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ListFiles_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ListFiles(ctx, req.(*ListFilesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_ReadFile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadFileRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ReadFile(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ReadFile_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ReadFile(ctx, req.(*ReadFileRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_GetStorageLayout_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetStorageLayoutRequest)
 	if err := dec(in); err != nil {
@@ -2442,6 +2510,14 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetFirmware",
 			Handler:    _PiAgentService_GetFirmware_Handler,
+		},
+		{
+			MethodName: "ListFiles",
+			Handler:    _PiAgentService_ListFiles_Handler,
+		},
+		{
+			MethodName: "ReadFile",
+			Handler:    _PiAgentService_ReadFile_Handler,
 		},
 		{
 			MethodName: "GetStorageLayout",
