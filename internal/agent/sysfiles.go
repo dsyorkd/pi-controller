@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,24 +83,32 @@ func cleanFilePath(p string) (string, error) {
 
 // fileSecretReason says why a path is never shown or written, or "" when it may be.
 func fileSecretReason(p string) string {
+	if r := secretPlace(p); r != "" {
+		return r
+	}
+	return secretName(p, path.Base(p))
+}
+
+// secretPlace judges the folder part of a path: hidden prefixes, names and folders.
+func secretPlace(p string) string {
 	for _, r := range fileSecretPrefixes {
 		if underRoot(p, r) {
 			return "this location holds secrets or this node's own keys and data"
 		}
 	}
-	base := path.Base(p)
-	for _, b := range fileSecretBases {
-		if base == b {
-			return "this file holds secrets"
-		}
+	if slices.Contains(fileSecretBases, path.Base(p)) {
+		return "this file holds secrets"
 	}
 	for _, comp := range strings.Split(p, "/") {
-		for _, d := range fileSecretDirs {
-			if comp == d {
-				return "this location holds secrets"
-			}
+		if slices.Contains(fileSecretDirs, comp) {
+			return "this location holds secrets"
 		}
 	}
+	return ""
+}
+
+// secretName judges the last name of a path: keys, environment files and key stores.
+func secretName(p, base string) string {
 	switch {
 	case strings.HasPrefix(base, "ssh_host_") && strings.HasSuffix(base, "_key"):
 		return "this is an SSH host private key"
@@ -172,20 +181,20 @@ func inRoot(e sysEnv, resolved string) (string, error) {
 }
 
 // fileGuard cleans the path and applies the refusals that hold for listing, reading and writing alike.
-func fileGuard(e sysEnv, p string) (clean, real string, err error) {
+func fileGuard(e sysEnv, p string) (clean, resolved string, err error) {
 	if clean, err = cleanFilePath(p); err != nil {
 		return "", "", err
 	}
 	if clean == "/" {
 		return "/", "/", nil
 	}
-	if real, err = fileReal(e, clean); err != nil {
+	if resolved, err = fileReal(e, clean); err != nil {
 		return "", "", status.Error(codes.NotFound, "no such folder: "+err.Error())
 	}
-	if _, perr := cleanFilePath(real); perr != nil {
+	if _, perr := cleanFilePath(resolved); perr != nil {
 		return "", "", status.Error(codes.InvalidArgument, p+" leads into a place that is not browsed here")
 	}
-	return clean, real, nil
+	return clean, resolved, nil
 }
 
 var (
@@ -291,28 +300,28 @@ func listDir(e sysEnv, dirPath string) (*pb.ListFilesResponse, error) {
 
 // listFiles lists one folder.
 func listFiles(ctx context.Context, e sysEnv, req *pb.ListFilesRequest) (*pb.ListFilesResponse, error) {
-	clean, real, err := fileGuard(e, req.GetPath())
+	clean, resolved, err := fileGuard(e, req.GetPath())
 	if err != nil {
 		return nil, err
 	}
 	if clean != "/" {
 		var rerr error
-		if real, rerr = fileRealFull(e, clean); rerr != nil {
+		if resolved, rerr = fileRealFull(e, clean); rerr != nil {
 			return nil, status.Error(codes.NotFound, "no such folder")
 		}
-		if _, perr := cleanFilePath(real); perr != nil {
+		if _, perr := cleanFilePath(resolved); perr != nil {
 			return nil, status.Error(codes.InvalidArgument, clean+" leads into a place that is not browsed here")
 		}
-		if fi, err := os.Stat(e.fs.path(real)); err != nil {
+		if fi, err := os.Stat(e.fs.path(resolved)); err != nil {
 			return nil, status.Error(codes.NotFound, "no such folder")
 		} else if !fi.IsDir() {
 			return nil, status.Error(codes.InvalidArgument, clean+" is not a folder")
 		}
 	}
-	if why := fileSecretReason(real); why != "" {
+	if why := fileSecretReason(resolved); why != "" {
 		return &pb.ListFilesResponse{Path: clean, Refused: why + "; its contents are not listed"}, nil
 	}
-	out, err := withFileDeadline(ctx, func() (*pb.ListFilesResponse, error) { return listDir(e, real) })
+	out, err := withFileDeadline(ctx, func() (*pb.ListFilesResponse, error) { return listDir(e, resolved) })
 	if err != nil {
 		return &pb.ListFilesResponse{Path: clean, Refused: "the folder could not be listed: " + err.Error()}, nil
 	}
@@ -321,19 +330,19 @@ func listFiles(ctx context.Context, e sysEnv, req *pb.ListFilesRequest) (*pb.Lis
 }
 
 // afterFileCheck is called between the path checks and the open; a test uses it to swap a folder for a link.
-var afterFileCheck = func() {}
+var afterFileCheck = func() { /* nothing to do outside tests */ }
 
 // openChecked opens a path without following a link in the last name or waiting on a pipe, and then asks the
 // kernel what was really opened (/proc/self/fd): the folder that was checked can have been swapped for a link in
 // between, so the pseudo-root and secret rules are applied again to the result. A file with more than one hard
 // link is refused, because a link to a hidden file looks just like any other name.
-func openChecked(e sysEnv, real string, wantDir bool) (*os.File, error) {
+func openChecked(e sysEnv, resolved string, wantDir bool) (*os.File, error) {
 	afterFileCheck()
 	flags := os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 	if wantDir {
 		flags |= syscall.O_DIRECTORY
 	}
-	f, err := os.OpenFile(e.fs.path(real), flags, 0)
+	f, err := os.OpenFile(e.fs.path(resolved), flags, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -359,8 +368,8 @@ func openChecked(e sysEnv, real string, wantDir bool) (*os.File, error) {
 }
 
 // readText reads a regular file that openChecked accepts.
-func readText(e sysEnv, real string) ([]byte, error) {
-	f, err := openChecked(e, real, false)
+func readText(e sysEnv, resolved string) ([]byte, error) {
+	f, err := openChecked(e, resolved, false)
 	if err != nil {
 		return nil, err
 	}
@@ -383,11 +392,11 @@ func fileText(b []byte) string {
 
 // readFile reads one file's text and says whether it could be edited.
 func readFile(ctx context.Context, e sysEnv, req *pb.ReadFileRequest) (*pb.ReadFileResponse, error) {
-	clean, real, err := fileGuard(e, req.GetPath())
+	clean, resolved, err := fileGuard(e, req.GetPath())
 	if err != nil {
 		return nil, err
 	}
-	full := e.fs.path(real)
+	full := e.fs.path(resolved)
 	fi, err := withFileDeadline(ctx, func() (os.FileInfo, error) { return os.Lstat(full) })
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, status.Error(codes.NotFound, "no such file")
@@ -395,9 +404,9 @@ func readFile(ctx context.Context, e sysEnv, req *pb.ReadFileRequest) (*pb.ReadF
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, err.Error())
 	}
-	r := &pb.ReadFileResponse{Path: clean, Kind: fileKind(fi.Mode()), Size: fi.Size(), Mode: uint32(fi.Mode().Perm()), MtimeUnix: fi.ModTime().Unix(), Critical: fileCritical(real)}
+	r := &pb.ReadFileResponse{Path: clean, Kind: fileKind(fi.Mode()), Size: fi.Size(), Mode: uint32(fi.Mode().Perm()), MtimeUnix: fi.ModTime().Unix(), Critical: fileCritical(resolved)}
 	r.Owner, r.Group = ownerNames(fi)
-	r.EditRefusal = fileEditRefusal(real, fi, nil)
+	r.EditRefusal = fileEditRefusal(resolved, fi, nil)
 	switch {
 	case fi.Mode()&os.ModeSymlink != 0:
 		t, _ := os.Readlink(full)
@@ -405,10 +414,10 @@ func readFile(ctx context.Context, e sysEnv, req *pb.ReadFileRequest) (*pb.ReadF
 		r.Unreadable = "this is a link; open the file it points to"
 	case !fi.Mode().IsRegular():
 		r.Unreadable = "this is not a regular file"
-	case fileSecretReason(real) != "":
-		r.Unreadable = "hidden: " + fileSecretReason(real)
+	case fileSecretReason(resolved) != "":
+		r.Unreadable = "hidden: " + fileSecretReason(resolved)
 	default:
-		b, err := withFileDeadline(ctx, func() ([]byte, error) { return readText(e, real) })
+		b, err := withFileDeadline(ctx, func() ([]byte, error) { return readText(e, resolved) })
 		switch {
 		case err != nil:
 			r.Unreadable = "could not be read: " + err.Error()
