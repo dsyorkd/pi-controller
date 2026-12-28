@@ -300,3 +300,55 @@ func TestAWriteFollowsTheLeaderWhenItStepsDown(t *testing.T) {
 		assert.EqualValues(t, 1, count, "%s holds the node once", m.id)
 	}
 }
+
+// holdStore delays every Apply until released, to keep a command in flight.
+type holdStore struct {
+	Store
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *holdStore) Apply(cmd Command) error {
+	select {
+	case h.entered <- struct{}{}:
+	default:
+	}
+	<-h.release
+	return h.Store.Apply(cmd)
+}
+
+// A node that is closed while a command is in flight stops waiting for it and says it cannot tell what became of
+// it, instead of waiting for an answer raft may never give.
+func TestACommandInFlightWhenTheNodeClosesIsNotWaitedOnForever(t *testing.T) {
+	var hold *holdStore
+	a := newMemberCfg(t, "pi-03", addr(18180), true, func(c *Config) {
+		hold = &holdStore{Store: c.Store, entered: make(chan struct{}, 1), release: make(chan struct{})}
+		c.Store = hold
+	})
+	waitLeader(t, a)
+
+	result := make(chan error, 1)
+	go func() {
+		result <- a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 5*time.Second)
+	}()
+	select {
+	case <-hold.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the command never reached the store")
+	}
+
+	closed := make(chan struct{})
+	go func() { _ = a.node.Close(); close(closed) }()
+	select {
+	case err := <-result:
+		assert.ErrorIs(t, err, ErrOutcomeUnknown)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call kept waiting after its node was closed")
+	}
+	close(hold.release) // let the node finish shutting down
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the node did not finish closing")
+	}
+}
