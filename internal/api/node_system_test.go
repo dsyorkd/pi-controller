@@ -1574,6 +1574,19 @@ func TestABootloaderChannelChangeCarriesItsFieldsToTheAgent(t *testing.T) {
 	assert.Equal(t, "latest", c.FirmwareChannel)
 }
 
+func TestAStagedBootloaderUpdateIsRequestedAndCancelledByAction(t *testing.T) {
+	for _, action := range []string{"stage", "cancel"} {
+		agent := &fakeSystemAgent{}
+		srv, db := systemServer(t, agent)
+		addNode(t, db)
+		body := `{"kind":"firmware","firmware_action":"` + action + `","ack_risk":true}`
+		require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+		require.NotNil(t, agent.lastChange)
+		assert.Equal(t, action, agent.lastChange.FirmwareAction)
+		assert.Empty(t, agent.lastChange.FirmwareChannel)
+	}
+}
+
 func TestACPUGovernorChangeCarriesItsFieldsToTheAgent(t *testing.T) {
 	agent := &fakeSystemAgent{}
 	srv, db := systemServer(t, agent)

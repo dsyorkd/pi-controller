@@ -882,6 +882,9 @@ func bootAction(ctx context.Context, e sysEnv, req *pb.BootLineRequest) (*pb.Boo
 			return nil, bootRefuse("%s: %s Say that you have read this to go on.", s.id, s.risk)
 		}
 		permanent := req.GetAction() == "set_permanent"
+		if eepromStaged(ctx, e) {
+			return nil, bootRefuse("a bootloader update is staged and waits for the next boot; cancel it first, because only one staged change is allowed at a time")
+		}
 		if st := loadPiCfgState(e); st.Staged {
 			return nil, bootRefuse("a config.txt change is staged; keep or discard it first, because only one change can be tried at a time")
 		}

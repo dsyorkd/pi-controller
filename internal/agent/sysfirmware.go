@@ -92,7 +92,11 @@ func collectPiBootloader(ctx context.Context, e sysEnv) *pb.PiBootloader {
 	if len(out) == 0 {
 		return &pb.PiBootloader{Installed: true, Detail: "rpi-eeprom-update did not answer (it needs root): " + errText(err)}
 	}
-	return parseEepromStatus(out, exitCodeOrZero(err))
+	p := parseEepromStatus(out, exitCodeOrZero(err))
+	p.Staged = eepromStagedQuick(e)
+	text, _ := readEepromDefaults(e)
+	p.ImmediateUpdate = eepromImmediateUpdate(text)
+	return p
 }
 
 func errText(err error) string {
