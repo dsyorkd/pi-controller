@@ -509,3 +509,31 @@ set at that moment. A range that would allow every address is refused.
 a certificate warning on a new install. Use `https://pi-03.local:8080`, a fleet
 DNS name, or the node's IP address: the certificate lists what it covers on the
 node's certificate page.
+
+## Clocks
+
+A Pi has no battery clock by default. After a power cut it boots with the date it last saved, which can be weeks
+old, and steps to the right one a few minutes later when time sync reaches it. Put a node's time in sync before it
+joins the fleet (check with `timedatectl`).
+
+What a wrong or stepped clock does:
+
+- **Agent watching.** The controller measures how long an agent has been silent with the process's steady clock, not
+  with saved or wall-clock times. After a restart, a change of leader, a pass that comes much later than it should
+  (more than three intervals) or a clock step (the wall clock and the steady clock disagree by more than a minute)
+  every grace period starts again, so a node is never taken out of its cluster because the clock moved. A pass that
+  itself runs long (a removal waits for the cluster) is not a gap: the gap is measured from the end of one pass to the
+  start of the next. A node is removed only when the same pass's own probe of it failed. A clock that steps by more
+  than a minute more often than every 10 minutes keeps resetting the grace, which is the safe direction: nothing is
+  removed. The "last seen" time on a node is for display only.
+- **Certificates.** A certificate is valid from five minutes (CA) or an hour (agent) before it was made. A node whose
+  clock is behind sees a newer peer's certificate as not yet valid and its fleet connections fail until the clock is
+  right; they recover by themselves.
+- **Sign-in tokens and sessions.** A token is valid from the moment it was made, and sessions and refresh tokens end
+  at a saved time. A node whose clock is behind refuses a token made on a node that is ahead, and a step forward
+  ends sessions at once: sign in again.
+- **Leases** (who may run an install, change holders or decide a CA request) are ordered through the fleet's log and
+  expire by how long each node has itself watched the same claim without a renewal, not by what a clock says, so a
+  wrong clock cannot give two controllers the same lease. A node that restarts waits a full lease before it acts.
+- **Join tokens and join requests** expire by the clock of the node that issued them: a clock far off makes them
+  expire early or late. Their lifetimes are short.

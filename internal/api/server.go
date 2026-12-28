@@ -57,6 +57,7 @@ type Server struct {
 	agentGrace      time.Duration
 	agentLifecycle  *services.AgentLifecycle
 	agentWatcher    *services.AgentWatcher
+	agentClocks     func(*services.AgentWatcher) // set only by WithAgentClocksForTests
 	stopAudit       context.CancelFunc
 	kubeFactory     services.KubeInspectorFactory
 	explorerFactory services.KubeExplorerFactory
@@ -228,6 +229,14 @@ func WithDNSSD(d *services.DNSSDService) Option {
 	return func(s *Server) { s.dnssdService = d }
 }
 
+// WithAgentClocksForTests replaces the clocks and the interval of the agent watcher so a test can move time. It is an
+// option of the Go API only: no configuration reaches it.
+func WithAgentClocksForTests(wall func() time.Time, mono func() time.Duration, interval time.Duration) Option {
+	return func(s *Server) {
+		s.agentClocks = func(w *services.AgentWatcher) { w.SetClocksForTests(wall, mono, interval) }
+	}
+}
+
 // WithAgentGrace sets how long a node's agent may stay silent before the node
 // is taken out of its cluster (default 10 minutes).
 func WithAgentGrace(d time.Duration) Option {
@@ -356,6 +365,9 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.shared(s.agentWatcher)
 		s.agentWatcher.SetPublisher(hub)
 		s.agentWatcher.SetGate(gate)
+		if s.agentClocks != nil {
+			s.agentClocks(s.agentWatcher)
+		}
 		s.agentWatcher.Start()
 	}
 
