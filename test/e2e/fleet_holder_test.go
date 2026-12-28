@@ -65,9 +65,7 @@ func TestOnlyHoldersSignAndASecondHolderKeepsTheFleetSigningWhenTheFirstIsGone(t
 	assertChainsTo(t, issued.Cert, root, "grafana.lab.home.arpa")
 
 	// A node that is not a holder cannot sign, and tells the admin where to go.
-	code, raw = f.issue(b, "proxmox")
-	assert.Equal(t, http.StatusConflict, code, string(raw))
-	assert.Contains(t, string(raw), "holders: pi-a")
+	f.assertRefusesAndNames(b, "proxmox", "holders: pi-a")
 
 	// The admin adds pi-b, confirming the fingerprint pi-b shows for its own key.
 	var fp string
@@ -96,9 +94,21 @@ func TestOnlyHoldersSignAndASecondHolderKeepsTheFleetSigningWhenTheFirstIsGone(t
 	}, 120*time.Second, 2*time.Second, "pi-b still signs with pi-a gone\n%s", b.tail())
 
 	// pi-c still cannot sign, and now names both holders.
-	code, raw = f.issue(c, "other")
-	assert.Equal(t, http.StatusConflict, code, string(raw))
-	assert.Contains(t, string(raw), "pi-b")
+	f.assertRefusesAndNames(c, "other", "pi-b")
+}
+
+// assertRefusesAndNames waits for a node that is not a holder to answer a request to sign with 409 and the holders. A
+// node that is still catching up with the fleet answers 503 first, which says nothing about holders.
+func (f *realFleet) assertRefusesAndNames(n *fleetNode, label, want string) {
+	f.t.Helper()
+	var code int
+	var raw []byte
+	require.Eventually(f.t, func() bool {
+		code, raw = f.issue(n, label)
+		return code != http.StatusServiceUnavailable && code != http.StatusUnauthorized
+	}, 90*time.Second, time.Second, "%s answers\n%s", n.id, n.tail())
+	assert.Equal(f.t, http.StatusConflict, code, string(raw))
+	assert.Contains(f.t, string(raw), want)
 }
 
 // publicRoot reads the fleet's public root certificate from a node (no sign-in needed).
