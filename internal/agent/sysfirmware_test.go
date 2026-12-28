@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,10 +153,15 @@ func TestOnlyTheReadOnlyCommandsCanRun(t *testing.T) {
 	}
 	e := fakeEnv(t, []string{"fwupdmgr", "rpi-eeprom-update", "vcgencmd"}, nil)
 	writeFile(t, e.fs.root, "proc/device-tree/model", "Raspberry Pi 5 Model B\x00")
-	var ran []string
+	var (
+		mu  sync.Mutex // fwupd's two questions are asked together
+		ran []string
+	)
 	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		cmd := strings.TrimSpace(name + " " + strings.Join(args, " "))
+		mu.Lock()
 		ran = append(ran, cmd)
+		mu.Unlock()
 		if !allowed[cmd] {
 			t.Errorf("the firmware view ran %q, which is not one of the read-only commands", cmd)
 		}
