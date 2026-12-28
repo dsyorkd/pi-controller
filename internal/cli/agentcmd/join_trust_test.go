@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/catrust"
 )
 
@@ -34,7 +35,10 @@ func (f *fakeStore) Add(p []byte, _ func(...string) error) error {
 	return nil
 }
 
-func testRootPEM(t *testing.T) []byte {
+func testRootPEM(t *testing.T) []byte { return makeRootPEM(t, true) }
+
+// makeRootPEM makes a root; limited gives it critical name constraints like the roots the controller makes now.
+func makeRootPEM(t *testing.T, limited bool) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -42,6 +46,10 @@ func testRootPEM(t *testing.T) []byte {
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test fleet root"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	if limited {
+		tpl.PermittedDNSDomainsCritical = true
+		tpl.PermittedDNSDomains = []string{"home.arpa"}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	require.NoError(t, err)
@@ -158,4 +166,39 @@ func TestJoinNeverTrustsOverPlainHTTPOrWhenSwitchedOff(t *testing.T) {
 	out.Reset()
 	maybeTrustCA(&out, srv.Client(), "https://example.invalid", false, true)
 	assert.Empty(t, out.String(), "--no-trust-ca does nothing and says nothing")
+}
+
+func TestJoinDoesNotTrustARootWithoutNameLimitsByItself(t *testing.T) {
+	rootPEM := makeRootPEM(t, false)
+	fp, _ := catrust.Fingerprint(rootPEM)
+	var out bytes.Buffer
+	store := &fakeStore{}
+
+	newJoinTrust(caServer(t, rootPEM, false, http.StatusOK), &out, true, store, nil).trustAfterJoin()
+
+	assert.Empty(t, store.added, "a root that can sign for any name needs a person to check it")
+	assert.Contains(t, out.String(), "sudo pi ca trust --controller")
+	assert.Contains(t, out.String(), fp)
+}
+
+func TestNameLimitedNeedsCriticalConstraintsOnACA(t *testing.T) {
+	ok, err := nameLimited(makeRootPEM(t, true))
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = nameLimited(makeRootPEM(t, false))
+	require.NoError(t, err)
+	assert.False(t, ok)
+	_, err = nameLimited([]byte("junk"))
+	assert.Error(t, err)
+}
+
+func TestARootTheControllerMakesNowCountsAsLimited(t *testing.T) {
+	root, err := ca.NewConstrained(t.TempDir(), "fleet", ca.DefaultConstraints())
+	require.NoError(t, err)
+	pemBytes, ok := root.Bytes("pem")
+	require.True(t, ok)
+
+	limited, err := nameLimited(pemBytes)
+	require.NoError(t, err)
+	assert.True(t, limited)
 }

@@ -1,6 +1,9 @@
 package agentcmd
 
 import (
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,6 +55,11 @@ func (j joinTrust) trustAfterJoin() {
 		fmt.Fprintf(j.out, "The controller's CA certificate could not be read, so this node did not trust it: %v\n", err)
 		return
 	}
+	limited, err := nameLimited(body)
+	if err != nil || !limited {
+		fmt.Fprintf(j.out, "This node did not trust the fleet CA by itself: it can sign for any name, or its limits could not be read. To trust it on purpose, run: sudo pi ca trust --controller %s --fingerprint %s\n", j.controller, fp)
+		return
+	}
 	if !j.root {
 		fmt.Fprintf(j.out, "To trust the fleet CA on this node, run: sudo pi ca trust --controller %s --fingerprint %s\n", j.controller, fp)
 		return
@@ -65,6 +73,22 @@ func (j joinTrust) trustAfterJoin() {
 		return
 	}
 	fmt.Fprintf(j.out, "Trusted the fleet CA (%s) on this node. Turn this off with --no-trust-ca; take it out with: sudo pi ca untrust\n", fp)
+}
+
+// nameLimited reports whether the certificate is a CA whose critical name constraints limit it to some names. Only
+// such a root is trusted without a person checking its fingerprint, because a root without limits, if its key were
+// stolen, could sign for any site. An unreadable certificate counts as not limited.
+func nameLimited(certPEM []byte) (bool, error) {
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return false, errors.New("no certificate")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false, err
+	}
+	permitted := len(cert.PermittedDNSDomains) + len(cert.PermittedIPRanges)
+	return cert.IsCA && cert.PermittedDNSDomainsCritical && permitted > 0, nil
 }
 
 // get fetches the public CA certificate; query is "" or "?which=next". It returns the status (0 on a network error)

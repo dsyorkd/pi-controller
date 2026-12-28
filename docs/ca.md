@@ -84,7 +84,7 @@ request response and the controller log then carry a `warning`, and nodes instal
 
 A new node trusts the fleet CA by itself when it joins (`pi join`, with a token or with `--request`), as long as the join
 ran as root over https and was checked with `--pin` or `--ca-file`. The CA comes down the same checked connection the join
-used, so no fingerprint is needed. It never happens over plain http (`--insecure`), without root (the node prints the
+used, so no fingerprint is needed, and only when the CA is limited to certain names (every root made now is). A root that can sign for any name is left for you to trust on purpose with `pi ca trust --fingerprint`. With `--request` it happens only after an admin approves the node. It never happens over plain http (`--insecure`), without root (the node prints the
 command to run instead), when the controller has no CA yet, or while a root replacement is under way (the node says so
 and waits for you). `pi join --no-trust-ca` skips it, and `sudo pi ca untrust` takes it out. A node that has already
 joined is not changed; use the Certificates page or the commands below.
