@@ -1,7 +1,6 @@
 # Keep local state, secrets and build output out of image build contexts.
 .git
 .github
-.taskmaster
 .claude
 data
 **/*.db

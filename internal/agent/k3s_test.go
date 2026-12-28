@@ -130,6 +130,8 @@ func TestK3sInstallServer(t *testing.T) {
 
 	call := runner.installCall(t)
 	assert.Contains(t, call.env, "INSTALL_K3S_VERSION=v1.31.4+k3s1")
+	assert.Contains(t, call.env, "INSTALL_K3S_SKIP_SELINUX_RPM=false", "K3s's own SELinux policy is never skipped")
+	assert.Contains(t, call.env, "INSTALL_K3S_SELINUX_WARN=false", "a missing policy stops the install, it is not waved through")
 	assert.Equal(t, "server", call.args[len(call.args)-1])
 
 	st := m.Status(context.Background(), false)
