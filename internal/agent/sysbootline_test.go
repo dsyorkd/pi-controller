@@ -65,8 +65,8 @@ func newBootLab(t *testing.T, bins ...string) *bootLab {
 
 const piCmdline = "console=serial0,115200 console=tty1 root=PARTUUID=abcd-02 rootfstype=ext4 fsck.repair=yes rootwait quiet splash"
 
-func newPiLab(t *testing.T) *bootLab {
-	l := newBootLab(t)
+func newPiLab(t *testing.T, bins ...string) *bootLab {
+	l := newBootLab(t, bins...)
 	writeFile(t, l.fs.root, "proc/device-tree/model", "Raspberry Pi 4 Model B Rev 1.4\x00")
 	require.NoError(t, os.MkdirAll(filepath.Join(l.fs.root, "proc/device-tree/chosen/bootloader"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(l.fs.root, "proc/device-tree/chosen/bootloader/build-timestamp"), []byte{0x66, 0x00, 0x00, 0x00}, 0o644)) // 2024

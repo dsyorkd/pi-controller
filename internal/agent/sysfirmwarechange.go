@@ -13,7 +13,7 @@ import (
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
-// Firmware changes. The first, and so far the only, one is the release channel of a Raspberry Pi's bootloader: the
+// Firmware changes. The first is the release channel of a Raspberry Pi's bootloader: the
 // one FIRMWARE_RELEASE_STATUS line in /etc/default/rpi-eeprom-update that says which bootloader builds
 // rpi-eeprom-update offers. Nothing is staged or flashed from here: the line only changes what a later update
 // would be. A change that is not confirmed is put back by the framework like any other file change.
@@ -23,6 +23,7 @@ import (
 // automatic upgrade once the bootloader is new enough, the latest one does not). The bootloader is then flashed
 // at a restart nobody chose. So the plan says whether that service is enabled, the tick for latest says what it
 // means, and a node that boots from the network is refused for latest, as it is for staging an update.
+// Staging and cancelling a bootloader update are in sysfirmwarestage.go.
 
 const (
 	eepromDefaultsFile = "/etc/default/rpi-eeprom-update"
@@ -37,8 +38,8 @@ type firmwareChange struct{}
 
 // cleanFirmware checks the request's shape: the one action and the two channels that are offered.
 func cleanFirmware(c *pb.SystemChange) (channel string, err error) {
-	if c.GetFirmwareAction() != "set_channel" {
-		return "", status.Error(codes.InvalidArgument, `the action must be "set_channel"`)
+	if c.GetFirmwareAction() != fwActionChannel {
+		return "", status.Error(codes.InvalidArgument, `the action must be "set_channel", "stage" or "cancel"`)
 	}
 	switch ch := c.GetFirmwareChannel(); ch {
 	case "default", "latest":
@@ -82,6 +83,12 @@ func readEepromDefaults(e sysEnv) (string, error) {
 }
 
 func (firmwareChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb.SystemChangePlan, error) {
+	switch c.GetFirmwareAction() {
+	case fwActionStage:
+		return planFirmwareStage(ctx, e, c)
+	case fwActionCancel:
+		return planFirmwareCancel(ctx, e, c)
+	}
 	ch, err := cleanFirmware(c)
 	if err != nil {
 		return nil, err
@@ -130,6 +137,12 @@ func (firmwareChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*
 }
 
 func (firmwareChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *stepper) error {
+	switch c.GetFirmwareAction() {
+	case fwActionStage:
+		return applyFirmwareStage(ctx, e, c, s)
+	case fwActionCancel:
+		return applyFirmwareCancel(ctx, e, c, s)
+	}
 	ch, err := cleanFirmware(c)
 	if err != nil {
 		return err
@@ -165,7 +178,11 @@ func (firmwareChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s
 	return s.writeFile(eepromDefaultsFile, []byte(strings.Join(lines, "\n")), mode)
 }
 
-func (firmwareChange) verify(_ context.Context, e sysEnv, c *pb.SystemChange) error {
+func (firmwareChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) error {
+	switch c.GetFirmwareAction() {
+	case fwActionStage, fwActionCancel:
+		return verifyFirmwareStaged(ctx, e, c)
+	}
 	ch, err := cleanFirmware(c)
 	if err != nil {
 		return err
