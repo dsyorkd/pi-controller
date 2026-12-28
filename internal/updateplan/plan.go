@@ -57,7 +57,7 @@ type Options struct {
 	AllowMinorK3s       bool   // minor bumps need an explicit yes
 	MaxUnavailable      int    // workers taken down at once
 	AutoReboot          bool   // reboot by itself when an update needs it
-	AllowSingleServer   bool   // a one-server cluster may lose its API for a while
+	AllowLowQuorum      bool   // a cluster with fewer than 3 servers may lose its API or quorum while a server updates
 	ConfirmedAPIHost    bool   // the person agreed to updating the UI node
 	ConfirmedNetboot    map[string]bool
 	ConfirmedMigrations map[string]bool
@@ -77,6 +77,7 @@ type Step struct {
 	Packages   bool // upgrade packages
 	K3s        bool // upgrade K3s
 	Reboot     bool
+	SkipKernel bool     // upgrade userland only: kernel and firmware packages are left alone
 	NeedsAsk   []string // confirmations still missing (the node is held until given)
 	NoRollback []string // what cannot be undone for this node
 	Reason     string
@@ -109,7 +110,17 @@ func Build(nodes []Node, o Options) Plan {
 	var p Plan
 	byCluster := map[string][]Node{}
 	var names []string
+	seen := map[string]bool{}
+	apiHost := ""
 	for _, n := range nodes {
+		if seen[n.Name] {
+			p.Warnings = append(p.Warnings, fmt.Sprintf("%s is listed more than once (several clusters); it is planned once, at its first place", n.Name))
+			continue
+		}
+		seen[n.Name] = true
+		if n.ServesAPI {
+			apiHost = n.Name
+		}
 		if _, ok := byCluster[n.Cluster]; !ok {
 			names = append(names, n.Cluster)
 		}
@@ -119,7 +130,45 @@ func Build(nodes []Node, o Options) Plan {
 	for _, c := range names {
 		planCluster(&p, c, byCluster[c], o)
 	}
+	moveToEnd(&p, apiHost)
 	return p
+}
+
+// moveToEnd makes the node that serves this UI and API the last step of the whole
+// plan: the rollout is driven from it, and it goes down when it is updated.
+func moveToEnd(p *Plan, name string) {
+	if name == "" {
+		return
+	}
+	var last *Step
+	for i := range p.Batches {
+		var keep []Step
+		for _, st := range p.Batches[i].Steps {
+			if st.Node == name {
+				st := st
+				last = &st
+				continue
+			}
+			keep = append(keep, st)
+		}
+		p.Batches[i].Steps = keep
+	}
+	if last == nil {
+		return
+	}
+	var batches []Batch
+	cluster := ""
+	for _, b := range p.Batches {
+		if len(b.Steps) > 0 {
+			batches = append(batches, b)
+		}
+	}
+	for _, b := range p.Batches {
+		if len(b.Steps) == 0 && cluster == "" {
+			cluster = b.Cluster
+		}
+	}
+	p.Batches = append(batches, Batch{Cluster: cluster, Steps: []Step{*last}})
 }
 
 func planCluster(p *Plan, cluster string, ns []Node, o Options) {
@@ -163,14 +212,31 @@ func planCluster(p *Plan, cluster string, ns []Node, o Options) {
 		}
 	}
 
-	// Loose nodes and workers can go in batches of MaxUnavailable.
-	addBatches(p, cluster, workers, o, o.MaxUnavailable)
-	addBatches(p, cluster, loose, o, o.MaxUnavailable)
-	// Servers strictly one at a time.
-	if len(servers) == 1 && !o.AllowSingleServer && hasWork(servers[0], o) {
-		p.Refusals = append(p.Refusals, Refusal{servers[0].Name, "only server of its cluster: the cluster API will be down while it updates. Confirm to continue"})
+	addLoose := func() { addBatches(p, cluster, loose, o, o.MaxUnavailable) }
+	addServers := func() {
+		if len(servers) > 0 && len(servers) < 3 && !o.AllowLowQuorum && anyWork(servers, o) {
+			why := "only server of its cluster: the cluster API will be down while it updates. Confirm to continue"
+			if len(servers) == 2 {
+				why = "a two-server cluster needs both etcd members: updating either one loses quorum. Confirm to continue"
+			}
+			for _, s := range servers {
+				if hasWork(s, o) {
+					p.Refusals = append(p.Refusals, Refusal{s.Name, why})
+				}
+			}
+			return
+		}
+		addBatches(p, cluster, servers, o, 1) // strictly one at a time
+	}
+	addWorkers := func() { addBatches(p, cluster, workers, o, o.MaxUnavailable) }
+	addLoose()
+	if anyK3s(servers, workers, o) {
+		// K3s: servers first, an agent must never be newer than the servers.
+		addServers()
+		addWorkers()
 	} else {
-		addBatches(p, cluster, servers, o, 1)
+		addWorkers()
+		addServers()
 	}
 	checkK3sSkew(p, servers, workers, o)
 }
@@ -185,6 +251,26 @@ func hasRefusal(p *Plan, cluster string, groups ...[]Node) bool {
 	for _, r := range p.Refusals {
 		if in[r.Node] {
 			return true
+		}
+	}
+	return false
+}
+
+func anyWork(ns []Node, o Options) bool {
+	for _, n := range ns {
+		if hasWork(n, o) {
+			return true
+		}
+	}
+	return false
+}
+
+func anyK3s(a, b []Node, o Options) bool {
+	for _, g := range [][]Node{a, b} {
+		for _, n := range g {
+			if wantK3s(n, o) {
+				return true
+			}
 		}
 	}
 	return false
@@ -260,7 +346,8 @@ func stepFor(n Node, o Options) (*Step, string) {
 		st.NeedsAsk = append(st.NeedsAsk, "this node serves the UI and API; it goes last and the UI disconnects")
 	}
 	if n.Netboot && st.Packages && n.KernelUpdate && !o.ConfirmedNetboot[n.Name] {
-		st.NeedsAsk = append(st.NeedsAsk, "netboot node: kernel/firmware packages are skipped unless confirmed")
+		// userland only: the boot server may not know the new kernel
+		st.SkipKernel = true
 		st.Reboot = n.RebootRequired
 	}
 	if len(n.DataMigrating) > 0 && st.Packages && !o.ConfirmedMigrations[n.Name] {
@@ -297,6 +384,9 @@ func minorChange(from, to string) int {
 	if !ok1 || !ok2 {
 		return -2
 	}
+	if a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && b[3] < a[3] {
+		return -1 // same release, older K3s build
+	}
 	switch {
 	case b[0] != a[0] || b[1] > a[1]:
 		if b[0] < a[0] {
@@ -317,7 +407,7 @@ func cmpVersion(a, b string) int {
 	if !ok1 || !ok2 {
 		return 0
 	}
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 4; i++ {
 		if x[i] != y[i] {
 			if x[i] > y[i] {
 				return 1
@@ -328,11 +418,14 @@ func cmpVersion(a, b string) int {
 	return 0
 }
 
-// parse reads v1.34.1+k3s1 into [1 34 1].
-func parse(v string) ([3]int, bool) {
-	var out [3]int
+// parse reads v1.34.1+k3s2 into [1 34 1 2].
+func parse(v string) ([4]int, bool) {
+	var out [4]int
 	v = strings.TrimPrefix(v, "v")
-	v, _, _ = strings.Cut(v, "+")
+	v, build, _ := strings.Cut(v, "+")
+	if b, ok := strings.CutPrefix(build, "k3s"); ok {
+		out[3], _ = strconv.Atoi(b)
+	}
 	parts := strings.Split(v, ".")
 	if len(parts) != 3 {
 		return out, false

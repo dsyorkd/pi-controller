@@ -63,7 +63,7 @@ func TestAPIHostGoesLastAndAsks(t *testing.T) {
 	}
 	o := DefaultOptions()
 	o.ConfirmedAPIHost = true
-	if len(Build([]Node{a, n("s2", RoleServer)}, o).Batches[1].Steps[0].NeedsAsk) != 0 {
+	if len(Build([]Node{a, n("s2", RoleServer), n("s3", RoleServer)}, o).Batches[2].Steps[0].NeedsAsk) != 0 {
 		t.Fatal("confirmed API host should not ask")
 	}
 }
@@ -95,7 +95,7 @@ func TestSingleServerNeedsConfirm(t *testing.T) {
 		t.Fatalf("plan %v refusals %v", order(p), p.Refusals)
 	}
 	o := DefaultOptions()
-	o.AllowSingleServer = true
+	o.AllowLowQuorum = true
 	if got := order(Build([]Node{n("s1", RoleServer)}, o)); len(got) != 1 {
 		t.Fatalf("got %v", got)
 	}
@@ -104,12 +104,12 @@ func TestSingleServerNeedsConfirm(t *testing.T) {
 func TestScopeSecurityVersusAll(t *testing.T) {
 	w := n("w1", RoleWorker)
 	w.SecurityUpdates, w.OtherUpdates = 0, 5
-	if len(Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer)}, DefaultOptions()).Batches) != 2 {
+	if len(Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, DefaultOptions()).Batches) != 3 {
 		t.Fatal("security scope must skip a node with only other updates")
 	}
 	o := DefaultOptions()
 	o.Scope = ScopeAll
-	if got := strings.Join(order(Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer)}, o)), ","); got != "w1,s1,s2" {
+	if got := strings.Join(order(Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, o)), ","); got != "w1,s1,s2,s3" {
 		t.Fatalf("got %s", got)
 	}
 }
@@ -119,7 +119,7 @@ func TestRebootAsksWhenAutoRebootOff(t *testing.T) {
 	w.RebootRequired = true
 	o := DefaultOptions()
 	o.AutoReboot = false
-	st := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer)}, o).Batches[0].Steps[0]
+	st := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, o).Batches[0].Steps[0]
 	if !st.Reboot || len(st.NeedsAsk) != 1 || st.NeedsAsk[0] != "reboot" {
 		t.Fatalf("step %+v", st)
 	}
@@ -128,16 +128,16 @@ func TestRebootAsksWhenAutoRebootOff(t *testing.T) {
 func TestNetbootKernelAndMigratingPackagesAsk(t *testing.T) {
 	w := n("w1", RoleWorker)
 	w.Netboot, w.KernelUpdate, w.DataMigrating = true, true, []string{"postgresql-16"}
-	p := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer)}, DefaultOptions())
+	p := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, DefaultOptions())
 	st := p.Batches[0].Steps[0]
-	if len(st.NeedsAsk) != 2 {
-		t.Fatalf("asks %v", st.NeedsAsk)
+	if len(st.NeedsAsk) != 1 || !st.SkipKernel {
+		t.Fatalf("netboot must skip the kernel and migrations must ask: %+v", st)
 	}
 	o := DefaultOptions()
 	o.ConfirmedNetboot = map[string]bool{"w1": true}
 	o.ConfirmedMigrations = map[string]bool{"w1": true}
-	st = Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer)}, o).Batches[0].Steps[0]
-	if len(st.NeedsAsk) != 0 || len(st.NoRollback) != 1 {
+	st = Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, o).Batches[0].Steps[0]
+	if len(st.NeedsAsk) != 0 || len(st.NoRollback) != 1 || st.SkipKernel {
 		t.Fatalf("step %+v", st)
 	}
 }
@@ -147,12 +147,12 @@ func TestMinorK3sNeedsYesAndIsMarkedNotUndoable(t *testing.T) {
 	o.TargetK3s = "v1.35.0+k3s1"
 	w := n("w1", RoleWorker)
 	w.SecurityUpdates = 0
-	p := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer)}, o)
+	p := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, o)
 	if !strings.Contains(refusalFor(p, "w1"), "minor") {
 		t.Fatalf("refusals %v", p.Refusals)
 	}
 	o.AllowMinorK3s = true
-	p = Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer)}, o)
+	p = Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, o)
 	st := p.Batches[0].Steps[0]
 	if !st.K3s || len(st.NoRollback) == 0 {
 		t.Fatalf("step %+v", st)
@@ -164,7 +164,7 @@ func TestK3sPatchAndDowngrade(t *testing.T) {
 	o.TargetK3s = "v1.34.3+k3s1"
 	w := n("w1", RoleWorker)
 	w.SecurityUpdates = 0
-	if st := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer)}, o).Batches[0].Steps[0]; !st.K3s || len(st.NoRollback) != 0 {
+	if st := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, o).Batches[0].Steps[0]; !st.K3s || len(st.NoRollback) != 0 {
 		t.Fatalf("patch step %+v", st)
 	}
 	o.TargetK3s = "v1.33.9+k3s1"
@@ -180,7 +180,7 @@ func TestK3sPatchAndDowngrade(t *testing.T) {
 func TestNoRestorePointRefusedUntilAccepted(t *testing.T) {
 	w := n("w1", RoleWorker)
 	w.RestorePointOK = false
-	nodes := []Node{w, n("s1", RoleServer), n("s2", RoleServer)}
+	nodes := []Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}
 	if refusalFor(Build(nodes, DefaultOptions()), "w1") == "" {
 		t.Fatal("expected refusal")
 	}
@@ -205,5 +205,81 @@ func TestInputsNotChanged(t *testing.T) {
 	Build(nodes, DefaultOptions())
 	if nodes[0].Name != "b" {
 		t.Fatal("input order changed")
+	}
+}
+
+func TestTwoServersLoseQuorum(t *testing.T) {
+	nodes := []Node{n("s1", RoleServer), n("s2", RoleServer)}
+	p := Build(nodes, DefaultOptions())
+	if len(p.Batches) != 0 || !strings.Contains(refusalFor(p, "s1"), "quorum") || !strings.Contains(refusalFor(p, "s2"), "quorum") {
+		t.Fatalf("plan %v refusals %v", order(p), p.Refusals)
+	}
+	o := DefaultOptions()
+	o.AllowLowQuorum = true
+	if got := strings.Join(order(Build(nodes, o)), ","); got != "s1,s2" {
+		t.Fatalf("got %s", got)
+	}
+	// three servers are fine
+	if got := order(Build(append(nodes, n("s3", RoleServer)), DefaultOptions())); len(got) != 3 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestK3sUpdatesGoServersFirst(t *testing.T) {
+	o := DefaultOptions()
+	o.TargetK3s = "v1.34.3+k3s1"
+	nodes := []Node{n("w1", RoleWorker), n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}
+	if got := strings.Join(order(Build(nodes, o)), ","); got != "s1,s2,s3,w1" {
+		t.Fatalf("patch bump: got %s", got)
+	}
+	// a package-only worker next to nodes with a K3s step: the cluster still goes servers first
+	w2 := n("w2", RoleWorker)
+	w2.K3sVersion = o.TargetK3s
+	if got := strings.Join(order(Build(append(nodes, w2), o)), ","); got != "s1,s2,s3,w1,w2" {
+		t.Fatalf("mixed: got %s", got)
+	}
+	// without any K3s step it stays workers first
+	if got := strings.Join(order(Build(nodes, DefaultOptions())), ","); got != "w1,s1,s2,s3" {
+		t.Fatalf("packages only: got %s", got)
+	}
+}
+
+func TestAPIHostIsLastOfTheWholePlan(t *testing.T) {
+	api := n("w1", RoleWorker)
+	api.ServesAPI = true
+	nodes := []Node{api, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}
+	if got := strings.Join(order(Build(nodes, DefaultOptions())), ","); got != "s1,s2,s3,w1" {
+		t.Fatalf("worker API host: got %s", got)
+	}
+	a := n("a1", RoleWorker)
+	a.Cluster, a.ServesAPI = "a", true
+	b := n("b1", RoleWorker)
+	b.Cluster = "b"
+	if got := strings.Join(order(Build([]Node{a, b}, DefaultOptions())), ","); got != "b1,a1" {
+		t.Fatalf("two clusters: got %s", got)
+	}
+	// inside a wide batch it is split out
+	o := DefaultOptions()
+	o.MaxUnavailable = 3
+	x := n("w3", RoleWorker)
+	if got := strings.Join(order(Build([]Node{api, n("w2", RoleWorker), x}, o)), ","); got != "w2+w3,w1" {
+		t.Fatalf("wide batch: got %s", got)
+	}
+}
+
+func TestK3sBuildDowngradeAndDuplicates(t *testing.T) {
+	o := DefaultOptions()
+	o.TargetK3s = "v1.34.1+k3s1"
+	w := n("w1", RoleWorker)
+	w.K3sVersion = "v1.34.1+k3s2"
+	w.SecurityUpdates = 0
+	if p := Build([]Node{w}, o); !strings.Contains(refusalFor(p, "w1"), "downgrade") {
+		t.Fatalf("refusals %v", p.Refusals)
+	}
+	a, b := n("w1", RoleWorker), n("w1", RoleWorker)
+	b.Cluster = "other"
+	p := Build([]Node{a, b}, DefaultOptions())
+	if len(p.Warnings) != 1 || len(order(p)) != 1 {
+		t.Fatalf("plan %v warnings %v", order(p), p.Warnings)
 	}
 }
