@@ -221,7 +221,7 @@ install: build-controller build-agent ## Install binaries to GOPATH/bin
 	go install -ldflags "$(LDFLAGS)" ./cmd/pi-agent
 
 # Docker targets
-docker: docker-controller docker-agent ## Build all Docker images
+docker: docker-controller ## Build the Docker image
 
 docker-controller: ## Build pi-controller Docker image
 	@echo "Building pi-controller Docker image..."
@@ -231,18 +231,9 @@ docker-controller: ## Build pi-controller Docker image
 		--build-arg DATE=$(DATE) \
 		-f docker/Dockerfile.controller .
 
-docker-agent: ## Build pi-agent Docker image
-	@echo "Building pi-agent Docker image..."
-	docker build -t $(DOCKER_REGISTRY)/pi-agent:$(DOCKER_TAG) \
-		--build-arg VERSION=$(VERSION) \
-		--build-arg COMMIT=$(COMMIT) \
-		--build-arg DATE=$(DATE) \
-		-f docker/Dockerfile.agent .
-
-docker-push: docker ## Push Docker images to registry
-	@echo "Pushing Docker images..."
+docker-push: docker ## Push the Docker image to the registry
+	@echo "Pushing the Docker image..."
 	docker push $(DOCKER_REGISTRY)/pi-controller:$(DOCKER_TAG)
-	docker push $(DOCKER_REGISTRY)/pi-agent:$(DOCKER_TAG)
 
 # Development
 run-controller: ## Run pi-controller locally

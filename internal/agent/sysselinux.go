@@ -140,7 +140,10 @@ func planSelinuxMode(e sysEnv, c *pb.SystemChange, action string) *pb.SystemChan
 		Refused: seModeRefusal(e, mode, to),
 	}
 	if to == "permissive" {
-		p.Warnings = []string{"SELinux stops blocking and only logs what it would have blocked, so everything it confines is less protected until you put it back. This lasts until the node restarts; the mode in /etc/selinux/config is not changed."}
+		p.Warnings = []string{
+			"This is for short-term troubleshooting only: to see whether SELinux is what blocks something. It is not a fix. SELinux stops blocking and only logs what it would have blocked, so everything it confines is less protected until you put it back. This lasts until the node restarts; the mode in /etc/selinux/config is not changed.",
+			"Read the denials in the SELinux card, give the program the label or the boolean it needs, and switch back to enforcing. Do not leave SELinux off.",
+		}
 		return p
 	}
 	if label, ok := seAgentUnconfined(e); p.Refused == "" && !ok {
