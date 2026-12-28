@@ -1,19 +1,15 @@
 # Security Policy
 
-## Supported Versions
+## Supported versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+Pi Controller is released from `main`. Fixes go into the latest version only, so
+please update before reporting something you found in an older one.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.0.0   | :white_check_mark: |
+## Reporting a vulnerability
 
+Please do not open a public issue for a security problem.
 
-## Reporting a Vulnerability
-
-Use this section to tell people how to report a vulnerability.
-
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Report it privately with GitHub's
+[private vulnerability reporting](https://github.com/dsyorkd/pi-controller/security/advisories/new).
+Say what you found, which version, and how to reproduce it. The report stays private
+until a fix is ready.

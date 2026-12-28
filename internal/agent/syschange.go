@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -49,23 +50,34 @@ const (
 	changeReverted  = "reverted"
 	changeFailed    = "failed"
 
-	defaultChangeDir     = "/var/lib/pi-agent/changes"
-	defaultConfirmSecs   = 120
-	maxConfirmSecs       = 600
-	keepChanges          = 10
-	revertStepTimeout    = 30 * time.Second
-	systemctl            = "systemctl"
-	maxChangeNameLen     = 253
-	changeKindHostname   = "hostname"
-	changeKindTimezone   = "timezone"
-	changeKindNTP        = "ntp"
-	changeKindDNS        = "dns"
-	netbootRefusedReason = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
+	defaultChangeDir      = "/var/lib/pi-agent/changes"
+	defaultConfirmSecs    = 120
+	maxConfirmSecs        = 600
+	keepChanges           = 10
+	revertStepTimeout     = 30 * time.Second
+	systemctl             = "systemctl"
+	maxChangeNameLen      = 253
+	changeKindHostname    = "hostname"
+	changeKindTimezone    = "timezone"
+	changeKindNTP         = "ntp"
+	changeKindDNS         = "dns"
+	changeKindAccount     = "account"
+	changeKindHosts       = "hosts"
+	changeKindSwap        = "swap"
+	changeKindLocale      = "locale"
+	changeKindModule      = "module"
+	changeKindCertificate = "certificate"
+	changeKindMac         = "mac"
+	changeKindFirmware    = "firmware"
+	changeKindCPU         = "cpu"
+	changeKindJournald    = "journald"
+	changeKindRoute       = "route"
+	netbootRefusedReason  = "this node boots from the network; a change like this can cut it off from its boot server, so it has to be confirmed as allowed for a node like this"
 )
 
 // undoStep is one thing that puts a step of a change back.
 type undoStep struct {
-	Op        string   `json:"op"`                   // file, link, keyfile or cmd
+	Op        string   `json:"op"`                   // file, link, keyfile, sysfs or cmd
 	Path      string   `json:"path,omitempty"`       // file and link
 	Content   []byte   `json:"content,omitempty"`    // file: what it held
 	Absent    bool     `json:"absent,omitempty"`     // file or link: it did not exist
@@ -127,6 +139,33 @@ func (s *stepper) writeFile(p string, data []byte, mode os.FileMode) error {
 	s.rec.Undo = append(s.rec.Undo, step)
 	s.save()
 	return atomicWrite(full, data, mode)
+}
+
+// writeSysfs writes a kernel setting (a sysfs attribute) in place. Such a file is not replaced by a rename, and it is
+// never created: a setting the kernel does not have is an error.
+func writeSysfs(full string, data []byte) error {
+	f, err := os.OpenFile(full, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// setSysfs sets a kernel setting that is a file, remembering what it held. The undo is saved before the write, and
+// writing the old value back is safe to repeat.
+func (s *stepper) setSysfs(p, value string) error {
+	full := s.e.fs.path(p)
+	old, err := os.ReadFile(full)
+	if err != nil {
+		return err
+	}
+	s.rec.Undo = append(s.rec.Undo, undoStep{Op: "sysfs", Path: p, Content: old})
+	s.save()
+	return writeSysfs(full, []byte(value))
 }
 
 // setLink points a symlink somewhere else, remembering where it pointed.
@@ -271,6 +310,34 @@ func applierFor(kind string) (changeApplier, error) {
 		return securityChange{}, nil
 	case changeKindSysctl:
 		return sysctlChange{}, nil
+	case changeKindWifi:
+		return wifiChange{}, nil
+	case changeKindAccount:
+		return accountChange{}, nil
+	case changeKindHosts:
+		return hostsChange{}, nil
+	case changeKindSwap:
+		return swapChange{}, nil
+	case changeKindLocale:
+		return localeChange{}, nil
+	case changeKindModule:
+		return moduleChange{}, nil
+	case changeKindCertificate:
+		return certChange{}, nil
+	case changeKindMac:
+		return macChange{}, nil
+	case changeKindFirmware:
+		return firmwareChange{}, nil
+	case changeKindCPU:
+		return cpuChange{}, nil
+	case changeKindJournald:
+		return journaldChange{}, nil
+	case changeKindRoute:
+		return routeChange{}, nil
+	case changeKindSmart:
+		return smartTestChange{}, nil
+	case changeKindWatchdog:
+		return watchdogChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -407,6 +474,11 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 			} else if err := atomicWrite(full, u.Content, os.FileMode(u.Mode)); err != nil {
 				errs = append(errs, err)
 			}
+		case "sysfs":
+			// A kernel setting that is a file: written in place (it cannot be replaced by a rename), never created.
+			if err := writeSysfs(e.fs.path(u.Path), u.Content); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
 		case "keyfile":
 			if note, err := revertKeyFile(e, u); err != nil {
 				errs = append(errs, err)
@@ -422,13 +494,35 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 				}
 			}
 		case "cmd":
-			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil && !alreadyUndone(u.Argv, string(out)) {
+			if swapUndoSkippable(e, u.Argv) || moduleUndoSkippable(e, u.Argv) {
+				break
+			}
+			if out, err := e.run(sctx, u.Argv[0], u.Argv[1:]...); err != nil && !alreadyUndone(u.Argv, string(out)) && !undoneByExit(u.Argv, err) {
 				errs = append(errs, fmt.Errorf("%s: %w %s", strings.Join(u.Argv, " "), err, firstLine(string(out), nil)))
 			}
 		}
 		cancel()
 	}
 	return notes, errors.Join(errs...)
+}
+
+// undoneByExit is alreadyUndone for tools that print their reason to the error stream, which is not kept: the
+// shadow tools say it with their exit status (6: no such user or group; 9: the name is already taken; 3 from
+// gpasswd: the user is not in the group, or is gone).
+func undoneByExit(argv []string, err error) bool {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return false
+	}
+	switch filepath.Base(argv[0]) {
+	case "userdel", "groupdel":
+		return ee.ExitCode() == 6
+	case "useradd", "groupadd":
+		return ee.ExitCode() == 9
+	case "gpasswd":
+		return ee.ExitCode() == 3
+	}
+	return false
 }
 
 // alreadyUndone says whether a failed undo command failed only because what it
@@ -443,6 +537,20 @@ func alreadyUndone(argv []string, out string) bool {
 		return strings.Contains(out, "already mounted")
 	case "rmdir", "rm":
 		return strings.Contains(out, "no such file or directory")
+	case "nmcli":
+		// Taking a profile away or a device down twice is not a failure; anything else NetworkManager refuses is.
+		if len(argv) >= 3 && argv[1] == "connection" && argv[2] == "delete" {
+			return strings.Contains(out, "unknown connection")
+		}
+		if len(argv) >= 3 && argv[1] == "device" && argv[2] == "disconnect" {
+			return strings.Contains(out, "not active") || strings.Contains(out, "not an active")
+		}
+	case "userdel", "groupdel":
+		return strings.Contains(out, "does not exist")
+	case "useradd", "groupadd":
+		return strings.Contains(out, "already exists")
+	case "gpasswd":
+		return strings.Contains(out, "is not a member")
 	}
 	return false
 }
@@ -490,7 +598,7 @@ const revertGiveUp = 10 * time.Minute
 // firewall's lock being held or the tool reloading, and giving up would leave the
 // node on rules that were never confirmed.
 func retryRevert(kind string) bool {
-	return kind == changeKindNetwork || kind == changeKindDNS || kind == changeKindFirewall || kind == changeKindSSH
+	return kind == changeKindNetwork || kind == changeKindWifi || kind == changeKindDNS || kind == changeKindFirewall || kind == changeKindSSH || kind == changeKindAccount
 }
 
 // settleRevert rolls a change back and records how that went. c.mu must not be held.
@@ -661,10 +769,17 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	if msg := packageWorkBusy(e); msg != "" {
 		return nil, status.Errorf(codes.FailedPrecondition, "%s; wait for it to finish before changing settings", msg)
 	}
+	// Checking for another change and recording this one happen together, and not while a disk is being formatted
+	// or its partition table written: those take the same lock, then look for a change in flight.
+	releaseDisk, busyDisk := diskWorkStart("a settings change")
+	if busyDisk != "" {
+		return nil, status.Errorf(codes.FailedPrecondition, "%s is running; wait for it to finish before changing settings", busyDisk)
+	}
 	c.mu.Lock()
 	for _, r := range c.load() {
 		if r.State == changeApplying || r.State == changePending || r.State == changeReverting {
 			c.mu.Unlock()
+			releaseDisk()
 			return nil, status.Errorf(codes.FailedPrecondition, "another change (%s) is still waiting to be confirmed or rolled back", r.Summary)
 		}
 	}
@@ -677,6 +792,7 @@ func (c *changes) apply(ctx context.Context, e sysEnv, ch *pb.SystemChange, conf
 	c.prune(keepChanges - 1)
 	c.save(rec)
 	c.mu.Unlock()
+	releaseDisk()
 
 	s := &stepper{e: e, rec: rec, save: func() { c.mu.Lock(); c.save(rec); c.mu.Unlock() }}
 	if err := a.apply(ctx, e, ch, s); err != nil {
@@ -817,6 +933,9 @@ func overlaps(a, b *changeRecord) bool {
 	if a.Kind == b.Kind && a.Scope == b.Scope {
 		return true
 	}
+	if d := netDevice(a); d != "" && d == netDevice(b) {
+		return true // a Wi-Fi join and an address change are both about the same device
+	}
 	pa, pb := undoPaths(a), undoPaths(b)
 	for p := range pa {
 		if pb[p] {
@@ -824,6 +943,17 @@ func overlaps(a, b *changeRecord) bool {
 		}
 	}
 	return a.Kind == changeKindMount && pb[fstabPath] || b.Kind == changeKindMount && pa[fstabPath]
+}
+
+// netDevice is the interface a network or Wi-Fi change is about, or empty for any other change.
+func netDevice(r *changeRecord) string {
+	switch r.Kind {
+	case changeKindNetwork:
+		return r.Scope
+	case changeKindWifi:
+		return strings.TrimPrefix(r.Scope, changeKindWifi+":")
+	}
+	return ""
 }
 
 func undoPaths(r *changeRecord) map[string]bool {
@@ -898,6 +1028,37 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindSecurity
 	case changeKindSysctl:
 		return changeKindSysctl + ":" + ch.GetSysctlKey()
+	case changeKindWifi:
+		return changeKindWifi + ":" + ch.GetInterface()
+	case changeKindAccount:
+		return changeKindAccount + ":" + ch.GetAccountName()
+	case changeKindHosts:
+		return changeKindHosts
+	case changeKindSwap:
+		return changeKindSwap
+	case changeKindLocale:
+		return changeKindLocale
+	case changeKindModule:
+		return changeKindModule + ":" + moduleKey(ch.GetModuleName())
+	case changeKindCertificate:
+		return changeKindCertificate
+	case changeKindMac:
+		if isSelinuxAction(ch.GetMacAction()) {
+			return changeKindMac + ":selinux:" + ch.GetMacName()
+		}
+		return changeKindMac + ":" + ch.GetMacName()
+	case changeKindFirmware:
+		return changeKindFirmware
+	case changeKindCPU:
+		return changeKindCPU
+	case changeKindJournald:
+		return changeKindJournald
+	case changeKindRoute:
+		return ch.GetRouteDev()
+	case changeKindSmart:
+		return changeKindSmart + ":" + ch.GetSmartDev()
+	case changeKindWatchdog:
+		return changeKindWatchdog
 	}
 	return ""
 }

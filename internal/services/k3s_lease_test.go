@@ -28,7 +28,7 @@ func raftOn(t *testing.T, db *storage.Database) Replicator {
 	addr := fmt.Sprintf("127.0.0.1:%d", leasePort.Add(2))
 	n, err := replicated.Start(replicated.Config{
 		ID: "a", Addr: addr, DataDir: filepath.Join(t.TempDir(), "raft"),
-		Store: replicated.NewMultiStore(db.DB()), Bootstrap: true, Fast: true,
+		Store: replicated.NewMultiStore(db.DB()), Bootstrap: true, Fast: true, PlaintextForTests: true,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
@@ -88,7 +88,7 @@ func newLeaseFixture(t *testing.T) *leaseFixture {
 	k := NewK3sService(f.db, f.k3s.logger, ag)
 	k.pollInterval = time.Millisecond
 	t.Cleanup(k.Close)
-	require.NoError(t, f.db.DB().Model(&models.Cluster{}).Where("id = ?", f.cluster.ID).Update("node_token", "tok").Error)
+	updateClusterForTest(t, f.db.DB(), f.cluster, map[string]interface{}{"node_token": "tok"})
 	f.cluster.NodeToken = "tok"
 	repl := raftOn(t, f.db)
 	k.SetReplicator(repl)
@@ -239,7 +239,9 @@ func contains(s, sub string) bool {
 func TestAHolderStopsWhenItCannotRenewForAWholeLeaseLessOneRenewal(t *testing.T) {
 	f := newLeaseFixture(t)
 	old := leaseRenewEvery
-	leaseRenewEvery = 25 * time.Millisecond
+	// Long enough that a busy CI machine's scheduling delay (it was seen to be over 100ms) cannot reach the lease's
+	// end: the holder is due to stop after two renewals' time, with a whole renewal's time to spare before the lease runs out.
+	leaseRenewEvery = 300 * time.Millisecond
 	t.Cleanup(func() { leaseRenewEvery = old })
 	fl := &flaky{Replicator: f.repl}
 	fl.okCalls.Store(1) // taking the lease works; every renewal after fails
@@ -250,8 +252,8 @@ func TestAHolderStopsWhenItCannotRenewForAWholeLeaseLessOneRenewal(t *testing.T)
 	select {
 	case at := <-stopped:
 		assert.GreaterOrEqual(t, at.Sub(begun), leaseTTL()-leaseRenewEvery-10*time.Millisecond, "it did not give up at the first failed renewal")
-		assert.Less(t, at.Sub(begun), 2*leaseTTL(), "and it did not keep working past the lease")
-	case <-time.After(3 * time.Second):
+		assert.Less(t, at.Sub(begun), leaseTTL(), "and it stopped before the lease ran out, so no other node works beside it")
+	case <-time.After(5 * time.Second):
 		t.Fatal("the holder kept working although it could not renew")
 	}
 }

@@ -1,0 +1,100 @@
+name: Release
+
+# Runs when a v* tag is pushed (never otherwise). Builds the binaries with the web UI embedded and puts them,
+# with a SHA256SUMS file, on a DRAFT release for a person to look at and publish. Nothing is signed yet.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.suffix }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - suffix: linux-amd64
+            goarch: amd64
+          - suffix: linux-arm64
+            goarch: arm64
+          - suffix: linux-armv7
+            goarch: arm
+            goarm: "7"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.x
+
+      # The UI is the kubes-aura commit named in UI_VERSION; a missing or empty file stops the release
+      - name: Build the web UI
+        run: |
+          ref=$(cat UI_VERSION 2>/dev/null || true)
+          [ -n "$ref" ] || { echo "UI_VERSION is missing or empty" >&2; exit 1; }
+          make ui KUBES_AURA_REF="$ref"
+
+      - name: Build the binaries (CGO-free)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p out
+          for name in pi pi-agent pi-controller; do
+            go build -trimpath -ldflags "-s -w -X main.version=$TAG -X main.commit=$GITHUB_SHA" \
+              -o "out/$name-${{ matrix.suffix }}" "./cmd/$name"
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: binaries-${{ matrix.suffix }}
+          path: out/*
+          if-no-files-found: error
+
+  draft-release:
+    name: Draft release with checksums
+    runs-on: ubuntu-latest
+    needs: build
+    # The only job that can write to the repository, and it only creates a draft
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: binaries-*
+          merge-multiple: true
+          path: out
+
+      - name: Write SHA256SUMS
+        working-directory: out
+        run: sha256sum pi-* > SHA256SUMS && cat SHA256SUMS
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # One release per tag: a re-run must not make a second draft
+          # "gh release view" does not see a draft, so list releases (drafts included) and look for the tag
+          if gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName' | grep -Fxq -- "$TAG"; then
+            existing=yes
+          else
+            existing=
+          fi
+          if [ -n "$existing" ]; then
+            echo "A release for $TAG already exists; delete it first if this build should replace it" >&2
+            exit 1
+          fi
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" \
+            --notes "Check a download with: sha256sum -c SHA256SUMS --ignore-missing"

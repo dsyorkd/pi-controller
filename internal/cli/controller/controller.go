@@ -153,6 +153,15 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	log.Info("Database initialized successfully")
 
+	// Agent tokens, K3s tokens and kubeconfigs are kept sealed in the database. This refuses to start when sealed
+	// values exist but their key is missing, rather than make a new key.
+	if err := startSealing(cfg, db, log, time.Now()); err != nil {
+		return errors.Wrapf(err, "failed to set up sealed secrets")
+	}
+	expiryCtx, stopExpiry := context.WithCancel(context.Background())
+	defer stopExpiry()
+	go runCopyExpiry(expiryCtx, cfg.App.DataDir, log)
+
 	// Old GPIO readings are deleted on a schedule (gpio.retention_period).
 	retention, err := cfg.GPIO.Retention()
 	if err != nil {
@@ -189,11 +198,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 		authManager.SetReady(raftNode.CaughtUp)
 	}
 
+	var secretSync *sharedSecrets
 	if repl != nil {
 		syncCtx, stopSync := context.WithCancel(context.Background())
 		defer stopSync()
-		if err := startSecretSync(syncCtx, cfg, db, repl, raftNode, authManager, log); err != nil {
-			return errors.Wrapf(err, "failed to share secrets with the fleet")
+		var serr error
+		if secretSync, serr = startSecretSync(syncCtx, cfg, db, repl, raftNode, authManager, log); serr != nil {
+			return errors.Wrapf(serr, "failed to share secrets with the fleet")
 		}
 	}
 
@@ -241,6 +252,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 			agentclient.WithToken(token),
 			agentclient.WithPins(pins),
 			agentclient.WithLegacy(pins.IsLegacy),
+			agentclient.WithSharedToken(pins.UsesSharedToken),
 			agentclient.WithWarn(func(format string, args ...interface{}) { log.Warn(fmt.Sprintf(format, args...)) }),
 		}
 		if cfg.AgentClient.CAFile != "" {
@@ -266,6 +278,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	dnssdSvc := services.NewDNSSDService(db)
 	caSvc := services.NewCAService(db, cfg.App.DataDir)
+	var enrolRevoker func(id string) (int, error)
 	caSvc.SetRootConstraints(func() (ca.Constraints, error) {
 		domain := ""
 		if d, derr := dnssdSvc.Get(); derr == nil {
@@ -281,12 +294,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 			return errors.Wrapf(err, "failed to share the fleet CA")
 		}
 		raftNode.SetSigner(caSvc.SignRenewal)
-		raftNode.SetForwardGuard(caSvc.GuardWrite)
+		raftNode.SetForwardGuard(replicated.GuardMemberRecords(caSvc.GuardWrite))
 		enrolSvc, eerr := services.NewFleetEnrolService(db, caSvc)
 		if eerr != nil {
 			return errors.Wrapf(eerr, "failed to set up node enrolment")
 		}
 		enrolSvc.SetReplicator(repl)
+		enrolRevoker = enrolSvc.RevokeNode
 		raftNode.SetOpHandler(enrolSvc.Handle)
 		caSvc.SetRemote(raftNode.CallNode)
 		apiOpts = append(apiOpts, api.WithFleetEnrol(enrolSvc))
@@ -294,7 +308,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 		defer stopRenew()
 		certStatus := &services.CertStatus{}
 		apiOpts = append(apiOpts, api.WithFleetIdentity(certStatus))
-		startCertRenewal(renewCtx, cfg, raftNode, caSvc.Holders, certStatus, log)
+		startCertRenewal(renewCtx, cfg, raftNode, caSvc.Holders, certStatus, func(pem []byte) error { return services.PinOwnKey(db.DB(), repl, pem) }, log)
 	}
 	apiOpts = append(apiOpts, api.WithDNSSD(dnssdSvc), api.WithCA(caSvc), api.WithUICert(newUICert(caSvc, dnssdSvc, cfg)))
 	fl, ferr := startFleet(cfg, db, log)
@@ -305,8 +319,18 @@ func runServer(cmd *cobra.Command, args []string) error {
 		defer func() { _ = fl.Leave() }()
 		apiOpts = append(apiOpts, api.WithFleet(fl))
 	}
+	if secretSync != nil && enrolRevoker != nil {
+		eng := secretSync.attachRotation(rotationParts{revoke: enrolRevoker, ca: caSvc, gossip: fl})
+		signing, stored := secretSync.attachKeychange(fl)
+		apiOpts = append(apiOpts, api.WithSecretRotation(secretRotator{eng: eng, secretFile: cfg.Fleet.SecretFile, dataDir: cfg.App.DataDir,
+			keysRunning: secretSync.anyKeychangeRunning}),
+			api.WithKeyChange(keyChanger{eng: signing}), api.WithStoredKeyChange(keyChanger{eng: stored}),
+			api.WithNodePins(nodePins{db: db, repl: repl, node: raftNode}),
+			api.WithCompromisedMarker(compromisedMarker{s: secretSync, secretFile: cfg.Fleet.SecretFile}))
+	}
 	if raftNode != nil {
 		caSvc.SetHolderHealth(holderHealth(raftNode, fl))
+		raftNode.SetVersionSource(memberVersions(fl))
 	}
 
 	apiServer := api.New(&cfg.API, log, db, apiOpts...)
@@ -651,5 +675,22 @@ func holderHealth(node *replicated.Node, fl *fleet.Fleet) func(string) services.
 			}
 		}
 		return h
+	}
+}
+
+// memberVersions tells the Raft node which replicated-log command format each
+// member reported through gossip. A member that is offline, or has not reported
+// one, is unknown, which holds the fleet's format back instead of stopping it.
+func memberVersions(fl *fleet.Fleet) replicated.VersionSource {
+	return func(id string) (int, bool) {
+		if fl == nil {
+			return 0, false
+		}
+		for _, m := range fl.Members() {
+			if m.Name == id && m.Online && m.CmdVersion > 0 {
+				return m.CmdVersion, true
+			}
+		}
+		return 0, false
 	}
 }

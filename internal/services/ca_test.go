@@ -1,6 +1,14 @@
 package services
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"math/big"
 	"testing"
 	"time"
 
@@ -145,4 +153,95 @@ func mustRoot(t *testing.T) *ca.CA {
 	c, err := ca.New(t.TempDir(), "test")
 	require.NoError(t, err)
 	return c
+}
+
+func TestOnlyOneNodeDecidesARequestAtATime(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	svc := NewCAService(db, t.TempDir())
+	repl := raftOn(t, db)
+	svc.SetReplicator(repl)
+	_, err := svc.Init("")
+	require.NoError(t, err)
+	key, err := ca.NewKey()
+	require.NoError(t, err)
+	csr, err := ca.NewCSR(key, "pi-03")
+	require.NoError(t, err)
+	r, err := svc.Submit(csr, "pi-03", []string{"pi-03.fleet.lan"}, nil, ca.UsageServer)
+	require.NoError(t, err)
+
+	// Another node holds the decision lease: this one must not decide.
+	require.NoError(t, claimLease(repl, caDecidePrefix+r.ID, "other-node", time.Minute))
+	_, err = svc.Approve(r.ID, "1", time.Hour)
+	assert.True(t, errors.Is(err, ErrConflict), "got %v", err)
+	_, err = svc.Deny(r.ID, "1", "no")
+	assert.True(t, errors.Is(err, ErrConflict), "got %v", err)
+	got, err := svc.Request(r.ID)
+	require.NoError(t, err)
+	assert.Equal(t, ca.StatePending, got.State, "nothing was decided")
+
+	// Once the other node lets go, this one can decide, and gives the lease up.
+	require.NoError(t, claimLease(repl, caDecidePrefix+r.ID, "other-node", 0))
+	done, err := svc.Approve(r.ID, "1", time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, ca.StateApproved, done.State)
+	assert.NoError(t, claimLease(repl, caDecidePrefix+r.ID, "other-node", time.Minute), "the lease was released")
+}
+
+func TestOnlyRequestsNobodyNeedsArePurged(t *testing.T) {
+	_, db := newUnifiFixture(t)
+	svc := NewCAService(db, t.TempDir())
+	_, err := svc.Init("")
+	require.NoError(t, err)
+	key, err := ca.NewKey()
+	require.NoError(t, err)
+	csr, err := ca.NewCSR(key, "pi-03")
+	require.NoError(t, err)
+	submit := func() *ca.Request {
+		r, err := svc.Submit(csr, "n", []string{"n.fleet.lan"}, nil, ca.UsageServer)
+		require.NoError(t, err)
+		return r
+	}
+	old := time.Now().Add(-2 * caRequestKeep)
+	put := func(r *ca.Request, mutate func(*ca.Request)) {
+		got, err := caStore{svc}.Get(r.ID)
+		require.NoError(t, err)
+		mutate(got)
+		require.NoError(t, caStore{svc}.Put(got))
+	}
+
+	deniedOld, deniedNew, pending := submit(), submit(), submit()
+	approvedLive, approvedExpired, approvedUnreadable := submit(), submit(), submit()
+	put(deniedOld, func(r *ca.Request) { r.State, r.DecidedAt = ca.StateDenied, old })
+	put(deniedNew, func(r *ca.Request) { r.State, r.DecidedAt = ca.StateDenied, time.Now() })
+	put(pending, func(r *ca.Request) { r.CreatedAt = old })
+	put(approvedLive, func(r *ca.Request) {
+		r.State, r.DecidedAt, r.Cert = ca.StateApproved, old, certPEM(t, time.Now().Add(60*24*time.Hour))
+	})
+	put(approvedExpired, func(r *ca.Request) {
+		r.State, r.DecidedAt, r.Cert = ca.StateApproved, old, certPEM(t, time.Now().Add(-time.Hour))
+	})
+	put(approvedUnreadable, func(r *ca.Request) { r.State, r.DecidedAt, r.Cert = ca.StateApproved, old, "not a certificate" })
+
+	submit() // purging runs when a new request comes in
+	gone := func(r *ca.Request) bool {
+		_, err := svc.Request(r.ID)
+		return IsNotFound(err)
+	}
+	assert.True(t, gone(deniedOld), "an old denial is purged")
+	assert.True(t, gone(approvedExpired), "an approval whose certificate has expired is purged")
+	assert.False(t, gone(deniedNew), "a recent denial is kept")
+	assert.False(t, gone(pending), "a pending request is never purged")
+	assert.False(t, gone(approvedLive), "the record of a live certificate is kept, however old")
+	assert.False(t, gone(approvedUnreadable), "when the expiry cannot be read the record is kept")
+}
+
+// certPEM makes a self-signed certificate that ends at notAfter.
+func certPEM(t *testing.T, notAfter time.Time) string {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "x"}, NotBefore: notAfter.Add(-90 * 24 * time.Hour), NotAfter: notAfter}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }

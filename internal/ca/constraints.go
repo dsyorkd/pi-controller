@@ -53,6 +53,18 @@ func DefaultConstraints() Constraints {
 // Limited says the root restricts the names it signs.
 func (k Constraints) Limited() bool { return !k.empty() }
 
+// Ranges writes the permitted address ranges the way a person reads them ("10.0.0.0/8").
+func (k Constraints) Ranges() []string {
+	out := make([]string, 0, len(k.IPs))
+	for _, n := range k.IPs {
+		out = append(out, n.String())
+	}
+	return out
+}
+
+// Domains lists the permitted domains, each also permitting every name under it.
+func (k Constraints) Domains() []string { return append([]string{}, k.DNS...) }
+
 func (k Constraints) empty() bool { return len(k.DNS) == 0 && len(k.IPs) == 0 }
 
 // apply writes the constraints into a certificate template.

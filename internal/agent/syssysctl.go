@@ -458,6 +458,7 @@ func (sysctlChange) plan(ctx context.Context, e sysEnv, c *pb.SystemChange) (*pb
 	}
 	refused, warnings, needs := sysctlCheck(ctx, e, c, w)
 	p.Refused, p.Warnings = refused, warnings
+	p.NeedsAck = p.Refused == "" && needs
 	if p.Refused == "" && needs && !c.GetAckRisk() {
 		p.Warnings = append(p.Warnings, "Read the warning above and tick the box to go on.")
 	}

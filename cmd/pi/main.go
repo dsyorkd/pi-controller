@@ -100,7 +100,8 @@ in the config file). The older --role, PI_ROLE and "role:" still work.
 		},
 		agentcmd.NewJoinCommand(),
 		agentcmd.NewDiscoverCommand(),
-		agentcmd.NewCACommand(),
+		caCommand(),
+		agentcmd.NewCICheckCommand(),
 		agentcmd.NewBootConfigCommand(),
 		agentcmd.NewInstallServerCommand(),
 		fleetCommand(),
@@ -108,8 +109,17 @@ in the config file). The older --role, PI_ROLE and "role:" still work.
 		agentcmd.NewUpgradeCommand(),
 		agentcmd.NewUninstallCommand(),
 		controller.NewMigrateCommand(),
+		controller.NewSecretsCommand(),
+		controller.NewDBCommand(),
 	)
 	return root
+}
+
+// caCommand is `ca`: trusting the fleet CA on this node, and replacing the root on a controller.
+func caCommand() *cobra.Command {
+	ca := agentcmd.NewCACommand()
+	ca.AddCommand(controller.NewReplaceCommand())
+	return ca
 }
 
 // fleetCommand is `fleet`, with the commands that need the controller's own
@@ -119,6 +129,9 @@ func fleetCommand() *cobra.Command {
 	fleet.AddCommand(controller.NewRecoverCommand())
 	fleet.AddCommand(controller.NewSecretCommand())
 	fleet.AddCommand(controller.NewHoldersCommand())
+	fleet.AddCommand(controller.NewKeysCommand())
+	fleet.AddCommand(controller.NewPinsCommand())
+	fleet.AddCommand(controller.NewRemoveCommand())
 	return fleet
 }
 

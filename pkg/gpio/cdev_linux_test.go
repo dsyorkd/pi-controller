@@ -42,3 +42,16 @@ func TestSoftwarePWMFrequencyIsCheckedAtConfigure(t *testing.T) {
 	assert.Error(t, checkSoftwarePWMFrequency(40000), "the controller's general limit is higher than software PWM can do")
 	assert.Error(t, checkSoftwarePWMFrequency(-5))
 }
+
+// Configuring a pin the way it already is must leave its line alone: releasing
+// and requesting it again would drive an output low, which is what reading a
+// pin's setup after a controller restart used to do (finding C-009). The line
+// here is nil, so any attempt to release it would panic.
+func TestConfiguringAPinTheWayItAlreadyIsTouchesNothing(t *testing.T) {
+	cfg := PinConfig{Pin: 17, Direction: DirectionOutput, PullMode: PullUp}
+	l := &cdevLine{config: cfg}
+	g := &cdevGPIO{chip: "gpiochip0", lines: map[int]*cdevLine{17: l}}
+	assert.NoError(t, g.ConfigurePin(cfg))
+	assert.NoError(t, g.ConfigurePin(cfg))
+	assert.Same(t, l, g.lines[17], "the same line is still held")
+}

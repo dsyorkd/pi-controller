@@ -27,7 +27,7 @@ func raftFixture(t *testing.T, addr string) (*storage.Database, Replicator) {
 	t.Cleanup(func() { db.Close() })
 	n, err := replicated.Start(replicated.Config{
 		ID: "a", Addr: addr, DataDir: filepath.Join(t.TempDir(), "raft"),
-		Store: replicated.NewMultiStore(db.DB()), Bootstrap: true, Fast: true,
+		Store: replicated.NewMultiStore(db.DB()), Bootstrap: true, Fast: true, PlaintextForTests: true,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
@@ -336,4 +336,34 @@ func TestAFailedReplicatedJoinDoesNotBurnTheToken(t *testing.T) {
 
 	_, err = join.Join(JoinRequest{Token: second, Name: "pi-c", MACAddress: "aa:00:00:00:00:03", IPAddress: "10.0.0.3"})
 	assert.ErrorIs(t, err, ErrUnauthorized, "and once it has been used it is spent")
+}
+
+// A request that is denied, or already approved, must leave no node behind when
+// someone tries to approve it: the node and the approval are one step in the log.
+func TestReplicatedApprovalOfARequestThatIsNotWaitingStoresNoNode(t *testing.T) {
+	db, repl := raftFixture(t, "127.0.0.1:18448")
+	join := NewJoinService(db, logger.Default())
+	join.SetReplicator(repl)
+	nodes := func(mac string) int64 {
+		var n int64
+		require.NoError(t, db.DB().Model(&models.Node{}).Where("mac_address = ?", mac).Count(&n).Error)
+		return n
+	}
+
+	_, denied, err := join.CreateRequest(JoinRequest{Name: "pi-d", IPAddress: "10.0.0.4", MACAddress: "aa:00:00:00:00:04"}, "10.0.0.4")
+	require.NoError(t, err)
+	assert.Zero(t, nodes("aa:00:00:00:00:04"), "asking to join stores no node")
+	require.NoError(t, join.Deny(denied.ID))
+	_, err = join.Approve(denied.ID)
+	require.Error(t, err)
+	assert.Zero(t, nodes("aa:00:00:00:00:04"), "a denied request is not turned into a node")
+
+	_, ok, err := join.CreateRequest(JoinRequest{Name: "pi-e", IPAddress: "10.0.0.5", MACAddress: "aa:00:00:00:00:05"}, "10.0.0.5")
+	require.NoError(t, err)
+	_, err = join.Approve(ok.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, nodes("aa:00:00:00:00:05"))
+	_, err = join.Approve(ok.ID)
+	require.Error(t, err, "approving twice is refused")
+	assert.EqualValues(t, 1, nodes("aa:00:00:00:00:05"), "and stores nothing more")
 }

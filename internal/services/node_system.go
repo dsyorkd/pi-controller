@@ -31,11 +31,26 @@ type SystemAgent interface {
 	SSH(ctx context.Context, node *models.Node) (*pb.GetSSHResponse, error)
 	Security(ctx context.Context, node *models.Node) (*pb.GetSecurityResponse, error)
 	Sensors(ctx context.Context, node *models.Node) (*pb.GetSensorsResponse, error)
+	GetWifi(ctx context.Context, node *models.Node) (*pb.WifiView, error)
 	GetBootLine(ctx context.Context, node *models.Node) (*pb.BootLineView, error)
 	BootLineAction(ctx context.Context, node *models.Node, req *pb.BootLineRequest) (*pb.BootLineView, error)
 	GetPiConfig(ctx context.Context, node *models.Node) (*pb.PiConfigView, error)
 	PiConfigAction(ctx context.Context, node *models.Node, req *pb.PiConfigRequest) (*pb.PiConfigView, error)
 	Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlResponse, error)
+	Hosts(ctx context.Context, node *models.Node) (*pb.GetHostsResponse, error)
+	Swap(ctx context.Context, node *models.Node) (*pb.GetSwapResponse, error)
+	NetworkInfo(ctx context.Context, node *models.Node) (*pb.GetNetworkInfoResponse, error)
+	Locale(ctx context.Context, node *models.Node) (*pb.GetLocaleResponse, error)
+	Modules(ctx context.Context, node *models.Node) (*pb.GetModulesResponse, error)
+	Processes(ctx context.Context, node *models.Node) (*pb.GetProcessesResponse, error)
+	Certificates(ctx context.Context, node *models.Node) (*pb.GetCertificatesResponse, error)
+	Devices(ctx context.Context, node *models.Node) (*pb.GetDevicesResponse, error)
+	Firmware(ctx context.Context, node *models.Node) (*pb.GetFirmwareResponse, error)
+	StorageLayout(ctx context.Context, node *models.Node) (*pb.GetStorageLayoutResponse, error)
+	AccessControl(ctx context.Context, node *models.Node) (*pb.GetAccessControlResponse, error)
+	Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error)
+	Logs(ctx context.Context, node *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error)
+	Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error)
 	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
 	PreviewPackageJob(ctx context.Context, node *models.Node, action string, packages []string) (*pb.PackagePreview, error)
@@ -49,6 +64,12 @@ type SystemAgent interface {
 	SystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error)
 	PlanFormat(ctx context.Context, node *models.Node, req *pb.FormatRequest) (*pb.FormatPlan, error)
 	ApplyFormat(ctx context.Context, node *models.Node, req *pb.FormatRequest) (*pb.FormatResult, error)
+	PlanPartition(ctx context.Context, node *models.Node, req *pb.PartitionRequest) (*pb.PartitionPlan, error)
+	ApplyPartition(ctx context.Context, node *models.Node, req *pb.PartitionRequest) (*pb.PartitionResult, error)
+	PlanLvm(ctx context.Context, node *models.Node, req *pb.LvmRequest) (*pb.LvmPlan, error)
+	ApplyLvm(ctx context.Context, node *models.Node, req *pb.LvmRequest) (*pb.LvmResult, error)
+	PlanRaid(ctx context.Context, node *models.Node, req *pb.RaidRequest) (*pb.RaidPlan, error)
+	ApplyRaid(ctx context.Context, node *models.Node, req *pb.RaidRequest) (*pb.RaidResult, error)
 }
 
 // NodeSystemInventory is a node's operating system inventory as the API
@@ -222,6 +243,194 @@ func (s *NodeSystemService) Sysctl(ctx context.Context, nodeID uint) (*pb.GetSys
 		return nil, err
 	}
 	out, err := s.agent.Sysctl(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Hosts reads a node's hosts file. It only reads, so it is not recorded.
+func (s *NodeSystemService) Hosts(ctx context.Context, nodeID uint) (*pb.GetHostsResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Hosts(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Swap reads a node's swap areas. It only reads, so it is not recorded.
+func (s *NodeSystemService) Swap(ctx context.Context, nodeID uint) (*pb.GetSwapResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Swap(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Network reads a node's interfaces and routes, for the page that sets an MTU or a static route. It only reads.
+func (s *NodeSystemService) Network(ctx context.Context, nodeID uint) (*pb.GetNetworkInfoResponse, error) {
+	return readNode(s, nodeID, func(n *models.Node) (*pb.GetNetworkInfoResponse, error) { return s.agent.NetworkInfo(ctx, n) })
+}
+
+// readNode loads the node, asks its agent and turns a failure into the error the API shows.
+func readNode[T any](s *NodeSystemService, nodeID uint, ask func(*models.Node) (T, error)) (T, error) {
+	var zero T
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return zero, err
+	}
+	out, err := ask(node)
+	if err != nil {
+		return zero, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Locale reads a node's language and console keyboard layout. It only reads, so it is not recorded.
+func (s *NodeSystemService) Locale(ctx context.Context, nodeID uint) (*pb.GetLocaleResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Locale(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Modules reads a node's kernel modules. It only reads, so it is not recorded.
+func (s *NodeSystemService) Modules(ctx context.Context, nodeID uint) (*pb.GetModulesResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Modules(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Devices reads a node's USB and PCI devices. It only reads, so it is not recorded.
+func (s *NodeSystemService) Devices(ctx context.Context, nodeID uint) (*pb.GetDevicesResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Devices(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// StorageLayout reads a node's partition tables, LVM volumes and RAID arrays. It only reads, so it is not recorded.
+func (s *NodeSystemService) StorageLayout(ctx context.Context, nodeID uint) (*pb.GetStorageLayoutResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.StorageLayout(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Firmware reads a node's firmware versions and updates on offer. It only reads, so it is not recorded.
+func (s *NodeSystemService) Firmware(ctx context.Context, nodeID uint) (*pb.GetFirmwareResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Firmware(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// AccessControl reads a node's SELinux and AppArmor state. It only reads, so it is not recorded.
+func (s *NodeSystemService) AccessControl(ctx context.Context, nodeID uint) (*pb.GetAccessControlResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.AccessControl(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Certificates reads a node's trusted certificate authorities. It only reads, so it is not recorded.
+func (s *NodeSystemService) Certificates(ctx context.Context, nodeID uint) (*pb.GetCertificatesResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Certificates(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Processes reads a node's running processes. It only reads, so it is not recorded.
+func (s *NodeSystemService) Processes(ctx context.Context, nodeID uint) (*pb.GetProcessesResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Processes(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Accounts reads a node's users and groups. It only reads, so it is not recorded.
+func (s *NodeSystemService) Accounts(ctx context.Context, nodeID uint) (*pb.GetAccountsResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Accounts(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Jobs reads a node's scheduled jobs. It only reads, so it is not recorded.
+func (s *NodeSystemService) Jobs(ctx context.Context, nodeID uint) (*pb.GetJobsResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Jobs(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
+}
+
+// Logs reads the node's journal through the filters. It only reads; the filters are checked again by the node.
+func (s *NodeSystemService) Logs(ctx context.Context, nodeID uint, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.Logs(ctx, node, req)
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
@@ -448,4 +657,18 @@ func (s *NodeSystemService) PackageJob(ctx context.Context, nodeID uint, jobID s
 			Updates(map[string]any{"result": result, "detail": detail}).Error
 	}
 	return v, nil
+}
+
+// Wifi reads a node's Wi-Fi devices, saved networks and the networks in range. It never reads or shows a secret, and
+// it only reads, so it is not recorded.
+func (s *NodeSystemService) Wifi(ctx context.Context, nodeID uint) (*pb.WifiView, error) {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.agent.GetWifi(ctx, node)
+	if err != nil {
+		return nil, systemAgentError(err)
+	}
+	return out, nil
 }

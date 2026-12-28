@@ -58,15 +58,17 @@ func (h *ClusterCAHandler) Enable(c *gin.Context) {
 	if !ok {
 		return
 	}
+	var body struct {
+		Domains []string `json:"domains"`
+	}
+	if !bindOptionalJSON(c, &body) {
+		return
+	}
 	cl, err := h.clusters.GetByID(id)
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Cluster", "Failed to read the cluster")
 		return
 	}
-	var body struct {
-		Domains []string `json:"domains"`
-	}
-	_ = c.ShouldBindJSON(&body)
 	st, err := h.svc.Enable(c.Request.Context(), id, cl.Name, body.Domains)
 	if err != nil {
 		respondServiceError(c, h.logger, err, "Cluster", "Failed to set up cluster certificates")

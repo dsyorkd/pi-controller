@@ -176,6 +176,7 @@ func piThrottle(ctx context.Context, e sysEnv) *pb.ThrottleState {
 func cpuFreq(e sysEnv) *pb.CpuFreq {
 	base := e.fs.path("/sys/devices/system/cpu/cpu0/cpufreq")
 	f := &pb.CpuFreq{Governor: readTrimmed(base + "/scaling_governor")}
+	f.AvailableGovernors = strings.Fields(readTrimmed(base + "/scaling_available_governors"))
 	if v, ok := readNum(base + "/scaling_cur_freq"); ok {
 		f.CurrentKhz, f.Known = v, true
 	}

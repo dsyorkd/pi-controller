@@ -174,3 +174,74 @@ func TestHAClusterOverREST(t *testing.T) {
 	require.NoError(t, db.DB().First(&c, cluster.ID).Error)
 	assert.True(t, c.HA)
 }
+
+// refusingAgent is installedAgent that refuses to start K3s on the nodes named in refuse, until they are let off.
+type refusingAgent struct {
+	installedAgent
+	refuse map[string]bool
+}
+
+func (a *refusingAgent) InstallK3s(ctx context.Context, n *models.Node, req *pb.InstallK3SRequest) error {
+	a.mu.Lock()
+	refused := a.refuse[n.Name]
+	a.mu.Unlock()
+	if refused {
+		return assert.AnError
+	}
+	return a.installedAgent.InstallK3s(ctx, n, req)
+}
+
+// The web page creates a cluster with all its nodes and start set, then only watches. The controller starts the first
+// server, joins the other server and then the workers by itself, so closing the page loses nothing; a node that cannot
+// join is marked failed and can be sent again on its own.
+func TestClusterBuildCarriesOnWithoutThePage(t *testing.T) {
+	db, log := newTestDB(t)
+	agent := &refusingAgent{refuse: map[string]bool{"w2": true}}
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"}, log, db, api.WithK3sAgent(agent))
+
+	var ids []uint
+	for i, name := range []string{"s1", "s2", "w1", "w2"} {
+		n := &models.Node{Name: name, IPAddress: "10.3.0." + strconv.Itoa(i+1), MACAddress: "02:00:00:00:03:0" + strconv.Itoa(i+1), AgentToken: "t" + name}
+		require.NoError(t, db.DB().Create(n).Error)
+		ids = append(ids, n.ID)
+	}
+	body := map[string]interface{}{
+		"name": "built", "start": true,
+		"nodes": []map[string]interface{}{
+			{"node_id": ids[0], "role": "master"}, {"node_id": ids[1], "role": "master"},
+			{"node_id": ids[2], "role": "worker"}, {"node_id": ids[3], "role": "worker"},
+		},
+	}
+	rec := postJSON(t, srv, "/api/v1/clusters", body, "")
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var cluster models.Cluster
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cluster))
+
+	// Nothing more is sent from here: the plan empties and the nodes end up in the cluster or failed.
+	require.Eventually(t, func() bool {
+		var c models.Cluster
+		var w2 models.Node
+		return db.DB().First(&c, cluster.ID).Error == nil && c.Status == models.ClusterStatusActive && len(c.PlannedNodes) == 0 &&
+			db.DB().First(&w2, ids[3]).Error == nil && w2.Status == models.NodeStatusFailed
+	}, 30*time.Second, 50*time.Millisecond, "the controller carries the plan out")
+	for _, id := range ids[:3] {
+		var n models.Node
+		require.NoError(t, db.DB().First(&n, id).Error)
+		require.NotNil(t, n.ClusterID)
+		assert.Equal(t, cluster.ID, *n.ClusterID)
+	}
+	agent.mu.Lock()
+	require.Len(t, agent.installs, 3, "first server, second server and one worker; the refused node was not counted")
+	assert.True(t, agent.installs[0].ClusterInit)
+	assert.Equal(t, pb.K3SRole_K3S_ROLE_SERVER, agent.installs[1].Role)
+	assert.Equal(t, pb.K3SRole_K3S_ROLE_AGENT, agent.installs[2].Role)
+	agent.refuse["w2"] = false
+	agent.mu.Unlock()
+
+	// "Try again" for the failed node, as the page sends it.
+	rec = postJSON(t, srv, "/api/v1/nodes/"+strconv.Itoa(int(ids[3]))+"/provision", map[string]interface{}{"cluster_id": cluster.ID, "role": "worker"}, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	assert.Len(t, agent.installs, 4)
+}

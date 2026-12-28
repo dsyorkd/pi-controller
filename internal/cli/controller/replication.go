@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"crypto/x509"
 	"fmt"
 	"net"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/fleetsecret"
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/sealed"
 	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 )
@@ -58,6 +60,32 @@ func replicationIdentity(cfg *config.Config) (id, addr, dir string, err error) {
 	return id, addr, dir, nil
 }
 
+// checkFleetSecret refuses a weak secret on every member that runs shared fleet data. The secret protects the keys the
+// fleet shares and, now, the secrets in the replicated log, so a member with a weak one would weaken them for all. Nobody
+// is locked out by this: nodes that only gossip keep the warning (see the DNS and gossip start). Make a good one with
+// `pi fleet secret`. It returns every generation of the secret this member accepts (one, until the secret is changed).
+func checkFleetSecret(path string) (*fleetsecret.Keyset, error) {
+	keys, err := fleetsecret.LoadKeysetStrict(path)
+	if err != nil {
+		return nil, fmt.Errorf("fleet.secret_file is not good enough for shared fleet data: %w (make one with `pi fleet secret`)", err)
+	}
+	return keys, nil
+}
+
+// recordKeyLabel is the purpose of the key that seals secrets in replicated records.
+const recordKeyLabel = "pi-fleet/records/v1"
+
+// useRecordKey installs the key for secrets in replicated records, derived from the fleet secret.
+// The current generation seals; older ones only open what was sealed before.
+func useRecordKey(keys *fleetsecret.Keyset) error {
+	ring, err := sealed.NewKeyring(keys.DeriveAll(recordKeyLabel)...)
+	if err != nil {
+		return err
+	}
+	sealed.UseFleet(ring)
+	return nil
+}
+
 // startReplication joins this node to the fleet's shared state when it is
 // enabled. The first node (bootstrap) seeds the group with the data it already
 // holds. A node that joins must start empty, because its own records would
@@ -70,14 +98,18 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 	if cfg.Fleet.SecretFile == "" {
 		return nil, fmt.Errorf("fleet.secret_file is required for replication: it protects the secrets the fleet shares")
 	}
-	if _, err := fleetsecret.LoadStrict(cfg.Fleet.SecretFile); err != nil {
-		return nil, fmt.Errorf("fleet.secret_file is not good enough for replication: %w (make one with `pi fleet secret`)", err)
-	}
 	id, addr, dir, err := replicationIdentity(cfg)
 	if err != nil {
 		return nil, err
 	}
 	first := !hasRaftState(dir)
+	keys, err := checkFleetSecret(cfg.Fleet.SecretFile)
+	if err != nil {
+		return nil, err
+	}
+	if err := useRecordKey(keys); err != nil {
+		return nil, err
+	}
 	if first {
 		if err := prepareFirstStart(cfg, db, log); err != nil {
 			return nil, err
@@ -91,6 +123,7 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		return nil, err
 	}
 	tc.Revoked = func(serial string) (bool, error) { return services.IsRevoked(db.DB(), serial) }
+	tc.Pinned = func(c *x509.Certificate) error { return services.CheckNodeKey(db.DB(), c) }
 	store := replicated.NewMultiStore(db.DB())
 	node, err := replicated.Start(replicated.Config{ID: id, Addr: addr, DataDir: dir, Store: store, Bootstrap: rc.Bootstrap, TLS: tc, Warn: func(m string) { log.Warn(m) }})
 	if err != nil {

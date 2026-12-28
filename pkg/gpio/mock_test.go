@@ -691,6 +691,7 @@ func TestMockGPIO_EventTriggering(t *testing.T) {
 	timeout := time.After(1 * time.Second)
 	eventCount := 0
 
+collect:
 	for eventCount < 3 {
 		select {
 		case event := <-eventReceived:
@@ -699,7 +700,7 @@ func TestMockGPIO_EventTriggering(t *testing.T) {
 			assert.Contains(t, []PinValue{Low, High}, event.Value)
 			eventCount++
 		case <-timeout:
-			break
+			break collect
 		}
 	}
 

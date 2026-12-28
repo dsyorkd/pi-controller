@@ -239,15 +239,7 @@ func (c *CA) CACertPEM() []byte { return append([]byte(nil), c.pem...) }
 // Fingerprint returns the SHA-256 of the root certificate as hex pairs, for
 // showing to a person who is asked to trust it.
 func (c *CA) Fingerprint() string {
-	sum := sha256.Sum256(c.cert.Raw)
-	out := make([]byte, 0, len(sum)*3)
-	for i, b := range sum {
-		if i > 0 {
-			out = append(out, ':')
-		}
-		out = append(out, fmt.Sprintf("%02X", b)...)
-	}
-	return string(out)
+	return hexPairs(sha256.Sum256(c.cert.Raw))
 }
 
 // Sign issues a certificate for the public key in csrPEM. The names and IPs

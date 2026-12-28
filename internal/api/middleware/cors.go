@@ -31,7 +31,7 @@ func CORS(allowed []string) gin.HandlerFunc {
 			c.Header("Access-Control-Allow-Origin", origin)
 			c.Header("Access-Control-Allow-Credentials", "true")
 			c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			c.Header("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type, X-CSRF-Token, X-Request-ID")
+			c.Header("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type, X-Client-Type, X-CSRF-Token, X-Request-ID")
 			c.Header("Access-Control-Max-Age", "86400")
 		}
 
@@ -53,3 +53,6 @@ func sameOrigin(origin, host string) bool {
 	u, err := url.Parse(origin)
 	return err == nil && strings.EqualFold(u.Host, host)
 }
+
+// SameOrigin reports whether an Origin header names the host the request was made to.
+func SameOrigin(origin, host string) bool { return sameOrigin(origin, host) }

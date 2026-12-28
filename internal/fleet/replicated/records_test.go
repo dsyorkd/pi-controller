@@ -11,9 +11,37 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/models"
 )
 
+// idempotentCommands may be sent again after a leader change: running one twice leaves the same state. A
+// command that is not listed here (a token use, a claim, a consume, a request step) is sent once, to the member
+// named, because a retry after "outcome unknown" could apply it twice and hide a real double write.
+var idempotentCommands = map[string]bool{
+	CmdSetSetting: true, CmdDeleteSetting: true, CmdNodeUpsert: true, CmdNodeDelete: true, CmdNodeAssign: true,
+	CmdClusterUpsert: true, CmdCanvasSet: true, CmdUserUpsert: true,
+}
+
+// apply sends cmd to m. For a member of a threeNodes group and an idempotent command it goes to whichever member
+// leads, again on the next one if the leader changes meanwhile: the test's Raft timeouts are short, so on a busy
+// machine leadership can move, and what these tests check does not depend on which node leads.
 func apply(t *testing.T, m *member, cmd Command) error {
 	t.Helper()
-	return m.node.Apply(cmd, 5*time.Second)
+	if len(m.peers) == 0 || !idempotentCommands[cmd.Type] {
+		return m.node.Apply(cmd, 5*time.Second)
+	}
+	// Only a leader change is tried again; any other error, including a refusal the test expects, is returned.
+	deadline := time.Now().Add(30 * time.Second)
+	var err error = ErrNotLeader{}
+	for time.Now().Before(deadline) {
+		for _, p := range m.peers {
+			if !p.node.IsLeader() {
+				continue
+			}
+			if err = p.node.Apply(cmd, 5*time.Second); err == nil || !leaderChanged(err) {
+				return err
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return err
 }
 
 func mustApply(t *testing.T, m *member, cmd Command) {

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	pb "github.com/dsyorkd/pi-controller/proto"
@@ -58,12 +60,76 @@ type SystemChangeRequest struct {
 	SecurityEnabled string `json:"security_enabled,omitempty"` // yes or no
 	SecurityJail    string `json:"security_jail,omitempty"`    // fail2ban_ban and fail2ban_unban: the jail
 	SecurityIP      string `json:"security_ip,omitempty"`      // and the one address
+	JailSetting     string `json:"jail_setting,omitempty"`     // fail2ban_set and fail2ban_reset: bantime, findtime or maxretry
+	JailValue       string `json:"jail_value,omitempty"`       // fail2ban_set: the number
 	// kernel settings
 	SysctlAction string `json:"sysctl_action,omitempty"` // set or remove
 	SysctlKey    string `json:"sysctl_key,omitempty"`
 	SysctlValue  string `json:"sysctl_value,omitempty"`
 	AckRisk      bool   `json:"ack_risk,omitempty"` // the person read the warning that came with the plan
+	// wifi (the node's NetworkManager; the passphrase goes to the node and nowhere else)
+	WifiAction     string `json:"wifi_action,omitempty"` // connect or use_saved
+	WifiSSID       string `json:"wifi_ssid,omitempty"`
+	WifiPassphrase string `json:"wifi_passphrase,omitempty"`
+	WifiSecurity   string `json:"wifi_security,omitempty"` // open, wpa-psk or sae
+	WifiHidden     bool   `json:"wifi_hidden,omitempty"`
+	WifiProfile    string `json:"wifi_profile,omitempty"` // use_saved: the saved network's uuid
+	// accounts (the node's own tools; no password is ever set from here)
+	AccountAction  string   `json:"account_action,omitempty"` // create_user, delete_user, disable_user, enable_user, set_shell, add_to_group, remove_from_group, set_sudo, create_group or delete_group
+	AccountName    string   `json:"account_name,omitempty"`   // the user, or the group for create_group and delete_group
+	AccountGroup   string   `json:"account_group,omitempty"`
+	AccountShell   string   `json:"account_shell,omitempty"`
+	AccountComment string   `json:"account_comment,omitempty"`
+	AccountGroups  []string `json:"account_groups,omitempty"`
+	AccountSudo    string   `json:"account_sudo,omitempty"` // yes or no
+	// the hosts file
+	HostsAction string   `json:"hosts_action,omitempty"` // add or remove
+	HostsIP     string   `json:"hosts_ip,omitempty"`
+	HostsNames  []string `json:"hosts_names,omitempty"`
+	// swap
+	SwapAction string `json:"swap_action,omitempty"` // create_file or remove_file
+	SwapMB     int32  `json:"swap_mb,omitempty"`
+	// locale and keyboard
+	LocaleAction string `json:"locale_action,omitempty"` // set_locale or set_keymap
+	LocaleName   string `json:"locale_name,omitempty"`
+	// kernel modules
+	ModuleAction string `json:"module_action,omitempty"` // load, unload, persist or unpersist
+	ModuleName   string `json:"module_name,omitempty"`
+	// SELinux and AppArmor
+	MacAction string `json:"mac_action,omitempty"` // aa_complain or aa_enforce (AppArmor); se_enforce, se_permissive, se_bool_on or se_bool_off (SELinux, until the next restart)
+	MacName   string `json:"mac_name,omitempty"`   // the AppArmor profile
+	// firmware: the release channel of a Raspberry Pi bootloader (nothing is flashed)
+	FirmwareAction  string `json:"firmware_action,omitempty"`  // set_channel
+	FirmwareChannel string `json:"firmware_channel,omitempty"` // default or latest
+	// the CPU frequency governor, until the node restarts
+	CPUAction   string `json:"cpu_action,omitempty"`   // set_governor
+	CPUGovernor string `json:"cpu_governor,omitempty"` // the governor as the kernel lists it
+	// the system journal's size and age limits
+	JournaldAction     string `json:"journald_action,omitempty"`       // set_limits or clear_limits
+	JournaldMaxUseMB   int32  `json:"journald_max_use_mb,omitempty"`   // the most disk the journal may use
+	JournaldMaxAgeDays int32  `json:"journald_max_age_days,omitempty"` // the oldest entry kept
+	// an interface's MTU and static routes, until the node restarts
+	WatchdogAction  string `json:"watchdog_action,omitempty"`  // set or remove
+	WatchdogSeconds int32  `json:"watchdog_seconds,omitempty"` // set: the timeout
+	SmartAction     string `json:"smart_action,omitempty"`     // start_short, start_long or abort
+	SmartDev        string `json:"smart_dev,omitempty"`        // the whole disk
+	RouteAction     string `json:"route_action,omitempty"`     // mtu_set, route_add or route_del
+	RouteDev        string `json:"route_dev,omitempty"`        // the interface
+	RouteMTU        int32  `json:"route_mtu,omitempty"`        // mtu_set: bytes
+	RouteDest       string `json:"route_dest,omitempty"`       // the network, 10.20.0.0/16
+	RouteVia        string `json:"route_via,omitempty"`        // the gateway
+	RouteMetric     int32  `json:"route_metric,omitempty"`     // route_add: the metric
+	// trusted certificate authorities
+	CertAction      string `json:"cert_action,omitempty"`      // add or remove
+	CertPEM         string `json:"cert_pem,omitempty"`         // add: one CA certificate in PEM form
+	CertFingerprint string `json:"cert_fingerprint,omitempty"` // remove: SHA-256 of a certificate added from here
 }
+
+// String is what a log line or an error shows for a request: never the passphrase.
+func (r SystemChangeRequest) String() string { return "system change " + r.Kind }
+
+// GoString keeps %#v from printing the passphrase too.
+func (r SystemChangeRequest) GoString() string { return r.String() }
 
 // SystemChangePlanView is what a change would do, from the node's own check.
 type SystemChangePlanView struct {
@@ -75,6 +141,7 @@ type SystemChangePlanView struct {
 	Refused    string   `json:"refused,omitempty"`
 	InFstab    bool     `json:"in_fstab,omitempty"`    // an unmount: the mount has a line in /etc/fstab
 	SharedKind string   `json:"shared_kind,omitempty"` // a mount: an iSCSI, Fibre Channel or NBD disk other machines may use
+	NeedsAck   bool     `json:"needs_ack,omitempty"`   // set by the plans that ask for a tick: the page shows it, and the node refuses to apply without ack_risk
 	KeptOpen   []string `json:"kept_open"`             // a firewall change: what the node keeps reachable whatever the rule says, and why
 }
 
@@ -94,11 +161,12 @@ type SystemChangeView struct {
 const (
 	maxChangeList  = 10
 	maxChangeValue = 253
-	maxChangeKey   = 8192 // a public key line (a 4096-bit RSA key is about 750 characters)
-	changeConfirm  = 120  // seconds the node waits for a confirmation before rolling back
+	maxChangeCert  = 16384 // one CA certificate in PEM form
+	maxChangeKey   = 8192  // a public key line (a 4096-bit RSA key is about 750 characters)
+	changeConfirm  = 120   // seconds the node waits for a confirmation before rolling back
 )
 
-var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true, "sysctl": true}
+var changeKinds = map[string]bool{"hostname": true, "timezone": true, "ntp": true, "dns": true, "network": true, "mount": true, "firewall": true, "ssh": true, "security": true, "sysctl": true, "wifi": true, "account": true, "hosts": true, "swap": true, "locale": true, "module": true, "certificate": true, "mac": true, "firmware": true, "cpu": true, "journald": true, "route": true, "smart": true, "watchdog": true}
 
 // toPB checks a request's shape (the node checks its meaning) so the audit
 // trail and the agent only ever see short, plain values.
@@ -106,18 +174,24 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 	if !changeKinds[r.Kind] {
 		return nil, fmt.Errorf("%w: unknown change %q", ErrInvalidInput, r.Kind)
 	}
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, r.AccountGroups, r.HostsNames} {
 		if len(list) > maxChangeList {
 			return nil, fmt.Errorf("%w: too many values", ErrInvalidInput)
 		}
 	}
 	// Every value is limited in length and may not hold a line break.
-	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP}} {
+	for _, list := range [][]string{r.NTPServers, r.DNSServers, r.DNSSearch, {r.Hostname, r.Timezone, r.Interface, r.IPv4Method, r.IPv4Address, r.IPv4Gateway, r.StorageAction, r.Device, r.Mountpoint, r.FirewallAction, r.FirewallPort, r.FirewallProtocol, r.FirewallSource, r.FirewallBackend, r.SSHAction, r.SSHPasswordAuth, r.SSHRootLogin, r.SSHPort, r.SSHUser, r.SSHFingerprint, r.SecurityAction, r.SecurityEnabled, r.SysctlAction, r.SysctlKey, r.SysctlValue, r.SecurityJail, r.SecurityIP, r.JailSetting, r.JailValue, r.WifiAction, r.WifiSSID, r.WifiSecurity, r.WifiProfile, r.AccountAction, r.AccountName, r.AccountGroup, r.AccountShell, r.AccountComment, r.AccountSudo, r.HostsAction, r.HostsIP, r.SwapAction, r.LocaleAction, r.LocaleName, r.ModuleAction, r.ModuleName, r.CertAction, r.CertFingerprint, r.MacAction, r.MacName, r.FirmwareAction, r.FirmwareChannel, r.CPUAction, r.CPUGovernor, r.JournaldAction, r.RouteAction, r.RouteDev, r.RouteDest, r.RouteVia, r.SmartAction, r.SmartDev, r.WatchdogAction}, r.AccountGroups, r.HostsNames} {
 		for _, v := range list {
 			if len(v) > maxChangeValue || strings.ContainsAny(v, "\r\n\x00") {
 				return nil, fmt.Errorf("%w: a value is too long or has a line break", ErrInvalidInput)
 			}
 		}
+	}
+	if len(r.WifiPassphrase) > 128 || strings.ContainsAny(r.WifiPassphrase, "\r\n\x00") {
+		return nil, fmt.Errorf("%w: the passphrase is too long or has a line break", ErrInvalidInput)
+	}
+	if len(r.CertPEM) > maxChangeCert || strings.ContainsRune(r.CertPEM, 0) {
+		return nil, fmt.Errorf("%w: give one certificate in PEM form, up to 16 KB", ErrInvalidInput)
 	}
 	if len(r.SSHKey) > maxChangeKey || strings.ContainsAny(r.SSHKey, "\r\n\x00") {
 		return nil, fmt.Errorf("%w: give one public key on one line", ErrInvalidInput)
@@ -128,7 +202,9 @@ func (r SystemChangeRequest) toPB() (*pb.SystemChange, error) {
 		StorageAction: r.StorageAction, Device: r.Device, Mountpoint: r.Mountpoint, Persist: r.Persist, ReadOnly: r.ReadOnly, AllowShared: r.AllowShared,
 		FirewallAction: r.FirewallAction, FirewallPort: r.FirewallPort, FirewallProtocol: r.FirewallProtocol, FirewallSource: r.FirewallSource, FirewallBackend: r.FirewallBackend,
 		SshAction: r.SSHAction, SshPasswordAuth: r.SSHPasswordAuth, SshRootLogin: r.SSHRootLogin, SshPort: r.SSHPort, SshUser: r.SSHUser, SshKey: r.SSHKey, SshFingerprint: r.SSHFingerprint, SecurityAction: r.SecurityAction, SecurityEnabled: r.SecurityEnabled,
-		SysctlAction: r.SysctlAction, SysctlKey: r.SysctlKey, SysctlValue: r.SysctlValue, AckRisk: r.AckRisk, SecurityJail: r.SecurityJail, SecurityIp: r.SecurityIP}, nil
+		SysctlAction: r.SysctlAction, SysctlKey: r.SysctlKey, SysctlValue: r.SysctlValue, AckRisk: r.AckRisk, SecurityJail: r.SecurityJail, SecurityIp: r.SecurityIP, JailSetting: r.JailSetting, JailValue: r.JailValue,
+		WifiAction: r.WifiAction, WifiSsid: r.WifiSSID, WifiPassphrase: r.WifiPassphrase, WifiSecurity: r.WifiSecurity, WifiHidden: r.WifiHidden, WifiProfile: r.WifiProfile,
+		AccountAction: r.AccountAction, AccountName: r.AccountName, AccountGroup: r.AccountGroup, AccountShell: r.AccountShell, AccountComment: r.AccountComment, AccountGroups: r.AccountGroups, AccountSudo: r.AccountSudo, HostsAction: r.HostsAction, HostsIp: r.HostsIP, HostsNames: r.HostsNames, SwapAction: r.SwapAction, SwapMb: r.SwapMB, LocaleAction: r.LocaleAction, LocaleName: r.LocaleName, ModuleAction: r.ModuleAction, ModuleName: r.ModuleName, CertAction: r.CertAction, CertPem: r.CertPEM, CertFingerprint: r.CertFingerprint, MacAction: r.MacAction, MacName: r.MacName, FirmwareAction: r.FirmwareAction, FirmwareChannel: r.FirmwareChannel, CpuAction: r.CPUAction, CpuGovernor: r.CPUGovernor, JournaldAction: r.JournaldAction, JournaldMaxUseMb: r.JournaldMaxUseMB, JournaldMaxAgeDays: r.JournaldMaxAgeDays, RouteAction: r.RouteAction, RouteDev: r.RouteDev, RouteMtu: r.RouteMTU, RouteDest: r.RouteDest, RouteVia: r.RouteVia, RouteMetric: r.RouteMetric, SmartAction: r.SmartAction, SmartDev: r.SmartDev, WatchdogAction: r.WatchdogAction, WatchdogSeconds: r.WatchdogSeconds}, nil
 }
 
 // target is a short description for the audit trail.
@@ -154,17 +230,65 @@ func (r SystemChangeRequest) target() string {
 			t += " from " + r.FirewallSource
 		}
 		return t
+	case "mac":
+		return r.MacAction + " " + r.MacName
+	case "firmware":
+		return "set the bootloader release channel to " + r.FirmwareChannel
+	case "cpu":
+		return "set the CPU frequency governor to " + r.CPUGovernor
+	case "watchdog":
+		if r.WatchdogAction == "remove" {
+			return "remove the hardware watchdog"
+		}
+		return fmt.Sprintf("restart the node after %d seconds without an answer from the system", r.WatchdogSeconds)
+	case "smart":
+		return strings.ReplaceAll(r.SmartAction, "_", " ") + " self-test on " + r.SmartDev
+	case "route":
+		return strings.ReplaceAll(r.RouteAction, "_", " ") + " on " + r.RouteDev
+	case "journald":
+		return strings.ReplaceAll(r.JournaldAction, "_", " ") + " for the system journal"
+	case "module":
+		return r.ModuleAction + " the kernel module " + r.ModuleName
+	case "certificate":
+		return r.CertAction + " a trusted certificate authority" + certSummaryPrint(r)
+	case "locale":
+		if r.LocaleAction == "set_keymap" {
+			return "set the console keyboard layout to " + r.LocaleName
+		}
+		return "set the system language to " + r.LocaleName
+	case "swap":
+		if r.SwapAction == "create_file" {
+			return fmt.Sprintf("make a %d MB swap file", r.SwapMB)
+		}
+		return "take away the swap file"
+	case "hosts":
+		return r.HostsAction + " " + r.HostsIP + " " + strings.Join(r.HostsNames, " ")
+	case "account":
+		t := r.AccountAction + " " + r.AccountName
+		if r.AccountGroup != "" {
+			t += " " + r.AccountGroup
+		}
+		return t
 	case "sysctl":
 		if r.SysctlAction == "remove" {
 			return "stop setting " + r.SysctlKey
 		}
 		return "set " + r.SysctlKey + " to " + r.SysctlValue
+	case "wifi":
+		if r.WifiAction == "use_saved" {
+			return "switch " + r.Interface + " to a saved network"
+		}
+		return "join " + r.WifiSSID + " on " + r.Interface
 	case "security":
 		switch r.SecurityAction {
 		case "fail2ban_ban":
 			return "ban " + r.SecurityIP + " in " + r.SecurityJail
 		case "fail2ban_unban":
 			return "let " + r.SecurityIP + " back in to " + r.SecurityJail
+		case "fail2ban_set":
+			return "set " + r.JailSetting + " in " + r.SecurityJail + " to " + r.JailValue
+		case "fail2ban_reset":
+			return "stop setting " + r.JailSetting + " in " + r.SecurityJail + " from here"
 		}
 		if r.SecurityEnabled == "yes" {
 			return "turn on automatic security updates"
@@ -231,7 +355,7 @@ func (s *NodeSystemService) PlanSystemChange(ctx context.Context, nodeID uint, r
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
-	v := &SystemChangePlanView{Summary: p.Summary, Before: p.Before, After: p.After, Steps: p.Steps, Warnings: p.Warnings, Refused: p.Refused, InFstab: p.InFstab, SharedKind: p.SharedKind, KeptOpen: p.KeptOpen}
+	v := &SystemChangePlanView{Summary: p.Summary, Before: p.Before, After: p.After, Steps: p.Steps, Warnings: p.Warnings, Refused: p.Refused, InFstab: p.InFstab, SharedKind: p.SharedKind, NeedsAck: p.NeedsAck, KeptOpen: p.KeptOpen}
 	if v.KeptOpen == nil {
 		v.KeptOpen = []string{}
 	}
@@ -346,6 +470,129 @@ func (s *NodeSystemService) verifyChange(ctx context.Context, node *models.Node,
 		return s.verifySecurity(ctx, node, req)
 	case "sysctl":
 		return s.verifySysctl(ctx, node, req)
+	case "hosts":
+		return s.verifyHosts(ctx, node, req)
+	case "module":
+		r, err := s.agent.Modules(ctx, node)
+		if err != nil {
+			return fmt.Errorf("the node's kernel modules could not be read: %w", err)
+		}
+		on := false
+		for _, m := range r.GetLoaded() {
+			if strings.EqualFold(strings.ReplaceAll(m.GetName(), "-", "_"), strings.ReplaceAll(req.ModuleName, "-", "_")) {
+				on = true
+			}
+		}
+		if req.ModuleAction == "load" && !on {
+			return fmt.Errorf("the node does not list %s as loaded", req.ModuleName)
+		}
+		if req.ModuleAction == "unload" && on {
+			return fmt.Errorf("%s is still loaded", req.ModuleName)
+		}
+		return nil
+	case "cpu":
+		r, err := s.agent.Sensors(ctx, node)
+		if err != nil {
+			return fmt.Errorf("the node's CPU state could not be read: %w", err)
+		}
+		if got := r.GetCpu().GetGovernor(); got != req.CPUGovernor {
+			return fmt.Errorf("the node reports the governor %q, not %q", got, req.CPUGovernor)
+		}
+		return nil
+	case "firmware":
+		r, err := s.agent.Firmware(ctx, node)
+		if err != nil {
+			return fmt.Errorf("the node's firmware state could not be read: %w", err)
+		}
+		if got := r.GetPi().GetRelease(); got != req.FirmwareChannel {
+			return fmt.Errorf("the node reports the release channel %q, not %q", got, req.FirmwareChannel)
+		}
+		return nil
+	case "mac":
+		r, err := s.agent.AccessControl(ctx, node)
+		if err != nil {
+			return fmt.Errorf("the node's SELinux and AppArmor state could not be read: %w", err)
+		}
+		if strings.HasPrefix(req.MacAction, "se_") {
+			se := r.GetSelinux()
+			switch req.MacAction {
+			case "se_enforce", "se_permissive":
+				want := map[string]string{"se_enforce": "enforcing", "se_permissive": "permissive"}[req.MacAction]
+				if se.GetMode() != want {
+					return fmt.Errorf("the node reports SELinux as %s, not %s", se.GetMode(), want)
+				}
+				return nil
+			}
+			wantOn := req.MacAction == "se_bool_on"
+			for _, b := range se.GetBooleans() {
+				if b.GetName() == req.MacName {
+					if b.GetOn() != wantOn {
+						return fmt.Errorf("the node lists %s as %t", req.MacName, b.GetOn())
+					}
+					return nil
+				}
+			}
+			return fmt.Errorf("the node does not list the boolean %s", req.MacName)
+		}
+		want := map[string]string{"aa_complain": "complain", "aa_enforce": "enforce"}[req.MacAction]
+		for _, pr := range r.GetApparmor().GetProfiles() {
+			if pr.GetName() == req.MacName {
+				if pr.GetMode() != want {
+					return fmt.Errorf("the node lists %s in %s mode", req.MacName, pr.GetMode())
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("the node does not list the profile %s", req.MacName)
+	case "certificate":
+		r, err := s.agent.Certificates(ctx, node)
+		if err != nil {
+			return fmt.Errorf("the node's trusted certificates could not be read: %w", err)
+		}
+		if fp := certRequestPrint(req); fp != "" {
+			has := false
+			for _, a := range r.GetAnchors() {
+				if a.GetFingerprint() == fp {
+					has = true
+				}
+			}
+			if req.CertAction == "add" && !has {
+				return fmt.Errorf("the node does not list the certificate %s", fp)
+			}
+			if req.CertAction == "remove" && has {
+				return fmt.Errorf("the node still lists the certificate %s", fp)
+			}
+		}
+		return nil
+	case "locale":
+		r, err := s.agent.Locale(ctx, node)
+		if err != nil {
+			return fmt.Errorf("the node's language and keyboard could not be read: %w", err)
+		}
+		if req.LocaleAction == "set_keymap" && r.GetKeymap() != req.LocaleName {
+			return fmt.Errorf("the node reports the keyboard layout %q", r.GetKeymap())
+		}
+		if req.LocaleAction == "set_locale" && !strings.EqualFold(strings.ReplaceAll(r.GetLang(), "utf8", "utf-8"), strings.ReplaceAll(strings.ToLower(req.LocaleName), "utf8", "utf-8")) {
+			return fmt.Errorf("the node reports the language %q", r.GetLang())
+		}
+		return nil
+	case "swap":
+		r, err := s.agent.Swap(ctx, node)
+		if err != nil {
+			return fmt.Errorf("the node's swap could not be read: %w", err)
+		}
+		on := false
+		for _, d := range r.GetDevices() {
+			if d.GetOurs() {
+				on = true
+			}
+		}
+		if req.SwapAction == "remove_file" && on {
+			return fmt.Errorf("the swap file is still in use")
+		}
+		if req.SwapAction == "create_file" && !on {
+			return fmt.Errorf("the node does not list the swap file as in use")
+		}
 	case "dns":
 		// systemd-resolved lists its local stub here, so only a plain resolv.conf can be compared.
 		if inv.GetDns().GetResolver() == "static" {
@@ -373,7 +620,8 @@ func trimAll(in []string) []string {
 	return out
 }
 
-// LatestSystemChange reports the most recent change on a node.
+// LatestSystemChange reports the most recent change on a node. It returns nil, with no error, for a node on which
+// nothing has been changed yet: that is an ordinary state, not a missing thing.
 func (s *NodeSystemService) LatestSystemChange(ctx context.Context, nodeID uint) (*SystemChangeView, error) {
 	node, err := s.loadNode(nodeID)
 	if err != nil {
@@ -381,6 +629,9 @@ func (s *NodeSystemService) LatestSystemChange(ctx context.Context, nodeID uint)
 	}
 	st, err := s.agent.SystemChange(ctx, node, "")
 	if err != nil {
+		if gs, ok := status.FromError(err); ok && gs.Code() == codes.NotFound {
+			return nil, nil
+		}
 		return nil, systemAgentError(err)
 	}
 	return changeView(st), nil
@@ -520,6 +771,9 @@ func (s *NodeSystemService) verifySecurity(ctx context.Context, node *models.Nod
 		}
 		return fmt.Errorf("the node does not list the jail %s", req.SecurityJail)
 	}
+	if req.SecurityAction == "fail2ban_set" || req.SecurityAction == "fail2ban_reset" {
+		return verifyJailSetting(r, req)
+	}
 	au := r.GetAutoUpdates()
 	if !au.GetKnown() {
 		return fmt.Errorf("the node could not say whether automatic updates are on")
@@ -528,6 +782,40 @@ func (s *NodeSystemService) verifySecurity(ctx context.Context, node *models.Nod
 		return fmt.Errorf("the node reports automatic updates %s", map[bool]string{true: "on", false: "off"}[au.GetEnabled()])
 	}
 	return nil
+}
+
+// verifyJailSetting checks the jail's number as the node reports it. A reset has no number to compare: the node
+// has already checked that its own line is gone, and what the jail falls back to is up to fail2ban's other files.
+func verifyJailSetting(r *pb.GetSecurityResponse, req SystemChangeRequest) error {
+	for _, j := range r.GetFail2Ban().GetJails() {
+		if j.GetName() != req.SecurityJail {
+			continue
+		}
+		if !j.GetSettingsKnown() {
+			return fmt.Errorf("the node could not say what %s has now", req.SecurityJail)
+		}
+		if req.SecurityAction == "fail2ban_reset" {
+			return nil
+		}
+		want, err := strconv.ParseInt(strings.TrimSpace(req.JailValue), 10, 64)
+		if err != nil {
+			return fmt.Errorf("the value %q is not a number", req.JailValue)
+		}
+		var got int64
+		switch req.JailSetting {
+		case "bantime":
+			got = j.GetBanSeconds()
+		case "findtime":
+			got = j.GetFindSeconds()
+		default:
+			got = int64(j.GetMaxRetry())
+		}
+		if got != want {
+			return fmt.Errorf("the node reports %s in %s as %d, not %d", req.JailSetting, req.SecurityJail, got, want)
+		}
+		return nil
+	}
+	return fmt.Errorf("the node does not list the jail %s", req.SecurityJail)
 }
 
 // verifySysctl reads the kernel settings again and checks that the one that was changed is as asked.
@@ -559,4 +847,37 @@ func (s *NodeSystemService) verifySysctl(ctx context.Context, node *models.Node,
 		return nil
 	}
 	return fmt.Errorf("the node does not list %s", req.SysctlKey)
+}
+
+// verifyHosts reads the hosts file again and checks that the line is there, or gone.
+func (s *NodeSystemService) verifyHosts(ctx context.Context, node *models.Node, req SystemChangeRequest) error {
+	r, err := s.agent.Hosts(ctx, node)
+	if err != nil {
+		return fmt.Errorf("the node's hosts file could not be read: %w", err)
+	}
+	want := map[string]bool{}
+	for _, n := range req.HostsNames {
+		want[strings.ToLower(strings.TrimSpace(n))] = true
+	}
+	for _, e := range r.GetEntries() {
+		if !e.GetOurs() || len(e.GetNames()) != len(want) {
+			continue
+		}
+		same := true
+		for _, n := range e.GetNames() {
+			if !want[strings.ToLower(n)] {
+				same = false
+			}
+		}
+		if same && net.ParseIP(e.GetIp()) != nil && net.ParseIP(e.GetIp()).Equal(net.ParseIP(strings.TrimSpace(req.HostsIP))) {
+			if req.HostsAction == "remove" {
+				return fmt.Errorf("the node still has that line in its hosts file")
+			}
+			return nil
+		}
+	}
+	if req.HostsAction == "remove" {
+		return nil
+	}
+	return fmt.Errorf("the node's hosts file does not hold the new line")
 }

@@ -1,73 +1,53 @@
-# System Architecture Overview
+# System Overview
 
-Pi-Controller is a comprehensive Kubernetes management platform designed specifically for Raspberry Pi clusters. The system provides automated discovery, provisioning, and lifecycle management of K3s clusters while offering GPIO-as-a-Service capabilities through Kubernetes Custom Resources.
+Pi Controller is one program that turns a pile of Linux machines into a fleet you
+can look after from a web page. Raspberry Pi boards get first-class support (GPIO,
+SD-card joins, `config.txt`), but a node can be any Linux machine, x86 or Arm.
 
-## High-Level Diagram
+You install the same `pi` binary on every machine. Each machine is a **node**. A
+node can also serve the web UI and API; that is a setting, not a different
+product. From the UI you can approve new nodes, manage each node's system (disks,
+services, updates, network, firewall and more), build a K3s Kubernetes cluster
+out of nodes, and deploy apps.
 
-This diagram shows the main actors and components of the Pi-Controller ecosystem.
+## How the pieces fit
 
 ```mermaid
 graph TD
-    subgraph User
-        direction LR
-        A[Web UI]
-        B[CLI]
-        C[Kubernetes API]
+    You[You: web UI, desktop app or API] --> S
+
+    subgraph Fleet["Your fleet of nodes"]
+        S["Node that serves the UI and API<br/>(SQLite database)"]
+        N1[Node]
+        N2[Node]
+        N3[Node]
     end
 
-    subgraph "Pi-Controller Control Plane"
-        direction LR
-        CP[Single Go Binary]
-        DB[(SQLite)]
-        CP -- Manages --> K8s
-        CP -- Stores State --> DB
-    end
+    S -- "gRPC over TLS, port 9091" --> N1
+    S -- "gRPC over TLS, port 9091" --> N2
+    S -- "gRPC over TLS, port 9091" --> N3
 
-    subgraph "Raspberry Pi Cluster"
-        K8s[K3s Kubernetes Cluster]
-        subgraph "Master Nodes"
-            M1[Pi Master 1]
-            M2[Pi Master 2]
-        end
-        subgraph "Worker Nodes"
-            W1[Pi Worker 1]
-            W2[Pi Worker 2]
-            Wn[Pi Worker N]
-        end
-        M1 & M2 -- K3s Server --> K8s
-        W1 & W2 & Wn -- K3s Agent --> K8s
-    end
-
-    subgraph "Pi-Controller Node Agents"
-        A1[Agent on M1]
-        A2[Agent on M2]
-        AW1[Agent on W1]
-        AW2[Agent on W2]
-        AWn[Agent on Wn]
-    end
-
-    User -- Interacts with --> CP
-    C -- Interacts with --> K8s
-
-    CP -- Deploys/Manages --> K8s
-    CP -- Communicates with --> A1 & A2 & AW1 & AW2 & AWn
-
-    A1 -- Runs on --> M1
-    A2 -- Runs on --> M2
-    AW1 -- Runs on --> W1
-    AW2 -- Runs on --> W2
-    AWn -- Runs on --> Wn
-
-    A1 & A2 & AW1 & AW2 & AWn -- Control Hardware --> RPi[Raspberry Pi Hardware/GPIO]
-
-    style CP fill:#cde4f7,stroke:#367d91,stroke-width:2px
-    style DB fill:#f9f,stroke:#333,stroke-width:2px
-    style K8s fill:#d5e8d4,stroke:#82b366,stroke-width:2px
+    S -. "installs and manages" .-> K3s[K3s cluster built from nodes]
+    N1 & N2 & N3 -. "run K3s" .-> K3s
 ```
 
-## Core Philosophy
--   **Single Binary Deployment**: The control plane runs as one Go binary with an embedded web UI for simplicity.
--   **Zero Dependencies**: No external automation tools like Ansible or Terraform are required.
--   **Pi-Native**: Optimized for the hardware constraints of ARM64/ARMv7 devices.
--   **Kubernetes-First**: All hardware control, including GPIO, is managed through standard Kubernetes APIs and Custom Resources.
--   **Homelab-Friendly**: Designed for simple deployment while being scalable enough for enterprise use cases.
+- Every node runs the **agent**, which does the work on its machine: GPIO,
+  system management, installing K3s, running apps.
+- A node that serves the UI is the **control plane**. It keeps its state in an
+  embedded SQLite database and talks to every agent over gRPC with TLS.
+- A **K3s cluster** is something you build from nodes. A node can be in a cluster
+  or not; the fleet exists either way.
+- You can also let several nodes share their state (replication). It is off by
+  default. See [Fleet](fleet.md).
+
+## Principles
+
+- **One binary.** The control plane, the agent and the web UI are all in `pi`.
+  There is nothing else to install on the node.
+- **No other tools.** No Ansible, Terraform or database server.
+- **Kubernetes when you want it.** K3s is installed and removed for you, and the
+  cluster explorer lets you look inside it. Hardware such as GPIO is reached
+  through the API and the UI, not through Kubernetes resources.
+- **Made for a home lab, safe enough for more.** Sign-in is required, agents are
+  reached over TLS with pinned certificates, and risky system changes roll
+  themselves back unless you confirm them.

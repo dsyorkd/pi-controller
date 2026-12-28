@@ -1,8 +1,10 @@
 package services
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -17,7 +19,9 @@ import (
 
 const (
 	caRequestPrefix = "ca.request."
-	caRootSetting   = "ca.root" // the root CA, sealed with the fleet secret
+	// caDecidePrefix names the lease that lets one node at a time decide a request.
+	caDecidePrefix = "ca.decide."
+	caRootSetting  = "ca.root" // the root CA, sealed with the fleet secret
 )
 
 // CAService is the fleet's certificate authority and its approval queue. The
@@ -43,6 +47,10 @@ type CAService struct {
 	// joiner is set on a node that must never make a root of its own: with a
 	// shared fleet it takes the fleet's, and until that arrives it has none.
 	joiner bool
+	// onStolen runs when a stolen-key replacement starts (see ca_replace.go).
+	onStolen func() (int, error)
+	// retireCheck lists what still depends on the old root when it is about to be retired.
+	retireCheck func() ([]string, error)
 }
 
 // SetJoiner marks this node as one that joins an existing fleet's CA rather than
@@ -140,6 +148,26 @@ func (s *CAService) sharedRoot() ([]byte, bool) {
 	return blob, err == nil
 }
 
+// ResealShared writes the shared root again under the current sealing secret when it is still sealed under an older one.
+// It does nothing when the root is not shared or is kept per holder. Calling it again changes nothing.
+func (s *CAService) ResealShared() error {
+	blob, ok := s.sharedRoot()
+	if !ok {
+		return nil
+	}
+	if _, err := s.importRoot(blob); err != nil {
+		return err
+	}
+	again, ok := s.sharedRoot()
+	if !ok {
+		return nil
+	}
+	if _, err := ca.Import(again, s.sealingSecret()); err != nil {
+		return fmt.Errorf("the fleet's CA is still sealed under an older secret: %w", err)
+	}
+	return nil
+}
+
 // adoptShared loads the shared root and keeps a copy in the data directory.
 func (s *CAService) adoptShared() (*ca.CA, error) {
 	blob, ok := s.sharedRoot()
@@ -206,6 +234,9 @@ func (s *CAService) Init(commonName string) (*ca.CA, error) {
 }
 
 func (s *CAService) loadOrCreate(commonName string) (*ca.CA, error) {
+	if c, err := s.switchedRoot(); c != nil || err != nil {
+		return c, err
+	}
 	if h := s.holder; h != nil {
 		return s.loadOrCreateHolder(h, commonName)
 	}
@@ -276,7 +307,24 @@ func (s *CAService) Submit(csrPEM []byte, label string, names, ips []string, usa
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
+	s.purgeDecided()
 	return r, nil
+}
+
+// decideLease takes the fleet-wide lease for deciding one request. On a fleet two
+// nodes could otherwise both see it pending and both decide it, the last write
+// winning, so a certificate could be issued for a request recorded as denied.
+// The lease goes through the log, so the node that gets it has already applied
+// whatever the earlier holder wrote. The returned func gives it up again.
+func (s *CAService) decideLease(id string) (func(), error) {
+	key := caDecidePrefix + id
+	if err := claimLease(s.repl, key, processOwner, caDecideTTL); err != nil {
+		if errors.Is(err, ErrClaimed) {
+			return nil, fmt.Errorf("%w: another node is deciding this request right now; try again in a moment", ErrConflict)
+		}
+		return nil, err
+	}
+	return func() { _ = claimLease(s.repl, key, processOwner, 0) }, nil
 }
 
 // Approve signs a pending request.
@@ -285,6 +333,11 @@ func (s *CAService) Approve(id, by string, ttl time.Duration) (*ca.Request, erro
 	if err != nil {
 		return nil, err
 	}
+	release, err := s.decideLease(id)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return mapCAErr(a.Approve(id, by, ttl))
 }
 
@@ -294,7 +347,50 @@ func (s *CAService) Deny(id, by, reason string) (*ca.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+	release, err := s.decideLease(id)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return mapCAErr(a.Deny(id, by, reason))
+}
+
+// purgeDecided removes requests that are no longer needed, so they do not pile up
+// in the shared settings. A denied request goes caRequestKeep after it was
+// decided. An approved one is the only record of who approved a certificate and
+// of its serial, so it is kept until the certificate has expired; when the expiry
+// cannot be read, it is kept. Failures are not worth failing a request for: the
+// next one tries again.
+func (s *CAService) purgeDecided() {
+	list, err := caStore{s}.List()
+	if err != nil {
+		return
+	}
+	var old []string
+	for _, r := range list {
+		if purgeable(r, time.Now()) {
+			old = append(old, caRequestPrefix+r.ID)
+		}
+	}
+	if len(old) > 0 {
+		_ = deleteSettings(s.db.DB(), s.repl, old...)
+	}
+}
+
+// purgeable says whether a request's record may be dropped at now.
+func purgeable(r *ca.Request, now time.Time) bool {
+	switch r.State {
+	case ca.StateDenied:
+		return !r.DecidedAt.IsZero() && now.Sub(r.DecidedAt) > caRequestKeep
+	case ca.StateApproved:
+		block, _ := pem.Decode([]byte(r.Cert))
+		if block == nil {
+			return false
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		return err == nil && now.After(cert.NotAfter)
+	}
+	return false
 }
 
 // Request returns one request.
@@ -329,6 +425,12 @@ func mapCANotFound(err error) error {
 	}
 	return err
 }
+
+// How long a denied request is kept after it was decided.
+var (
+	caDecideTTL   = 2 * time.Minute
+	caRequestKeep = 30 * 24 * time.Hour
+)
 
 // storedRequest is a request as kept in a setting; Request hides the CSR from JSON.
 type storedRequest struct {

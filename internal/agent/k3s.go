@@ -3,8 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"io"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -19,9 +17,7 @@ import (
 )
 
 const (
-	k3sInstallScriptURL = "https://get.k3s.io"
-	k3sInstallTimeout   = 15 * time.Minute
-	maxInstallScript    = 1 << 20
+	k3sInstallTimeout = 15 * time.Minute
 )
 
 // k3sVersionPattern matches release tags such as v1.31.4+k3s1.
@@ -86,15 +82,14 @@ type K3sPaths struct {
 // DefaultK3sPaths returns where the official install script puts things.
 func DefaultK3sPaths() K3sPaths {
 	return K3sPaths{
-		Binary:           "/usr/local/bin/k3s",
-		ServerUnit:       "/etc/systemd/system/k3s.service",
-		AgentUnit:        "/etc/systemd/system/k3s-agent.service",
-		NodeToken:        "/var/lib/rancher/k3s/server/node-token",
-		Kubeconfig:       "/etc/rancher/k3s/k3s.yaml",
-		UninstallServer:  "/usr/local/bin/k3s-uninstall.sh",
-		UninstallAgent:   "/usr/local/bin/k3s-agent-uninstall.sh",
-		ScriptDir:        os.TempDir(),
-		InstallScriptURL: k3sInstallScriptURL,
+		Binary:          "/usr/local/bin/k3s",
+		ServerUnit:      "/etc/systemd/system/k3s.service",
+		AgentUnit:       "/etc/systemd/system/k3s-agent.service",
+		NodeToken:       "/var/lib/rancher/k3s/server/node-token",
+		Kubeconfig:      "/etc/rancher/k3s/k3s.yaml",
+		UninstallServer: "/usr/local/bin/k3s-uninstall.sh",
+		UninstallAgent:  "/usr/local/bin/k3s-agent-uninstall.sh",
+		ScriptDir:       os.TempDir(),
 	}
 }
 
@@ -104,8 +99,10 @@ type K3sManager struct {
 	logger  logger.Interface
 	paths   K3sPaths
 	runner  CommandRunner
-	fetch   func(ctx context.Context, url string) ([]byte, error)
+	script  func(name string) ([]byte, error)
 	timeout time.Duration
+	// units runs the install script in a unit of its own, when this node has systemd.
+	units installUnits
 
 	mu      sync.Mutex
 	busy    pb.K3SPhase // INSTALLING, UNINSTALLING or unspecified
@@ -120,34 +117,10 @@ func NewK3sManager(log logger.Interface) *K3sManager {
 		logger:  log.WithField("component", "k3s"),
 		paths:   DefaultK3sPaths(),
 		runner:  execRunner{},
-		fetch:   httpFetch,
+		script:  installScript,
 		timeout: k3sInstallTimeout,
+		units:   defaultInstallUnits,
 	}
-}
-
-func httpFetch(ctx context.Context, target string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch %s: HTTP %d", target, resp.StatusCode)
-	}
-	// One byte more than allowed, so a script that was cut short is noticed: a
-	// truncated script would otherwise still run, half of it.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxInstallScript+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(body)) > maxInstallScript {
-		return nil, fmt.Errorf("fetch %s: the script is longer than the %d bytes allowed, so it was not run", target, int64(maxInstallScript))
-	}
-	return body, nil
 }
 
 // Install starts installing K3s in the background. It returns an error for a
@@ -295,11 +268,15 @@ func (m *K3sManager) install(req *pb.InstallK3SRequest) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 	defer cancel()
 
-	script, err := m.fetch(ctx, m.paths.InstallScriptURL)
+	script, err := m.script(k3sInstallScript)
 	if err != nil {
-		return fmt.Errorf("download install script: %w", err)
+		return fmt.Errorf("install script: %w", err)
 	}
-	f, err := os.CreateTemp(m.paths.ScriptDir, "k3s-install-*.sh")
+	dir, err := m.units.scriptDir(m.paths.ScriptDir)
+	if err != nil {
+		return fmt.Errorf("write install script: %w", err)
+	}
+	f, err := os.CreateTemp(dir, "k3s-install-*.sh")
 	if err != nil {
 		return fmt.Errorf("write install script: %w", err)
 	}
@@ -337,7 +314,7 @@ func (m *K3sManager) install(req *pb.InstallK3SRequest) error {
 
 	// An install script runs package managers: on a timeout it is asked to stop
 	// (SIGTERM) and left to finish its step, not killed in the middle of a package.
-	out, err := m.runner.Run(withStopGrace(ctx, killGraceDefault), env, "sh", args...)
+	out, err := m.units.run(ctx, m.runner, "k3s", env, args)
 	if err != nil {
 		return fmt.Errorf("install script failed: %w: %s", err, tail(string(out)))
 	}
@@ -361,6 +338,10 @@ func (m *K3sManager) Uninstall() error {
 	defer m.mu.Unlock()
 	if m.busy != pb.K3SPhase_K3S_PHASE_UNSPECIFIED {
 		return fmt.Errorf("a K3s operation is already in progress")
+	}
+	if m.units.available != nil && m.units.available() && installUnitActive(context.Background(), m.runner, "k3s") {
+		// An install that outlived an agent restart is still running in its own unit.
+		return fmt.Errorf("a K3s install is still running; wait for it to finish")
 	}
 	role := m.installedRoleLocked()
 	if role == pb.K3SRole_K3S_ROLE_UNSPECIFIED {
@@ -417,6 +398,11 @@ func (m *K3sManager) Status(ctx context.Context, includeCredentials bool) *pb.Ge
 	m.mu.Unlock()
 
 	resp := &pb.GetK3SStatusResponse{Message: failure}
+	if busy == pb.K3SPhase_K3S_PHASE_UNSPECIFIED && m.units.available != nil && m.units.available() && installUnitActive(ctx, m.runner, "k3s") {
+		// The agent was restarted while the installer, which runs in a unit of its own, carried on.
+		busy = pb.K3SPhase_K3S_PHASE_INSTALLING
+		installing = role
+	}
 	switch {
 	case busy == pb.K3SPhase_K3S_PHASE_INSTALLING:
 		resp.Phase, resp.Role = busy, installing

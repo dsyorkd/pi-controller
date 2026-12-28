@@ -37,7 +37,27 @@ const (
 	PiAgentService_GetPiConfig_FullMethodName               = "/pi_agent.PiAgentService/GetPiConfig"
 	PiAgentService_PiConfigAction_FullMethodName            = "/pi_agent.PiAgentService/PiConfigAction"
 	PiAgentService_GetSensors_FullMethodName                = "/pi_agent.PiAgentService/GetSensors"
+	PiAgentService_GetWifi_FullMethodName                   = "/pi_agent.PiAgentService/GetWifi"
 	PiAgentService_GetSysctl_FullMethodName                 = "/pi_agent.PiAgentService/GetSysctl"
+	PiAgentService_GetJobs_FullMethodName                   = "/pi_agent.PiAgentService/GetJobs"
+	PiAgentService_GetLogs_FullMethodName                   = "/pi_agent.PiAgentService/GetLogs"
+	PiAgentService_GetAccounts_FullMethodName               = "/pi_agent.PiAgentService/GetAccounts"
+	PiAgentService_GetHosts_FullMethodName                  = "/pi_agent.PiAgentService/GetHosts"
+	PiAgentService_GetSwap_FullMethodName                   = "/pi_agent.PiAgentService/GetSwap"
+	PiAgentService_GetLocale_FullMethodName                 = "/pi_agent.PiAgentService/GetLocale"
+	PiAgentService_GetModules_FullMethodName                = "/pi_agent.PiAgentService/GetModules"
+	PiAgentService_GetProcesses_FullMethodName              = "/pi_agent.PiAgentService/GetProcesses"
+	PiAgentService_GetDevices_FullMethodName                = "/pi_agent.PiAgentService/GetDevices"
+	PiAgentService_GetCertificates_FullMethodName           = "/pi_agent.PiAgentService/GetCertificates"
+	PiAgentService_GetAccessControl_FullMethodName          = "/pi_agent.PiAgentService/GetAccessControl"
+	PiAgentService_PlanPartition_FullMethodName             = "/pi_agent.PiAgentService/PlanPartition"
+	PiAgentService_ApplyPartition_FullMethodName            = "/pi_agent.PiAgentService/ApplyPartition"
+	PiAgentService_PlanLvm_FullMethodName                   = "/pi_agent.PiAgentService/PlanLvm"
+	PiAgentService_ApplyLvm_FullMethodName                  = "/pi_agent.PiAgentService/ApplyLvm"
+	PiAgentService_PlanRaid_FullMethodName                  = "/pi_agent.PiAgentService/PlanRaid"
+	PiAgentService_ApplyRaid_FullMethodName                 = "/pi_agent.PiAgentService/ApplyRaid"
+	PiAgentService_GetFirmware_FullMethodName               = "/pi_agent.PiAgentService/GetFirmware"
+	PiAgentService_GetStorageLayout_FullMethodName          = "/pi_agent.PiAgentService/GetStorageLayout"
 	PiAgentService_StartPackageJob_FullMethodName           = "/pi_agent.PiAgentService/StartPackageJob"
 	PiAgentService_GetPackageJob_FullMethodName             = "/pi_agent.PiAgentService/GetPackageJob"
 	PiAgentService_PreviewPackageJob_FullMethodName         = "/pi_agent.PiAgentService/PreviewPackageJob"
@@ -60,6 +80,9 @@ const (
 	PiAgentService_GetAppStatus_FullMethodName              = "/pi_agent.PiAgentService/GetAppStatus"
 	PiAgentService_PlanFormat_FullMethodName                = "/pi_agent.PiAgentService/PlanFormat"
 	PiAgentService_ApplyFormat_FullMethodName               = "/pi_agent.PiAgentService/ApplyFormat"
+	PiAgentService_GetCIRunner_FullMethodName               = "/pi_agent.PiAgentService/GetCIRunner"
+	PiAgentService_EnableCIRunner_FullMethodName            = "/pi_agent.PiAgentService/EnableCIRunner"
+	PiAgentService_DisableCIRunner_FullMethodName           = "/pi_agent.PiAgentService/DisableCIRunner"
 )
 
 // PiAgentServiceClient is the client API for PiAgentService service.
@@ -92,7 +115,27 @@ type PiAgentServiceClient interface {
 	GetPiConfig(ctx context.Context, in *GetPiConfigRequest, opts ...grpc.CallOption) (*PiConfigView, error)
 	PiConfigAction(ctx context.Context, in *PiConfigRequest, opts ...grpc.CallOption) (*PiConfigView, error)
 	GetSensors(ctx context.Context, in *GetSensorsRequest, opts ...grpc.CallOption) (*GetSensorsResponse, error)
+	GetWifi(ctx context.Context, in *GetWifiRequest, opts ...grpc.CallOption) (*WifiView, error)
 	GetSysctl(ctx context.Context, in *GetSysctlRequest, opts ...grpc.CallOption) (*GetSysctlResponse, error)
+	GetJobs(ctx context.Context, in *GetJobsRequest, opts ...grpc.CallOption) (*GetJobsResponse, error)
+	GetLogs(ctx context.Context, in *GetLogsRequest, opts ...grpc.CallOption) (*GetLogsResponse, error)
+	GetAccounts(ctx context.Context, in *GetAccountsRequest, opts ...grpc.CallOption) (*GetAccountsResponse, error)
+	GetHosts(ctx context.Context, in *GetHostsRequest, opts ...grpc.CallOption) (*GetHostsResponse, error)
+	GetSwap(ctx context.Context, in *GetSwapRequest, opts ...grpc.CallOption) (*GetSwapResponse, error)
+	GetLocale(ctx context.Context, in *GetLocaleRequest, opts ...grpc.CallOption) (*GetLocaleResponse, error)
+	GetModules(ctx context.Context, in *GetModulesRequest, opts ...grpc.CallOption) (*GetModulesResponse, error)
+	GetProcesses(ctx context.Context, in *GetProcessesRequest, opts ...grpc.CallOption) (*GetProcessesResponse, error)
+	GetDevices(ctx context.Context, in *GetDevicesRequest, opts ...grpc.CallOption) (*GetDevicesResponse, error)
+	GetCertificates(ctx context.Context, in *GetCertificatesRequest, opts ...grpc.CallOption) (*GetCertificatesResponse, error)
+	GetAccessControl(ctx context.Context, in *GetAccessControlRequest, opts ...grpc.CallOption) (*GetAccessControlResponse, error)
+	PlanPartition(ctx context.Context, in *PartitionRequest, opts ...grpc.CallOption) (*PartitionPlan, error)
+	ApplyPartition(ctx context.Context, in *PartitionRequest, opts ...grpc.CallOption) (*PartitionResult, error)
+	PlanLvm(ctx context.Context, in *LvmRequest, opts ...grpc.CallOption) (*LvmPlan, error)
+	ApplyLvm(ctx context.Context, in *LvmRequest, opts ...grpc.CallOption) (*LvmResult, error)
+	PlanRaid(ctx context.Context, in *RaidRequest, opts ...grpc.CallOption) (*RaidPlan, error)
+	ApplyRaid(ctx context.Context, in *RaidRequest, opts ...grpc.CallOption) (*RaidResult, error)
+	GetFirmware(ctx context.Context, in *GetFirmwareRequest, opts ...grpc.CallOption) (*GetFirmwareResponse, error)
+	GetStorageLayout(ctx context.Context, in *GetStorageLayoutRequest, opts ...grpc.CallOption) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(ctx context.Context, in *StartPackageJobRequest, opts ...grpc.CallOption) (*StartPackageJobResponse, error)
@@ -124,6 +167,10 @@ type PiAgentServiceClient interface {
 	// change: the plan names what is on the disk, and the request must repeat its name and serial.
 	PlanFormat(ctx context.Context, in *FormatRequest, opts ...grpc.CallOption) (*FormatPlan, error)
 	ApplyFormat(ctx context.Context, in *FormatRequest, opts ...grpc.CallOption) (*FormatResult, error)
+	// The runner for build jobs. Off until someone turns it on; every call is for the node's admin only.
+	GetCIRunner(ctx context.Context, in *GetCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error)
+	EnableCIRunner(ctx context.Context, in *EnableCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error)
+	DisableCIRunner(ctx context.Context, in *DisableCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error)
 }
 
 type piAgentServiceClient struct {
@@ -314,10 +361,210 @@ func (c *piAgentServiceClient) GetSensors(ctx context.Context, in *GetSensorsReq
 	return out, nil
 }
 
+func (c *piAgentServiceClient) GetWifi(ctx context.Context, in *GetWifiRequest, opts ...grpc.CallOption) (*WifiView, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WifiView)
+	err := c.cc.Invoke(ctx, PiAgentService_GetWifi_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) GetSysctl(ctx context.Context, in *GetSysctlRequest, opts ...grpc.CallOption) (*GetSysctlResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetSysctlResponse)
 	err := c.cc.Invoke(ctx, PiAgentService_GetSysctl_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetJobs(ctx context.Context, in *GetJobsRequest, opts ...grpc.CallOption) (*GetJobsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetJobsResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetJobs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetLogs(ctx context.Context, in *GetLogsRequest, opts ...grpc.CallOption) (*GetLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetLogsResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetAccounts(ctx context.Context, in *GetAccountsRequest, opts ...grpc.CallOption) (*GetAccountsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAccountsResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetAccounts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetHosts(ctx context.Context, in *GetHostsRequest, opts ...grpc.CallOption) (*GetHostsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetHostsResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetHosts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetSwap(ctx context.Context, in *GetSwapRequest, opts ...grpc.CallOption) (*GetSwapResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetSwapResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetSwap_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetLocale(ctx context.Context, in *GetLocaleRequest, opts ...grpc.CallOption) (*GetLocaleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetLocaleResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetLocale_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetModules(ctx context.Context, in *GetModulesRequest, opts ...grpc.CallOption) (*GetModulesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetModulesResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetModules_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetProcesses(ctx context.Context, in *GetProcessesRequest, opts ...grpc.CallOption) (*GetProcessesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetProcessesResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetProcesses_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetDevices(ctx context.Context, in *GetDevicesRequest, opts ...grpc.CallOption) (*GetDevicesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetDevicesResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetDevices_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetCertificates(ctx context.Context, in *GetCertificatesRequest, opts ...grpc.CallOption) (*GetCertificatesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetCertificatesResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetCertificates_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetAccessControl(ctx context.Context, in *GetAccessControlRequest, opts ...grpc.CallOption) (*GetAccessControlResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAccessControlResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetAccessControl_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) PlanPartition(ctx context.Context, in *PartitionRequest, opts ...grpc.CallOption) (*PartitionPlan, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PartitionPlan)
+	err := c.cc.Invoke(ctx, PiAgentService_PlanPartition_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) ApplyPartition(ctx context.Context, in *PartitionRequest, opts ...grpc.CallOption) (*PartitionResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PartitionResult)
+	err := c.cc.Invoke(ctx, PiAgentService_ApplyPartition_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) PlanLvm(ctx context.Context, in *LvmRequest, opts ...grpc.CallOption) (*LvmPlan, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LvmPlan)
+	err := c.cc.Invoke(ctx, PiAgentService_PlanLvm_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) ApplyLvm(ctx context.Context, in *LvmRequest, opts ...grpc.CallOption) (*LvmResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LvmResult)
+	err := c.cc.Invoke(ctx, PiAgentService_ApplyLvm_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) PlanRaid(ctx context.Context, in *RaidRequest, opts ...grpc.CallOption) (*RaidPlan, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RaidPlan)
+	err := c.cc.Invoke(ctx, PiAgentService_PlanRaid_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) ApplyRaid(ctx context.Context, in *RaidRequest, opts ...grpc.CallOption) (*RaidResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RaidResult)
+	err := c.cc.Invoke(ctx, PiAgentService_ApplyRaid_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetFirmware(ctx context.Context, in *GetFirmwareRequest, opts ...grpc.CallOption) (*GetFirmwareResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetFirmwareResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetFirmware_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) GetStorageLayout(ctx context.Context, in *GetStorageLayoutRequest, opts ...grpc.CallOption) (*GetStorageLayoutResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetStorageLayoutResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_GetStorageLayout_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -553,6 +800,36 @@ func (c *piAgentServiceClient) ApplyFormat(ctx context.Context, in *FormatReques
 	return out, nil
 }
 
+func (c *piAgentServiceClient) GetCIRunner(ctx context.Context, in *GetCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CIRunnerStatus)
+	err := c.cc.Invoke(ctx, PiAgentService_GetCIRunner_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) EnableCIRunner(ctx context.Context, in *EnableCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CIRunnerStatus)
+	err := c.cc.Invoke(ctx, PiAgentService_EnableCIRunner_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) DisableCIRunner(ctx context.Context, in *DisableCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CIRunnerStatus)
+	err := c.cc.Invoke(ctx, PiAgentService_DisableCIRunner_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PiAgentServiceServer is the server API for PiAgentService service.
 // All implementations must embed UnimplementedPiAgentServiceServer
 // for forward compatibility.
@@ -583,7 +860,27 @@ type PiAgentServiceServer interface {
 	GetPiConfig(context.Context, *GetPiConfigRequest) (*PiConfigView, error)
 	PiConfigAction(context.Context, *PiConfigRequest) (*PiConfigView, error)
 	GetSensors(context.Context, *GetSensorsRequest) (*GetSensorsResponse, error)
+	GetWifi(context.Context, *GetWifiRequest) (*WifiView, error)
 	GetSysctl(context.Context, *GetSysctlRequest) (*GetSysctlResponse, error)
+	GetJobs(context.Context, *GetJobsRequest) (*GetJobsResponse, error)
+	GetLogs(context.Context, *GetLogsRequest) (*GetLogsResponse, error)
+	GetAccounts(context.Context, *GetAccountsRequest) (*GetAccountsResponse, error)
+	GetHosts(context.Context, *GetHostsRequest) (*GetHostsResponse, error)
+	GetSwap(context.Context, *GetSwapRequest) (*GetSwapResponse, error)
+	GetLocale(context.Context, *GetLocaleRequest) (*GetLocaleResponse, error)
+	GetModules(context.Context, *GetModulesRequest) (*GetModulesResponse, error)
+	GetProcesses(context.Context, *GetProcessesRequest) (*GetProcessesResponse, error)
+	GetDevices(context.Context, *GetDevicesRequest) (*GetDevicesResponse, error)
+	GetCertificates(context.Context, *GetCertificatesRequest) (*GetCertificatesResponse, error)
+	GetAccessControl(context.Context, *GetAccessControlRequest) (*GetAccessControlResponse, error)
+	PlanPartition(context.Context, *PartitionRequest) (*PartitionPlan, error)
+	ApplyPartition(context.Context, *PartitionRequest) (*PartitionResult, error)
+	PlanLvm(context.Context, *LvmRequest) (*LvmPlan, error)
+	ApplyLvm(context.Context, *LvmRequest) (*LvmResult, error)
+	PlanRaid(context.Context, *RaidRequest) (*RaidPlan, error)
+	ApplyRaid(context.Context, *RaidRequest) (*RaidResult, error)
+	GetFirmware(context.Context, *GetFirmwareRequest) (*GetFirmwareResponse, error)
+	GetStorageLayout(context.Context, *GetStorageLayoutRequest) (*GetStorageLayoutResponse, error)
 	// Package management with the node's own package manager, as one job at a
 	// time whose output the controller polls.
 	StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error)
@@ -615,6 +912,10 @@ type PiAgentServiceServer interface {
 	// change: the plan names what is on the disk, and the request must repeat its name and serial.
 	PlanFormat(context.Context, *FormatRequest) (*FormatPlan, error)
 	ApplyFormat(context.Context, *FormatRequest) (*FormatResult, error)
+	// The runner for build jobs. Off until someone turns it on; every call is for the node's admin only.
+	GetCIRunner(context.Context, *GetCIRunnerRequest) (*CIRunnerStatus, error)
+	EnableCIRunner(context.Context, *EnableCIRunnerRequest) (*CIRunnerStatus, error)
+	DisableCIRunner(context.Context, *DisableCIRunnerRequest) (*CIRunnerStatus, error)
 	mustEmbedUnimplementedPiAgentServiceServer()
 }
 
@@ -679,8 +980,68 @@ func (UnimplementedPiAgentServiceServer) PiConfigAction(context.Context, *PiConf
 func (UnimplementedPiAgentServiceServer) GetSensors(context.Context, *GetSensorsRequest) (*GetSensorsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSensors not implemented")
 }
+func (UnimplementedPiAgentServiceServer) GetWifi(context.Context, *GetWifiRequest) (*WifiView, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetWifi not implemented")
+}
 func (UnimplementedPiAgentServiceServer) GetSysctl(context.Context, *GetSysctlRequest) (*GetSysctlResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSysctl not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetJobs(context.Context, *GetJobsRequest) (*GetJobsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetJobs not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetLogs(context.Context, *GetLogsRequest) (*GetLogsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetLogs not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetAccounts(context.Context, *GetAccountsRequest) (*GetAccountsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetAccounts not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetHosts(context.Context, *GetHostsRequest) (*GetHostsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetHosts not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetSwap(context.Context, *GetSwapRequest) (*GetSwapResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetSwap not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetLocale(context.Context, *GetLocaleRequest) (*GetLocaleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetLocale not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetModules(context.Context, *GetModulesRequest) (*GetModulesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetModules not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetProcesses(context.Context, *GetProcessesRequest) (*GetProcessesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetProcesses not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetDevices(context.Context, *GetDevicesRequest) (*GetDevicesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetDevices not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetCertificates(context.Context, *GetCertificatesRequest) (*GetCertificatesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetCertificates not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetAccessControl(context.Context, *GetAccessControlRequest) (*GetAccessControlResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetAccessControl not implemented")
+}
+func (UnimplementedPiAgentServiceServer) PlanPartition(context.Context, *PartitionRequest) (*PartitionPlan, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PlanPartition not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ApplyPartition(context.Context, *PartitionRequest) (*PartitionResult, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApplyPartition not implemented")
+}
+func (UnimplementedPiAgentServiceServer) PlanLvm(context.Context, *LvmRequest) (*LvmPlan, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PlanLvm not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ApplyLvm(context.Context, *LvmRequest) (*LvmResult, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApplyLvm not implemented")
+}
+func (UnimplementedPiAgentServiceServer) PlanRaid(context.Context, *RaidRequest) (*RaidPlan, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PlanRaid not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ApplyRaid(context.Context, *RaidRequest) (*RaidResult, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApplyRaid not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetFirmware(context.Context, *GetFirmwareRequest) (*GetFirmwareResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetFirmware not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetStorageLayout(context.Context, *GetStorageLayoutRequest) (*GetStorageLayoutResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetStorageLayout not implemented")
 }
 func (UnimplementedPiAgentServiceServer) StartPackageJob(context.Context, *StartPackageJobRequest) (*StartPackageJobResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartPackageJob not implemented")
@@ -747,6 +1108,15 @@ func (UnimplementedPiAgentServiceServer) PlanFormat(context.Context, *FormatRequ
 }
 func (UnimplementedPiAgentServiceServer) ApplyFormat(context.Context, *FormatRequest) (*FormatResult, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ApplyFormat not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetCIRunner(context.Context, *GetCIRunnerRequest) (*CIRunnerStatus, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetCIRunner not implemented")
+}
+func (UnimplementedPiAgentServiceServer) EnableCIRunner(context.Context, *EnableCIRunnerRequest) (*CIRunnerStatus, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EnableCIRunner not implemented")
+}
+func (UnimplementedPiAgentServiceServer) DisableCIRunner(context.Context, *DisableCIRunnerRequest) (*CIRunnerStatus, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DisableCIRunner not implemented")
 }
 func (UnimplementedPiAgentServiceServer) mustEmbedUnimplementedPiAgentServiceServer() {}
 func (UnimplementedPiAgentServiceServer) testEmbeddedByValue()                        {}
@@ -1093,6 +1463,24 @@ func _PiAgentService_GetSensors_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_GetWifi_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetWifiRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetWifi(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetWifi_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetWifi(ctx, req.(*GetWifiRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_GetSysctl_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetSysctlRequest)
 	if err := dec(in); err != nil {
@@ -1107,6 +1495,348 @@ func _PiAgentService_GetSysctl_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PiAgentServiceServer).GetSysctl(ctx, req.(*GetSysctlRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetJobs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetJobsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetJobs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetJobs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetJobs(ctx, req.(*GetJobsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetLogs(ctx, req.(*GetLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetAccounts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAccountsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetAccounts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetAccounts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetAccounts(ctx, req.(*GetAccountsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetHosts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetHostsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetHosts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetHosts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetHosts(ctx, req.(*GetHostsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetSwap_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSwapRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetSwap(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetSwap_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetSwap(ctx, req.(*GetSwapRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetLocale_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetLocaleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetLocale(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetLocale_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetLocale(ctx, req.(*GetLocaleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetModules_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetModulesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetModules(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetModules_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetModules(ctx, req.(*GetModulesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetProcesses_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetProcessesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetProcesses(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetProcesses_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetProcesses(ctx, req.(*GetProcessesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetDevices(ctx, req.(*GetDevicesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetCertificates_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCertificatesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetCertificates(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetCertificates_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetCertificates(ctx, req.(*GetCertificatesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetAccessControl_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAccessControlRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetAccessControl(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetAccessControl_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetAccessControl(ctx, req.(*GetAccessControlRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_PlanPartition_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PartitionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).PlanPartition(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_PlanPartition_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).PlanPartition(ctx, req.(*PartitionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_ApplyPartition_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PartitionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ApplyPartition(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ApplyPartition_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ApplyPartition(ctx, req.(*PartitionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_PlanLvm_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LvmRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).PlanLvm(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_PlanLvm_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).PlanLvm(ctx, req.(*LvmRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_ApplyLvm_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LvmRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ApplyLvm(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ApplyLvm_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ApplyLvm(ctx, req.(*LvmRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_PlanRaid_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RaidRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).PlanRaid(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_PlanRaid_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).PlanRaid(ctx, req.(*RaidRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_ApplyRaid_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RaidRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ApplyRaid(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ApplyRaid_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ApplyRaid(ctx, req.(*RaidRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetFirmware_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetFirmwareRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetFirmware(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetFirmware_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetFirmware(ctx, req.(*GetFirmwareRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_GetStorageLayout_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetStorageLayoutRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetStorageLayout(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetStorageLayout_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetStorageLayout(ctx, req.(*GetStorageLayoutRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1500,6 +2230,60 @@ func _PiAgentService_ApplyFormat_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_GetCIRunner_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCIRunnerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetCIRunner(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetCIRunner_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetCIRunner(ctx, req.(*GetCIRunnerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_EnableCIRunner_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EnableCIRunnerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).EnableCIRunner(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_EnableCIRunner_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).EnableCIRunner(ctx, req.(*EnableCIRunnerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_DisableCIRunner_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DisableCIRunnerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).DisableCIRunner(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_DisableCIRunner_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).DisableCIRunner(ctx, req.(*DisableCIRunnerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PiAgentService_ServiceDesc is the grpc.ServiceDesc for PiAgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1580,8 +2364,88 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _PiAgentService_GetSensors_Handler,
 		},
 		{
+			MethodName: "GetWifi",
+			Handler:    _PiAgentService_GetWifi_Handler,
+		},
+		{
 			MethodName: "GetSysctl",
 			Handler:    _PiAgentService_GetSysctl_Handler,
+		},
+		{
+			MethodName: "GetJobs",
+			Handler:    _PiAgentService_GetJobs_Handler,
+		},
+		{
+			MethodName: "GetLogs",
+			Handler:    _PiAgentService_GetLogs_Handler,
+		},
+		{
+			MethodName: "GetAccounts",
+			Handler:    _PiAgentService_GetAccounts_Handler,
+		},
+		{
+			MethodName: "GetHosts",
+			Handler:    _PiAgentService_GetHosts_Handler,
+		},
+		{
+			MethodName: "GetSwap",
+			Handler:    _PiAgentService_GetSwap_Handler,
+		},
+		{
+			MethodName: "GetLocale",
+			Handler:    _PiAgentService_GetLocale_Handler,
+		},
+		{
+			MethodName: "GetModules",
+			Handler:    _PiAgentService_GetModules_Handler,
+		},
+		{
+			MethodName: "GetProcesses",
+			Handler:    _PiAgentService_GetProcesses_Handler,
+		},
+		{
+			MethodName: "GetDevices",
+			Handler:    _PiAgentService_GetDevices_Handler,
+		},
+		{
+			MethodName: "GetCertificates",
+			Handler:    _PiAgentService_GetCertificates_Handler,
+		},
+		{
+			MethodName: "GetAccessControl",
+			Handler:    _PiAgentService_GetAccessControl_Handler,
+		},
+		{
+			MethodName: "PlanPartition",
+			Handler:    _PiAgentService_PlanPartition_Handler,
+		},
+		{
+			MethodName: "ApplyPartition",
+			Handler:    _PiAgentService_ApplyPartition_Handler,
+		},
+		{
+			MethodName: "PlanLvm",
+			Handler:    _PiAgentService_PlanLvm_Handler,
+		},
+		{
+			MethodName: "ApplyLvm",
+			Handler:    _PiAgentService_ApplyLvm_Handler,
+		},
+		{
+			MethodName: "PlanRaid",
+			Handler:    _PiAgentService_PlanRaid_Handler,
+		},
+		{
+			MethodName: "ApplyRaid",
+			Handler:    _PiAgentService_ApplyRaid_Handler,
+		},
+		{
+			MethodName: "GetFirmware",
+			Handler:    _PiAgentService_GetFirmware_Handler,
+		},
+		{
+			MethodName: "GetStorageLayout",
+			Handler:    _PiAgentService_GetStorageLayout_Handler,
 		},
 		{
 			MethodName: "StartPackageJob",
@@ -1666,6 +2530,18 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ApplyFormat",
 			Handler:    _PiAgentService_ApplyFormat_Handler,
+		},
+		{
+			MethodName: "GetCIRunner",
+			Handler:    _PiAgentService_GetCIRunner_Handler,
+		},
+		{
+			MethodName: "EnableCIRunner",
+			Handler:    _PiAgentService_EnableCIRunner_Handler,
+		},
+		{
+			MethodName: "DisableCIRunner",
+			Handler:    _PiAgentService_DisableCIRunner_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

@@ -20,6 +20,12 @@ refused. Without a `secret_file` anyone on the network can join the list, and
 the server logs a warning. Such a list is not trusted: its members are never
 published to DNS-SD as controllers (only this node is).
 
+A node tries its seeds when it starts and then again, for as long as one of them is not an online member: a node
+that started before its seeds, and two groups that a network split left apart, find each other again without a restart.
+The tries start 10 seconds apart and get further apart (up to 5 minutes) while a seed stays missing, and they write
+nothing to the log. After a long split, list at least one member of each side as a seed on every node; a seed that was
+removed for good is retried now and then, so take it out of `seeds` to stop that.
+
 `GET /api/v1/fleet/members` (viewer role) returns
 `{"enabled": true, "members": [{"name", "address", "port", "online", "self", "serves", "api_port", "version"}]}`.
 
@@ -195,6 +201,14 @@ are recorded too, and a revoked certificate cannot be renewed. The first node's
 own certificate is made at first start and is not in these records; removing that
 node from the group still stops it.
 
+### Pinned keys: a certificate for a node must carry the key that was admitted
+
+When a node is enrolled the fleet records the public key of its certificate (`fleet.nodekey.<id>`, a hash of the key, not the certificate). From then on a certificate for that node id is accepted only if it carries a listed key, **whichever certificate authority root signed it**. Someone who holds a copy of the root key can sign a certificate that names any node, but cannot make it carry the key that node was admitted with, so such a certificate is refused on new connections, on open ones (checked every few seconds), on forwarded writes and when dialling. A renewal needs no action: the node connects with its pinned key, asks for a new certificate, and the new key is pinned; the key it had stays accepted until its own certificate runs out, so a renewal that never reached the node (a timeout, a stop at the wrong moment) does not shut it out: it asks again with the old key. Re-issuing a node's certificate with the same key (as a replacement of the root does) changes nothing. Removing a node, or enrolling its id again with `replace`, forgets the pin. The first node pins its own key about a minute after it starts. If the pins cannot be read, new connections are refused and open ones are kept, as for the revoked list.
+
+Every member pins its own key about a minute after it starts on a build that knows pins, so a fleet that was running before is pinned by updating its members. `pi fleet pins status` shows who has a pin, with a short fingerprint of its key and how the pin was made (`enrol`, `renewal` or `self`); compare each fingerprint with the member's own key before requiring pins, because a member that has no pin yet could be given a false one by someone who holds a stolen root key and connects as it first (the command's help shows the `openssl` line); `pi fleet pins require` (admin sign-in, run against the node that leads) turns on the rule that a member without one is refused, and refuses to do it, naming them, while any member has none (`/api/v1/fleet/pins`, `/api/v1/fleet/pins/require`). Until then a node with no pin is accepted.
+
+Who may write a pin: in a fleet that keeps its root key on holder nodes, only a holder (the node that made or renewed the certificate) or the node itself; a member that is neither is refused by the leader. In a fleet whose root is still sealed with the fleet secret every member can open the root already, so there is no such rule. Limits, said plainly: pins protect against a root key that leaked from somewhere else (a backup, a disk), not against a compromised holder or a thief who holds a node's own private key; that is the lost-node case, `fleet remove <id> --compromised`. The first pin of a member is made by the member itself, so a thief with a forged certificate could pin first if they connect before the real member has; the real member does it within a minute of starting, and the window closes when `require` is turned on.
+
 ### When a write's outcome is unknown
 
 If the leader changes while a write is being committed, the write may or may not
@@ -232,10 +246,38 @@ systemd keeps restarting a node that stopped like this, and each start stops
 again on the same entry, until the node is upgraded. The reason is in the log
 each time.
 
-The version must never be raised until the leader waits for every member to report
-that it supports the new version. Otherwise the first upgraded leader stops all
-the older nodes. That check is tracked as F-027 in the master plan and has to land
-before the version is ever raised.
+The format is raised in steps, never by one node alone. Each node reports the
+newest command format it understands through gossip. The leader stamps every
+command with the newest format that *all* members of the Raft group are known to
+understand, so a newer build cannot hand an older node a command it would stop on.
+A member that is down, or has not reported (a build from before this existed), counts
+as format 1 and holds the fleet back. A change that cannot be written in an older
+format is refused with "not every node in the fleet is known to understand it yet"
+and works once every member has been upgraded and has reported in.
+
+If a member is down for good (a dead board, a node you took away), it holds the
+fleet at format 1 for as long as it stays in the group. Remove it, as described
+under "Removing a node, and replacing one" above. The format rises on its own once the remaining members have all reported it.
+
+A node is not admitted to the group (as voter or non-voter) if it reports a format
+older than one already written to the log, or has not reported one, once the fleet
+is past format 1: it could not read the log. Upgrade it, wait for it to show in the
+fleet, and admit it again. Snapshots are stamped with the newest format actually
+written, not the newest this build could write, so an older node can still restore
+a snapshot that holds only older data.
+
+CommandVersion stays at 1 in this release. Raising it is a later, separate change.
+
+### Removing the old-key fallback (F-024)
+
+The sealed CA root and the other shared keys are still opened with the earlier key
+derivation as a fallback, and sealed again under the current one when that worked
+(`SetSealingSecret`'s `legacy` secrets). That fallback exists only so a fleet
+upgrading across the change keeps working. It can be removed in the **first release
+after** the one that introduced the current derivation (`pi-fleet/ca-seal/v2`),
+and only once every node has run that earlier release long enough to have opened
+and sealed the root again; a node that skipped it would then no longer open the
+root. Until then it stays. Nothing in this release removes it.
 
 ### The fleet secret
 
@@ -467,3 +509,36 @@ set at that moment. A range that would allow every address is refused.
 a certificate warning on a new install. Use `https://pi-03.local:8080`, a fleet
 DNS name, or the node's IP address: the certificate lists what it covers on the
 node's certificate page.
+
+## Clocks
+
+A Pi has no battery clock by default. After a power cut it boots with the date it last saved, which can be weeks
+old, and steps to the right one a few minutes later when time sync reaches it. Put a node's time in sync before it
+joins the fleet (check with `timedatectl`).
+
+What a wrong or stepped clock does:
+
+- **Agent watching.** The controller measures how long an agent has been silent with the process's steady clock, not
+  with saved or wall-clock times. After a restart, a change of leader, a pass that comes much later than it should
+  (more than three intervals) or a clock step (the wall clock and the steady clock disagree by more than a minute)
+  every grace period starts again, so a node is never taken out of its cluster because the clock moved. A pass that
+  itself runs long (a removal waits for the cluster) is not a gap: the gap is measured from the end of one pass to the
+  start of the next. A node is removed only when the same pass's own probe of it failed. A clock that steps by more
+  than a minute more often than every 10 minutes keeps resetting the grace, which is the safe direction: nothing is
+  removed. The "last seen" time on a node is for display only.
+- **GPIO history.** Old readings are trimmed by their saved time, so a node that boots with a wrong date would
+  delete good readings. Nothing is trimmed in the first 15 minutes after start (time for a normal sync). The trimmer
+  also watches the wall clock against the steady clock every minute; after a step of more than a minute in either
+  direction it trims nothing for one retention period. That pause is saved, so a restart keeps it, and a saved pause
+  further ahead than one retention period is cut back to one period from now. The log says how long trimming waits.
+- **Certificates.** A certificate is valid from five minutes (CA) or an hour (agent) before it was made. A node whose
+  clock is behind sees a newer peer's certificate as not yet valid and its fleet connections fail until the clock is
+  right; they recover by themselves.
+- **Sign-in tokens and sessions.** A token is valid from the moment it was made, and sessions and refresh tokens end
+  at a saved time. A node whose clock is behind refuses a token made on a node that is ahead, and a step forward
+  ends sessions at once: sign in again.
+- **Leases** (who may run an install, change holders or decide a CA request) are ordered through the fleet's log and
+  expire by how long each node has itself watched the same claim without a renewal, not by what a clock says, so a
+  wrong clock cannot give two controllers the same lease. A node that restarts waits a full lease before it acts.
+- **Join tokens and join requests** expire by the clock of the node that issued them: a clock far off makes them
+  expire early or late. Their lifetimes are short.

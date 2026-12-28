@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -183,6 +184,132 @@ func (h *NodeSystemHandler) ApplyFormat(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// PlanPartition says what a partition change would do and whether it is allowed. Nothing is written.
+func (h *NodeSystemHandler) PlanPartition(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.PartitionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action (add, label or type) and a disk such as /dev/sdb"})
+		return
+	}
+	out, err := h.service.PlanPartition(c.Request.Context(), id, req)
+	if h.fail(c, err, "Failed to plan the partition change") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// ApplyPartition makes one partition change. Admin only; audited, with the table saved first.
+func (h *NodeSystemHandler) ApplyPartition(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.PartitionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send the plan's request with the disk's serial number, the plan's digest and the confirmation"})
+		return
+	}
+	out, err := h.service.ApplyPartition(c.Request.Context(), id, req, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to change the partition table") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// PlanLvm says what an LVM change would do and whether it is allowed. Nothing is written.
+func (h *NodeSystemHandler) PlanLvm(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.LvmRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action (createvg, createlv or extendlv) and the names it needs"})
+		return
+	}
+	out, err := h.service.PlanLvm(c.Request.Context(), id, req)
+	if h.fail(c, err, "Failed to plan the LVM change") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// ApplyLvm makes one LVM change. Admin only; audited.
+func (h *NodeSystemHandler) ApplyLvm(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.LvmRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send the plan's request with the plan's digest and the confirmation"})
+		return
+	}
+	out, err := h.service.ApplyLvm(c.Request.Context(), id, req, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to change LVM") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// PlanRaid says what a RAID change would do and whether it is allowed. Nothing is written.
+func (h *NodeSystemHandler) PlanRaid(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.RaidRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send an action (create, addspare, remove, replace, saveconf or stop) and the names it needs"})
+		return
+	}
+	out, err := h.service.PlanRaid(c.Request.Context(), id, req)
+	if h.fail(c, err, "Failed to plan the RAID change") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// ApplyRaid makes one RAID change. Admin only; audited.
+func (h *NodeSystemHandler) ApplyRaid(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	var req services.RaidRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "send the plan's request with the plan's digest and the confirmation"})
+		return
+	}
+	out, err := h.service.ApplyRaid(c.Request.Context(), id, req, middleware.GetUsername(c))
+	if h.fail(c, err, "Failed to change RAID") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // ServiceLogs returns the newest journal lines of a service.
 func (h *NodeSystemHandler) ServiceLogs(c *gin.Context) {
 	if h.unavailable(c) {
@@ -339,6 +466,249 @@ func (h *NodeSystemHandler) Sysctl(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// Hosts returns the node's hosts file. Admin only; read only.
+func (h *NodeSystemHandler) Hosts(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Hosts(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's hosts file") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Swap returns the node's swap areas. Admin only; read only.
+func (h *NodeSystemHandler) Swap(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Swap(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's swap") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Network returns the node's interfaces (with their MTU) and IPv4 routes. Admin only; read only.
+func (h *NodeSystemHandler) Network(c *gin.Context) {
+	if id, ok := h.readyFor(c); ok {
+		out, err := h.service.Network(c.Request.Context(), id)
+		if !h.fail(c, err, "Failed to read the node's network") {
+			c.JSON(http.StatusOK, out)
+		}
+	}
+}
+
+// readyFor answers false (after replying) when system access is off or the node id is bad.
+func (h *NodeSystemHandler) readyFor(c *gin.Context) (uint, bool) {
+	if h.unavailable(c) {
+		return 0, false
+	}
+	return parseID(c, "node")
+}
+
+// Locale returns the node's language and console keyboard layout. Admin only; read only.
+func (h *NodeSystemHandler) Locale(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Locale(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's language and keyboard") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Modules returns the node's kernel modules. Admin only; read only.
+func (h *NodeSystemHandler) Modules(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Modules(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's kernel modules") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Devices returns the node's USB and PCI devices. Admin only; read only.
+func (h *NodeSystemHandler) Devices(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Devices(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's devices") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// StorageLayout returns the node's partition tables, LVM volumes and RAID arrays. Admin only; read only.
+func (h *NodeSystemHandler) StorageLayout(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.StorageLayout(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's storage layout") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Firmware returns the node's firmware versions and updates on offer. Admin only; read only.
+func (h *NodeSystemHandler) Firmware(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Firmware(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's firmware") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// AccessControl returns the node's SELinux and AppArmor state. Admin only; read only.
+func (h *NodeSystemHandler) AccessControl(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.AccessControl(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's access control state") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Certificates returns the node's trusted certificate authorities. Admin only; read only.
+func (h *NodeSystemHandler) Certificates(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Certificates(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's trusted certificates") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Processes returns the node's running processes. Admin only (command lines can hold secrets); read only.
+func (h *NodeSystemHandler) Processes(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Processes(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's processes") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Accounts returns the node's users and groups, with no password hash. Admin only; read only.
+func (h *NodeSystemHandler) Accounts(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Accounts(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's users and groups") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Jobs returns the node's scheduled jobs. Admin only (a command line can hold a secret); read only.
+func (h *NodeSystemHandler) Jobs(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Jobs(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the node's scheduled jobs") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// Logs returns journal entries through the filters in the query: unit, priority, since, boot, kernel, text, lines.
+// Admin only (a log can hold anything a program printed); read only.
+func (h *NodeSystemHandler) Logs(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	prio, err := strconv.Atoi(c.DefaultQuery("priority", "-1"))
+	if err != nil || prio < -1 || prio > 7 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "priority is a number from 0 to 7"})
+		return
+	}
+	lines, err := strconv.Atoi(c.DefaultQuery("lines", "200"))
+	if err != nil || lines < 1 || lines > 1000 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "lines must be a number from 1 to 1000"})
+		return
+	}
+	req := &pb.GetLogsRequest{Unit: c.Query("unit"), Priority: int32(prio), Since: c.Query("since"), Boot: c.Query("boot"),
+		Kernel: c.Query("kernel") == "true", Text: c.Query("text"), Lines: int32(lines)}
+	if len(req.Unit) > 120 || len(req.Text) > 100 || strings.ContainsAny(req.Text+req.Unit, "\r\n\x00") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": validationFailed, "message": "the unit or the text is too long or has a line break"})
+		return
+	}
+	out, err := h.service.Logs(c.Request.Context(), id, req)
+	if h.fail(c, err, "Failed to read the node's log") {
+		return
+	}
+	c.JSON(http.StatusOK, logsBody(out))
+}
+
 // Firewall returns the node's firewall and what is listening on it. Admin only (it shows what the node exposes); read only.
 func (h *NodeSystemHandler) Firewall(c *gin.Context) {
 	if h.unavailable(c) {
@@ -470,7 +840,7 @@ func (h *NodeSystemHandler) ApplySystemChange(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
-// LatestSystemChange reports the newest change on the node. Admin only.
+// LatestSystemChange reports the newest change on the node, or 204 when nothing has been changed on it yet. Admin only.
 func (h *NodeSystemHandler) LatestSystemChange(c *gin.Context) {
 	if h.unavailable(c) {
 		return
@@ -481,6 +851,10 @@ func (h *NodeSystemHandler) LatestSystemChange(c *gin.Context) {
 	}
 	out, err := h.service.LatestSystemChange(c.Request.Context(), id)
 	if h.fail(c, err, "Failed to read the change") {
+		return
+	}
+	if out == nil {
+		c.Status(http.StatusNoContent) // nothing has been changed on this node yet
 		return
 	}
 	c.JSON(http.StatusOK, out)
@@ -599,4 +973,43 @@ func (h *NodeSystemHandler) PiConfigAction(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, out)
+}
+
+// Wifi shows a node's Wi-Fi devices, saved networks and the networks in range. Admin only. It carries no secret.
+func (h *NodeSystemHandler) Wifi(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	out, err := h.service.Wifi(c.Request.Context(), id)
+	if h.fail(c, err, "Failed to read the Wi-Fi settings") {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// logEntryJSON is a journal entry with every field always present: priority 0 (emergency) and an unknown time
+// are real values, and the generated type leaves zeros out.
+type logEntryJSON struct {
+	TimeMs   int64  `json:"time_ms"`
+	Priority int32  `json:"priority"`
+	Source   string `json:"source"`
+	Message  string `json:"message"`
+}
+
+type logsJSON struct {
+	Entries   []logEntryJSON `json:"entries"`
+	Truncated bool           `json:"truncated"`
+	Scanned   int32          `json:"scanned"`
+}
+
+func logsBody(in *pb.GetLogsResponse) logsJSON {
+	out := logsJSON{Entries: []logEntryJSON{}, Truncated: in.GetTruncated(), Scanned: in.GetScanned()}
+	for _, e := range in.GetEntries() {
+		out.Entries = append(out.Entries, logEntryJSON{TimeMs: e.GetTimeMs(), Priority: e.GetPriority(), Source: e.GetSource(), Message: e.GetMessage()})
+	}
+	return out
 }

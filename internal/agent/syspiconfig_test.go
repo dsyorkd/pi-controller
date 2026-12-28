@@ -301,3 +301,22 @@ func TestAnOverlayWithParametersIsTakenAwayWhole(t *testing.T) {
 	assert.Equal(t, "dtparam=spi=on\n", cfgSetOf(t, "dtoverlay=w1-gpio,gpiopin=5\ndtparam=spi=on\n", "one_wire", false))
 	assert.Equal(t, "on", cfgState("dtoverlay=w1-gpio,gpiopin=5\n", findPiCfgSetting("one_wire")))
 }
+
+func TestARewrittenLineKeepsItsOwnLineEnding(t *testing.T) {
+	// A file with mixed endings: each rewritten line ends as it did.
+	text := "# a\r\ndtparam=i2c_arm=on,i2c_arm_baudrate=400000\r\ndtparam=audio=on\ndtparam=spi=on,spi=off\n"
+	assert.Equal(t, "# a\r\ndtparam=i2c_arm=off,i2c_arm_baudrate=400000\r\ndtparam=audio=on\ndtparam=spi=on,spi=off\n", cfgSetOf(t, text, "i2c", false))
+	assert.Equal(t, "# a\r\ndtparam=i2c_arm=on,i2c_arm_baudrate=400000\r\ndtparam=audio=off\ndtparam=spi=on,spi=off\n", cfgSetOf(t, text, "audio", false))
+	assert.Equal(t, "# a\r\ndtparam=i2c_arm=on,i2c_arm_baudrate=400000\r\ndtparam=audio=on\ndtparam=spi=on\n", cfgSetOf(t, text, "spi", true))
+	// A line that was only the setting stays one line, with its ending.
+	assert.Equal(t, "dtparam=i2c_arm=off\r\n", cfgSetOf(t, "dtparam=i2c_arm=on\r\n", "i2c", false))
+	// Taking an overlay away takes its ending with it; the rest is untouched.
+	assert.Equal(t, "dtparam=audio=on\r\n", cfgSetOf(t, "dtoverlay=w1-gpio\r\ndtparam=audio=on\r\n", "one_wire", false))
+}
+
+func TestANewLineEndsTheWayTheLineBeforeItDoes(t *testing.T) {
+	assert.Equal(t, "dtparam=audio=on\r\ndtparam=i2c_arm=on\r\n", cfgSetOf(t, "dtparam=audio=on\r\n", "i2c", true))
+	assert.Equal(t, "dtparam=audio=on\ndtparam=i2c_arm=on\n", cfgSetOf(t, "dtparam=audio=on\n", "i2c", true))
+	assert.Equal(t, "[pi4]\r\ndtparam=audio=on\r\n[all]\r\ndtparam=i2c_arm=on\r\n", cfgSetOf(t, "[pi4]\r\ndtparam=audio=on\r\n", "i2c", true), "the [all] line ends the same way")
+	assert.Equal(t, "dtparam=i2c_arm=on\n", cfgSetOf(t, "", "i2c", true))
+}

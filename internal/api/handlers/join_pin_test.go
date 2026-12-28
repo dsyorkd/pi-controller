@@ -49,3 +49,18 @@ func TestInstallCommandPinsTheCertificateThatIsServed(t *testing.T) {
 	assert.Contains(t, cmd, "sha256//SERVED", "the CA certificate's key is pinned once it is served")
 	assert.NotContains(t, cmd, configured)
 }
+
+func TestInstallCommandWarnsWhenItBorrowsTheAddressFromTheRequest(t *testing.T) {
+	r := httptest.NewRequest("GET", "https://ctl.example/", nil)
+
+	unset := NewJoinHandler(nil, InstallOptions{}, logger.Default())
+	cmd, warning, err := unset.installCommand(r, "pij_token", false)
+	require.NoError(t, err)
+	assert.Contains(t, cmd, "ctl.example")
+	assert.Contains(t, warning, "api.public_url")
+
+	set := NewJoinHandler(nil, InstallOptions{PublicURL: "https://ctl.example"}, logger.Default())
+	_, warning, err = set.installCommand(r, "pij_token", false)
+	require.NoError(t, err)
+	assert.Empty(t, warning, "an address the admin set needs no warning")
+}

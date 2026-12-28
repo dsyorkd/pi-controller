@@ -2,5 +2,45 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "description": "The Kubernetes client libraries stay on the minor version of the K3s a new cluster gets (DefaultK3sVersion in internal/services/k3s.go): v1.34 uses 0.34.x. A client may be one minor version either side of the server, so it moves with that default, never ahead of it. Raise this limit in the same change that raises DefaultK3sVersion.",
+      "matchPackageNames": [
+        "k8s.io/api",
+        "k8s.io/apimachinery",
+        "k8s.io/client-go"
+      ],
+      "groupName": "kubernetes client libraries",
+      "allowedVersions": "<0.35.0"
+    },
+    {
+      "description": "One web UI update at a time, on weekdays before 6am, so a busy day in kubes-aura does not open a pull request per merge.",
+      "matchDepNames": [
+        "kubes-aura web UI"
+      ],
+      "schedule": [
+        "before 6am on every weekday"
+      ],
+      "groupName": "web UI",
+      "commitMessagePrefix": "chore(ui):",
+      "commitMessageTopic": "web UI version"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "UI_VERSION pins the kubes-aura commit that is built into the controller (make ui). This opens a pull request that moves it to the newest main, so features merged there reach releases; it goes through the normal checks and review like any other change.",
+      "managerFilePatterns": [
+        "/^UI_VERSION$/"
+      ],
+      "matchStrings": [
+        "^(?<currentDigest>[0-9a-f]{40})\\s*$"
+      ],
+      "datasourceTemplate": "git-refs",
+      "packageNameTemplate": "https://github.com/dsyorkd/kubes-aura",
+      "depNameTemplate": "kubes-aura web UI",
+      "currentValueTemplate": "main"
+    }
   ]
 }

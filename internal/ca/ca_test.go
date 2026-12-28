@@ -1,8 +1,10 @@
 package ca
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"net"
 	"net/url"
@@ -539,5 +541,63 @@ func TestDefaultRangesAreWhatTheyShouldBe(t *testing.T) {
 		if k.permitsIP(net.ParseIP(out)) {
 			t.Fatalf("%s should not be allowed", out)
 		}
+	}
+}
+
+func TestFingerprintsAreUpperCaseHexPairs(t *testing.T) {
+	var sum [sha256.Size]byte
+	for i := range sum {
+		sum[i] = byte(i * 9)
+	}
+	got := hexPairs(sum)
+	if want := "00:09:12:1B:24:2D:36:3F:48:51:5A:63:6C:75:7E:87:90:99:A2:AB:B4:BD:C6:CF:D8:E1:EA:F3:FC:05:0E:17"; got != want {
+		t.Fatalf("hexPairs = %q, want %q", got, want)
+	}
+	c, err := New(t.TempDir(), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := c.Fingerprint(), hexPairs(sha256.Sum256(c.cert.Raw)); got != want {
+		t.Fatalf("CA fingerprint = %q, want %q", got, want)
+	}
+	if got, want := HolderFingerprint([]byte("key")), hexPairs(sha256.Sum256([]byte("key"))); got != want {
+		t.Fatalf("holder fingerprint = %q, want %q", got, want)
+	}
+}
+
+func TestDownloadFormats(t *testing.T) {
+	c, _ := New(t.TempDir(), "")
+	for _, d := range Downloads {
+		b, ok := c.Bytes(d.Format)
+		if !ok || len(b) == 0 {
+			t.Fatalf("%s: no bytes", d.Format)
+		}
+	}
+	if _, ok := c.Bytes("zip"); ok {
+		t.Fatal("unknown format")
+	}
+	// DER parses to the same certificate as the PEM.
+	der, _ := c.Bytes("der")
+	cert, err := x509.ParseCertificate(der)
+	if err != nil || !cert.IsCA {
+		t.Fatalf("der: %v", err)
+	}
+	// The profile embeds that same DER and has stable identifiers.
+	mc, _ := c.Bytes("mobileconfig")
+	s := string(mc)
+	if !strings.Contains(s, base64.StdEncoding.EncodeToString(der)) || !strings.Contains(s, "com.apple.security.root") {
+		t.Fatal("profile does not carry the certificate")
+	}
+	again, _ := c.Bytes("mobileconfig")
+	if string(again) != s {
+		t.Fatal("profile identifiers must be stable")
+	}
+	other, _ := New(t.TempDir(), "")
+	om, _ := other.Bytes("mobileconfig")
+	if string(om) == s {
+		t.Fatal("another CA must get another profile")
+	}
+	if strings.Contains(s, "PRIVATE KEY") {
+		t.Fatal("no key material")
 	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/services"
+	"github.com/dsyorkd/pi-controller/internal/storage"
 )
 
 // parseID parses the ":id" path parameter. On failure it writes a 400 response
@@ -76,6 +77,13 @@ func queryTime(c *gin.Context, name string) (*time.Time, bool) {
 
 const badGatewayError = "Bad Gateway"
 
+// respondBusy answers a request the database could not take in time: 503 with a
+// retry hint, not a 500 that looks like a bug.
+func respondBusy(c *gin.Context) {
+	c.Header("Retry-After", "5")
+	c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Service Unavailable", "code": "database_busy", "message": storage.BusyMessage})
+}
+
 // respondServiceError maps service-layer errors to HTTP responses.
 func respondServiceError(c *gin.Context, log logger.Interface, err error, resource, message string) {
 	log.WithError(err).Error(message)
@@ -84,6 +92,8 @@ func respondServiceError(c *gin.Context, log logger.Interface, err error, resour
 		return
 	}
 	switch {
+	case storage.IsBusy(err):
+		respondBusy(c)
 	case services.IsNotFound(err):
 		c.JSON(http.StatusNotFound, gin.H{"error": "Not Found", "message": resource + " not found"})
 	case services.IsAlreadyExists(err):

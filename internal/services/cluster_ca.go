@@ -256,6 +256,21 @@ func dnsLabelRune(r rune) rune {
 	return '-'
 }
 
+// UsesCertManager says whether cert-manager is installed through this controller on the cluster, which is where an
+// intermediate signed by the fleet root lives. It only reads: nothing is applied.
+func (s *ClusterCAService) UsesCertManager(ctx context.Context, clusterID uint) (bool, error) {
+	charts, err := s.cluster.Charts(ctx, clusterID)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range charts {
+		if c.Name == certManagerRelease && c.Namespace == certManagerNS {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Status reports progress and, once cert-manager is running, creates the
 // issuer. It is safe to call repeatedly.
 func (s *ClusterCAService) Status(ctx context.Context, clusterID uint) (ClusterCAStatus, error) {

@@ -25,7 +25,7 @@ func (m *member) nodeByMAC(mac string) (models.Node, bool) {
 func TestNodeUpsertAndDeleteReachEveryNode(t *testing.T) {
 	a, b, c := threeNodes(t, 18200)
 
-	require.NoError(t, a.node.Apply(Command{Type: CmdNodeUpsert, Node: pi("pi-04", "aa:00:00:00:00:04", "10.0.0.4")}, 5*time.Second))
+	mustApply(t, a, Command{Type: CmdNodeUpsert, Node: pi("pi-04", "aa:00:00:00:00:04", "10.0.0.4")})
 	for _, m := range []*member{a, b, c} {
 		m := m
 		require.Eventually(t, func() bool {
@@ -35,7 +35,7 @@ func TestNodeUpsertAndDeleteReachEveryNode(t *testing.T) {
 	}
 
 	// An upsert for the same MAC updates the same node, not a second one.
-	require.NoError(t, a.node.Apply(Command{Type: CmdNodeUpsert, Node: pi("pi-04b", "aa:00:00:00:00:04", "10.0.0.44")}, 5*time.Second))
+	mustApply(t, a, Command{Type: CmdNodeUpsert, Node: pi("pi-04b", "aa:00:00:00:00:04", "10.0.0.44")})
 	require.Eventually(t, func() bool {
 		n, _ := c.nodeByMAC("aa:00:00:00:00:04")
 		return n.Name == "pi-04b" && n.IPAddress == "10.0.0.44"
@@ -44,7 +44,7 @@ func TestNodeUpsertAndDeleteReachEveryNode(t *testing.T) {
 	c.db.DB().Model(&models.Node{}).Count(&count)
 	assert.EqualValues(t, 1, count)
 
-	require.NoError(t, a.node.Apply(Command{Type: CmdNodeDelete, Key: "aa:00:00:00:00:04"}, 5*time.Second))
+	mustApply(t, a, Command{Type: CmdNodeDelete, Key: "aa:00:00:00:00:04"})
 	for _, m := range []*member{a, b, c} {
 		m := m
 		require.Eventually(t, func() bool { _, ok := m.nodeByMAC("aa:00:00:00:00:04"); return !ok }, 5*time.Second, 50*time.Millisecond, m.id)
@@ -113,6 +113,6 @@ func TestALateJoinerCatchesUpFromTheLog(t *testing.T) {
 	require.NoError(t, a.node.Apply(Command{Type: CmdNodeUpsert, Node: pi("pi-04", "aa:00:00:00:00:04", "10.0.0.4")}, 5*time.Second))
 
 	late := newMember(t, "pi-05", addr(18251), false)
-	require.NoError(t, a.node.AddVoter(late.id, late.addr))
+	addVoter(t, []*member{a}, late)
 	require.Eventually(t, func() bool { _, ok := late.nodeByMAC("aa:00:00:00:00:04"); return ok }, 5*time.Second, 50*time.Millisecond)
 }

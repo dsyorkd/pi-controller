@@ -17,7 +17,7 @@ import (
 // or stopped. Adding and removing holders is an admin action on a node that
 // holds the root, through the API (POST and DELETE /api/v1/fleet/ca/holders).
 func NewHoldersCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "holders",
 		Short: "Show which nodes hold the fleet's root key, and this node's holder key fingerprint",
 		Long: `Reads this node's copy of the fleet's records and says which nodes hold the
@@ -25,9 +25,10 @@ root key, which nodes have published a holder key and could be added, and
 whether the fleet is at risk (one holder, or none).
 
 To add a node, read the fingerprint on that node with this same command, then on
-a holder: POST /api/v1/fleet/ca/holders with {"id": "<node>", "fingerprint":
-"<what that node showed>"}. The fingerprint is compared with the key the fleet
-has for the node, so a key written in the node's place is not sealed to.`,
+a holder run ` + "`fleet holders add <node> --fingerprint <what that node showed>`" + ` (admin
+sign-in). The fingerprint is compared with the key the fleet has for the node, so
+a key written in the node's place is not sealed to. ` + "`fleet holders remove <node>`" + `
+takes a node's copy away; the last holder cannot be removed.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			log, err := setupLogger()
@@ -46,6 +47,8 @@ has for the node, so a key written in the node's place is not sealed to.`,
 			return printHolders(cmd.OutOrStdout(), cfg, db)
 		},
 	}
+	cmd.AddCommand(newHolderAddCommand(), newHolderRemoveCommand())
+	return cmd
 }
 
 func printHolders(w io.Writer, cfg *config.Config, db *storage.Database) error {

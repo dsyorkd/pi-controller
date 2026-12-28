@@ -26,14 +26,21 @@ type rotationEnv struct {
 	db  *storage.Database
 }
 
-func newRotationEnv(t *testing.T) *rotationEnv {
+func newRotationEnv(t *testing.T) *rotationEnv { return newRotationEnvWith(t, nil) }
+
+// newRotationEnvWith is newRotationEnv with a change to the auth config, for example to trust a proxy.
+func newRotationEnvWith(t *testing.T, tune func(*middleware.AuthConfig)) *rotationEnv {
 	t.Helper()
 	t.Setenv("PI_CONTROLLER_ENVIRONMENT", "development")
 	log := logger.Default()
 	db, err := storage.New(&storage.Config{Path: filepath.Join(t.TempDir(), "pi.db"), MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error"}, log)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
-	am, err := middleware.NewAuthManager(middleware.DefaultAuthConfig(), log)
+	ac := middleware.DefaultAuthConfig()
+	if tune != nil {
+		tune(ac)
+	}
+	am, err := middleware.NewAuthManager(ac, log)
 	require.NoError(t, err)
 	srv := New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s", AuthEnabled: true}, log, db, WithAuthManager(am))
 	_, err = services.NewAuthService(db, am, log).EnsureAdmin(rotationPassword)

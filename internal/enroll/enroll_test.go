@@ -67,6 +67,14 @@ func TestPinnedTLSConfig(t *testing.T) {
 // uses, installing under a temporary root.
 func runInstaller(t *testing.T, root, joinExit string, args ...string) (string, error) {
 	t.Helper()
+	return runInstallerWithDigest(t, root, joinExit, "good", args...)
+}
+
+// runInstallerWithDigest also sets what the stand-in control plane says about the binary's checksum: "good" (the
+// real one), "none" (an older control plane that answers 404 for the .sha256), "error" (it answers 500),
+// "unreachable" (the request fails) or a made-up value.
+func runInstallerWithDigest(t *testing.T, root, joinExit, digest string, args ...string) (string, error) {
+	t.Helper()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
@@ -78,8 +86,19 @@ func runInstaller(t *testing.T, root, joinExit string, args ...string) (string, 
 		"systemctl": `echo "systemctl $*" >>"$CALLS"`,
 		// Writes a fake pi binary wherever -o points.
 		"curl": `echo "curl $*" >>"$CALLS"
+for url; do :; done
 while [ "$1" != -o ]; do shift; done
-printf '#!/bin/sh\n[ "$1" = version ] && exit 0\necho "pi $* token=$PI_JOIN_TOKEN" >>"$CALLS"\nexit %s\n' "$JOIN_EXIT" >"$2"`,
+case "$url" in
+*.sha256)
+	case "$DIGEST" in
+	none) printf 404 ;;
+	error) printf 500 ;;
+	unreachable) exit 7 ;;
+	good) echo "$(sha256sum "$PI_INSTALL_ROOT/usr/local/bin/pi.new" | cut -d' ' -f1)  pi" >"$2"; printf 200 ;;
+	*) echo "$DIGEST  pi" >"$2"; printf 200 ;;
+	esac ;;
+*) printf '#!/bin/sh\n[ "$1" = version ] && exit 0\necho "pi $* token=$PI_JOIN_TOKEN" >>"$CALLS"\nexit %s\n' "$JOIN_EXIT" >"$2" ;;
+esac`,
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(stubs, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
 	}
@@ -88,7 +107,7 @@ printf '#!/bin/sh\n[ "$1" = version ] && exit 0\necho "pi $* token=$PI_JOIN_TOKE
 	cmd.Stdin = strings.NewReader(string(Script))
 	cmd.Env = []string{
 		"PATH=" + stubs + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"PI_INSTALL_ROOT=" + root, "CALLS=" + calls, "JOIN_EXIT=" + joinExit,
+		"PI_INSTALL_ROOT=" + root, "CALLS=" + calls, "JOIN_EXIT=" + joinExit, "DIGEST=" + digest,
 	}
 	out, err := cmd.CombinedOutput()
 	log, _ := os.ReadFile(calls)
@@ -142,4 +161,49 @@ func TestInstallScriptRefusals(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, out, "serves the API and UI")
 	assert.NotContains(t, out, "curl ")
+}
+
+func TestInstallScriptComparesTheBinaryWithTheControlPlanesChecksum(t *testing.T) {
+	root := t.TempDir()
+	out, err := runInstaller(t, root, "0", "--server", "https://cp.lan:8080", "--token", "pij_1")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "/download/pi-linux-arm64.sha256")
+	assert.NotContains(t, out, "no checksum")
+	assert.NoFileExists(t, filepath.Join(root, "usr/local/bin/pi.new.sha256"))
+}
+
+func TestInstallScriptRefusesABinaryThatDoesNotMatch(t *testing.T) {
+	root := t.TempDir()
+	out, err := runInstallerWithDigest(t, root, "0", strings.Repeat("0", 64), "--server", "https://cp.lan:8080", "--token", "pij_1")
+	require.Error(t, err)
+	assert.Contains(t, out, "does not match the checksum")
+	assert.NotContains(t, out, "token=pij_1", "it never got as far as joining")
+	for _, path := range []string{"usr/local/bin/pi", "usr/local/bin/pi.new", "usr/local/bin/pi.new.sha256", "etc/pi/pi.yaml"} {
+		assert.NoFileExists(t, filepath.Join(root, path))
+	}
+
+	out, err = runInstallerWithDigest(t, t.TempDir(), "0", "not-a-digest", "--server", "https://cp.lan:8080", "--token", "pij_1")
+	require.Error(t, err)
+	assert.Contains(t, out, "not a SHA-256")
+}
+
+func TestInstallScriptStillWorksWithAnOlderControlPlaneThatHasNoChecksum(t *testing.T) {
+	root := t.TempDir()
+	out, err := runInstallerWithDigest(t, root, "0", "none", "--server", "https://cp.lan:8080", "--token", "pij_1")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Warning: the control plane gave no checksum")
+	assert.FileExists(t, filepath.Join(root, "usr/local/bin/pi"))
+}
+
+func TestInstallScriptOnlyANotFoundMeansAnOlderControlPlane(t *testing.T) {
+	for _, digest := range []string{"error", "unreachable"} {
+		root := t.TempDir()
+		out, err := runInstallerWithDigest(t, root, "0", digest, "--server", "https://cp.lan:8080", "--token", "pij_1")
+		require.Error(t, err, digest)
+		assert.NotContains(t, out, "no checksum", digest)
+		assert.NotContains(t, out, "token=pij_1", digest+": it never got as far as joining")
+		for _, path := range []string{"usr/local/bin/pi", "usr/local/bin/pi.new", "usr/local/bin/pi.new.sha256", "etc/pi/pi.yaml"} {
+			assert.NoFileExists(t, filepath.Join(root, path), digest)
+		}
+	}
 }

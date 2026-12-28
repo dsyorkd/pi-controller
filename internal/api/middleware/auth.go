@@ -116,6 +116,9 @@ type AuthManager struct {
 
 	mu     sync.RWMutex
 	secret []byte
+	// verifyOnly are further keys that tokens are accepted under but never signed with, while the signing key is
+	// being changed.
+	verifyOnly [][]byte
 
 	sessionCheck SessionCheck
 	ready        func() bool
@@ -191,12 +194,37 @@ func (am *AuthManager) signingSecret() []byte {
 	return am.secret
 }
 
+// verifyKeys returns the signing key first, then the keys that are only accepted.
+func (am *AuthManager) verifyKeys() [][]byte {
+	am.mu.RLock()
+	defer am.mu.RUnlock()
+	return append([][]byte{am.secret}, am.verifyOnly...)
+}
+
 // SetSecret replaces the signing secret, for example when the fleet shares one
 // key. Tokens signed with the old secret stop working.
-func (am *AuthManager) SetSecret(secret []byte) {
+func (am *AuthManager) SetSecret(secret []byte) { am.SetKeys(secret) }
+
+// SetKeys signs with sign from now on and accepts tokens signed with sign or with any of acceptAlso. It is how the
+// signing key is changed without signing everyone out at once: the old key goes in acceptAlso until it retires.
+func (am *AuthManager) SetKeys(sign []byte, acceptAlso ...[]byte) {
+	more := make([][]byte, 0, len(acceptAlso))
+	for _, k := range acceptAlso {
+		more = append(more, append([]byte(nil), k...))
+	}
 	am.mu.Lock()
-	am.secret = append([]byte(nil), secret...)
+	am.secret = append([]byte(nil), sign...)
+	am.verifyOnly = more
 	am.mu.Unlock()
+}
+
+// Keys returns the signing key and the keys accepted besides it, as copies.
+func (am *AuthManager) Keys() (sign []byte, acceptAlso [][]byte) {
+	k := am.verifyKeys()
+	for i := range k {
+		k[i] = append([]byte(nil), k[i]...)
+	}
+	return k[0], k[1:]
 }
 
 // NewAuthManager creates a new authentication manager
@@ -336,11 +364,17 @@ func (am *AuthManager) GenerateSessionTokenFor(userID, username, role, tokenType
 
 // ValidateToken validates a JWT token and returns claims
 func (am *AuthManager) ValidateToken(tokenString string) (*JWTClaims, error) {
-	// Parse token with validation
-	token, err := jwt.ParseWithClaims(tokenString, &JWTClaims{}, func(token *jwt.Token) (interface{}, error) {
-		return am.signingSecret(), nil
-	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired(), jwt.WithIssuer("pi-controller"))
-
+	// Parse token with validation: under the signing key, then under any key that is only accepted.
+	var token *jwt.Token
+	var err error
+	for _, key := range am.verifyKeys() {
+		token, err = jwt.ParseWithClaims(tokenString, &JWTClaims{}, func(token *jwt.Token) (interface{}, error) {
+			return key, nil
+		}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired(), jwt.WithIssuer("pi-controller"))
+		if err == nil || !errors.Is(err, jwt.ErrTokenSignatureInvalid) {
+			break
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse token: %w", err)
 	}
@@ -479,7 +513,13 @@ func (am *AuthManager) Auth() gin.HandlerFunc {
 // secureTransport reports whether the request arrived over TLS, or whether TLS
 // is not required. X-Forwarded-Proto is believed only from a trusted proxy.
 func (am *AuthManager) secureTransport(c *gin.Context) bool {
-	if !am.config.RequireHTTPS || c.Request.TLS != nil {
+	return !am.config.RequireHTTPS || am.ViaHTTPS(c)
+}
+
+// ViaHTTPS reports whether the request arrived over TLS, directly or through a trusted proxy that says so. Anyone else
+// can send X-Forwarded-Proto with any value, so it is believed only from the configured proxies.
+func (am *AuthManager) ViaHTTPS(c *gin.Context) bool {
+	if c.Request.TLS != nil {
 		return true
 	}
 	if c.Request.Header.Get("X-Forwarded-Proto") != "https" {

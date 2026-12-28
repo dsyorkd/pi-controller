@@ -57,6 +57,7 @@ func collectNetworkInfo(fs netFS) (*pb.GetNetworkInfoResponse, error) {
 	resp.DefaultGateway, resp.DefaultGatewayInterface = parseDefaultRoute(fs)
 	resp.DnsServers = parseResolvConf(fs)
 	resp.Neighbors = parseARP(fs)
+	resp.Routes = networkRoutes(fs)
 	return resp, nil
 }
 

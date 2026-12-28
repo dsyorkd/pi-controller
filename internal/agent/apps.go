@@ -18,12 +18,13 @@ import (
 )
 
 const (
-	dockerInstallScriptURL = "https://get.docker.com"
-	appOperationTimeout    = 20 * time.Minute
+	appOperationTimeout = 20 * time.Minute
 	// portLabel records the app's main port on its container, so status can report it later.
 	portLabel = "pi-controller.web-port"
 	// bindLabel records the address a monitoring app listens on ("all" for every interface).
 	bindLabel = "pi-controller.bind"
+	// extraPortLabel records a second port (Gitea's SSH port) for the apps that have one.
+	extraPortLabel = "pi-controller.extra-port"
 )
 
 // AppManager deploys and removes catalog apps as Docker containers. Deploy and
@@ -31,9 +32,11 @@ const (
 type AppManager struct {
 	logger  logger.Interface
 	runner  CommandRunner
-	fetch   func(ctx context.Context, url string) ([]byte, error)
+	script  func(name string) ([]byte, error)
 	dataDir string // root for app data, one directory per app
 	timeout time.Duration
+	// units runs the Docker install script in a unit of its own, when this node has systemd.
+	units installUnits
 	// k3sBinary is where K3s would be installed; its presence reserves K3s's ports.
 	k3sBinary string
 
@@ -45,6 +48,10 @@ type AppManager struct {
 	failure map[string]string
 	keptAt  map[string]string // where the last deploy moved an app's earlier data, so a status can say where it is
 	done    chan struct{}
+
+	// siteURL and setupPoll let tests point the first-time setup step at a fake site.
+	siteURL   func(port int) string
+	setupPoll time.Duration
 }
 
 // NewAppManager creates a manager that uses the real shell and filesystem.
@@ -52,12 +59,14 @@ func NewAppManager(log logger.Interface) *AppManager {
 	return &AppManager{
 		logger:    log.WithField("component", "apps"),
 		runner:    execRunner{},
-		fetch:     httpFetch,
+		script:    installScript,
 		dataDir:   "/var/lib/pi-agent/apps",
 		timeout:   appOperationTimeout,
+		units:     defaultInstallUnits,
 		k3sBinary: DefaultK3sPaths().Binary,
 		busy:      map[string]pb.AppPhase{},
 		failure:   map[string]string{},
+		setupPoll: setupPoll,
 		keptAt:    map[string]string{},
 	}
 }
@@ -150,7 +159,7 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	delete(m.failure, spec.name)
 	m.done = make(chan struct{})
 	started = true
-	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done, endInstaller)
+	go m.runDeploy(spec, appDir, args, env, cmd, web, m.done, endInstaller, spec.beforeRun(settings, appDir), spec.finisher(settings))
 	return nil
 }
 
@@ -184,16 +193,27 @@ func (m *AppManager) exists(spec *appSpec) (bool, error) {
 	if err == nil {
 		return true, nil
 	}
-	if errors.Is(err, exec.ErrNotFound) || strings.Contains(string(out), "No such") {
+	if errors.Is(err, exec.ErrNotFound) || strings.Contains(strings.ToLower(string(out)), "no such") {
 		return false, nil
 	}
 	return false, fmt.Errorf("could not check whether %s is deployed: %w", spec.name, err)
 }
 
-func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}, endInstaller func()) {
+func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []string, web int, done chan struct{}, endInstaller func(), before func() error, finish func(context.Context, *AppManager, int) error) {
 	defer close(done)
 	defer endInstaller()
-	err := m.deploy(spec, appDir, args, env, cmd, web)
+	err := m.deploy(spec, appDir, args, env, cmd, web, before)
+	if err == nil && finish != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
+		if ferr := finish(ctx, m, web); ferr != nil {
+			// The container runs, so the phase stays running; the message says what is left to do.
+			err = nil
+			m.mu.Lock()
+			m.failure[spec.name] = "The app is running but its first-time setup was not finished by Pi Controller: " + ferr.Error() + ". Finish it yourself right away."
+			m.mu.Unlock()
+		}
+		cancel()
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -206,7 +226,7 @@ func (m *AppManager) runDeploy(spec *appSpec, appDir string, args, env, cmd []st
 	m.logger.WithField("app", spec.name).Info("App deployed")
 }
 
-func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []string, web int) error {
+func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []string, web int, before func() error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 	defer cancel()
 
@@ -215,6 +235,11 @@ func (m *AppManager) deploy(spec *appSpec, appDir string, args, env, cmd []strin
 	}
 	if err := os.MkdirAll(appDir, 0o750); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
+	}
+	if before != nil {
+		if err := before(); err != nil {
+			return fmt.Errorf("prepare folders: %w", err)
+		}
 	}
 	if spec.uid != 0 {
 		// The container runs as an ordinary user, so it owns its data directory.
@@ -253,11 +278,15 @@ func (m *AppManager) ensureDocker(ctx context.Context) error {
 	if _, err := m.runner.Run(ctx, nil, "docker", "--version"); err == nil {
 		return nil
 	}
-	script, err := m.fetch(ctx, dockerInstallScriptURL)
+	script, err := m.script(dockerInstallScript)
 	if err != nil {
-		return fmt.Errorf("download Docker install script: %w", err)
+		return fmt.Errorf("Docker install script: %w", err)
 	}
-	f, err := os.CreateTemp("", "docker-install-*.sh")
+	dir, err := m.units.scriptDir("")
+	if err != nil {
+		return fmt.Errorf("write Docker install script: %w", err)
+	}
+	f, err := os.CreateTemp(dir, "docker-install-*.sh")
 	if err != nil {
 		return fmt.Errorf("write Docker install script: %w", err)
 	}
@@ -270,8 +299,8 @@ func (m *AppManager) ensureDocker(ctx context.Context) error {
 		return fmt.Errorf("write Docker install script: %w", werr)
 	}
 	// The Docker installer runs package managers: see withStopGrace.
-	if out, err := m.runner.Run(withStopGrace(ctx, killGraceDefault), nil, "sh", f.Name()); err != nil {
-		return fmt.Errorf("Docker install failed: %w: %s", err, tail(string(out)))
+	if out, err := m.units.run(ctx, m.runner, "docker", nil, []string{f.Name()}); err != nil {
+		return fmt.Errorf("install Docker: %w: %s", err, tail(string(out)))
 	}
 	return nil
 }
@@ -318,7 +347,7 @@ func (m *AppManager) Remove(req *pb.RemoveAppRequest) error {
 }
 
 func (m *AppManager) remove(ctx context.Context, spec *appSpec, deleteData bool) error {
-	if out, err := m.runner.Run(ctx, nil, "docker", "rm", "-f", spec.container); err != nil && !strings.Contains(string(out), "No such container") {
+	if out, err := m.runner.Run(ctx, nil, "docker", "rm", "-f", spec.container); err != nil && !strings.Contains(strings.ToLower(string(out)), "no such container") {
 		return fmt.Errorf("docker rm failed: %w: %s", err, tail(string(out)))
 	}
 	if deleteData {
@@ -378,6 +407,9 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 		web, _ = strconv.Atoi(fields[1])
 	}
 	resp.Endpoints = spec.endpoints(web)
+	if spec.endpointsExtra != nil {
+		resp.Endpoints = spec.endpointsExtra(web, m.extraPort(ctx, spec))
+	}
 	// An app deployed before the bind setting has no label and listens everywhere.
 	if len(fields) > 2 && resp.Phase == pb.AppPhase_APP_PHASE_RUNNING && resp.Message == "" {
 		if fields[2] == "all" {
@@ -388,6 +420,16 @@ func (m *AppManager) Status(ctx context.Context, name string) (*pb.GetAppStatusR
 	}
 	resp.Message = note(resp.Message)
 	return resp, nil
+}
+
+// extraPort reads the app's second port from its container's label; 0 when it has none or cannot be read.
+func (m *AppManager) extraPort(ctx context.Context, spec *appSpec) int {
+	o, err := m.runner.Run(ctx, nil, "docker", "inspect", "-f", `{{index .Config.Labels "`+extraPortLabel+`"}}`, spec.container)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(o)))
+	return n
 }
 
 // Wait blocks until the running operation finishes. It exists for tests.

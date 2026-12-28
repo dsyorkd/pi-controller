@@ -150,6 +150,9 @@ func revokeNode(db *gorm.DB, repl Replicator, id string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := deleteNodeKeys(db, repl, id); err != nil {
+		return 0, err
+	}
 	for _, r := range live {
 		raw, merr := json.Marshal(revokedRecord{ID: id, Revoked: time.Now().UTC(), Expires: r.Expires})
 		if merr != nil {
@@ -160,6 +163,30 @@ func revokeNode(db *gorm.DB, repl Replicator, id string) (int, error) {
 		}
 	}
 	return len(live), nil
+}
+
+// CertificateHolders says which node ids hold a live (not expired, not revoked) fleet certificate, and which ever had
+// one issued on record. A node the fleet has no record of, such as the first one, is in neither: the caller decides what
+// to make of it (it is a member while it is in the group).
+func CertificateHolders(db *gorm.DB) (live, ever map[string]bool, err error) {
+	all, err := loadIssued(db)
+	if err != nil {
+		return nil, nil, err
+	}
+	live, ever = map[string]bool{}, map[string]bool{}
+	for _, r := range all {
+		ever[r.ID] = true
+	}
+	for id := range ever {
+		l, lerr := liveIssued(db, id)
+		if lerr != nil {
+			return nil, nil, lerr
+		}
+		if len(l) > 0 {
+			live[id] = true
+		}
+	}
+	return live, ever, nil
 }
 
 // Issued lists the fleet certificates issued so far for a node id (live ones).

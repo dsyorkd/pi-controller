@@ -15,7 +15,7 @@ import (
 func TestTheSurvivorOfALostMajorityCanBeRecovered(t *testing.T) {
 	a, b, c := threeNodes(t, 18880)
 	leader := waitLeader(t, a, b, c)
-	require.NoError(t, leader.node.Apply(Command{Type: CmdSetSetting, Key: "kept", Value: "yes"}, 5*time.Second))
+	mustApply(t, leader, Command{Type: CmdSetSetting, Key: "kept", Value: "yes"})
 	survivor := a
 	for _, m := range []*member{a, b, c} {
 		m := m
@@ -29,7 +29,7 @@ func TestTheSurvivorOfALostMajorityCanBeRecovered(t *testing.T) {
 	raftDir := filepath.Join(survivor.dir, "raft")
 	require.NoError(t, Recover(raftDir, survivor.id, survivor.addr, survivor.store))
 
-	n, err := Start(Config{ID: survivor.id, Addr: survivor.addr, DataDir: raftDir, Store: survivor.store, Fast: true})
+	n, err := Start(Config{ID: survivor.id, Addr: survivor.addr, DataDir: raftDir, Store: survivor.store, Fast: true, PlaintextForTests: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	survivor.node = n

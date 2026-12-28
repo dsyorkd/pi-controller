@@ -101,7 +101,7 @@ func (s *JoinService) ListRequests() ([]models.JoinRequest, error) {
 		return nil, errors.Wrap(err, "failed to list join requests")
 	}
 	for i := range out {
-		out[i].ReplacesNode = s.replacesNode(s.db.DB(), out[i].MACAddress, out[i].AgentCertFingerprint)
+		out[i].ReplacesNode = s.replacesNode(s.db.DB(), out[i].MACAddress, out[i].Name, out[i].AgentCertFingerprint)
 	}
 	return out, nil
 }
@@ -149,7 +149,7 @@ func (s *JoinService) ApproveRequest(id uint, replace bool) (*Approval, error) {
 		return nil, err
 	}
 	var node *models.Node
-	var fingerprint string
+	var fingerprint, oldMAC string
 	isNew := false
 	err = s.db.DB().Transaction(func(tx *gorm.DB) error {
 		jr, err := s.pendingRequest(tx, id)
@@ -157,15 +157,19 @@ func (s *JoinService) ApproveRequest(id uint, replace bool) (*Approval, error) {
 			return err
 		}
 		fingerprint = jr.AgentCertFingerprint
-		node, isNew, err = upsertNode(tx, JoinRequest{
+		node, isNew, oldMAC, err = upsertNodeWas(tx, JoinRequest{
 			Name: jr.Name, IPAddress: jr.IPAddress, MACAddress: jr.MACAddress, Architecture: jr.Architecture,
 			Model: jr.Model, SerialNumber: jr.SerialNumber, CPUCores: jr.CPUCores, Memory: jr.Memory, Replace: replace,
+			ReplaceByName: replace,
 		}, agentToken)
 		if err != nil {
 			return err
 		}
-		res := tx.Model(&models.JoinRequest{}).Where("id = ? AND status = ?", id, models.JoinRequestPending).
-			Updates(map[string]interface{}{"status": models.JoinRequestApproved, "node_id": node.ID, "agent_token": agentToken})
+		approved := map[string]interface{}{"status": models.JoinRequestApproved, "node_id": node.ID, "agent_token": agentToken}
+		if err := models.SealColumns("join_requests", id, approved, "agent_token"); err != nil {
+			return err
+		}
+		res := tx.Model(&models.JoinRequest{}).Where("id = ? AND status = ?", id, models.JoinRequestPending).Updates(approved)
 		if res.Error != nil {
 			return res.Error
 		}
@@ -177,17 +181,28 @@ func (s *JoinService) ApproveRequest(id uint, replace bool) (*Approval, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.forgetOldMAC(oldMAC); err != nil {
+		return nil, err
+	}
 	cleared, err := s.recordPin(node.ID, fingerprint, !isNew)
 	if err != nil {
 		return nil, err
 	}
-	s.log.WithFields(map[string]interface{}{"request_id": id, "node_id": node.ID, "node": node.Name, "replaced": replace && !isNew}).Info("Join request approved")
+	s.log.WithFields(map[string]interface{}{"request_id": id, "node_id": node.ID, "node": node.Name, "replaced": replace && !isNew, "new_mac": oldMAC != ""}).Info("Join request approved")
 	if isNew {
 		s.publish(TopicNodes, EventNodeCreated, node)
 	} else {
 		s.publish(TopicNodes, EventNodeUpdated, node)
 	}
 	return &Approval{Node: node, PinCleared: cleared}, nil
+}
+
+// forgetOldMAC drops what was kept for the old MAC address of a node taken over by name (its agent certificate pin).
+func (s *JoinService) forgetOldMAC(oldMAC string) error {
+	if oldMAC == "" || s.pins == nil {
+		return nil
+	}
+	return s.pins.ForgetMAC(oldMAC)
 }
 
 // Deny rejects a request.

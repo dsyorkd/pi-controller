@@ -10,6 +10,7 @@ import (
 
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/storage"
 )
 
 // Sessions make a sign-in something the controller can end by itself.
@@ -52,7 +53,9 @@ func (s *AuthService) newSession(user *models.User) (*models.Session, error) {
 		ID: id, Username: user.Username, CurrentJTI: jti,
 		CreatedAt: now, LastUsedAt: now, ExpiresAt: now.Add(s.tokens.RefreshTokenTTL()),
 	}
-	db := s.db.DB()
+	// A sign-in lost to a power cut only means signing in again, so it skips the
+	// disk sync that would make every sign-in wait for a slow disk.
+	db := storage.Relaxed(s.db.DB())
 	if err := db.Create(sess).Error; err != nil {
 		return nil, err
 	}
@@ -63,7 +66,7 @@ func (s *AuthService) newSession(user *models.User) (*models.Session, error) {
 // pruneSessions keeps the table small: ended or expired sessions go after a day, and an account keeps its newest
 // maxSessionsPerUser. Failing to prune is logged, never a reason to refuse a sign-in.
 func (s *AuthService) pruneSessions(username string, now time.Time) {
-	db := s.db.DB()
+	db := storage.Relaxed(s.db.DB())
 	cut := now.Add(-keepEndedSessionFor)
 	if err := db.Where("username = ? AND (expires_at < ? OR revoked_at < ?)", username, cut, cut).Delete(&models.Session{}).Error; err != nil {
 		s.log.WithError(err).Warn("Failed to prune old sessions")
@@ -158,6 +161,23 @@ func (s *AuthService) EndSession(username, sessionID string, id uint) error {
 	now := time.Now().UTC()
 	return s.db.DB().Model(&models.Session{}).Where("id = ? AND username = ? AND revoked_at IS NULL", sessionID, username).
 		Update("revoked_at", now).Error
+}
+
+// EndSessionOfRefreshToken ends the session a refresh token belongs to, whether or not it is the newest one (ending
+// a session is always the safe direction). A token that is not valid, or is not a refresh token, is ErrUnauthorized.
+func (s *AuthService) EndSessionOfRefreshToken(token string) error {
+	claims, err := s.tokens.ValidateToken(token)
+	if err != nil || claims.TokenType != middleware.TokenTypeRefresh {
+		return ErrUnauthorized
+	}
+	user, err := s.accountFor(claims)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrUnauthorized) {
+			return ErrUnauthorized
+		}
+		return err
+	}
+	return s.EndSession(user.Username, claims.SessionID, user.ID)
 }
 
 // endAllSessions marks every session of an account ended (the token version bump already refuses their tokens).

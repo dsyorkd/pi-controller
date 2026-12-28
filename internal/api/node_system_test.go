@@ -35,9 +35,13 @@ type fakeSystemAgent struct {
 	calls       []string
 	jobState    string
 	jobErr      string
+	lastLogs    *pb.GetLogsRequest
 	lastChange  *pb.SystemChange // the change the node was last asked to plan or apply
 	power       *fakePower       // when set, what the node says about a restart
 	format      *fakeFormat      // when set, the node's one data disk
+	part        *fakePartition   // when set, the node's partition changes
+	lvm         *fakeLvm         // when set, the node's LVM changes
+	raid        *fakeRaid        // when set, the node's RAID changes
 	manyBans    bool             // the fail2ban jail has more bans than the view lists
 	zeroSensors bool             // the sensors have readings of exactly zero
 }
@@ -168,6 +172,14 @@ func (f *fakeSystemAgent) PiConfigAction(_ context.Context, _ *models.Node, req 
 	return &pb.PiConfigView{Supported: true, State: "staged", Diff: []string{"+ dtparam=i2c_arm=on"}}, nil
 }
 
+func (f *fakeSystemAgent) GetWifi(context.Context, *models.Node) (*pb.WifiView, error) {
+	f.calls = append(f.calls, "wifi")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.WifiView{Supported: true, RadioEnabled: true, Devices: []*pb.WifiDevice{{Name: "wlan0", State: "connected", Connection: "Home", Ssid: "Home"}}}, nil
+}
+
 func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlResponse, error) {
 	f.calls = append(f.calls, "sysctl")
 	if f.err != nil {
@@ -184,6 +196,94 @@ func (f *fakeSystemAgent) Sysctl(context.Context, *models.Node) (*pb.GetSysctlRe
 	return &pb.GetSysctlResponse{CanChange: true, Keys: keys}, nil
 }
 
+func (f *fakeSystemAgent) Hosts(context.Context, *models.Node) (*pb.GetHostsResponse, error) {
+	f.calls = append(f.calls, "hosts")
+	return &pb.GetHostsResponse{Known: true, CanChange: true, Hostname: "pi-01", Entries: []*pb.HostsEntry{{Ip: "10.0.0.9", Names: []string{"nas.lan"}, Line: 3, Ours: true}}}, nil
+}
+
+func (f *fakeSystemAgent) NetworkInfo(context.Context, *models.Node) (*pb.GetNetworkInfoResponse, error) {
+	return &pb.GetNetworkInfoResponse{Routes: []*pb.NetworkRoute{{Dest: "10.20.0.0/16", Gateway: "192.168.4.1", Interface: "eth0", Metric: 100}}}, nil
+}
+
+func (f *fakeSystemAgent) Swap(context.Context, *models.Node) (*pb.GetSwapResponse, error) {
+	f.calls = append(f.calls, "swap")
+	return &pb.GetSwapResponse{MemoryKb: 1 << 20, CanChange: true, FsType: "ext4", Devices: []*pb.SwapDevice{{Name: "/dev/zram0", Kind: "partition", SizeKb: 1024, Zram: true}}}, nil
+}
+
+func (f *fakeSystemAgent) Locale(context.Context, *models.Node) (*pb.GetLocaleResponse, error) {
+	f.calls = append(f.calls, "locale")
+	return &pb.GetLocaleResponse{Known: true, CanChange: true, Lang: "en_GB.UTF-8", Keymap: "uk", Locales: []string{"C.utf8", "en_GB.utf8"}, Keymaps: []string{"de", "uk"}}, nil
+}
+
+func (f *fakeSystemAgent) Modules(context.Context, *models.Node) (*pb.GetModulesResponse, error) {
+	f.calls = append(f.calls, "modules")
+	return &pb.GetModulesResponse{Known: true, CanChange: true, Loaded: []*pb.ModuleInfo{{Name: "dummy", SizeBytes: 16384}}}, nil
+}
+
+func (f *fakeSystemAgent) Certificates(context.Context, *models.Node) (*pb.GetCertificatesResponse, error) {
+	f.calls = append(f.calls, "certificates")
+	return &pb.GetCertificatesResponse{Known: true, Tool: "update-ca-certificates", CanChange: true, Anchors: []*pb.CertAnchor{{File: "pictl-0123456789abcdef.crt", Subject: "CN=Home CA", Ours: true}}}, nil
+}
+
+func (f *fakeSystemAgent) Processes(context.Context, *models.Node) (*pb.GetProcessesResponse, error) {
+	f.calls = append(f.calls, "processes")
+	return &pb.GetProcessesResponse{Known: true, Total: 1, Processes: []*pb.ProcessInfo{{Pid: 1, User: "root", Name: "systemd", Cmdline: "/sbin/init"}}}, nil
+}
+
+func (f *fakeSystemAgent) StorageLayout(context.Context, *models.Node) (*pb.GetStorageLayoutResponse, error) {
+	f.calls = append(f.calls, "storage-layout")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetStorageLayoutResponse{Disks: []*pb.StorageDisk{{Path: "/dev/sda", SizeBytes: 1 << 30, Table: "gpt", TableKnown: true}}, RaidKnown: true}, nil
+}
+
+func (f *fakeSystemAgent) Firmware(context.Context, *models.Node) (*pb.GetFirmwareResponse, error) {
+	f.calls = append(f.calls, "firmware")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetFirmwareResponse{Platform: "x86-uefi", BiosVendor: "American Megatrends", BiosVersion: "F.42"}, nil
+}
+
+func (f *fakeSystemAgent) AccessControl(context.Context, *models.Node) (*pb.GetAccessControlResponse, error) {
+	f.calls = append(f.calls, "access-control")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetAccessControlResponse{Active: "apparmor", LsmKnown: true, Lsms: []string{"apparmor"}, Apparmor: &pb.AppArmorState{Present: true, Known: true}}, nil
+}
+
+func (f *fakeSystemAgent) Devices(context.Context, *models.Node) (*pb.GetDevicesResponse, error) {
+	f.calls = append(f.calls, "devices")
+	return &pb.GetDevicesResponse{UsbKnown: true, PciKnown: true, Usb: []*pb.UsbDevice{{Path: "1-1", VendorId: "0bda", ProductId: "8153", Product: "USB Ethernet"}}}, nil
+}
+
+func (f *fakeSystemAgent) Accounts(context.Context, *models.Node) (*pb.GetAccountsResponse, error) {
+	f.calls = append(f.calls, "accounts")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetAccountsResponse{Known: true, CanChange: true, SudoGroup: "sudo", Users: []*pb.AccountUser{{Name: "pi", Uid: 1000, Password: "set"}}}, nil
+}
+
+func (f *fakeSystemAgent) Jobs(context.Context, *models.Node) (*pb.GetJobsResponse, error) {
+	f.calls = append(f.calls, "jobs")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetJobsResponse{TimersKnown: true, CronKnown: true, Timers: []*pb.JobTimer{{Unit: "backup.timer", NextUnix: 1798000000}}}, nil
+}
+
+func (f *fakeSystemAgent) Logs(_ context.Context, _ *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error) {
+	f.calls = append(f.calls, "logs")
+	f.lastLogs = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetLogsResponse{Scanned: 1, Entries: []*pb.LogEntry{{Priority: 0, Source: "kernel", Message: "panic"}}}, nil
+}
+
 func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecurityResponse, error) {
 	f.calls = append(f.calls, "security")
 	if f.err != nil {
@@ -191,6 +291,7 @@ func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecuri
 	}
 	banned := []string{"203.0.113.7"}
 	var truncated bool
+	banSeconds := int64(600)
 	if f.manyBans { // a jail with more bans than the view lists: the first 100 only
 		truncated = true
 		banned = nil
@@ -208,10 +309,14 @@ func (f *fakeSystemAgent) Security(context.Context, *models.Node) (*pb.GetSecuri
 			if !f.manyBans {
 				banned = nil
 			}
+		case "fail2ban_set":
+			if n, err := strconv.ParseInt(c.JailValue, 10, 64); err == nil && c.JailSetting == "bantime" {
+				banSeconds = n
+			}
 		}
 	}
 	return &pb.GetSecurityResponse{AutoUpdates: &pb.SecurityAutoUpdates{Tool: "unattended-upgrades", Installed: true, Enabled: true, Known: true},
-		Fail2Ban: &pb.SecurityFail2Ban{Installed: true, Active: true, Known: true, Jails: []*pb.SecurityJail{{Name: "sshd", BannedIps: banned, BannedTruncated: truncated}}},
+		Fail2Ban: &pb.SecurityFail2Ban{Installed: true, Active: true, Known: true, Jails: []*pb.SecurityJail{{Name: "sshd", BannedIps: banned, BannedTruncated: truncated, BanSeconds: banSeconds, FindSeconds: 600, MaxRetry: 5, SettingsKnown: true}}},
 		Accounts: []*pb.SecurityAccount{{Name: "pi", Uid: 1000, CanLogin: true, State: "ok", NeverExpires: true}}, AccountsKnown: true,
 		Warnings: []string{"the account test has an empty password"}}, nil
 }
@@ -424,6 +529,8 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/bootline", "viewer", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/bootline", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/wifi", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/wifi", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/piconfig", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/piconfig", "viewer", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/piconfig", "operator", http.StatusForbidden},
@@ -431,6 +538,35 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/security", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/security", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sensors", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/accounts", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/accounts", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/swap", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/swap", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/locale", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/locale", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/modules", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/modules", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/certificates", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/certificates", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/processes", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/processes", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/devices", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/devices", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/firmware", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/firmware", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/storage-layout", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/storage-layout", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/access-control", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/access-control", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/disks/partition/plan", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/disks/partition/plan", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/disks/partition", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/disks/partition", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/hosts", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/hosts", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/jobs", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/logs", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/logs", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/sysctl", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/ssh", "operator", http.StatusForbidden},
@@ -459,6 +595,11 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"GET", "/api/v1/nodes/1/system/actions", "admin", http.StatusOK},
 	} {
 		assert.Equal(t, c.want, post(srv, c.method, c.path, tokens[c.role], "").Code, c.method+" "+c.path+" as "+c.role)
+	}
+	for _, read := range []string{"network"} {
+		for role, want := range map[string]int{"viewer": http.StatusForbidden, "operator": http.StatusForbidden, "admin": http.StatusOK} {
+			assert.Equal(t, want, post(srv, "GET", "/api/v1/nodes/1/system/"+read, tokens[role], "").Code, read+" as "+role)
+		}
 	}
 	assert.Equal(t, []string{"restart nginx.service"}, agent.calls, "only the admin's request reached the agent")
 }
@@ -937,6 +1078,21 @@ func TestAutomaticUpdatesCanBePlannedAndABadValueIsRefused(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"security","security_action":"auto_updates","security_enabled":"`+strings.Repeat("y", 300)+`"}`).Code)
 }
 
+func TestJailSettingsCarryTheNumberAreVerifiedAndRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"security","security_action":"fail2ban_set","security_jail":"sshd","jail_setting":"bantime","jail_value":"86400"}`
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+	require.NotNil(t, agent.lastChange)
+	assert.Equal(t, "bantime", agent.lastChange.JailSetting)
+	assert.Equal(t, "86400", agent.lastChange.JailValue)
+	var act models.NodeAction
+	require.NoError(t, db.DB().Order("id desc").First(&act).Error)
+	assert.Equal(t, "set bantime in sshd to 86400", act.Target)
+}
+
 func TestBanningAndLettingBackInAnAddressCarriesTheJailAndIsRecorded(t *testing.T) {
 	for _, tc := range []struct{ action, ip, target string }{
 		{"fail2ban_ban", "203.0.113.50", "ban 203.0.113.50 in sshd"},
@@ -1043,6 +1199,191 @@ func TestAKernelSettingChangeCarriesTheKeyTheValueAndTheConfirmedWarning(t *test
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"sysctl","sysctl_action":"set","sysctl_key":"vm.swappiness","sysctl_value":"1\n2"}`).Code)
 }
 
+func TestTheAccountsViewIsAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/accounts", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"name":"pi"`)
+	assert.Equal(t, []string{"accounts"}, agent.calls)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "reading is not an action")
+}
+
+func TestTheHostsViewIsAdminOnlyAndAHostsChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/hosts", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"nas.lan"`)
+	body := `{"kind":"hosts","hosts_action":"add","hosts_ip":"10.0.0.9","hosts_names":["nas.lan","nas"]}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "add", c.HostsAction)
+	assert.Equal(t, "10.0.0.9", c.HostsIp)
+	assert.Equal(t, []string{"nas.lan", "nas"}, c.HostsNames)
+	many := `{"kind":"hosts","hosts_action":"add","hosts_ip":"10.0.0.9","hosts_names":["a","b","c","d","e","f","g","h","i","j","k"]}`
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", many).Code)
+}
+
+func TestTheSwapViewIsAdminOnlyAndASwapChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/swap", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "zram0")
+	body := `{"kind":"swap","swap_action":"create_file","swap_mb":512}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "create_file", c.SwapAction)
+	assert.EqualValues(t, 512, c.SwapMb)
+}
+
+func TestTheNetworkViewListsInterfacesAndRoutes(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	body := rawCall(srv, "GET", "/api/v1/nodes/1/system/network", "", "").Body.String()
+	assert.Contains(t, body, "10.20.0.0/16")
+}
+
+func TestASelfTestChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"smart","smart_action":"start_long","smart_dev":"/dev/sda"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	require.NotNil(t, agent.lastChange)
+	assert.Equal(t, "start_long", agent.lastChange.SmartAction)
+	assert.Equal(t, "/dev/sda", agent.lastChange.SmartDev)
+}
+
+func TestAWatchdogChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"watchdog","watchdog_action":"set","watchdog_seconds":15}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	require.NotNil(t, agent.lastChange)
+	assert.Equal(t, "set", agent.lastChange.WatchdogAction)
+	assert.EqualValues(t, 15, agent.lastChange.WatchdogSeconds)
+}
+
+func TestTheLocaleViewIsAdminOnlyAndALocaleChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/locale", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "en_GB.UTF-8")
+	body := `{"kind":"locale","locale_action":"set_keymap","locale_name":"de"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "set_keymap", c.LocaleAction)
+	assert.Equal(t, "de", c.LocaleName)
+}
+
+func TestTheModulesViewIsAdminOnlyAndAModuleChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/modules", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "dummy")
+	body := `{"kind":"module","module_action":"load","module_name":"dummy"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "load", c.ModuleAction)
+	assert.Equal(t, "dummy", c.ModuleName)
+}
+
+func TestTheCertificatesViewIsAdminOnlyAndACertificateChangeCarriesItsFields(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/certificates", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "Home CA")
+	body := `{"kind":"certificate","cert_action":"remove","cert_fingerprint":"` + strings.Repeat("ab", 32) + `"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "remove", c.CertAction)
+	assert.Equal(t, strings.Repeat("ab", 32), c.CertFingerprint)
+}
+
+func TestTheProcessesViewIsAdminOnly(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/processes", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "systemd")
+}
+
+func TestTheStorageLayoutViewIsAdminOnly(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/storage-layout", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "/dev/sda")
+}
+
+func TestTheFirmwareViewIsAdminOnly(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/firmware", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "F.42")
+}
+
+func TestTheAccessControlViewIsAdminOnly(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/access-control", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "apparmor")
+}
+
+func TestTheDevicesViewIsAdminOnly(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/devices", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "USB Ethernet")
+}
+
+func TestAnAccountChangeCarriesItsFieldsAndIsRecordedWithoutAnythingSecret(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"account","account_action":"create_user","account_name":"ana","account_comment":"Ana Lyst","account_groups":["devs"],"account_shell":"/bin/bash","account_sudo":"yes","ack_risk":true}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "create_user", c.AccountAction)
+	assert.Equal(t, "ana", c.AccountName)
+	assert.Equal(t, "Ana Lyst", c.AccountComment)
+	assert.Equal(t, []string{"devs"}, c.AccountGroups)
+	assert.Equal(t, "/bin/bash", c.AccountShell)
+	assert.Equal(t, "yes", c.AccountSudo)
+	assert.True(t, c.AckRisk)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "create_user ana", act.Target)
+	many := `{"kind":"account","account_action":"create_user","account_name":"ana","account_groups":["a","b","c","d","e","f","g","h","i","j","k"]}`
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", many).Code)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"account","account_action":"create_user","account_name":"a\nb"}`).Code)
+}
+
 func TestAKernelSettingTypedWithALeadingZeroOrSignIsStillSeenAsDone(t *testing.T) {
 	for _, typed := range []string{"08", "+5", " 5"} {
 		agent := &fakeSystemAgent{}
@@ -1053,6 +1394,34 @@ func TestAKernelSettingTypedWithALeadingZeroOrSignIsStillSeenAsDone(t *testing.T
 		require.Less(t, rec.Code, 300, typed+": "+rec.Body.String())
 		assert.NotContains(t, rec.Body.String(), "not ", typed)
 	}
+}
+
+func TestJobsAndLogsAreAdminOnlyReadOnlyAndNotRecorded(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/jobs", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "backup.timer")
+	rec = rawCall(srv, "GET", "/api/v1/nodes/1/system/logs?unit=ssh.service&priority=3&since=6h&boot=previous&kernel=true&text=fail&lines=50", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"priority":0`, "emergency is a real priority, not a missing one")
+	assert.Contains(t, rec.Body.String(), `"time_ms":0`)
+	l := agent.lastLogs
+	require.NotNil(t, l)
+	assert.Equal(t, "ssh.service", l.Unit)
+	assert.EqualValues(t, 3, l.Priority)
+	assert.Equal(t, "6h", l.Since)
+	assert.Equal(t, "previous", l.Boot)
+	assert.True(t, l.Kernel)
+	assert.Equal(t, "fail", l.Text)
+	assert.EqualValues(t, 50, l.Lines)
+	for _, q := range []string{"priority=9", "priority=x", "lines=0", "lines=5000", "text=a%0Ab"} {
+		assert.Equal(t, http.StatusBadRequest, rawCall(srv, "GET", "/api/v1/nodes/1/system/logs?"+q, "", "").Code, q)
+	}
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "reading is not an action")
 }
 
 func TestAReadingOfExactlyZeroIsSentNotLeftOut(t *testing.T) {
@@ -1106,4 +1475,145 @@ func TestABanPastTheFirstHundredIsNotRolledBackForNotBeingInTheShortList(t *test
 	body = `{"kind":"security","security_action":"fail2ban_unban","security_jail":"sshd","security_ip":"198.51.100.5"}`
 	rec = rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
 	assert.GreaterOrEqual(t, rec.Code, 400, "the address is still in the list, so the change did not take")
+}
+
+func TestAWifiPassphraseReachesTheNodeAndNothingElse(t *testing.T) {
+	const secret = "correct-horse-battery"
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"wifi","interface":"wlan0","wifi_action":"connect","wifi_ssid":"Cafe","wifi_passphrase":"` + secret + `"}`
+	plan := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body)
+	require.Less(t, plan.Code, 300, plan.Body.String())
+	assert.NotContains(t, plan.Body.String(), secret)
+	require.NotNil(t, agent.lastChange)
+	assert.Equal(t, secret, agent.lastChange.WifiPassphrase, "the node gets it")
+
+	apply := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes", "", body)
+	require.Less(t, apply.Code, 300, apply.Body.String())
+	assert.NotContains(t, apply.Body.String(), secret)
+
+	var rows []models.NodeAction
+	require.NoError(t, db.DB().Find(&rows).Error)
+	require.NotEmpty(t, rows)
+	for _, r := range rows {
+		assert.NotContains(t, fmt.Sprintf("%+v", r), secret, "the audit trail does not hold it")
+	}
+	assert.Equal(t, "join Cafe on wlan0", rows[0].Target)
+
+	// Printing a request never shows it either.
+	req := services.SystemChangeRequest{Kind: "wifi", WifiPassphrase: secret}
+	assert.NotContains(t, fmt.Sprintf("%v %+v %#v %s", req, req, req, req), secret)
+
+	// Too long a passphrase and a line break are refused without echoing it.
+	for _, bad := range []string{strings.Repeat("x", 129), "line\nbreak-pass"} {
+		rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"wifi","interface":"wlan0","wifi_action":"connect","wifi_ssid":"Cafe","wifi_passphrase":"`+bad+`"}`)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.NotContains(t, rec.Body.String(), bad)
+	}
+}
+
+func TestTheWifiViewIsAdminOnlyAndReadOnly(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/wifi", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "wlan0")
+	assert.Equal(t, []string{"wifi"}, agent.calls)
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n)
+}
+
+func TestAnAppArmorModeChangeCarriesItsFieldsToTheAgent(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"mac","mac_action":"aa_complain","mac_name":"/usr/sbin/cupsd"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "mac", c.Kind)
+	assert.Equal(t, "aa_complain", c.MacAction)
+	assert.Equal(t, "/usr/sbin/cupsd", c.MacName)
+	long := `{"kind":"mac","mac_action":"aa_complain","mac_name":"` + strings.Repeat("a", 300) + `"}`
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", long).Code)
+}
+
+func TestLatestChangeIsEmptyForANodeNothingHasChanged(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+
+	rec := agentCall(srv, "GET", "/api/v1/nodes/1/system/changes/latest", "", "", nil)
+	require.Equal(t, http.StatusOK, rec.Code, "a node with a change gets it")
+	assert.Contains(t, rec.Body.String(), `"state":"confirmed"`)
+
+	agent.err = status.Error(codes.NotFound, "no change has been made on this node")
+	rec = agentCall(srv, "GET", "/api/v1/nodes/1/system/changes/latest", "", "", nil)
+	assert.Equal(t, http.StatusNoContent, rec.Code, "nothing changed yet is an answer, not a missing page")
+	assert.Empty(t, rec.Body.String())
+
+	assert.Equal(t, http.StatusNotFound, agentCall(srv, "GET", "/api/v1/nodes/9/system/changes/latest", "", "", nil).Code, "a node that does not exist is still 404")
+
+	agent.err = status.Error(codes.Unavailable, "gone")
+	assert.Equal(t, http.StatusBadGateway, agentCall(srv, "GET", "/api/v1/nodes/1/system/changes/latest", "", "", nil).Code, "other failures are still failures")
+}
+
+func TestABootloaderChannelChangeCarriesItsFieldsToTheAgent(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"firmware","firmware_action":"set_channel","firmware_channel":"latest","ack_risk":true}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "firmware", c.Kind)
+	assert.Equal(t, "set_channel", c.FirmwareAction)
+	assert.Equal(t, "latest", c.FirmwareChannel)
+}
+
+func TestACPUGovernorChangeCarriesItsFieldsToTheAgent(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"cpu","cpu_action":"set_governor","cpu_governor":"powersave"}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "cpu", c.Kind)
+	assert.Equal(t, "set_governor", c.CpuAction)
+	assert.Equal(t, "powersave", c.CpuGovernor)
+}
+
+func TestAJournaldChangeCarriesItsFieldsToTheAgent(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"journald","journald_action":"set_limits","journald_max_use_mb":512,"journald_max_age_days":30,"ack_risk":true}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "journald", c.Kind)
+	assert.Equal(t, "set_limits", c.JournaldAction)
+	assert.Equal(t, int32(512), c.JournaldMaxUseMb)
+	assert.Equal(t, int32(30), c.JournaldMaxAgeDays)
+}
+
+func TestARouteChangeCarriesItsFieldsToTheAgent(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	body := `{"kind":"route","route_action":"route_add","route_dev":"eth1","route_dest":"10.20.0.0/16","route_via":"172.16.0.5","route_metric":50,"route_mtu":1400}`
+	require.Equal(t, http.StatusOK, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", body).Code)
+	c := agent.lastChange
+	require.NotNil(t, c)
+	assert.Equal(t, "route", c.Kind)
+	assert.Equal(t, "route_add", c.RouteAction)
+	assert.Equal(t, "eth1", c.RouteDev)
+	assert.Equal(t, "10.20.0.0/16", c.RouteDest)
+	assert.Equal(t, "172.16.0.5", c.RouteVia)
+	assert.Equal(t, int32(50), c.RouteMetric)
+	assert.Equal(t, int32(1400), c.RouteMtu)
 }

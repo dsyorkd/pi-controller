@@ -1,6 +1,6 @@
 # REST API Reference
 
-The Pi-Controller provides a comprehensive RESTful API for managing clusters, nodes, and GPIO resources. The API is served by the main `pi-controller` control plane binary.
+Pi Controller has a REST API for managing clusters, nodes, apps and GPIO devices. Everything the web UI does goes through it. The API is served by the main `pi-controller` control plane binary.
 
 ## Authentication
 
@@ -19,7 +19,7 @@ Both return `access_token`, `refresh_token`, `token_type`, `expires_in` and `use
 
 ### Sessions, passwords and users
 
-Every sign-in is a session. A refresh token works once: each refresh returns a new one, and the one before it is still accepted for 30 seconds (so two browser tabs refreshing together both keep working). Using an older token after that means it was copied, and ends the whole session. A session ends seven days after the sign-in whatever happens in between, so refreshing no longer renews it for another seven days: sign in again after that. On a fleet with replication on, sessions are not kept and tokens behave as before (see the fleet notes). `POST /api/v1/auth/logout` ends only the session it is called from (a token from before sessions existed still ends every session); `POST /api/v1/auth/logout-all` ends every session of the signed-in user, on every device. `POST /api/v1/auth/password` with `{"current_password", "new_password"}` (10 to 72 characters) sets a new password, ends every other session and returns a fresh token pair. Admins manage accounts with `GET/POST /api/v1/users` and `PUT/DELETE /api/v1/users/:id`; the last enabled admin cannot be demoted, disabled or deleted. Logout, password changes, disabling, role changes and admin password resets end all of that user's access and refresh tokens at once and close their open WebSockets on the node that handled the change; on other fleet nodes an open WebSocket closes when its access token expires (15 minutes at most).
+Every sign-in is a session. A refresh token works once: each refresh returns a new one, and the one before it is still accepted for 30 seconds (so two browser tabs refreshing together both keep working). Using an older token after that means it was copied, and ends the whole session. A session ends seven days after the sign-in whatever happens in between, so refreshing no longer renews it for another seven days: sign in again after that. On a fleet with replication on, sessions are not kept and tokens behave as before (see the fleet notes). `POST /api/v1/auth/logout` ends only the session it is called from (a token from before sessions existed still ends every session); `POST /api/v1/auth/logout-all` ends every session of the signed-in user, on every device. `POST /api/v1/auth/password` with `{"current_password", "new_password"}` (10 to 72 characters) sets a new password, ends every other session and returns a fresh token pair. **The web page and the refresh token.** A client that sends `X-Client-Type: web` (the controller's own page) is never given the refresh token in the response body. It is set as a cookie named `pi_refresh_<port>` (the port of the address the page was loaded from, so two controllers on one host do not share one) that is `HttpOnly`, `SameSite=Strict`, limited to `/api/v1/auth`, and `Secure`, so a script on the page cannot read it. `POST /api/v1/auth/refresh` with an empty body uses that cookie, and only when the request also has `X-Client-Type: web` and comes from the controller's own origin (a request from another site is refused with 403). Over plain http to an address other than this machine (a forwarding header such as `X-Forwarded-Proto` counts only from `api.trusted_proxies`), a Secure cookie would be dropped by the browser, so the page then gets the token in the body as before. `POST /api/v1/auth/signout` ends the session that the cookie belongs to and clears it with no access token, so a page left idle past its 15 minutes can still sign out; it has the same header and origin rules as a refresh with the cookie. Sign-out and sign-out-everywhere clear the cookie too. Other clients (the CLI, the desktop app) leave the header out and keep sending `{"refresh_token"}` in the body, as before. Admins manage accounts with `GET/POST /api/v1/users` and `PUT/DELETE /api/v1/users/:id`; the last enabled admin cannot be demoted, disabled or deleted. Logout, password changes, disabling, role changes and admin password resets end all of that user's access and refresh tokens at once and close their open WebSockets on the node that handled the change; on other fleet nodes an open WebSocket closes when its access token expires (15 minutes at most).
 
 Login and refresh are refused over plain HTTP when HTTPS is required. Behind a TLS-terminating proxy, list the proxy under `api.trusted_proxies`; `X-Forwarded-Proto` is ignored from anyone else.
 
@@ -111,7 +111,7 @@ POST /api/v1/clusters
 ### Multi-server (HA) clusters
 
 Bootstrap with `"ha": true` to start the control plane with embedded etcd
-(`k3s server --cluster-init`). The cluster is then marked `ha`, and more Pis can
+(`k3s server --cluster-init`). The cluster is then marked `ha`, and more nodes can
 join its control plane:
 
 ```
@@ -190,7 +190,7 @@ over the WebSocket like any other update.
 
 ## Node Management
 
-Endpoints for managing individual Raspberry Pi nodes discovered on the network.
+Endpoints for managing individual nodes.
 
 | Method | Endpoint                         | Description                  |
 |--------|----------------------------------|------------------------------|
@@ -213,7 +213,7 @@ and `X-Pi-Node: <node name>`). See [Upgrading and removing nodes](agent-lifecycl
 The controller can deploy apps from a built-in catalog onto a node. The agent
 runs them as Docker containers, installing Docker first if the node has none.
 The catalog has `pihole` (Pi-hole DNS ad blocker), `mariadb` (a database) and
-`wordpress` (a web app that needs a database) `loadbalancer` (nginx that spreads requests over web servers), and `nodeexporter`, `prometheus` and `grafana` (node metrics, collected and drawn).
+`wordpress` (a web app that needs a database) `loadbalancer` (nginx that spreads requests over web servers), and `nodeexporter`, `prometheus` and `grafana` (node metrics, collected and drawn), `fileserver` (one folder shared over SMB) and `gitea` (a Git server with a web page).
 
 | Method and path | Role | What it does |
 |---|---|---|
@@ -237,19 +237,39 @@ suggested in the message ("web_port 80 is already used by the K3s ingress
 2380, 6443 and 10250 are taken. A second deploy while
 the app exists answers 409. Without an app agent the endpoints answer 501.
 
+For `fileserver`: `password` (required for sign-in; the controller makes one when left out and returns it once), `user` (default `share`), `share` (the share's name, default `files`), `folder` (optional; a plain path under `/srv`, `/mnt` or `/media` that already exists; left out, the app shares `/var/lib/pi-agent/apps/fileserver-files`), `read_only` (`yes` or `no`, default `no`), `owner_uid` (default 1000) and `smb_port` (default 445). There is no guest access, only the one folder is visible, and the container runs with a minimal set of capabilities. Removing the app never deletes the shared files, even with `?purge=true`; that only clears the app's own settings.
+
+For `gitea`: `admin_password` (the first administrator's password; the controller makes one when left out and returns it once), `admin_user` (default `owner`; Gitea keeps names such as `admin` for itself), `admin_email` (default `owner@example.com`), `web_port` (default `3030`), `ssh_port` (default `2222`; port 22 is refused because the node's own SSH lives there) and `actions` (`true` or `false`, default `false`) and `site_url` (the address people use, such as `http://git.lan:3030/`; left out, it is the node's own address and the web port, and it is set from the start so clone links are right). Gitea's install page is locked, open registration is off, nothing can be seen without signing in, and Gitea Actions (its CI) is off unless `actions` is `true`. A build runner can only sign in to a Git server started with it on; it is read when the container starts, so turning it on later means removing the Git server keeping its repositories and starting it again (that sets a new administrator password). Repositories made while it was off do not have CI among their units: it is turned on for each in the repository's own settings. Removing the app keeps its repositories; `?purge=true` deletes them. Deploying again over kept repositories needs `existing_data` `reuse`, and sets a new password for the administrator.
+
 **Who can reach the monitoring apps.** `nodeexporter`, `prometheus` and `grafana` take a `bind_address` setting: `auto` (the default) listens on the node's own address only, not on every interface such as a VPN or a second network card; `all` listens everywhere, as these apps did before; or give an IP address, such as `127.0.0.1` to keep an app on the node. Node-exporter and Prometheus have no login, so anyone on a network the chosen address reaches can read their metrics; Grafana asks for its `admin` password. Prometheus and Grafana now run as ordinary users (`nobody` and `grafana`) and the agent hands them their data directory. Apps deployed by an earlier build keep running as they were, listening on every interface: to narrow one, remove it (keeping its data is fine) and deploy it again. The app's status says which address it listens on. An app published on one address does not start after a reboot if that address is not up yet or has changed (a lease that moved): start it again once the node has its address, or deploy it with `bind_address` `all`. With no route to any network at deploy time, `auto` falls back to `127.0.0.1`, which is safe but leaves the app unreachable from the network until it is deployed again.
+
+## Build jobs on a node
+
+A node can run build jobs for the Git server (Gitea Actions). Build jobs are code somebody pushed, so they are **off until an admin turns them on**, and every call below needs the admin role. Turning them on has not been tried on real nodes, on Raspberry Pi OS or on a 64-bit ARM node yet; it runs in CI on a GitHub runner only.
+
+- `GET /api/v1/nodes/{id}/ci-runner` says whether they are on, whether the runner is running, why the safety check fails now (`guard_error`), and, while they are off, what stops them from being turned on (`problems`).
+- `POST /api/v1/nodes/{id}/ci-runner` turns them on. Body: `git_url` (for example `http://192.168.1.20:3030`; a name must have exactly one IPv4 address), `token` (the registration token from the Git server's runner page), `name` and `labels` (optional, `name:docker://image`). The token goes to the node, which uses it once; no answer, record or log holds it. The answer has `warnings`, for example when the Git server is reached over plain http, which sends the token and the runner's later traffic unencrypted.
+- `DELETE /api/v1/nodes/{id}/ci-runner` turns them off, removes the runner, its registration and the network rules, and keeps the job user's home. The runner stays listed on the Git server until someone removes it there.
+
+Jobs run as an unprivileged user in rootless containers, one at a time, with no capabilities, a read-only root and fixed limits. That user is kept off everything private on the node by network rules, and the runner starts only if a check of those rules and of cgroups v2 passes, before every start and every few seconds while it runs. The one exception to the rules is that jobs can look up names on the home network: port 53 of the node's own name servers (at most three), fixed when jobs are turned on; if the node's name servers change later, the check refuses until jobs are turned off and on again. There is no build runner for 32-bit nodes.
 
 ## GPIO Resources
 
-Endpoints for interacting with GPIO resources. These are abstractions over the `GPIOPin` Kubernetes CRDs.
+GPIO devices are records the control plane keeps for a pin on a node, and it
+asks that node's agent to read or write the pin. They are not Kubernetes
+resources.
 
-| Method | Endpoint                         | Description                  |
-|--------|----------------------------------|------------------------------|
-| `GET`  | `/api/v1/gpio`                   | List all GPIO resources.     |
-| `POST` | `/api/v1/gpio`                   | Create a new GPIO resource.  |
-| `GET`  | `/api/v1/gpio/{id}`              | Get the state of a GPIO resource. |
-| `PUT`  | `/api/v1/gpio/{id}`              | Update the state of a GPIO resource. |
-| `DELETE`| `/api/v1/gpio/{id}`              | Delete a GPIO resource.      |
+| Method | Endpoint                         | Role | Description                  |
+|--------|----------------------------------|------|------------------------------|
+| `GET`  | `/api/v1/gpio`                   | viewer | List GPIO devices.         |
+| `GET`  | `/api/v1/gpio/{id}`              | viewer | Get one device.            |
+| `GET`  | `/api/v1/gpio/{id}/readings`     | viewer | Stored readings (changes only; see [Database](database.md#gpio-readings)). |
+| `POST` | `/api/v1/gpio/{id}/read`         | viewer | Read the pin now.          |
+| `POST` | `/api/v1/gpio`                   | operator | Create a device.         |
+| `PUT`  | `/api/v1/gpio/{id}`              | operator | Update a device.         |
+| `POST` | `/api/v1/gpio/{id}/write`        | operator | Set the pin's value.     |
+| `DELETE`| `/api/v1/gpio/{id}`             | admin | Delete a device.            |
+
 ## Controller-to-agent security
 
 The node agent controls hardware, so its gRPC port requires a bearer token and

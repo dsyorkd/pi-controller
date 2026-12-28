@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
 	pb "github.com/dsyorkd/pi-controller/proto"
@@ -31,7 +33,9 @@ type Client struct {
 	creds   credentials.TransportCredentials
 	pins    PinStore
 	legacy  func(*models.Node) bool
-	warn    func(format string, args ...interface{})
+	// sharedToken says which nodes may be sent the default token (see WithSharedToken).
+	sharedToken func(*models.Node) bool
+	warn        func(format string, args ...interface{})
 
 	mu         sync.Mutex
 	conns      map[string]*agentConn
@@ -63,7 +67,7 @@ func New(port int, timeout time.Duration, opts ...Option) *Client {
 // Option customises a Client.
 type Option func(*Client)
 
-// WithToken sets the default bearer token, used for nodes that have no token of
+// WithToken sets the default bearer token, used only for legacy nodes (see WithLegacy) that have no token of
 // their own.
 func WithToken(token string) Option { return func(c *Client) { c.token = token } }
 
@@ -74,14 +78,23 @@ func WithTLS(creds credentials.TransportCredentials) Option {
 
 // authCtx adds the bearer token for dev's node to the outgoing call.
 func (c *Client) authCtx(ctx context.Context, dev *models.GPIODevice) context.Context {
-	return c.tokenCtx(ctx, dev.Node.AgentToken)
+	return c.tokenCtx(ctx, &dev.Node)
 }
 
-// tokenCtx adds a bearer token to the outgoing call: nodeToken if it is set,
-// else the client's default token.
-func (c *Client) tokenCtx(ctx context.Context, nodeToken string) context.Context {
-	token := nodeToken
-	if token == "" {
+// WithSharedToken says which nodes may be sent the default token when they have none of their own: those registered
+// before nodes had tokens. It is judged from the registration only, never from pins, so it does not change once a node
+// has been reached over TLS. Without it the default token is never sent.
+func WithSharedToken(f func(*models.Node) bool) Option { return func(c *Client) { c.sharedToken = f } }
+
+// tokenCtx adds a bearer token to the outgoing call: the node's own, or else the client's default token, which only
+// a node that WithSharedToken names may be sent. Any other node without a token of its own gets none, so a machine
+// someone registers by hand is never handed the shared one.
+func (c *Client) tokenCtx(ctx context.Context, node *models.Node) context.Context {
+	if node.SecretUnreadable {
+		return ctx // its stored token could not be opened: send nothing, and never the shared token
+	}
+	token := node.AgentToken
+	if token == "" && c.sharedToken != nil && c.sharedToken(node) {
 		token = c.token
 	}
 	if token == "" {
@@ -265,7 +278,7 @@ func (c *Client) dial(node *models.Node, addr string) (*agentConn, error) {
 	if creds != nil {
 		opt = grpc.WithTransportCredentials(creds)
 	}
-	conn, err := grpc.NewClient(addr, opt)
+	conn, err := grpc.NewClient(addr, opt, grpc.WithChainUnaryInterceptor(explainMissingToken))
 	if err != nil {
 		return nil, fmt.Errorf("dial agent %s: %w", addr, err)
 	}
@@ -366,7 +379,7 @@ func pullMode(p models.GPIOPullMode) pb.AgentGPIOPullMode {
 // InstallK3s asks the node's agent to start installing K3s. It returns once the
 // agent has accepted the request; poll K3sStatus for progress.
 func (c *Client) InstallK3s(ctx context.Context, node *models.Node, req *pb.InstallK3SRequest) error {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -380,7 +393,7 @@ func (c *Client) InstallK3s(ctx context.Context, node *models.Node, req *pb.Inst
 
 // UninstallK3s asks the node's agent to remove K3s.
 func (c *Client) UninstallK3s(ctx context.Context, node *models.Node) error {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -395,7 +408,7 @@ func (c *Client) UninstallK3s(ctx context.Context, node *models.Node) error {
 // K3sStatus reports the node's K3s state. includeCredentials asks a server
 // node for its node token and kubeconfig.
 func (c *Client) K3sStatus(ctx context.Context, node *models.Node, includeCredentials bool) (*pb.GetK3SStatusResponse, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -411,7 +424,7 @@ func (c *Client) K3sStatus(ctx context.Context, node *models.Node, includeCreden
 // DeployApp asks the node's agent to start deploying a catalog app. It returns
 // once the agent has accepted the request; poll AppStatus for progress.
 func (c *Client) DeployApp(ctx context.Context, node *models.Node, req *pb.DeployAppRequest) error {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -425,7 +438,7 @@ func (c *Client) DeployApp(ctx context.Context, node *models.Node, req *pb.Deplo
 
 // RemoveApp asks the node's agent to remove an app.
 func (c *Client) RemoveApp(ctx context.Context, node *models.Node, req *pb.RemoveAppRequest) error {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -439,7 +452,7 @@ func (c *Client) RemoveApp(ctx context.Context, node *models.Node, req *pb.Remov
 
 // AppStatus reports whether an app is deployed on the node and how it is doing.
 func (c *Client) AppStatus(ctx context.Context, node *models.Node, app string) (*pb.GetAppStatusResponse, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -454,7 +467,7 @@ func (c *Client) AppStatus(ctx context.Context, node *models.Node, app string) (
 
 // NetworkInfo asks the node's agent for its interfaces, gateway and neighbours.
 func (c *Client) NetworkInfo(ctx context.Context, node *models.Node) (*pb.GetNetworkInfoResponse, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -470,7 +483,7 @@ func (c *Client) NetworkInfo(ctx context.Context, node *models.Node) (*pb.GetNet
 // SystemInventory asks the node's agent for its disks, mounts, services,
 // pending updates, time sync and DNS. The agent only reads.
 func (c *Client) SystemInventory(ctx context.Context, node *models.Node) (*pb.GetSystemInventoryResponse, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 2*c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -485,7 +498,7 @@ func (c *Client) SystemInventory(ctx context.Context, node *models.Node) (*pb.Ge
 
 // PlanPower asks what a reboot or shutdown would interrupt.
 func (c *Client) PlanPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerPlan, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -500,7 +513,7 @@ func (c *Client) PlanPower(ctx context.Context, node *models.Node, req *pb.Power
 
 // ApplyPower schedules a reboot or shutdown.
 func (c *Client) ApplyPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerStatus, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -515,7 +528,7 @@ func (c *Client) ApplyPower(ctx context.Context, node *models.Node, req *pb.Powe
 
 // PlanFormat reads a disk and says what formatting it would destroy; nothing is written.
 func (c *Client) PlanFormat(ctx context.Context, node *models.Node, req *pb.FormatRequest) (*pb.FormatPlan, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -533,7 +546,7 @@ const formatTimeout = 12 * time.Minute
 
 // ApplyFormat erases a disk and makes a new filesystem on it.
 func (c *Client) ApplyFormat(ctx context.Context, node *models.Node, req *pb.FormatRequest) (*pb.FormatResult, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), formatTimeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), formatTimeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -546,9 +559,99 @@ func (c *Client) ApplyFormat(ctx context.Context, node *models.Node, req *pb.For
 	return resp, nil
 }
 
+// PlanPartition says what a partition change would do and whether it is allowed; nothing is written.
+func (c *Client) PlanPartition(ctx context.Context, node *models.Node, req *pb.PartitionRequest) (*pb.PartitionPlan, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PlanPartition(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s plan partition: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// ApplyPartition makes one partition change, with the table saved first.
+func (c *Client) ApplyPartition(ctx context.Context, node *models.Node, req *pb.PartitionRequest) (*pb.PartitionResult, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 3*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ApplyPartition(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s partition: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// PlanLvm says what an LVM change would do and whether it is allowed; nothing is written.
+func (c *Client) PlanLvm(ctx context.Context, node *models.Node, req *pb.LvmRequest) (*pb.LvmPlan, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 2*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PlanLvm(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s lvm plan: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// ApplyLvm makes one LVM change.
+func (c *Client) ApplyLvm(ctx context.Context, node *models.Node, req *pb.LvmRequest) (*pb.LvmResult, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 7*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ApplyLvm(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s lvm: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// PlanRaid says what a RAID change would do and whether it is allowed; nothing is written.
+func (c *Client) PlanRaid(ctx context.Context, node *models.Node, req *pb.RaidRequest) (*pb.RaidPlan, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 2*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PlanRaid(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s raid plan: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// ApplyRaid makes one RAID change.
+func (c *Client) ApplyRaid(ctx context.Context, node *models.Node, req *pb.RaidRequest) (*pb.RaidResult, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 4*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ApplyRaid(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s raid: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ServiceAction runs one validated systemd action on the node.
 func (c *Client) ServiceAction(ctx context.Context, node *models.Node, unit, action string) (*pb.ServiceInfo, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 2*c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -569,7 +672,7 @@ const (
 
 // ServiceLogs returns the newest journal lines of one service on the node.
 func (c *Client) ServiceLogs(ctx context.Context, node *models.Node, unit string, lines int) ([]string, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 2*c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -587,7 +690,7 @@ func (c *Client) ServiceLogs(ctx context.Context, node *models.Node, unit string
 
 // DiskHealth reads the SMART health of the node's disks.
 func (c *Client) DiskHealth(ctx context.Context, node *models.Node, refresh bool) (*pb.GetDiskHealthResponse, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 3*c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 3*c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -602,7 +705,7 @@ func (c *Client) DiskHealth(ctx context.Context, node *models.Node, refresh bool
 
 // Firewall reads the node's firewall and what is listening on it.
 func (c *Client) Firewall(ctx context.Context, node *models.Node) (*pb.GetFirewallResponse, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 3*c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 3*c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -617,7 +720,7 @@ func (c *Client) Firewall(ctx context.Context, node *models.Node) (*pb.GetFirewa
 
 // StartPackageJob starts a package action on the node and returns the job id.
 func (c *Client) StartPackageJob(ctx context.Context, node *models.Node, action string, pkgs []string, allowNetboot bool) (string, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -632,7 +735,7 @@ func (c *Client) StartPackageJob(ctx context.Context, node *models.Node, action 
 
 // PreviewPackageJob asks the node what a package request would remove, without running it.
 func (c *Client) PreviewPackageJob(ctx context.Context, node *models.Node, action string, pkgs []string) (*pb.PackagePreview, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -647,7 +750,7 @@ func (c *Client) PreviewPackageJob(ctx context.Context, node *models.Node, actio
 
 // PlanSystemChange asks the node what a change to its time, name or DNS would do.
 func (c *Client) PlanSystemChange(ctx context.Context, node *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -662,7 +765,7 @@ func (c *Client) PlanSystemChange(ctx context.Context, node *models.Node, ch *pb
 
 // ApplySystemChange applies a change; the agent rolls it back unless it is confirmed in time.
 func (c *Client) ApplySystemChange(ctx context.Context, node *models.Node, ch *pb.SystemChange, confirmSeconds int) (*pb.SystemChangeStatus, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -677,7 +780,7 @@ func (c *Client) ApplySystemChange(ctx context.Context, node *models.Node, ch *p
 
 // SSH reads how the node's sshd is set up and who can log in.
 func (c *Client) SSH(ctx context.Context, node *models.Node) (*pb.GetSSHResponse, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 4*c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 4*c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -692,7 +795,7 @@ func (c *Client) SSH(ctx context.Context, node *models.Node) (*pb.GetSSHResponse
 
 // Security reads the node's security posture: automatic updates, failed logins, intrusion blocking, MAC, sudo and accounts.
 func (c *Client) Security(ctx context.Context, node *models.Node) (*pb.GetSecurityResponse, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 4*c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 4*c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -707,7 +810,7 @@ func (c *Client) Security(ctx context.Context, node *models.Node) (*pb.GetSecuri
 
 // Sensors reads temperatures, fans, voltages, power and throttling.
 func (c *Client) Sensors(ctx context.Context, node *models.Node) (*pb.GetSensorsResponse, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 2*c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -722,7 +825,7 @@ func (c *Client) Sensors(ctx context.Context, node *models.Node) (*pb.GetSensors
 
 // Sysctl reads the kernel settings the page offers.
 func (c *Client) Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlResponse, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 2*c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 2*c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -735,9 +838,204 @@ func (c *Client) Sysctl(ctx context.Context, node *models.Node) (*pb.GetSysctlRe
 	return resp, nil
 }
 
+// Hosts reads the node's hosts file.
+func (c *Client) Hosts(ctx context.Context, node *models.Node) (*pb.GetHostsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetHosts(ctx, &pb.GetHostsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s hosts: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Swap reads the node's swap areas.
+func (c *Client) Swap(ctx context.Context, node *models.Node) (*pb.GetSwapResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetSwap(ctx, &pb.GetSwapRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s swap: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Locale reads the node's language and console keyboard layout.
+func (c *Client) Locale(ctx context.Context, node *models.Node) (*pb.GetLocaleResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetLocale(ctx, &pb.GetLocaleRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s locale: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Modules reads the node's loaded kernel modules and those kept across restarts.
+func (c *Client) Modules(ctx context.Context, node *models.Node) (*pb.GetModulesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetModules(ctx, &pb.GetModulesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s modules: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Devices reads the node's USB and PCI devices.
+func (c *Client) Devices(ctx context.Context, node *models.Node) (*pb.GetDevicesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetDevices(ctx, &pb.GetDevicesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s devices: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// StorageLayout reads the node's partition tables, LVM volumes and software RAID arrays.
+func (c *Client) StorageLayout(ctx context.Context, node *models.Node) (*pb.GetStorageLayoutResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetStorageLayout(ctx, &pb.GetStorageLayoutRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s storage layout: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Firmware reads the node's BIOS, UEFI or bootloader version and the updates on offer.
+func (c *Client) Firmware(ctx context.Context, node *models.Node) (*pb.GetFirmwareResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetFirmware(ctx, &pb.GetFirmwareRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s firmware: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// AccessControl reads the node's SELinux and AppArmor state.
+func (c *Client) AccessControl(ctx context.Context, node *models.Node) (*pb.GetAccessControlResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetAccessControl(ctx, &pb.GetAccessControlRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s access control: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Certificates reads the node's trusted certificate authorities added by hand.
+func (c *Client) Certificates(ctx context.Context, node *models.Node) (*pb.GetCertificatesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetCertificates(ctx, &pb.GetCertificatesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s certificates: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Processes reads the node's running processes.
+func (c *Client) Processes(ctx context.Context, node *models.Node) (*pb.GetProcessesResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetProcesses(ctx, &pb.GetProcessesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s processes: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Accounts reads the node's users and groups.
+func (c *Client) Accounts(ctx context.Context, node *models.Node) (*pb.GetAccountsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetAccounts(ctx, &pb.GetAccountsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s accounts: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Jobs reads the node's scheduled jobs.
+func (c *Client) Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetJobs(ctx, &pb.GetJobsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s jobs: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// Logs reads the node's journal through the filters.
+func (c *Client) Logs(ctx context.Context, node *models.Node, req *pb.GetLogsRequest) (*pb.GetLogsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 2*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetLogs(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s logs: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // ConfirmSystemChange keeps an applied change.
 func (c *Client) ConfirmSystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -756,7 +1054,7 @@ func (c *Client) ConfirmSystemChange(ctx context.Context, node *models.Node, id 
 // connection reads the firewall first, so a node that does not answer on it is not
 // confirmed.
 func (c *Client) ConfirmSystemChangeFresh(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	if node.IPAddress == "" {
 		return nil, fmt.Errorf("node has no IP address")
@@ -780,7 +1078,7 @@ func (c *Client) ConfirmSystemChangeFresh(ctx context.Context, node *models.Node
 
 // RetrySystemChangeRollback runs the roll back of a change again, when the last try did not finish.
 func (c *Client) RetrySystemChangeRollback(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -795,7 +1093,7 @@ func (c *Client) RetrySystemChangeRollback(ctx context.Context, node *models.Nod
 
 // SystemChange reads a change's state; an empty id means the latest.
 func (c *Client) SystemChange(ctx context.Context, node *models.Node, id string) (*pb.SystemChangeStatus, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -820,7 +1118,7 @@ func clampInt32(n int) int32 {
 
 // PackageJob reads a package job's state and output from a line on.
 func (c *Client) PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -848,7 +1146,7 @@ func deviceNode(dev *models.GPIODevice) *models.Node {
 
 // GetBootLine reads the kernel command line and what can be changed.
 func (c *Client) GetBootLine(ctx context.Context, node *models.Node) (*pb.BootLineView, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -864,7 +1162,7 @@ func (c *Client) GetBootLine(ctx context.Context, node *models.Node) (*pb.BootLi
 // BootLineAction stages, keeps, discards or restores a change of the kernel command line. Rebuilding GRUB's menu
 // can take a while, so it has a longer wait.
 func (c *Client) BootLineAction(ctx context.Context, node *models.Node, req *pb.BootLineRequest) (*pb.BootLineView, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 3*time.Minute)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -879,7 +1177,7 @@ func (c *Client) BootLineAction(ctx context.Context, node *models.Node, req *pb.
 
 // GetPiConfig reads the hardware settings in a Raspberry Pi's config.txt.
 func (c *Client) GetPiConfig(ctx context.Context, node *models.Node) (*pb.PiConfigView, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -894,7 +1192,7 @@ func (c *Client) GetPiConfig(ctx context.Context, node *models.Node) (*pb.PiConf
 
 // PiConfigAction stages, keeps or discards a change of config.txt.
 func (c *Client) PiConfigAction(ctx context.Context, node *models.Node, req *pb.PiConfigRequest) (*pb.PiConfigView, error) {
-	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node.AgentToken), c.timeout)
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
@@ -905,4 +1203,80 @@ func (c *Client) PiConfigAction(ctx context.Context, node *models.Node, req *pb.
 		return nil, fmt.Errorf("agent %s config.txt change: %w", node.IPAddress, err)
 	}
 	return resp, nil
+}
+
+// GetWifi reads the node's Wi-Fi devices, saved networks and the networks in range.
+func (c *Client) GetWifi(ctx context.Context, node *models.Node) (*pb.WifiView, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetWifi(ctx, &pb.GetWifiRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s wifi: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// GetCIRunner reads the state of build jobs on a node.
+func (c *Client) GetCIRunner(ctx context.Context, node *models.Node) (*pb.CIRunnerStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetCIRunner(ctx, &pb.GetCIRunnerRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s build jobs: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// EnableCIRunner turns build jobs on. Making the user, loading the rules and unpacking the runner can take minutes on a
+// small node, so it has a long wait. The registration token is passed on and kept nowhere.
+func (c *Client) EnableCIRunner(ctx context.Context, node *models.Node, req *pb.EnableCIRunnerRequest) (*pb.CIRunnerStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 10*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.EnableCIRunner(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s turning build jobs on: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// DisableCIRunner turns build jobs off.
+func (c *Client) DisableCIRunner(ctx context.Context, node *models.Node) (*pb.CIRunnerStatus, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 2*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.DisableCIRunner(ctx, &pb.DisableCIRunnerRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s turning build jobs off: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// errNoAgentToken is what a call says when the agent refused it and the call carried no token.
+const errNoAgentToken = "this node has no agent token of its own, so the agent turned the call away. Enrol the node again (join it with a new token) to give it one"
+
+// explainMissingToken wraps an "unauthenticated" answer to a call that carried no token, so the cause is plain.
+func explainMissingToken(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+	err := invoker(ctx, method, req, reply, cc, opts...)
+	if err == nil || status.Code(err) != codes.Unauthenticated {
+		return err
+	}
+	if md, ok := metadata.FromOutgoingContext(ctx); ok && len(md.Get("authorization")) > 0 {
+		return err
+	}
+	return fmt.Errorf("%s: %w", errNoAgentToken, err)
 }

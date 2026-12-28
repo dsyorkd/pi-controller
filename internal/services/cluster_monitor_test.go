@@ -154,10 +154,10 @@ func TestMonitor_Live(t *testing.T) {
 
 func TestMonitor_HAFallsBackToAnotherServerWhenFirstIsDown(t *testing.T) {
 	m, db, c, _ := newMonitorFixture(t, &fakeInspector{})
-	require.NoError(t, db.DB().Model(c).Updates(map[string]interface{}{
+	updateClusterForTest(t, db.DB(), c, map[string]interface{}{
 		"ha": true, "master_endpoint": "https://10.0.0.4:6443",
 		"kube_config": base64.StdEncoding.EncodeToString([]byte("server: https://10.0.0.4:6443\n")),
-	}).Error)
+	})
 	for _, n := range []struct{ name, ip string }{{"pi-04", "10.0.0.4"}, {"pi-05", "10.0.0.5"}} {
 		require.NoError(t, db.DB().Create(&models.Node{Name: n.name, IPAddress: n.ip, MACAddress: "02:00:00:00:00:" + n.name[3:], ClusterID: &c.ID,
 			Role: models.NodeRoleMaster, Status: models.NodeStatusReady}).Error)

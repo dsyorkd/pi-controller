@@ -146,12 +146,15 @@ func TestAMemberThatIsNotAHolderCannotChangeTheHolderRecords(t *testing.T) {
 
 	types := []string{replicated.CmdSetSetting, replicated.CmdDeleteSetting, replicated.CmdConsumeSetting, replicated.CmdClaimSetting}
 	for _, typ := range types {
-		for _, key := range []string{caHolderPrefix + "pi-a", caHolderPrefix + "pi-b", caCertSetting, caRootNodePrefix + "pi-a", caRootNodePrefix + "pi-c", caRootSetting} {
+		for _, key := range []string{caHolderPrefix + "pi-a", caHolderPrefix + "pi-b", caCertSetting, caRootNodePrefix + "pi-a", caRootNodePrefix + "pi-c", caRootSetting,
+			nodeKeyPrefix + "pi-a", nodeKeyPrefix + "pi-b"} {
 			err := a.GuardWrite("pi-c", replicated.Command{Type: typ, Key: key})
 			assert.ErrorIs(t, err, ErrUnauthorized, "%s on %s by a member that is not a holder", typ, key)
 		}
 		// Its own public key it may publish; other settings are not guarded.
 		assert.NoError(t, a.GuardWrite("pi-c", replicated.Command{Type: typ, Key: caHolderPrefix + "pi-c"}))
+		assert.NoError(t, a.GuardWrite("pi-c", replicated.Command{Type: typ, Key: nodeKeyPrefix + "pi-c"}), "a member may pin its own key")
+		assert.NoError(t, a.GuardWrite("pi-a", replicated.Command{Type: typ, Key: nodeKeyPrefix + "pi-c"}), "a holder may pin any node")
 		assert.NoError(t, a.GuardWrite("pi-c", replicated.Command{Type: typ, Key: "node.cleanup.aa"}))
 		// A holder may change any of them.
 		assert.NoError(t, a.GuardWrite("pi-a", replicated.Command{Type: typ, Key: caHolderPrefix + "pi-c"}))

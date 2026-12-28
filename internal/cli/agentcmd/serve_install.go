@@ -82,7 +82,20 @@ func runInstallServer(s *system) error {
 		return err
 	}
 	s.say("Done. %s is running; this machine serves the UI and is a node.", serverServiceName)
+	sayFirstPassword(s)
 	return nil
+}
+
+// sayFirstPassword tells a newcomer where the first sign-in password is. It
+// names the file and never prints the password, which could end up in a
+// terminal log or a CI transcript. It says nothing once the file is gone, which
+// is what changing the password and deleting the file leaves.
+func sayFirstPassword(s *system) {
+	pw := filepath.Join(serverDataDir, "initial-admin-password")
+	if _, err := os.Stat(s.path(pw)); err != nil {
+		return
+	}
+	s.say("Sign in as admin. The first password is in %s (sudo cat %s). Change it after you sign in, then delete the file.", pw, pw)
 }
 
 // serverSettle is how long the service must stay up, checked twice, before the

@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/sealed"
 )
 
 // ErrTokenUnavailable is the answer to token.use when the token is unknown,
@@ -171,6 +172,7 @@ func createRequest(tx *gorm.DB, r RequestRecord) error {
 // the same step, and only if the request is still waiting: a request that was
 // denied meanwhile, or a node that cannot be stored, leaves nothing behind.
 func (s JoinStore) approveRequest(r RequestRecord, node *NodeIdentity) error {
+	unwrapRequest(&r)
 	return s.DB.Transaction(func(tx *gorm.DB) error {
 		updates := map[string]interface{}{"status": models.JoinRequestApproved, "agent_token": r.AgentToken}
 		if node != nil {
@@ -191,6 +193,16 @@ func (s JoinStore) approveRequest(r RequestRecord, node *NodeIdentity) error {
 			if err := tx.Select("id").Where(whereMAC, models.CanonicalMAC(r.NodeMAC)).First(&n).Error; err == nil {
 				updates["node_id"] = n.ID
 			}
+		}
+		var waiting models.JoinRequest
+		if err := tx.Select("id").Where("poll_hash = ? AND status = ?", r.PollHash, models.JoinRequestPending).First(&waiting).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrRequestNotPending
+			}
+			return err
+		}
+		if err := models.SealColumns("join_requests", waiting.ID, updates, "agent_token"); err != nil {
+			return err
 		}
 		res := tx.Model(&models.JoinRequest{}).
 			Where("poll_hash = ? AND status = ?", r.PollHash, models.JoinRequestPending).Updates(updates)
@@ -255,11 +267,15 @@ func (s JoinStore) Snapshot() ([]byte, error) {
 		snap.Tokens = append(snap.Tokens, TokenRecord{Hash: t.TokenHash, Description: t.Description, ExpiresAt: t.ExpiresAt, UsedAt: t.UsedAt, NodeMAC: mac(t.NodeID), AllowReplace: t.AllowReplace})
 	}
 	for _, r := range requests {
+		token, err := recordSecret(s.DB, secretRef{"join_requests", "agent_token", sealed.KindJoin, r.PollHash, r.ID, r.SecretUnreadable}, r.AgentToken)
+		if err != nil {
+			return nil, err
+		}
 		snap.Requests = append(snap.Requests, RequestRecord{
 			PollHash: r.PollHash, Code: r.Code, Status: r.Status, Name: r.Name, IPAddress: r.IPAddress,
 			MACAddress: r.MACAddress, Architecture: r.Architecture, Model: r.Model, SerialNumber: r.SerialNumber,
 			CPUCores: r.CPUCores, Memory: r.Memory, RemoteAddr: r.RemoteAddr, ExpiresAt: r.ExpiresAt,
-			NodeMAC: mac(r.NodeID), AgentToken: r.AgentToken, Delivered: r.Delivered,
+			NodeMAC: mac(r.NodeID), AgentToken: token, Delivered: r.Delivered,
 			AgentCertFingerprint: r.AgentCertFingerprint,
 		})
 	}
@@ -297,6 +313,7 @@ func (s JoinStore) Restore(data []byte) error {
 			}
 		}
 		for _, r := range snap.Requests {
+			unwrapRequest(&r)
 			if err := tx.Create(&models.JoinRequest{
 				PollHash: r.PollHash, Code: r.Code, Status: r.Status, Name: r.Name, IPAddress: r.IPAddress,
 				MACAddress: r.MACAddress, Architecture: r.Architecture, Model: r.Model, SerialNumber: r.SerialNumber,

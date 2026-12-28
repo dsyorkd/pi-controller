@@ -164,17 +164,21 @@ func (l *identityLoader) get() (*tls.Certificate, error) {
 // root, sealed with the fleet secret, so any serving node can sign
 // certificates and approve requests.
 func shareCA(cfg *config.Config, svc *services.CAService, repl services.Replicator) error {
-	secret, err := fleetsecret.LoadStrict(cfg.Fleet.SecretFile)
+	// Weakness was judged (and warned about) when replication started.
+	keys, _, err := fleetsecret.LoadKeyset(cfg.Fleet.SecretFile)
 	if err != nil {
 		return fmt.Errorf("fleet.secret_file: %w", err)
 	}
 	svc.SetReplicator(repl)
 	svc.SetJoiner(!cfg.Fleet.Replication.Bootstrap)
-	var legacy [][]byte
-	if old, lerr := fleetsecret.Legacy(cfg.Fleet.SecretFile); lerr == nil {
-		legacy = append(legacy, old)
+	sealKeys := keys.DeriveAll(caSealLabel)
+	legacy := sealKeys[1:] // older generations open what was sealed before the secret was changed
+	if keys.Current().N == 0 && !keys.FromFile {
+		if old, lerr := fleetsecret.Legacy(cfg.Fleet.SecretFile); lerr == nil {
+			legacy = append(legacy, old)
+		}
 	}
-	svc.SetSealingSecret(fleetsecret.Derive(secret, "pi-fleet/ca-seal/v2"), legacy...)
+	svc.SetSealingSecret(sealKeys[0], legacy...)
 	if rc := cfg.Fleet.Replication; rc.CAHolderKeys {
 		id, _, _, ierr := replicationIdentity(cfg)
 		if ierr != nil {
@@ -225,7 +229,7 @@ const (
 
 // startCertRenewal renews this node's certificate before it expires, by asking
 // the leader to sign a fresh one, until ctx ends.
-func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.Node, holders func() []string, status *services.CertStatus, log logger.Interface) {
+func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.Node, holders func() []string, status *services.CertStatus, pinSelf func(certPEM []byte) error, log logger.Interface) {
 	dir := tlsDir(cfg)
 	go func() {
 		t := time.NewTimer(time.Minute) // soon after start-up, once there is a leader
@@ -235,6 +239,11 @@ func startCertRenewal(ctx context.Context, cfg *config.Config, node *replicated.
 			case <-ctx.Done():
 				return
 			case <-t.C:
+			}
+			if raw, rerr := os.ReadFile(filepath.Join(dir, tlsNodeFile)); rerr == nil { //nolint:gosec // fixed name under the configured dir
+				if perr := pinSelf(raw); perr != nil {
+					log.WithError(perr).Warn("Could not pin this node's own key in the fleet's records")
+				}
 			}
 			err := renewIfDue(dir, node, holders)
 			expires, _ := certExpiry(filepath.Join(dir, tlsNodeFile))

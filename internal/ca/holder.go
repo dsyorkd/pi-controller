@@ -78,7 +78,11 @@ func sealContext(rootDER []byte, nodeID string) []byte {
 // HolderFingerprint is the hex SHA-256 of a holder's public key in pairs, for an
 // admin to compare against what that node shows before the root is sealed to it.
 func HolderFingerprint(pub []byte) string {
-	sum := sha256.Sum256(pub)
+	return hexPairs(sha256.Sum256(pub))
+}
+
+// hexPairs writes a SHA-256 sum as upper-case hex pairs separated by colons, the form every fingerprint is shown in.
+func hexPairs(sum [sha256.Size]byte) string {
 	out := make([]byte, 0, len(sum)*3)
 	for i, b := range sum {
 		if i > 0 {

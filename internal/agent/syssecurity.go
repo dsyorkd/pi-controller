@@ -236,6 +236,7 @@ func securityFail2ban(ctx context.Context, e sysEnv) *pb.SecurityFail2Ban {
 				}
 			}
 		}
+		f2bJailSettings(ctx, e, j)
 		f.Jails = append(f.Jails, j)
 	}
 	return f

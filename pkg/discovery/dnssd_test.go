@@ -251,3 +251,29 @@ func TestBuiltInServerAnswersBrowse(t *testing.T) {
 		}
 	}
 }
+
+func TestListenBothUsesOnePortForUDPAndTCP(t *testing.T) {
+	// A fixed port whose TCP side is taken is an error, not a retry.
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	if pc, ln, err := listenBoth(taken.Addr().String()); err == nil {
+		_ = pc.Close()
+		_ = ln.Close()
+		t.Fatal("a fixed port with TCP taken should fail")
+	}
+	// With port 0 the pair is always opened, on one port, however busy the machine is.
+	for i := 0; i < 50; i++ {
+		pc, ln, err := listenBoth("127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("try %d: %v", i, err)
+		}
+		if pc.LocalAddr().String() != ln.Addr().String() {
+			t.Fatalf("UDP %s and TCP %s differ", pc.LocalAddr(), ln.Addr())
+		}
+		_ = pc.Close()
+		_ = ln.Close()
+	}
+}

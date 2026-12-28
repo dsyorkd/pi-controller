@@ -3,7 +3,10 @@ package api
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -40,6 +43,11 @@ type Server struct {
 	unifiService    *services.UnifiService
 	dnssdService    *services.DNSSDService
 	caService       *services.CAService
+	secretRot       handlers.SecretRotator
+	keyChange       handlers.KeyChanger
+	storedKeyChange handlers.KeyChanger
+	nodePins        handlers.NodePins
+	compromised     handlers.CompromisedMarker
 	uiCert          *services.UICertService
 	enrol           *services.FleetEnrolService
 	certStatus      *services.CertStatus
@@ -49,6 +57,7 @@ type Server struct {
 	agentGrace      time.Duration
 	agentLifecycle  *services.AgentLifecycle
 	agentWatcher    *services.AgentWatcher
+	agentClocks     func(*services.AgentWatcher) // set only by WithAgentClocksForTests
 	stopAudit       context.CancelFunc
 	kubeFactory     services.KubeInspectorFactory
 	explorerFactory services.KubeExplorerFactory
@@ -141,6 +150,31 @@ func WithCA(c *services.CAService) Option {
 	return func(s *Server) { s.caService = c }
 }
 
+// WithSecretRotation makes changing the fleet secret on a running fleet available to admins.
+func WithSecretRotation(r handlers.SecretRotator) Option {
+	return func(s *Server) { s.secretRot = r }
+}
+
+// WithKeyChange makes changing the sign-in signing key on a running fleet available to admins.
+func WithKeyChange(k handlers.KeyChanger) Option {
+	return func(s *Server) { s.keyChange = k }
+}
+
+// WithStoredKeyChange makes changing the key that seals stored secrets available to admins.
+func WithStoredKeyChange(k handlers.KeyChanger) Option {
+	return func(s *Server) { s.storedKeyChange = k }
+}
+
+// WithNodePins makes showing and requiring the pinned keys of fleet members available to admins.
+func WithNodePins(p handlers.NodePins) Option {
+	return func(s *Server) { s.nodePins = p }
+}
+
+// WithCompromisedMarker records, when a node is removed as compromised, which fleet secret generation was current.
+func WithCompromisedMarker(m handlers.CompromisedMarker) Option {
+	return func(s *Server) { s.compromised = m }
+}
+
 // WithUICert lets this node's UI serve a certificate from the fleet CA once one is approved.
 func WithUICert(u *services.UICertService) Option {
 	return func(s *Server) { s.uiCert = u }
@@ -193,6 +227,14 @@ func (s *Server) shared(svc interface{ SetReplicator(services.Replicator) }) {
 // this node is serving.
 func WithDNSSD(d *services.DNSSDService) Option {
 	return func(s *Server) { s.dnssdService = d }
+}
+
+// WithAgentClocksForTests replaces the clocks and the interval of the agent watcher so a test can move time. It is an
+// option of the Go API only: no configuration reaches it.
+func WithAgentClocksForTests(wall func() time.Time, mono func() time.Duration, interval time.Duration) Option {
+	return func(s *Server) {
+		s.agentClocks = func(w *services.AgentWatcher) { w.SetClocksForTests(wall, mono, interval) }
+	}
 }
 
 // WithAgentGrace sets how long a node's agent may stay silent before the node
@@ -323,6 +365,9 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.shared(s.agentWatcher)
 		s.agentWatcher.SetPublisher(hub)
 		s.agentWatcher.SetGate(gate)
+		if s.agentClocks != nil {
+			s.agentClocks(s.agentWatcher)
+		}
 		s.agentWatcher.Start()
 	}
 
@@ -355,6 +400,7 @@ func (s *Server) adminFleetRoutes(v1 *gin.RouterGroup) {
 		return
 	}
 	voters := handlers.NewVoterHandler(s.raftNode, s.certRevoker(), s.logger)
+	voters.SetCompromisedMarker(s.compromised)
 	v1.POST("/fleet/voters", s.requireRole("admin"), voters.Admit)
 	v1.DELETE("/fleet/voters/:id", s.requireRole("admin"), voters.Remove)
 	if s.certStatus != nil {
@@ -365,6 +411,33 @@ func (s *Server) adminFleetRoutes(v1 *gin.RouterGroup) {
 		v1.GET("/fleet/ca/holders", s.requireRole("admin"), holders.List)
 		v1.POST("/fleet/ca/holders", s.requireRole("admin"), holders.Add)
 		v1.DELETE("/fleet/ca/holders/:id", s.requireRole("admin"), holders.Remove)
+	}
+	if s.secretRot != nil {
+		rot := handlers.NewSecretRotationHandler(s.secretRot, s.logger)
+		v1.GET("/fleet/secret/rotation", s.requireRole("admin"), rot.Status)
+		v1.POST("/fleet/secret/rotation", s.requireRole("admin"), rot.Start)
+		v1.DELETE("/fleet/secret/rotation", s.requireRole("admin"), rot.Abort)
+		v1.POST("/fleet/secret/rotation/without", s.requireRole("admin"), rot.Without)
+		v1.POST("/fleet/secret/export", s.requireRole("admin"), rot.Export)
+	}
+	if s.keyChange != nil {
+		keys := handlers.NewKeyChangeHandler(s.keyChange, s.logger)
+		v1.GET("/fleet/keys/signing", s.requireRole("admin"), keys.Status)
+		v1.POST("/fleet/keys/signing", s.requireRole("admin"), keys.Start)
+		v1.DELETE("/fleet/keys/signing", s.requireRole("admin"), keys.Abort)
+		v1.POST("/fleet/keys/signing/without", s.requireRole("admin"), keys.Without)
+	}
+	if s.storedKeyChange != nil {
+		keys := handlers.NewStoredKeyChangeHandler(s.storedKeyChange, s.logger)
+		v1.GET("/fleet/keys/stored", s.requireRole("admin"), keys.Status)
+		v1.POST("/fleet/keys/stored", s.requireRole("admin"), keys.Start)
+		v1.DELETE("/fleet/keys/stored", s.requireRole("admin"), keys.Abort)
+		v1.POST("/fleet/keys/stored/without", s.requireRole("admin"), keys.Without)
+	}
+	if s.nodePins != nil {
+		pins := handlers.NewNodePinHandler(s.nodePins, s.logger)
+		v1.GET("/fleet/pins", s.requireRole("admin"), pins.Status)
+		v1.POST("/fleet/pins/require", s.requireRole("admin"), pins.Require)
 	}
 	if s.enrol != nil {
 		v1.POST("/fleet/enrol-tokens", s.requireRole("admin"), handlers.NewEnrolHandler(s.enrol, s.logger).CreateToken)
@@ -408,21 +481,31 @@ func (s *Server) setupRoutes() {
 		s.shared(authService)
 		authService.OnRevoked = func(username string) { s.hub.CloseUser(username) }
 		authHandler = handlers.NewAuthHandler(authService, s.logger)
+		authHandler.SetHTTPSCheck(s.authManager.ViaHTTPS)
 		authGroup := v1.Group("/auth")
 		// Passwords and refresh tokens never travel over plain HTTP when HTTPS is required
 		authGroup.POST("/login", s.authManager.RequireSecureTransport(), s.authManager.RequireReady(), authHandler.Login)
 		authGroup.POST("/refresh", s.authManager.RequireSecureTransport(), s.authManager.RequireReady(), authHandler.Refresh)
+		authGroup.POST("/signout", authHandler.Signout)
 	}
 
 	// The CA certificate is public so a person can check its fingerprint and trust it
 	caHandler := handlers.NewCAHandler(s.caService, s.uiCert, s.logger)
 	v1.GET("/ca", caHandler.Info)
 	v1.GET("/ca/certificate", caHandler.Certificate)
+	// A page a phone or laptop opens to trust the CA. It needs no login: the device has no account yet.
+	trustHandler := handlers.NewTrustHandler(s.caService, s.config.PublicURL, s.logger)
+	s.router.GET("/trust", trustHandler.Page)
+	s.router.GET("/trust/qr.png", trustHandler.QR)
 
 	// Joining is public: the single-use join token is the credential
 	joinService := services.NewJoinService(s.database, s.logger)
 	joinService.SetPublisher(s.hub)
 	s.shared(joinService)
+	if s.caService != nil {
+		// A stolen-key replacement of the CA root invalidates the join tokens nobody has used.
+		s.caService.SetOnStolenStart(joinService.InvalidateUnusedTokens)
+	}
 	agentPins := services.NewAgentPins(s.database)
 	s.shared(agentPins)
 	joinService.SetAgentPins(agentPins)
@@ -499,6 +582,9 @@ func (s *Server) setupRoutes() {
 				}
 			}
 		}
+		if s.caService != nil {
+			s.caService.SetRetireCheck(s.clustersOnTheOldRoot(clusterCA))
+		}
 		clusterCAHandler := handlers.NewClusterCAHandler(clusterCA, s.clusterService, s.logger)
 		clusters := v1.Group("/clusters")
 		{
@@ -558,13 +644,32 @@ func (s *Server) setupRoutes() {
 			nodes.GET("/:id/system/security", s.requireRole("admin"), sysHandler.Security)
 			nodes.GET("/:id/system/sensors", s.requireRole("operator"), sysHandler.Sensors)
 			nodes.GET("/:id/system/sysctl", s.requireRole("admin"), sysHandler.Sysctl)
+			nodes.GET("/:id/system/jobs", s.requireRole("admin"), sysHandler.Jobs)
+			nodes.GET("/:id/system/logs", s.requireRole("admin"), sysHandler.Logs)
+			nodes.GET("/:id/system/accounts", s.requireRole("admin"), sysHandler.Accounts)
+			nodes.GET("/:id/system/hosts", s.requireRole("admin"), sysHandler.Hosts)
+			nodes.GET("/:id/system/swap", s.requireRole("admin"), sysHandler.Swap)
+			nodes.GET("/:id/system/network", s.requireRole("admin"), sysHandler.Network)
+			nodes.GET("/:id/system/locale", s.requireRole("admin"), sysHandler.Locale)
+			nodes.GET("/:id/system/modules", s.requireRole("admin"), sysHandler.Modules)
+			nodes.GET("/:id/system/processes", s.requireRole("admin"), sysHandler.Processes)
+			nodes.GET("/:id/system/certificates", s.requireRole("admin"), sysHandler.Certificates)
+			nodes.GET("/:id/system/devices", s.requireRole("admin"), sysHandler.Devices)
+			nodes.GET("/:id/system/access-control", s.requireRole("admin"), sysHandler.AccessControl)
+			nodes.GET("/:id/system/firmware", s.requireRole("admin"), sysHandler.Firmware)
+			nodes.GET("/:id/system/storage-layout", s.requireRole("admin"), sysHandler.StorageLayout)
 			// Changes to a node's system run as root on it: admins only, and audited.
 			nodes.GET("/:id/system/actions", s.requireRole("admin"), sysHandler.Actions)
 			nodes.POST("/:id/system/services/:unit/:action", s.requireRole("admin"), sysHandler.ServiceAction)
 			nodes.POST("/:id/system/packages/jobs", s.requireRole("admin"), sysHandler.StartPackageJob)
 			nodes.POST("/:id/system/packages/preview", s.requireRole("admin"), sysHandler.PreviewPackageJob)
+			nodes.GET("/:id/system/wifi", s.requireRole("admin"), sysHandler.Wifi)
 			nodes.GET("/:id/system/bootline", s.requireRole("admin"), sysHandler.BootLine)
 			nodes.POST("/:id/system/bootline", s.requireRole("admin"), sysHandler.BootLineAction)
+			// Build jobs: off until an admin turns them on.
+			nodes.GET("/:id/ci-runner", s.requireRole("admin"), sysHandler.CIRunner)
+			nodes.POST("/:id/ci-runner", s.requireRole("admin"), sysHandler.EnableCIRunner)
+			nodes.DELETE("/:id/ci-runner", s.requireRole("admin"), sysHandler.DisableCIRunner)
 			nodes.GET("/:id/system/piconfig", s.requireRole("admin"), sysHandler.PiConfig)
 			nodes.POST("/:id/system/piconfig", s.requireRole("admin"), sysHandler.PiConfigAction)
 			nodes.POST("/:id/system/power/plan", s.requireRole("admin"), sysHandler.PlanPower)
@@ -574,6 +679,12 @@ func (s *Server) setupRoutes() {
 			nodes.POST("/:id/system/changes", s.requireRole("admin"), sysHandler.ApplySystemChange)
 			nodes.POST("/:id/system/disks/format/plan", s.requireRole("admin"), sysHandler.PlanFormat)
 			nodes.POST("/:id/system/disks/format", s.requireRole("admin"), sysHandler.ApplyFormat)
+			nodes.POST("/:id/system/disks/partition/plan", s.requireRole("admin"), sysHandler.PlanPartition)
+			nodes.POST("/:id/system/disks/partition", s.requireRole("admin"), sysHandler.ApplyPartition)
+			nodes.POST("/:id/system/disks/lvm/plan", s.requireRole("admin"), sysHandler.PlanLvm)
+			nodes.POST("/:id/system/disks/lvm", s.requireRole("admin"), sysHandler.ApplyLvm)
+			nodes.POST("/:id/system/disks/raid/plan", s.requireRole("admin"), sysHandler.PlanRaid)
+			nodes.POST("/:id/system/disks/raid", s.requireRole("admin"), sysHandler.ApplyRaid)
 			nodes.GET("/:id/system/changes/latest", s.requireRole("admin"), sysHandler.LatestSystemChange)
 			nodes.POST("/:id/system/changes/:change_id/retry-rollback", s.requireRole("admin"), sysHandler.RetryRollback)
 			nodes.GET("/:id/system/packages/jobs/:job", s.requireRole("admin"), sysHandler.PackageJob)
@@ -608,10 +719,18 @@ func (s *Server) setupRoutes() {
 
 		// Certificate authority: creating it and deciding requests is admin only
 		v1.POST("/ca", s.requireRole("admin"), caHandler.Init)
+		v1.GET("/ca/replacement", s.requireRole("admin"), caHandler.ReplaceStatus)
+		v1.POST("/ca/replacement", s.requireRole("admin"), caHandler.ReplaceStart)
+		v1.DELETE("/ca/replacement", s.requireRole("admin"), caHandler.ReplaceAbort)
+		v1.POST("/ca/replacement/switch", s.requireRole("admin"), caHandler.ReplaceSwitch)
+		v1.POST("/ca/replacement/retire", s.requireRole("admin"), caHandler.ReplaceRetire)
+		v1.POST("/ca/replacement/switch-back", s.requireRole("admin"), caHandler.ReplaceSwitchBack)
 		v1.GET("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertStatus)
 		v1.POST("/ca/ui-cert", s.requireRole("admin"), caHandler.UICertRequest)
 		v1.GET("/ca/requests", s.requireRole("admin"), caHandler.List)
 		v1.POST("/ca/requests", s.requireRole("admin"), caHandler.Submit)
+		v1.POST("/ca/issue", s.requireRole("admin"), caHandler.Issue)
+		v1.GET("/ca/issued", s.requireRole("admin"), caHandler.Issued)
 		v1.GET("/ca/requests/:id", s.requireRole("admin"), caHandler.Get)
 		v1.POST("/ca/requests/:id/approve", s.requireRole("admin"), caHandler.Approve)
 		v1.POST("/ca/requests/:id/deny", s.requireRole("admin"), caHandler.Deny)
@@ -673,46 +792,78 @@ func skipForUI(mw gin.HandlerFunc) gin.HandlerFunc {
 	}
 }
 
+// readHeaderTimeout is how long a client has to send its request headers. The
+// read timeout covers the whole request and is 60 s so that a join that waits for
+// a slow disk is not cut off; headers need nowhere near that, and without this a
+// slow client could hold a connection that long before sending a single header.
+const readHeaderTimeout = 15 * time.Second
+
+// newHTTPServer builds the API's HTTP server with its timeouts.
+func newHTTPServer(addr string, h http.Handler, read, write, header time.Duration) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadTimeout:       read,
+		ReadHeaderTimeout: header,
+		WriteTimeout:      write,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
 // Start starts the HTTP server
 func (s *Server) Start() error {
 	readTimeout, err := time.ParseDuration(s.config.ReadTimeout)
 	if err != nil {
-		readTimeout = 30 * time.Second
+		readTimeout = 60 * time.Second
 	}
 
 	writeTimeout, err := time.ParseDuration(s.config.WriteTimeout)
 	if err != nil {
-		writeTimeout = 30 * time.Second
+		writeTimeout = 60 * time.Second
 	}
 
-	s.server = &http.Server{
-		Addr:         s.config.GetAddress(),
-		Handler:      s.router,
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  60 * time.Second,
-	}
+	s.server = newHTTPServer(s.config.GetAddress(), s.router, readTimeout, writeTimeout, readHeaderTimeout)
 
 	s.logger.WithField("address", s.config.GetAddress()).Info("Starting API server")
 
 	if s.config.IsTLSEnabled() {
-		if s.uiCert != nil {
-			fallback, err := tls.LoadX509KeyPair(s.config.TLSCertFile, s.config.TLSKeyFile)
-			if err != nil {
-				return err
-			}
-			s.server.TLSConfig = &tls.Config{
-				MinVersion: tls.VersionTLS12,
-				GetCertificate: s.uiCert.GetCertificate(func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-					return &fallback, nil
-				}),
-			}
-			return s.server.ListenAndServeTLS("", "")
-		}
-		return s.server.ListenAndServeTLS(s.config.TLSCertFile, s.config.TLSKeyFile)
+		return s.serveTLS()
 	}
 
 	return s.server.ListenAndServe()
+}
+
+// serveTLS serves over TLS. A browser that types http:// on the same port is
+// redirected to https (see plainhttp.go); nothing else is served in plain text.
+func (s *Server) serveTLS() error {
+	certFile, keyFile := s.config.TLSCertFile, s.config.TLSKeyFile
+	if s.uiCert != nil {
+		fallback, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return err
+		}
+		s.server.TLSConfig = &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			GetCertificate: s.uiCert.GetCertificate(func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+				return &fallback, nil
+			}),
+		}
+		certFile, keyFile = "", ""
+	}
+	ln, err := net.Listen("tcp", s.server.Addr)
+	if err != nil {
+		return err
+	}
+	return s.server.ServeTLS(newPlainHTTPListener(ln, s.publicHostNames), certFile, keyFile)
+}
+
+// publicHostNames is the host name in api.public_url, if one is set.
+func (s *Server) publicHostNames() []string {
+	u, err := url.Parse(s.config.PublicURL)
+	if err != nil || u.Hostname() == "" {
+		return nil
+	}
+	return []string{u.Hostname()}
 }
 
 // Stop gracefully stops the HTTP server
@@ -721,6 +872,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	if s.stopAudit != nil {
 		s.stopAudit()
 	}
+	s.rateLimiter.Stop()
 	s.hub.Close()
 	if s.agentWatcher != nil {
 		s.agentWatcher.Close()
@@ -765,4 +917,33 @@ func (s *Server) requireRole(role string) gin.HandlerFunc {
 	}
 
 	return s.authManager.RequireRole(role)
+}
+
+// clustersOnTheOldRoot answers what still depends on the CA root being retired: a cluster with cert-manager set up
+// through this controller holds an intermediate signed by it, and moving those is not built yet. A cluster that cannot be
+// reached counts too, because it cannot be shown to be free of it.
+func (s *Server) clustersOnTheOldRoot(clusterCA *services.ClusterCAService) func() ([]string, error) {
+	return func() ([]string, error) {
+		clusters, _, err := s.clusterService.List(services.ClusterListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		var using []string
+		for _, cl := range clusters {
+			if clusterCA == nil { // clusters exist but cannot be looked at: they cannot be shown to be free of the old root
+				using = append(using, fmt.Sprintf("cluster %s (cannot be checked here)", cl.Name))
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			uses, err := clusterCA.UsesCertManager(ctx, cl.ID)
+			cancel()
+			switch {
+			case err != nil:
+				using = append(using, fmt.Sprintf("cluster %s (could not be reached: %v)", cl.Name, err))
+			case uses:
+				using = append(using, fmt.Sprintf("cluster %s (its certificate issuer holds an intermediate from the old root)", cl.Name))
+			}
+		}
+		return using, nil
+	}
 }

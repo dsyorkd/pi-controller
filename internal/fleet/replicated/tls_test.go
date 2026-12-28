@@ -46,8 +46,23 @@ func nodeTLS(t *testing.T, authority *ca.CA, trust []byte, id string) *TLS {
 			}
 			_, ok := revokedForTest.Load(serial)
 			return ok, nil
+		},
+		Pinned: func(c *x509.Certificate) error {
+			if pinLookupFails.Load() {
+				return errors.New("the pinned keys could not be read")
+			}
+			if _, ok := notAdmittedForTest.Load(c.SerialNumber.Text(16)); ok {
+				return ErrKeyNotAdmitted
+			}
+			return nil
 		}}
 }
+
+// notAdmittedForTest holds the serials of certificates whose key the fleet did not admit for their node id.
+var notAdmittedForTest sync.Map
+
+// pinLookupFails makes every pin check fail to read, as a database error would.
+var pinLookupFails atomic.Bool
 
 // revokedForTest holds the serials the tests have revoked. Serials are unique
 // per certificate, so tests do not affect each other.
@@ -109,8 +124,9 @@ func TestNodesWithFleetCertificatesReplicateOverTLS(t *testing.T) {
 	serveForward(t, b, btc)
 	// AddVoter returns once b has caught up, so the next write has its majority.
 	require.NoError(t, a.node.AddVoter(b.id, b.addr))
+	a.peers, b.peers = []*member{a, b}, []*member{a, b}
 
-	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 5*time.Second))
+	mustApply(t, a, Command{Type: CmdSetSetting, Key: "k", Value: "v"})
 	require.Eventually(t, func() bool { v, ok := b.setting("k"); return ok && v == "v" }, 5*time.Second, 50*time.Millisecond)
 }
 
@@ -207,7 +223,10 @@ func TestACertificateFromAClusterIntermediateIsNotANodeIdentity(t *testing.T) {
 	assert.False(t, ok, "a certificate minted by a cluster's CA is not accepted as a node")
 }
 
-func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
+// leaderAndFollower starts two members that forward writes over TLS and returns
+// them once the follower knows the leader. base is the first of the ports used.
+func leaderAndFollower(t *testing.T, base int) (leader, follower *member) {
+	t.Helper()
 	fleetCA, err := ca.New(t.TempDir(), "test fleet")
 	require.NoError(t, err)
 	root := fleetCA.CACertPEM()
@@ -215,7 +234,7 @@ func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
 	var members []*member
 	for i, boot := range []bool{true, false} {
 		tc := nodeTLS(t, fleetCA, root, "pi-0"+strconv.Itoa(i+3))
-		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(18720+i*10), boot, tc)
+		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(base+i*10), boot, tc)
 		fwd, ferr := ForwardAddr(m.addr)
 		require.NoError(t, ferr)
 		stop, ferr := m.node.ServeForward(fwd, tc)
@@ -224,12 +243,18 @@ func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
 		if boot {
 			waitLeader(t, m)
 		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
+			addVoter(t, members, m)
 		}
 		members = append(members, m)
 	}
-	leader, follower := members[0], members[1]
+	leader, follower = members[0], members[1]
 	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	return leader, follower
+}
+
+func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
+	leader, follower := leaderAndFollower(t, 18720)
+	var err error
 
 	require.NoError(t, follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "from", Value: "follower"}, 5*time.Second))
 	require.Eventually(t, func() bool { v, ok := leader.setting("from"); return ok && v == "follower" }, 5*time.Second, 50*time.Millisecond)
@@ -748,4 +773,42 @@ func TestDialingByABareHostNameSaysWhatToUseInstead(t *testing.T) {
 	c, err := dialTLS(&net.Dialer{Timeout: 2 * time.Second}, addr, "127.0.0.1", client.clientConfig(pool, "127.0.0.1", addr))
 	require.NoError(t, err, "by IP address it connects")
 	_ = c.Close()
+}
+
+// A certificate for a member's id whose key was not admitted is refused on new connections and cuts open ones, even
+// though the fleet's root signed it. When the pins cannot be read, only new connections are refused.
+func TestACertificateWithAKeyThatWasNotAdmittedIsRefusedButAnUnreadablePinKeepsOpenConnections(t *testing.T) {
+	old := recheckEvery
+	recheckEvery = 150 * time.Millisecond
+	t.Cleanup(func() { recheckEvery = old })
+	leader, follower, _ := pair(t, 18960)
+	ftc := follower.node.forward.Load().tls
+	pool, err := ftc.pool()
+	require.NoError(t, err)
+	host, _, err := net.SplitHostPort(leader.addr)
+	require.NoError(t, err)
+	conn, err := tls.Dial("tcp", leader.addr, ftc.clientConfig(pool, host, leader.addr))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	time.Sleep(300 * time.Millisecond)
+
+	pinLookupFails.Store(true)
+	t.Cleanup(func() { pinLookupFails.Store(false) })
+	_, err = follower.node.exchange(leader.addr, forwardRequest{Command: Command{Type: CmdSetSetting, Key: "x", Value: "1"}}, 3*time.Second)
+	assert.Error(t, err, "a new write is refused while the pins cannot be read")
+	time.Sleep(10 * recheckEvery)
+	_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	_, rerr := conn.Read(make([]byte, 1))
+	var ne net.Error
+	assert.True(t, errors.As(rerr, &ne) && ne.Timeout(), "the open connection is kept: %v", rerr)
+	pinLookupFails.Store(false)
+
+	notAdmittedForTest.Store(serialOf(t, ftc), true)
+	require.Eventually(t, func() bool {
+		_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		_, rerr := conn.Read(make([]byte, 1))
+		return rerr != nil && !(errors.As(rerr, &ne) && ne.Timeout())
+	}, 10*time.Second, 100*time.Millisecond, "the open connection is closed")
+	_, err = follower.node.exchange(leader.addr, forwardRequest{Command: Command{Type: CmdSetSetting, Key: "y", Value: "1"}}, 3*time.Second)
+	assert.Error(t, err, "the follower cannot write any more")
 }

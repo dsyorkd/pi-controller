@@ -142,6 +142,9 @@ func TestWhichChangesOverlap(t *testing.T) {
 	assert.True(t, overlaps(rec("dns", "", "/etc/resolv.conf"), rec("network", "eth0", "/etc/resolv.conf")), "the same file")
 	assert.True(t, overlaps(rec("mount", "/mnt/a"), rec("hostname", "", "/etc/fstab")), "a mount and anything that wrote fstab")
 	assert.False(t, overlaps(rec("mount", "/mnt/a"), rec("mount", "/mnt/b")), "another mount point")
+	assert.True(t, overlaps(rec("wifi", "wifi:wlan0"), rec("network", "wlan0")), "a Wi-Fi join and an address change on one device")
+	assert.False(t, overlaps(rec("wifi", "wifi:wlan0"), rec("network", "eth0")), "another device")
+	assert.False(t, overlaps(rec("wifi", "wifi:"), rec("network", "")), "no device named is not one device")
 }
 
 func TestARetryAndAnApplyStartedTogetherNeverBothRun(t *testing.T) {

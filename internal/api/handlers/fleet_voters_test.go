@@ -98,3 +98,60 @@ func TestARevocationFailureStopsTheRemovalAndIsReported(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "try again")
 	assert.False(t, f.removed, "the node is not removed if it could not be locked out first")
 }
+
+func removeCall(t *testing.T, query string) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.DELETE("/fleet/voters/:id", NewVoterHandler(&fakeVoters{}, nil, logger.Default()).Remove)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/fleet/voters/pi-lost"+query, nil))
+	return w
+}
+
+func TestRemovingACompromisedNodeSaysWhatElseHasToBeRenewed(t *testing.T) {
+	w := removeCall(t, "?compromised=true")
+	assert.Equal(t, http.StatusOK, w.Code)
+	body := w.Body.String()
+	assert.Contains(t, body, "not_clean_until")
+	assert.Contains(t, body, "pi fleet secret rotate")
+	assert.Contains(t, body, "root of the fleet's certificate authority")
+	assert.Contains(t, body, `"available":false`, "what cannot be done yet is said plainly")
+	assert.Contains(t, body, "pi ca replace start --stolen")
+	assert.Contains(t, body, "409", "a fleet that shares the root is told the command is refused")
+	assert.Contains(t, body, "keeps its root to itself")
+
+	assert.NotContains(t, removeCall(t, "").Body.String(), "not_clean_until", "an ordinary removal is unchanged")
+}
+
+type fakeMarker struct {
+	ids []string
+	err error
+}
+
+func (f *fakeMarker) MarkCompromised(id string) error { f.ids = append(f.ids, id); return f.err }
+
+func removeWithMarker(t *testing.T, query string, m CompromisedMarker) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	h := NewVoterHandler(&fakeVoters{}, nil, logger.Default())
+	h.SetCompromisedMarker(m)
+	r := gin.New()
+	r.DELETE("/fleet/voters/:id", h.Remove)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/fleet/voters/pi-lost"+query, nil))
+	return w
+}
+
+func TestOnlyARemovalAsCompromisedIsMarkedSoKeyChangesWaitForANewFleetSecret(t *testing.T) {
+	m := &fakeMarker{}
+	assert.Equal(t, http.StatusOK, removeWithMarker(t, "", m).Code)
+	assert.Empty(t, m.ids, "an ordinary removal holds nothing back")
+	assert.Equal(t, http.StatusOK, removeWithMarker(t, "?compromised=true", m).Code)
+	assert.Equal(t, []string{"pi-lost"}, m.ids)
+
+	failing := &fakeMarker{err: assert.AnError}
+	w := removeWithMarker(t, "?compromised=true", failing)
+	assert.GreaterOrEqual(t, w.Code, 500, "a mark that was not written is not hidden")
+	assert.Contains(t, w.Body.String(), "remove it again with --compromised")
+}

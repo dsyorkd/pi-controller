@@ -1,73 +1,48 @@
 # gRPC API Reference
 
-The Pi-Controller uses gRPC for high-performance, low-latency communication, primarily between the Control Plane and the Node Agents. All gRPC communication is secured using mutual TLS (mTLS), ensuring that both the client and server can verify each other's identity.
+Pi Controller uses gRPC in two places. The `.proto` files in `proto/` are the
+source of truth for every call and field; this page says what each service is for
+and how callers prove who they are.
 
-## Communication Flow
+| Service | File | Port | Who calls it |
+| --- | --- | --- | --- |
+| `PiAgentService` | `proto/pi_agent.proto` | 9091 | The control plane, to ask a node's agent to do something. |
+| `PiControllerService` | `proto/pi_controller.proto` | 9090 | Tools and the desktop app that prefer gRPC to REST. |
 
-The primary use case for gRPC is for the Control Plane to issue commands and request data from individual Node Agents.
+## Node agent (`PiAgentService`)
 
-```mermaid
-sequenceDiagram
-    participant CP as Control Plane
-    participant NA as Node Agent
+Every node runs the agent. The control plane calls it to read and change that one
+machine. The calls fall into groups:
 
-    CP->>NA: gRPC: HealthCheck()
-    activate NA
-    NA-->>CP: HealthStatus{status: "OK"}
-    deactivate NA
+- **GPIO**: configure, read, write and PWM a pin, and list the configured pins.
+- **Health and inventory**: agent health, system information, network, disks,
+  sensors, and a full system inventory.
+- **System management** (the node page): services and their logs, packages,
+  firewall, SSH, accounts, jobs, logs, time and DNS, network, partitions, LVM,
+  RAID, formatting, power, boot line and more. Changes go through a plan, apply
+  and confirm cycle (`PlanSystemChange`, `ApplySystemChange`,
+  `ConfirmSystemChange`) so a change that locks you out rolls itself back.
+- **Metrics**: `GetSystemMetrics` and the stream `StreamSystemMetrics`.
+- **K3s and apps**: install, uninstall and report on K3s; deploy, remove and
+  report on catalog apps. See [Node agent](node-agent.md).
+- **Build jobs**: turn the build runner on and off.
 
-    CP->>NA: gRPC: GetSystemMetrics()
-    activate NA
-    NA-->>CP: SystemMetrics{cpu_usage: 15.2, ...}
-    deactivate NA
+**Security.** The agent refuses to start without a bearer token and always serves
+TLS. The control plane pins each node's certificate when the node joins. See
+[Controller-to-agent security](rest.md#controller-to-agent-security).
 
-    CP->>NA: gRPC: ControlGPIO(pin: 18, state: HIGH)
-    activate NA
-    Note right of NA: Agent interacts with hardware
-    NA-->>CP: GPIOResponse{success: true}
-    deactivate NA
-```
+## Control plane (`PiControllerService`)
 
----
+Create, read, update and delete clusters, nodes and GPIO devices; provision and
+deprovision a node; stream GPIO readings; and ask for health and system
+information. It mirrors parts of the [REST API](rest.md).
 
-## NodeAgent Service
+**Security.** Send the same access token you get from `POST /api/v1/auth/login`
+as `authorization: Bearer <token>` metadata. Refresh tokens are refused, and a
+token whose session has ended is refused too. Use TLS (`grpc.tls_cert_file` and
+`grpc.tls_key_file`) on any network you do not fully trust.
 
-This service is exposed by the `pi-agent` binary running on every node in the cluster. It allows the Control Plane to directly interact with the node's hardware and system.
+## Regenerating the Go code
 
-**Protobuf Definition:**
-```protobuf
-service NodeAgent {
-    // Fetches real-time system metrics from the node.
-    rpc GetSystemMetrics(Empty) returns (SystemMetrics);
-
-    // Sends a command to control a GPIO pin.
-    rpc ControlGPIO(GPIORequest) returns (GPIOResponse);
-
-    // Executes a shell command on the node for diagnostic purposes.
-    rpc ExecuteCommand(CommandRequest) returns (CommandResponse);
-
-    // Streams log entries from the node to the control plane.
-    rpc StreamLogs(LogFilter) returns (stream LogEntry);
-
-    // Performs a health check on the node agent.
-    rpc HealthCheck(Empty) returns (HealthStatus);
-}
-```
-
-## ControlPlane Service
-
-This service is used for internal communication between Control Plane instances in a high-availability setup and for nodes to register themselves.
-
-**Protobuf Definition:**
-```protobuf
-service ControlPlane {
-    // Allows a new node to register itself with the control plane.
-    rpc RegisterNode(NodeRegistration) returns (RegistrationResponse);
-    // Synchronizes state between control plane instances.
-    rpc SyncClusterState(ClusterStateRequest) returns (ClusterStateResponse);
-    // Triggers the provisioning engine for a specific node or cluster.
-    rpc RequestProvisioning(ProvisioningRequest) returns (ProvisioningResponse);
-    // Allows agents and services to report their health status.
-    rpc ReportHealth(HealthReport) returns (Empty);
-}
-```
+After you change a `.proto` file, run `make proto` (needs `protoc` and the Go
+plugins).

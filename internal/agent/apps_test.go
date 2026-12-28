@@ -23,12 +23,13 @@ func newTestApps(t *testing.T, runner *fakeRunner) *AppManager {
 	t.Helper()
 	m := NewAppManager(logger.Default())
 	m.runner = runner
+	m.units = installUnits{} // tests do not start units
 	m.dataDir = t.TempDir()
 	m.k3sBinary = "" // tests choose whether K3s is installed
 	old := primaryAddress
 	primaryAddress = func() string { return "192.168.4.20" }
 	t.Cleanup(func() { primaryAddress = old })
-	m.fetch = func(context.Context, string) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
+	m.script = func(string) ([]byte, error) { return []byte("#!/bin/sh\n"), nil }
 	return m
 }
 
@@ -681,4 +682,22 @@ func TestEveryAppImageIsPinnedToAnIndexDigest(t *testing.T) {
 	for name, spec := range appCatalog {
 		assert.Regexp(t, pinned, spec.image, name)
 	}
+}
+
+// The site's address comes from each request, never from the address the setup was finished through (127.0.0.1).
+func TestDeployWordPressTakesItsAddressFromTheRequest(t *testing.T) {
+	run := deployedRun(t, &pb.DeployAppRequest{App: "wordpress", Settings: map[string]string{
+		"db_host": "192.168.1.50", "db_password": "s3cr3tpass", "web_port": "8080"}})
+	var extra string
+	for _, a := range run.args {
+		if v, ok := strings.CutPrefix(a, "WORDPRESS_CONFIG_EXTRA="); ok {
+			extra = v
+		}
+	}
+	require.NotEmpty(t, extra)
+	assert.Contains(t, extra, "define('WP_HOME'")
+	assert.Contains(t, extra, "define('WP_SITEURL'")
+	assert.Contains(t, extra, "$_SERVER['HTTP_HOST']")
+	assert.NotContains(t, extra, "127.0.0.1")
+	assert.NotContains(t, strings.Join(run.args, " "), "s3cr3tpass")
 }

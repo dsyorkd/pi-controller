@@ -360,25 +360,6 @@ func detectRaspberryPiModel() string {
 	return "raspberry-pi"
 }
 
-// GetSystemInfo returns system information for the GetSystemInfo gRPC call
-func (c *Client) GetSystemInfo(ctx context.Context) (*pb.SystemInfoResponse, error) {
-	if err := c.ensureConnected(ctx); err != nil {
-		return nil, fmt.Errorf("connection failed: %w", err)
-	}
-
-	callCtx, cancel := c.createCallContext(ctx)
-	defer cancel()
-
-	req := &pb.SystemInfoRequest{}
-
-	resp, err := c.client.GetSystemInfo(callCtx, req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get system info: %w", err)
-	}
-
-	return resp, nil
-}
-
 // osVersion is the distribution name, or the OS family where there is none.
 func osVersion() string {
 	if n := osPrettyName(); n != "" {

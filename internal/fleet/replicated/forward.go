@@ -40,6 +40,9 @@ type forwardReply struct {
 	Code    string `json:"code,omitempty"`
 	Leader  string `json:"leader,omitempty"`
 	Message string `json:"message,omitempty"`
+	// Need and Have carry an ErrVersionNotReady.
+	Need int `json:"need,omitempty"`
+	Have int `json:"have,omitempty"`
 	// Index is where the command sits in the log. The caller waits until it has
 	// applied that far, so it can read the result back.
 	Index uint64 `json:"index,omitempty"`
@@ -63,10 +66,12 @@ const (
 	codeRateLimited      = "rate_limited"
 	codeOther            = "error"
 	codeOutcomeUnknown   = "outcome_unknown"
+	codeVersionNotReady  = "version_not_ready"
 )
 
 func encodeError(err error) forwardReply {
 	var nl ErrNotLeader
+	var vn ErrVersionNotReady
 	switch {
 	case err == nil:
 		return forwardReply{}
@@ -80,6 +85,8 @@ func encodeError(err error) forwardReply {
 		return forwardReply{Code: codeClaimed}
 	case errors.Is(err, ErrOutcomeUnknown):
 		return forwardReply{Code: codeOutcomeUnknown}
+	case errors.As(err, &vn):
+		return forwardReply{Code: codeVersionNotReady, Need: vn.Need, Have: vn.Have}
 	case errors.As(err, &nl):
 		return forwardReply{Code: codeNotLeader, Leader: nl.Leader}
 	default:
@@ -105,6 +112,8 @@ func (r forwardReply) err() error {
 		return ErrOutcomeUnknown
 	case codeNotLeader:
 		return ErrNotLeader{Leader: r.Leader}
+	case codeVersionNotReady:
+		return ErrVersionNotReady{Need: r.Need, Have: r.Have}
 	default:
 		return errors.New(r.Message)
 	}

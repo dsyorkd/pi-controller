@@ -23,6 +23,12 @@
       "renderer/**",
       "package.json"
     ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true
+    },
     "mac": {
       "category": "public.app-category.developer-tools",
       "target": [

@@ -48,7 +48,21 @@ func TestServerStartedWithTheInstalledConfigServesHTTPS(t *testing.T) {
 	raw, err := os.ReadFile(s.path(installedConfig))
 	require.NoError(t, err)
 
-	data := filepath.Join(work, "data")
+	// The ports are probed and then released, so another test binary can take one before the server binds it.
+	// That is a clash in the test, not in the server: try again with new ports a few times.
+	for attempt := 1; ; attempt++ {
+		if !serveOnce(t, bin, work, raw, attempt < 3) {
+			return
+		}
+	}
+}
+
+// serveOnce starts the server on fresh ports and checks it. It returns true only when a port was already taken
+// and another attempt is allowed.
+func serveOnce(t *testing.T, bin, work string, raw []byte, mayRetry bool) bool {
+	t.Helper()
+	data, err := os.MkdirTemp(work, "data")
+	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(data, 0o700))
 	apiPort, grpcPort, agentPort := freePort(t), freePort(t), freePort(t)
 	conf := strings.ReplaceAll(string(raw), serverDataDir, data)
@@ -87,6 +101,9 @@ func TestServerStartedWithTheInstalledConfigServesHTTPS(t *testing.T) {
 		select {
 		case err := <-exited:
 			log, _ := os.ReadFile(logFile.Name())
+			if mayRetry && strings.Contains(string(log), "address already in use") {
+				return true
+			}
 			t.Fatalf("the server stopped at start-up (%v):\n%s", err, log)
 		default:
 		}
@@ -100,11 +117,12 @@ func TestServerStartedWithTheInstalledConfigServesHTTPS(t *testing.T) {
 				defer plain.Body.Close()
 				assert.NotEqual(t, http.StatusOK, plain.StatusCode, "the API must not answer plain HTTP")
 			}
-			return
+			return false
 		}
 		last = err
 		time.Sleep(300 * time.Millisecond)
 	}
 	log, _ := os.ReadFile(logFile.Name())
 	t.Fatalf("the UI did not answer over HTTPS: %v\n%s", last, log)
+	return false
 }

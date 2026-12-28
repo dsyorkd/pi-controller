@@ -431,19 +431,6 @@ func (s *NodeService) Delete(id uint) error {
 	return nil
 }
 
-// UpdateLastSeen updates the last seen timestamp for a node
-func (s *NodeService) UpdateLastSeen(id uint) error {
-	if err := s.db.DB().Model(&models.Node{}).Where("id = ?", id).Update("last_seen", time.Now()).Error; err != nil {
-		s.logger.WithFields(map[string]interface{}{
-			"id":    id,
-			"error": err,
-		}).Error("Failed to update node last seen")
-		return errors.Wrapf(err, "failed to update node last seen")
-	}
-
-	return nil
-}
-
 // GetGPIODevices returns all GPIO devices for a node
 func (s *NodeService) GetGPIODevices(nodeID uint) ([]models.GPIODevice, error) {
 	node, err := s.GetByID(nodeID, false)

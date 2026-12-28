@@ -188,37 +188,6 @@ func (g *gormSlogAdapter) Trace(ctx context.Context, begin time.Time, fc func() 
 	}
 }
 
-// NewForTest creates a new database connection for testing without running migrations
-func NewForTest(logger applogger.Interface) (*Database, error) {
-	config := &Config{
-		Path:            ":memory:",
-		MaxOpenConns:    5,
-		MaxIdleConns:    2,
-		ConnMaxLifetime: "5m",
-		LogLevel:        "error", // Reduce noise in tests
-	}
-
-	db, err := gorm.Open(SQLite(config.Path), &gorm.Config{
-		Logger: &gormSlogAdapter{
-			logger: logger.WithField("component", "database"),
-			level:  logger.Error,
-		},
-		NowFunc: func() time.Time {
-			return time.Now().UTC()
-		},
-	})
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to connect to test database")
-	}
-
-	database := &Database{
-		db:     db,
-		logger: logger,
-	}
-
-	return database, nil
-}
-
 // NewForTestWithDB creates a new database instance using an existing gorm.DB for testing
 func NewForTestWithDB(db *gorm.DB, logger applogger.Interface) *Database {
 	return &Database{

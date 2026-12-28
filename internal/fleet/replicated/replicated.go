@@ -86,8 +86,15 @@ const snapshotVersionKey = "_version"
 
 // Command is one change to a shared record.
 type Command struct {
+	// keepExpect (never sent or stored) tells the leader that the caller has set Expect itself and it must not be
+	// replaced with the leader's own view. See ClaimExpecting.
+	keepExpect bool
 	// V is the command format version, set when the command is proposed.
-	V     int    `json:"v,omitempty"`
+	V int `json:"v,omitempty"`
+	// Need is the command format a change cannot be written without. It travels with a forwarded write so the leader can
+	// check it, but is not stored in the log (V is). A proposal whose Need is newer than the fleet understands is
+	// refused with ErrVersionNotReady.
+	Need  int    `json:"need,omitempty"`
 	Type  string `json:"type"`
 	Key   string `json:"key,omitempty"`
 	Value string `json:"value,omitempty"`
@@ -153,12 +160,20 @@ type Config struct {
 	// (failed handshakes, lost leaders, certificates that are refused), which is
 	// otherwise discarded and leaves a node that cannot connect without a reason.
 	Warn func(msg string)
+	// LeaseForTests, for tests, is how long a leader keeps leading without hearing from a majority, with the election
+	// and heartbeat timeouts raised to match. A test that needs a write to be in flight when the majority is lost
+	// uses a long one, so the write is sent before the leader gives up. Zero leaves Fast's or Raft's own timeouts.
+	LeaseForTests time.Duration
 	// CompactEvery, for tests, makes Raft take a snapshot (and drop old log
 	// entries) every this many entries, so a node that was away has to install
 	// one. Zero leaves Raft's defaults.
 	CompactEvery int
-	// TLS, when set, encrypts and authenticates all Raft traffic.
+	// TLS encrypts and authenticates all Raft traffic. It is required: without
+	// it anyone on the network could join the group and write to every node.
 	TLS *TLS
+	// PlaintextForTests allows a nil TLS, so tests need no certificates. Nothing
+	// outside tests may set it.
+	PlaintextForTests bool
 }
 
 // Node is a member of the replicated group.
@@ -166,6 +181,10 @@ type Node struct {
 	// forward is set by ServeForward, and lets this node pass writes to the leader.
 	forward atomic.Pointer[forwarder]
 	fsm     *fsm
+	// id is this node's own name in the Raft group.
+	id string
+	// versions tells what command format each member understands (see SetVersionSource).
+	versions atomic.Pointer[VersionSource]
 
 	signMu    sync.Mutex
 	signer    CertSigner
@@ -189,6 +208,9 @@ func Start(cfg Config) (*Node, error) {
 	if cfg.ID == "" || cfg.Addr == "" || cfg.DataDir == "" || cfg.Store == nil {
 		return nil, errors.New("replicated: ID, Addr, DataDir and Store are required")
 	}
+	if cfg.TLS == nil && !cfg.PlaintextForTests {
+		return nil, errors.New("replicated: TLS is required, because Raft traffic without it is open to anyone on the network")
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -199,12 +221,20 @@ func Start(cfg Config) (*Node, error) {
 		rc.Logger = warnLogger(cfg.Warn)
 	}
 	if cfg.Fast {
-		rc.HeartbeatTimeout = 100 * time.Millisecond
-		rc.ElectionTimeout = 100 * time.Millisecond
-		rc.LeaderLeaseTimeout = 50 * time.Millisecond
+		// Short enough that tests are quick, long enough that a busy CI runner running the race detector does
+		// not starve a leader of its heartbeats and make it step down mid-test.
+		rc.HeartbeatTimeout = 250 * time.Millisecond
+		rc.ElectionTimeout = 250 * time.Millisecond
+		rc.LeaderLeaseTimeout = 125 * time.Millisecond
 		rc.CommitTimeout = 10 * time.Millisecond
 		// Small batches, so a node that is far behind catches up in several steps.
 		rc.MaxAppendEntries = 8
+	}
+
+	if cfg.LeaseForTests > 0 {
+		rc.HeartbeatTimeout = cfg.LeaseForTests
+		rc.ElectionTimeout = cfg.LeaseForTests
+		rc.LeaderLeaseTimeout = cfg.LeaseForTests
 	}
 
 	if cfg.CompactEvery > 0 {
@@ -239,7 +269,7 @@ func Start(cfg Config) (*Node, error) {
 		_ = transport.Close()
 		return nil, fmt.Errorf("replicated: start raft: %w", err)
 	}
-	n := &Node{r: r, transport: transport, logs: logs, fsm: machine, started: time.Now(), stopReady: make(chan struct{})}
+	n := &Node{id: cfg.ID, r: r, transport: transport, logs: logs, fsm: machine, started: time.Now(), stopReady: make(chan struct{})}
 	if cfg.TLS != nil {
 		cfg.TLS.bind(n)
 	}
@@ -276,7 +306,7 @@ func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 	if n.r.State() != raft.Leader {
 		return 0, ErrNotLeader{Leader: string(n.r.Leader())}
 	}
-	if cmd.Type == CmdClaimSetting {
+	if cmd.Type == CmdClaimSetting && !cmd.keepExpect {
 		if err := n.prepareClaim(&cmd); err != nil {
 			return 0, err
 		}
@@ -285,7 +315,17 @@ func (n *Node) applyIndex(cmd Command, timeout time.Duration) (uint64, error) {
 		// Decided here, once, and carried in the log: every node applies the same time.
 		cmd.Now = time.Now().UTC()
 	}
-	cmd.V = CommandVersion
+	// The command is stamped with the newest format the whole fleet is known to understand, so no member is ever handed a
+	// command it cannot apply. A change that needs a newer format says so in Need and waits until the fleet has it.
+	have := n.EffectiveVersion()
+	if cmd.Need > have {
+		return 0, ErrVersionNotReady{Need: cmd.Need, Have: have}
+	}
+	cmd.V = have
+	cmd.Need = 0 // checked above; the log records the format actually used
+	if err := wrapSecrets(&cmd); err != nil {
+		return 0, err
+	}
 	data, err := json.Marshal(cmd)
 	if err != nil {
 		return 0, err
@@ -336,6 +376,9 @@ func (n *Node) AddVoter(id, addr string) error {
 		return ErrNotLeader{Leader: string(n.r.Leader())}
 	}
 	if err := validAddr(addr); err != nil {
+		return err
+	}
+	if err := n.checkCanJoin(id); err != nil {
 		return err
 	}
 	if n.forward.Load() != nil && !n.isVoter(id) {
@@ -453,6 +496,9 @@ func (n *Node) AddNonvoter(id, addr string) error {
 	if n.r.State() != raft.Leader {
 		return ErrNotLeader{Leader: string(n.r.Leader())}
 	}
+	if err := n.checkCanJoin(id); err != nil {
+		return err
+	}
 	return n.r.AddNonvoter(raft.ServerID(id), raft.ServerAddress(addr), 0, 10*time.Second).Error()
 }
 
@@ -470,6 +516,24 @@ func (n *Node) WaitLeader(timeout time.Duration) error {
 	}
 	return nil
 }
+
+// MemberIDs lists the ids of the nodes in the group's current membership.
+func (n *Node) MemberIDs() ([]string, error) {
+	f := n.r.GetConfiguration()
+	if err := f.Error(); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, s := range f.Configuration().Servers {
+		ids = append(ids, string(s.ID))
+	}
+	return ids, nil
+}
+
+// ForceSnapshot takes a snapshot of this node's shared records now and lets Raft drop the log entries it covers (except
+// the few it keeps for followers that are only slightly behind). The snapshot is written from the rows, so what it
+// holds is sealed under the keys this node has now.
+func (n *Node) ForceSnapshot() error { return n.r.Snapshot().Error() }
 
 // IsLeader reports whether this node is the current leader.
 func (n *Node) IsLeader() bool { return n.r.State() == raft.Leader }
@@ -517,6 +581,8 @@ type fsm struct {
 	// version is the newest command version this node applies (CommandVersion
 	// unless a test says otherwise).
 	version int
+	// maxSeen is the newest command format applied from the log or restored from a snapshot.
+	maxSeen atomic.Int32
 	// haltOnce, halted and haltErr record that the node met a command it cannot
 	// apply. From then on it applies nothing and takes no snapshot, so that on
 	// restart after an upgrade it replays from where it stopped.
@@ -561,6 +627,7 @@ func (f *fsm) Apply(l *raft.Log) interface{} {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	defer f.applied.Store(l.Index)
+	f.seen(cmd.V)
 	err := f.store.Apply(cmd)
 	if err == nil && cmd.Type == CmdClaimSetting {
 		f.claims.observe(cmd.Key, cmd.Value)
@@ -578,7 +645,7 @@ func (f *fsm) Snapshot() (raft.FSMSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	return snapshot(data), nil
+	return snapshot(stampSnapshot(data, int(max(f.maxSeen.Load(), minVersion)))), nil
 }
 
 func (f *fsm) Restore(rc io.ReadCloser) error {
@@ -601,6 +668,7 @@ func (f *fsm) Restore(rc io.ReadCloser) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.seen(stamp.V)
 	return f.store.Restore(data)
 }
 
@@ -628,4 +696,41 @@ func newTransport(cfg Config, advertise *net.TCPAddr) (*raft.NetworkTransport, e
 		return nil, err
 	}
 	return raft.NewNetworkTransport(layer, 3, 5*time.Second, io.Discard), nil
+}
+
+// ClaimExpecting writes a claim that replaces exactly the value the caller read (expect; nil for "no value"), however far
+// this leader has got. Before writing it asks the group for a Barrier, so everything committed so far has been applied
+// here, and every member then compares expect with its own stored value when it applies the claim: a leader that is
+// behind, or a writer that read an older value, gets ErrClaimed and changes nothing. It returns ErrNotLeader on a
+// follower. Unlike Apply it does not take the lease rules of prepareClaim into account: the caller names what it expects.
+func (n *Node) ClaimExpecting(key, value string, expect *string, timeout time.Duration) error {
+	if n.r.State() != raft.Leader {
+		return ErrNotLeader{Leader: string(n.r.Leader())}
+	}
+	if owner, _, ok := parseClaim(value); key == "" || !ok || owner == "" {
+		return errors.New("replicated: a claim needs a key and a value of the form owner|ttl|nonce")
+	}
+	if err := n.r.Barrier(timeout).Error(); err != nil {
+		if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
+			return ErrNotLeader{Leader: string(n.r.Leader())}
+		}
+		return err
+	}
+	_, err := n.applyIndex(Command{Type: CmdClaimSetting, Key: key, Value: value, Expect: expect, keepExpect: true}, timeout)
+	return err
+}
+
+// Barrier waits until every entry committed so far has been applied on this leader. It returns ErrNotLeader on a
+// follower.
+func (n *Node) Barrier(timeout time.Duration) error {
+	if n.r.State() != raft.Leader {
+		return ErrNotLeader{Leader: string(n.r.Leader())}
+	}
+	if err := n.r.Barrier(timeout).Error(); err != nil {
+		if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
+			return ErrNotLeader{Leader: string(n.r.Leader())}
+		}
+		return err
+	}
+	return nil
 }
