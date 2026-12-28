@@ -201,3 +201,20 @@ func TestAMachineWithNothingToReadIsPlatformOther(t *testing.T) {
 type exitStatusErr int
 
 func (e exitStatusErr) Error() string { return "exit status " + strconv.Itoa(int(e)) }
+
+func TestAFwupdThatNeverAnswersDoesNotHoldUpTheRestOfTheFirmwareRead(t *testing.T) {
+	old := fwupdBudget
+	fwupdBudget = 100 * time.Millisecond
+	t.Cleanup(func() { fwupdBudget = old })
+	e := fakeEnv(t, []string{"fwupdmgr"}, nil)
+	e.run = func(ctx context.Context, name string, _ ...string) ([]byte, error) {
+		<-ctx.Done() // a fwupdmgr that waits on a D-Bus service that is not there
+		return nil, ctx.Err()
+	}
+	start := time.Now()
+	r := collectFirmware(context.Background(), e)
+	assert.Less(t, time.Since(start), 2*time.Second, "the read answers inside the controller's window")
+	assert.True(t, r.FwupdInstalled)
+	assert.False(t, r.FwupdKnown)
+	assert.Contains(t, strings.Join(r.Warnings, " "), "did not answer in time")
+}
