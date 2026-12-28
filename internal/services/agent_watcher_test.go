@@ -75,6 +75,7 @@ type fakeKube struct {
 	drainErr error
 	ready    map[string]bool // nodes Kubernetes sees as Ready; others are NotReady
 	readyErr error
+	onSync   func()           // called when a PiNode resource is written: lets a test make a pass slow
 	gone     map[string]bool  // nodes deleted from Kubernetes
 	servers  []k8s.ServerNode // what ListServerNodes reports; DeleteNode removes from it
 }
@@ -117,6 +118,9 @@ func (f *fakeKube) NodeNotReady(_ context.Context, n string) (bool, error) {
 }
 func (f *fakeKube) EnsurePiNodeCRD(context.Context) error { f.rec("crd"); return nil }
 func (f *fakeKube) SyncPiNode(_ context.Context, s k8s.PiNodeState) error {
+	if f.onSync != nil {
+		f.onSync()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.piNodes == nil {
@@ -563,4 +567,29 @@ func TestWatcher_ANewLeaderCountsOnlyWhatItHasSeen(t *testing.T) {
 	f.advance(testGrace + time.Minute)
 	f.check()
 	assert.Nil(t, f.node(t, f.worker.ID).ClusterID)
+}
+
+// A pass that itself takes longer than the gap limit (a removal waits for the cluster) is not a gap: the grace
+// periods keep counting, and a dead worker is still removed.
+func TestWatcher_ASlowPassIsNotAGap(t *testing.T) {
+	f := newLifeFixture(t)
+	f.watcher.interval = 30 * time.Second
+	f.check()
+	f.agent.setDown("worker", true)
+
+	slow := false
+	f.kube.onSync = func() {
+		if !slow {
+			slow = true
+			f.advance(2 * time.Minute) // longer than three intervals
+		}
+	}
+	removed := false
+	for i := 0; i < 10 && !removed; i++ {
+		f.advance(30 * time.Second)
+		slow = false
+		f.check()
+		removed = f.node(t, f.worker.ID).ClusterID == nil
+	}
+	assert.True(t, removed, "passes that each take two minutes do not keep restarting the grace period")
 }

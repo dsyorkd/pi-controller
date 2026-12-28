@@ -521,8 +521,11 @@ What a wrong or stepped clock does:
 - **Agent watching.** The controller measures how long an agent has been silent with the process's steady clock, not
   with saved or wall-clock times. After a restart, a change of leader, a pass that comes much later than it should
   (more than three intervals) or a clock step (the wall clock and the steady clock disagree by more than a minute)
-  every grace period starts again, so a node is never taken out of its cluster because the clock moved. The "last
-  seen" time on a node is for display only.
+  every grace period starts again, so a node is never taken out of its cluster because the clock moved. A pass that
+  itself runs long (a removal waits for the cluster) is not a gap: the gap is measured from the end of one pass to the
+  start of the next. A node is removed only when the same pass's own probe of it failed. A clock that steps by more
+  than a minute more often than every 10 minutes keeps resetting the grace, which is the safe direction: nothing is
+  removed. The "last seen" time on a node is for display only.
 - **Certificates.** A certificate is valid from five minutes (CA) or an hour (agent) before it was made. A node whose
   clock is behind sees a newer peer's certificate as not yet valid and its fleet connections fail until the clock is
   right; they recover by themselves.

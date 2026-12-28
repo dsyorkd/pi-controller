@@ -70,7 +70,7 @@ type AgentWatcher struct {
 	heard    map[uint]time.Duration
 	passMono time.Duration // mono reading of the pass in progress
 	passed   bool
-	lastMono time.Duration // mono reading and wall time of the previous pass
+	lastMono time.Duration // mono reading and wall time at the END of the previous pass
 	lastWall time.Time
 
 	interval time.Duration
@@ -188,6 +188,7 @@ func (w *AgentWatcher) CheckAll(ctx context.Context) {
 		w.heard = map[uint]time.Duration{} // what this node knows of the agents' silence is only its own
 	}
 	w.guardAgainstGaps(w.now())
+	defer func() { w.lastMono, w.lastWall = w.mono(), w.now() }() // a pass's own run time is not a gap
 	var nodes []models.Node
 	if err := w.db.DB().Where("agent_token <> ''").Find(&nodes).Error; err != nil {
 		w.logger.WithError(err).Warn("Could not list nodes to watch")
@@ -233,12 +234,13 @@ func (w *AgentWatcher) CheckAll(ctx context.Context) {
 }
 
 // guardAgainstGaps starts every grace period again when this pass cannot be
-// trusted to follow the last one: it came much later than it should have (the
-// process was stopped or the machine slept), or the wall clock moved by a
-// different amount than the monotonic clock (the clock was stepped).
+// trusted to follow the last one: it began much later than the last one ended
+// (the process was stopped or the machine slept; a slow pass, such as a removal
+// that waits for the cluster, is not a gap), or the wall clock moved by a
+// different amount than the monotonic clock over that time (a clock step).
 func (w *AgentWatcher) guardAgainstGaps(wall time.Time) {
 	if w.passed {
-		gap, wallGap := w.passMono-w.lastMono, wall.Sub(w.lastWall)
+		gap, wallGap := w.passMono-w.lastMono, wall.Sub(w.lastWall) // from the end of the last pass to the start of this one
 		switch {
 		case gap > maxMissedIntervals*w.interval:
 			w.logger.WithField("gap", gap.Round(time.Second).String()).Warn("The agent watcher did not run for a long time; grace periods start again")
@@ -248,7 +250,7 @@ func (w *AgentWatcher) guardAgainstGaps(wall time.Time) {
 			w.heard = map[uint]time.Duration{}
 		}
 	}
-	w.passed, w.lastMono, w.lastWall = true, w.passMono, wall
+	w.passed = true
 }
 
 func (w *AgentWatcher) probeAll(ctx context.Context, nodes []models.Node) []probeResult {
@@ -336,6 +338,7 @@ func (w *AgentWatcher) evaluate(ctx context.Context, r probeResult, removalsAllo
 		w.heard[n.ID] = w.passMono // upgrade mode: the silence counts from its end
 	}
 
+	// A node is removed only when this pass's own probe of it failed: time spent in a slow pass is never silence nobody checked.
 	if state == AgentStateUnreachable && removalsAllowed && w.shouldRemove(n, now) && w.kubernetesAgrees(ctx, n) {
 		w.remove(ctx, n)
 		return true
