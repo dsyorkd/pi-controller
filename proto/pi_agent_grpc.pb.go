@@ -92,6 +92,9 @@ const (
 	PiAgentService_EnableCIRunner_FullMethodName            = "/pi_agent.PiAgentService/EnableCIRunner"
 	PiAgentService_DisableCIRunner_FullMethodName           = "/pi_agent.PiAgentService/DisableCIRunner"
 	PiAgentService_GetEtcdHealth_FullMethodName             = "/pi_agent.PiAgentService/GetEtcdHealth"
+	PiAgentService_SaveK3SRestorePoint_FullMethodName       = "/pi_agent.PiAgentService/SaveK3SRestorePoint"
+	PiAgentService_UpgradeK3S_FullMethodName                = "/pi_agent.PiAgentService/UpgradeK3S"
+	PiAgentService_RollbackK3S_FullMethodName               = "/pi_agent.PiAgentService/RollbackK3S"
 )
 
 // PiAgentServiceClient is the client API for PiAgentService service.
@@ -196,6 +199,11 @@ type PiAgentServiceClient interface {
 	// Ask this server's own etcd member whether it is healthy and which members it knows. Used before a
 	// rolling update takes the next server down. An answer that cannot be had says so and counts as not healthy.
 	GetEtcdHealth(ctx context.Context, in *GetEtcdHealthRequest, opts ...grpc.CallOption) (*EtcdHealth, error)
+	// Rolling K3s update: save the running binary and datastore, swap in a new
+	// release, put the saved binary back. The unit file and flags are never touched.
+	SaveK3SRestorePoint(ctx context.Context, in *SaveK3SRestorePointRequest, opts ...grpc.CallOption) (*K3SRestorePoint, error)
+	UpgradeK3S(ctx context.Context, in *UpgradeK3SRequest, opts ...grpc.CallOption) (*UpgradeK3SResponse, error)
+	RollbackK3S(ctx context.Context, in *RollbackK3SRequest, opts ...grpc.CallOption) (*RollbackK3SResponse, error)
 }
 
 type piAgentServiceClient struct {
@@ -945,6 +953,36 @@ func (c *piAgentServiceClient) GetEtcdHealth(ctx context.Context, in *GetEtcdHea
 	return out, nil
 }
 
+func (c *piAgentServiceClient) SaveK3SRestorePoint(ctx context.Context, in *SaveK3SRestorePointRequest, opts ...grpc.CallOption) (*K3SRestorePoint, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(K3SRestorePoint)
+	err := c.cc.Invoke(ctx, PiAgentService_SaveK3SRestorePoint_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) UpgradeK3S(ctx context.Context, in *UpgradeK3SRequest, opts ...grpc.CallOption) (*UpgradeK3SResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpgradeK3SResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_UpgradeK3S_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) RollbackK3S(ctx context.Context, in *RollbackK3SRequest, opts ...grpc.CallOption) (*RollbackK3SResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RollbackK3SResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_RollbackK3S_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PiAgentServiceServer is the server API for PiAgentService service.
 // All implementations must embed UnimplementedPiAgentServiceServer
 // for forward compatibility.
@@ -1047,6 +1085,11 @@ type PiAgentServiceServer interface {
 	// Ask this server's own etcd member whether it is healthy and which members it knows. Used before a
 	// rolling update takes the next server down. An answer that cannot be had says so and counts as not healthy.
 	GetEtcdHealth(context.Context, *GetEtcdHealthRequest) (*EtcdHealth, error)
+	// Rolling K3s update: save the running binary and datastore, swap in a new
+	// release, put the saved binary back. The unit file and flags are never touched.
+	SaveK3SRestorePoint(context.Context, *SaveK3SRestorePointRequest) (*K3SRestorePoint, error)
+	UpgradeK3S(context.Context, *UpgradeK3SRequest) (*UpgradeK3SResponse, error)
+	RollbackK3S(context.Context, *RollbackK3SRequest) (*RollbackK3SResponse, error)
 	mustEmbedUnimplementedPiAgentServiceServer()
 }
 
@@ -1275,6 +1318,15 @@ func (UnimplementedPiAgentServiceServer) DisableCIRunner(context.Context, *Disab
 }
 func (UnimplementedPiAgentServiceServer) GetEtcdHealth(context.Context, *GetEtcdHealthRequest) (*EtcdHealth, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetEtcdHealth not implemented")
+}
+func (UnimplementedPiAgentServiceServer) SaveK3SRestorePoint(context.Context, *SaveK3SRestorePointRequest) (*K3SRestorePoint, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SaveK3SRestorePoint not implemented")
+}
+func (UnimplementedPiAgentServiceServer) UpgradeK3S(context.Context, *UpgradeK3SRequest) (*UpgradeK3SResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UpgradeK3S not implemented")
+}
+func (UnimplementedPiAgentServiceServer) RollbackK3S(context.Context, *RollbackK3SRequest) (*RollbackK3SResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RollbackK3S not implemented")
 }
 func (UnimplementedPiAgentServiceServer) mustEmbedUnimplementedPiAgentServiceServer() {}
 func (UnimplementedPiAgentServiceServer) testEmbeddedByValue()                        {}
@@ -2604,6 +2656,60 @@ func _PiAgentService_GetEtcdHealth_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_SaveK3SRestorePoint_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveK3SRestorePointRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).SaveK3SRestorePoint(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_SaveK3SRestorePoint_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).SaveK3SRestorePoint(ctx, req.(*SaveK3SRestorePointRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_UpgradeK3S_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpgradeK3SRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).UpgradeK3S(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_UpgradeK3S_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).UpgradeK3S(ctx, req.(*UpgradeK3SRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_RollbackK3S_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RollbackK3SRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).RollbackK3S(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_RollbackK3S_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).RollbackK3S(ctx, req.(*RollbackK3SRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PiAgentService_ServiceDesc is the grpc.ServiceDesc for PiAgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -2898,6 +3004,18 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetEtcdHealth",
 			Handler:    _PiAgentService_GetEtcdHealth_Handler,
+		},
+		{
+			MethodName: "SaveK3SRestorePoint",
+			Handler:    _PiAgentService_SaveK3SRestorePoint_Handler,
+		},
+		{
+			MethodName: "UpgradeK3S",
+			Handler:    _PiAgentService_UpgradeK3S_Handler,
+		},
+		{
+			MethodName: "RollbackK3S",
+			Handler:    _PiAgentService_RollbackK3S_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

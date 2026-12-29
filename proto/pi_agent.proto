@@ -115,6 +115,11 @@ service PiAgentService {
   // Ask this server's own etcd member whether it is healthy and which members it knows. Used before a
   // rolling update takes the next server down. An answer that cannot be had says so and counts as not healthy.
   rpc GetEtcdHealth(GetEtcdHealthRequest) returns (EtcdHealth);
+  // Rolling K3s update: save the running binary and datastore, swap in a new
+  // release, put the saved binary back. The unit file and flags are never touched.
+  rpc SaveK3SRestorePoint(SaveK3SRestorePointRequest) returns (K3SRestorePoint);
+  rpc UpgradeK3S(UpgradeK3SRequest) returns (UpgradeK3SResponse);
+  rpc RollbackK3S(RollbackK3SRequest) returns (RollbackK3SResponse);
 }
 
 // GPIO pin configuration request
@@ -2089,3 +2094,24 @@ message EtcdHealth {
   repeated EtcdMember members = 5; // the members this member knows
   string error = 6;                // why the member could not be read; empty when it was
 }
+
+message SaveK3SRestorePointRequest {
+  string restore_id = 1;
+}
+
+message K3SRestorePoint {
+  string version = 1;   // K3s version that was running
+  string snapshot = 2;  // etcd snapshot name or saved SQLite file; empty on a worker
+}
+
+message UpgradeK3SRequest {
+  string version = 1;   // e.g. v1.34.2+k3s1
+}
+
+message UpgradeK3SResponse {}
+
+message RollbackK3SRequest {
+  string restore_id = 1;
+}
+
+message RollbackK3SResponse {}
