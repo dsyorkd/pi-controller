@@ -195,7 +195,10 @@ docker exec -d "$AGENT_NAME" sh -c "exec $WORK/pi-agent -c $WORK/a/config.yaml -
 
 echo "updates: a real K3s with the agent's node in it"
 docker rm -f "$K3S_NAME" >/dev/null 2>&1 || true
-docker run -d --name "$K3S_NAME" --privileged --network host "$K3S_IMAGE" server --disable=metrics-server --node-name browser-node >/dev/null
+# K3s gets its own network (only its API port is published, on 127.0.0.1), not this machine's: with `--network host` its pod
+# network interfaces (cni0, flannel.1, a veth per pod) came and went on the runner while the browser ran, and Chromium
+# fails a request with net::ERR_NETWORK_CHANGED whenever the machine's interfaces change under it.
+docker run -d --name "$K3S_NAME" --privileged -p 127.0.0.1:6443:6443 "$K3S_IMAGE" server --disable=metrics-server --node-name browser-node >/dev/null
 # A fresh K3s node reports Ready, can go NotReady again within seconds, and the controller refuses to start an update on a node
 # that is not Ready, so wait until it has stayed Ready for 16 seconds in a row.
 steady=0
