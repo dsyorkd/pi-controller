@@ -46,8 +46,11 @@ func aptPocketsOf(line string) []string {
 // offer a security pocket. An update is "other" only when it comes from an archive that also has a security pocket on
 // this node, like -updates or -backports beside -security: a vendor's repository (Docker, Grafana) offers a package
 // from a pocket of its own, and the node cannot know whether that is a security fix.
-func aptOrigins(ctx context.Context, e sysEnv) (origin map[string]string, security map[string]bool) {
-	origin, security = map[string]string{}, map[string]bool{}
+//
+// "apt list" shows the suite only, and different archives can share a suite name (Debian and the Raspberry Pi OS archive
+// both serve "stable"), so a suite maps to every origin that uses it.
+func aptOrigins(ctx context.Context, e sysEnv) (origin map[string]map[string]bool, security map[string]bool) {
+	origin, security = map[string]map[string]bool{}, map[string]bool{}
 	out, err := e.run(ctx, "apt-cache", "policy")
 	if err != nil && len(out) == 0 {
 		return origin, security
@@ -70,7 +73,10 @@ func aptOrigins(ctx context.Context, e sysEnv) (origin map[string]string, securi
 		if a == "" || o == "" {
 			continue
 		}
-		origin[a] = o
+		if origin[a] == nil {
+			origin[a] = map[string]bool{}
+		}
+		origin[a][o] = true
 		if aptSecurityPocket(a) {
 			security[o] = true
 		}
@@ -78,9 +84,23 @@ func aptOrigins(ctx context.Context, e sysEnv) (origin map[string]string, securi
 	return origin, security
 }
 
+// aptAllSecure says whether every origin that uses a suite name has a security pocket on the node. A suite name that is
+// used by an archive without one (or by none the node knows) cannot be told apart, so it is not "other".
+func aptAllSecure(origins map[string]bool, security map[string]bool) bool {
+	if len(origins) == 0 {
+		return false
+	}
+	for o := range origins {
+		if !security[o] {
+			return false
+		}
+	}
+	return true
+}
+
 // classifyApt marks each update from the pockets it is offered from.
 func classifyApt(ctx context.Context, e sysEnv, ups []*pb.PackageUpdateInfo, pockets map[string][]string) {
-	var origin map[string]string
+	var origin map[string]map[string]bool
 	var security map[string]bool
 	for _, u := range ups {
 		u.Security = secUnknown
@@ -98,7 +118,7 @@ func classifyApt(ctx context.Context, e sysEnv, ups []*pb.PackageUpdateInfo, poc
 			origin, security = aptOrigins(ctx, e)
 		}
 		for _, p := range ps {
-			if o := origin[p]; o != "" && security[o] {
+			if aptAllSecure(origin[p], security) {
 				u.Security = secOther
 				break
 			}

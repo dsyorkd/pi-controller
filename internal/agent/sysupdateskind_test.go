@@ -231,3 +231,21 @@ func TestVersionsCarryTheKindOfEachUpdateAndTheRestartState(t *testing.T) {
 	require.NotNil(t, res.Restart)
 	assert.Equal(t, "unknown", res.Restart.State)
 }
+
+func TestASuiteNameTwoArchivesShareIsUnknownWhicheverLineComesLast(t *testing.T) {
+	// Debian and the Raspberry Pi OS archive are both served with a suite called "stable".
+	debian := "     release o=Debian,a=stable,n=bookworm,l=Debian,c=main,b=arm64\n" +
+		"     release o=Debian,a=stable-security,n=bookworm-security,l=Debian-Security,c=main,b=arm64\n"
+	pi := "     release o=Raspberry Pi Foundation,a=stable,n=bookworm,l=Raspberry Pi Foundation,c=main,b=arm64\n"
+	for name, policy := range map[string]string{"pi last": debian + pi, "pi first": pi + debian} {
+		n := newPkgNode(t)
+		n.answ["apt list --upgradable"] = "Listing...\nraspi-firmware/stable 1:1.2 arm64 [upgradable from: 1:1.1]\n"
+		n.answ["apt-cache policy"] = policy
+		assert.Equal(t, map[string]string{"raspi-firmware": "unknown"}, updatesOf(t, n, "apt"), name)
+	}
+	// When every archive that uses the suite name has a security pocket, it is still "other".
+	n := newPkgNode(t)
+	n.answ["apt list --upgradable"] = "Listing...\ncurl/stable 8.0 arm64 [upgradable from: 7.9]\n"
+	n.answ["apt-cache policy"] = debian + "     release o=Debian,a=stable,n=bookworm,l=Debian,c=contrib,b=arm64\n"
+	assert.Equal(t, map[string]string{"curl": "other"}, updatesOf(t, n, "apt"))
+}
