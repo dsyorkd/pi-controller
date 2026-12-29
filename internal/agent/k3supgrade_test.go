@@ -22,6 +22,7 @@ type upgradeFake struct {
 	binPath string
 	failOn  string
 	files   map[string]string // url -> body
+	snapDir string            // where `etcd-snapshot save` leaves its file, as K3s does
 }
 
 func (f *upgradeFake) Run(_ context.Context, _ []string, name string, args ...string) ([]byte, error) {
@@ -31,6 +32,12 @@ func (f *upgradeFake) Run(_ context.Context, _ []string, name string, args ...st
 	f.cmds = append(f.cmds, line)
 	if f.failOn != "" && strings.Contains(line, f.failOn) {
 		return []byte("boom"), errors.New("failed")
+	}
+	if f.snapDir != "" && len(args) == 4 && args[0] == "etcd-snapshot" && args[1] == "save" {
+		if m, _ := filepath.Glob(filepath.Join(f.snapDir, args[3]+"-*")); len(m) == 0 {
+			_ = os.MkdirAll(f.snapDir, 0o755)
+			_ = os.WriteFile(filepath.Join(f.snapDir, args[3]+"-fake-1"), []byte("snapshot of "+args[3]), 0o600)
+		}
 	}
 	if name == f.binPath && len(args) == 1 && args[0] == "--version" {
 		b, err := os.ReadFile(f.binPath)
@@ -71,7 +78,7 @@ func newUpgradeEnv(t *testing.T, server bool, current string) (*K3sUpgrader, *up
 	if server {
 		must(t, os.WriteFile(unit, []byte("x"), 0o644))
 	}
-	f := &upgradeFake{binPath: bin, files: map[string]string{}}
+	f := &upgradeFake{binPath: bin, files: map[string]string{}, snapDir: filepath.Join(dir, "data", "server", "db", "snapshots")}
 	u := &K3sUpgrader{
 		paths: K3sUpgradePaths{
 			K3sPaths:     K3sPaths{Binary: bin, ServerUnit: unit},

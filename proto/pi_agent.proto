@@ -120,6 +120,8 @@ service PiAgentService {
   rpc SaveK3SRestorePoint(SaveK3SRestorePointRequest) returns (K3SRestorePoint);
   rpc UpgradeK3S(UpgradeK3SRequest) returns (UpgradeK3SResponse);
   rpc RollbackK3S(RollbackK3SRequest) returns (RollbackK3SResponse);
+  // One step of putting the saved datastore back after a minor K3s upgrade (check, stop, move_aside, restore, start).
+  rpc RestoreK3SDatastore(RestoreK3SDatastoreRequest) returns (RestoreK3SDatastoreResponse);
   // Pinned K3s restore points are never removed by the clean-up.
   rpc PinK3SRestorePoint(PinK3SRestorePointRequest) returns (K3SRestorePoint);
   rpc UnpinK3SRestorePoint(UnpinK3SRestorePointRequest) returns (K3SRestorePoint);
@@ -2146,6 +2148,17 @@ message RollbackK3SRequest {
 }
 
 message RollbackK3SResponse {}
+
+message RestoreK3SDatastoreRequest {
+  string restore_id = 1;
+  string step = 2;   // check | stop | move_aside | restore | start
+}
+
+message RestoreK3SDatastoreResponse {
+  string version = 1;        // the K3s version the saved datastore belongs to
+  string snapshot = 2;       // the snapshot file, or state.db for SQLite; empty when this node saved none
+  int64 snapshot_unix = 3;   // when it was taken
+}
 
 message PinK3SRestorePointRequest {
   string restore_id = 1;

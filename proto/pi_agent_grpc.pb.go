@@ -95,6 +95,7 @@ const (
 	PiAgentService_SaveK3SRestorePoint_FullMethodName       = "/pi_agent.PiAgentService/SaveK3SRestorePoint"
 	PiAgentService_UpgradeK3S_FullMethodName                = "/pi_agent.PiAgentService/UpgradeK3S"
 	PiAgentService_RollbackK3S_FullMethodName               = "/pi_agent.PiAgentService/RollbackK3S"
+	PiAgentService_RestoreK3SDatastore_FullMethodName       = "/pi_agent.PiAgentService/RestoreK3SDatastore"
 	PiAgentService_PinK3SRestorePoint_FullMethodName        = "/pi_agent.PiAgentService/PinK3SRestorePoint"
 	PiAgentService_UnpinK3SRestorePoint_FullMethodName      = "/pi_agent.PiAgentService/UnpinK3SRestorePoint"
 )
@@ -206,6 +207,8 @@ type PiAgentServiceClient interface {
 	SaveK3SRestorePoint(ctx context.Context, in *SaveK3SRestorePointRequest, opts ...grpc.CallOption) (*K3SRestorePoint, error)
 	UpgradeK3S(ctx context.Context, in *UpgradeK3SRequest, opts ...grpc.CallOption) (*UpgradeK3SResponse, error)
 	RollbackK3S(ctx context.Context, in *RollbackK3SRequest, opts ...grpc.CallOption) (*RollbackK3SResponse, error)
+	// One step of putting the saved datastore back after a minor K3s upgrade (check, stop, move_aside, restore, start).
+	RestoreK3SDatastore(ctx context.Context, in *RestoreK3SDatastoreRequest, opts ...grpc.CallOption) (*RestoreK3SDatastoreResponse, error)
 	// Pinned K3s restore points are never removed by the clean-up.
 	PinK3SRestorePoint(ctx context.Context, in *PinK3SRestorePointRequest, opts ...grpc.CallOption) (*K3SRestorePoint, error)
 	UnpinK3SRestorePoint(ctx context.Context, in *UnpinK3SRestorePointRequest, opts ...grpc.CallOption) (*K3SRestorePoint, error)
@@ -988,6 +991,16 @@ func (c *piAgentServiceClient) RollbackK3S(ctx context.Context, in *RollbackK3SR
 	return out, nil
 }
 
+func (c *piAgentServiceClient) RestoreK3SDatastore(ctx context.Context, in *RestoreK3SDatastoreRequest, opts ...grpc.CallOption) (*RestoreK3SDatastoreResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RestoreK3SDatastoreResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_RestoreK3SDatastore_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) PinK3SRestorePoint(ctx context.Context, in *PinK3SRestorePointRequest, opts ...grpc.CallOption) (*K3SRestorePoint, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(K3SRestorePoint)
@@ -1115,6 +1128,8 @@ type PiAgentServiceServer interface {
 	SaveK3SRestorePoint(context.Context, *SaveK3SRestorePointRequest) (*K3SRestorePoint, error)
 	UpgradeK3S(context.Context, *UpgradeK3SRequest) (*UpgradeK3SResponse, error)
 	RollbackK3S(context.Context, *RollbackK3SRequest) (*RollbackK3SResponse, error)
+	// One step of putting the saved datastore back after a minor K3s upgrade (check, stop, move_aside, restore, start).
+	RestoreK3SDatastore(context.Context, *RestoreK3SDatastoreRequest) (*RestoreK3SDatastoreResponse, error)
 	// Pinned K3s restore points are never removed by the clean-up.
 	PinK3SRestorePoint(context.Context, *PinK3SRestorePointRequest) (*K3SRestorePoint, error)
 	UnpinK3SRestorePoint(context.Context, *UnpinK3SRestorePointRequest) (*K3SRestorePoint, error)
@@ -1355,6 +1370,9 @@ func (UnimplementedPiAgentServiceServer) UpgradeK3S(context.Context, *UpgradeK3S
 }
 func (UnimplementedPiAgentServiceServer) RollbackK3S(context.Context, *RollbackK3SRequest) (*RollbackK3SResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RollbackK3S not implemented")
+}
+func (UnimplementedPiAgentServiceServer) RestoreK3SDatastore(context.Context, *RestoreK3SDatastoreRequest) (*RestoreK3SDatastoreResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RestoreK3SDatastore not implemented")
 }
 func (UnimplementedPiAgentServiceServer) PinK3SRestorePoint(context.Context, *PinK3SRestorePointRequest) (*K3SRestorePoint, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method PinK3SRestorePoint not implemented")
@@ -2744,6 +2762,24 @@ func _PiAgentService_RollbackK3S_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_RestoreK3SDatastore_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RestoreK3SDatastoreRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).RestoreK3SDatastore(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_RestoreK3SDatastore_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).RestoreK3SDatastore(ctx, req.(*RestoreK3SDatastoreRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_PinK3SRestorePoint_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PinK3SRestorePointRequest)
 	if err := dec(in); err != nil {
@@ -3086,6 +3122,10 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RollbackK3S",
 			Handler:    _PiAgentService_RollbackK3S_Handler,
+		},
+		{
+			MethodName: "RestoreK3SDatastore",
+			Handler:    _PiAgentService_RestoreK3SDatastore_Handler,
 		},
 		{
 			MethodName: "PinK3SRestorePoint",

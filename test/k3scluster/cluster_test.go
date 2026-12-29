@@ -81,8 +81,9 @@ func (p etcdProbe) EtcdHealth(ctx context.Context, node string) (*pb.EtcdHealth,
 
 // machine runs the commands the upgrade code asks for on one server container.
 type machine struct {
-	name string
-	bin  string // the server's binary, on this host
+	name    string
+	bin     string // the server's binary, on this host
+	snapDir string // where the upgrade code looks for the snapshots, on this host
 }
 
 func (m machine) Run(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
@@ -90,7 +91,18 @@ func (m machine) Run(ctx context.Context, _ []string, name string, args ...strin
 	case name == m.bin && len(args) == 1 && args[0] == "--version":
 		return exec.CommandContext(ctx, m.bin, "--version").CombinedOutput()
 	case name == m.bin && len(args) > 0 && args[0] == "etcd-snapshot":
-		return docker(ctx, append([]string{"exec", m.name, "k3s"}, args...)...)
+		out, err := docker(ctx, append([]string{"exec", m.name, "k3s"}, args...)...)
+		if err != nil {
+			return out, err
+		}
+		// K3s wrote the snapshot inside the container: bring it where the upgrade code checks it
+		if err := os.MkdirAll(m.snapDir, 0o755); err != nil {
+			return out, err
+		}
+		if cout, err := docker(ctx, "cp", m.name+":/var/lib/rancher/k3s/server/db/snapshots/.", m.snapDir); err != nil {
+			return cout, err
+		}
+		return out, nil
 	case name == "systemctl" && len(args) == 2 && args[0] == "restart":
 		// stop, put the binary on this host in place of the one in the container, start
 		if out, err := docker(ctx, "stop", m.name); err != nil {
@@ -276,7 +288,7 @@ func newRig(t *testing.T) *rig {
 			DataDir:      filepath.Join(nd, "data"),
 			DownloadBase: "https://releases.test",
 		}
-		r.ups[name] = agent.NewK3sUpgrader(paths, machine{name: name, bin: paths.Binary}, fetch, "amd64")
+		r.ups[name] = agent.NewK3sUpgrader(paths, machine{name: name, bin: paths.Binary, snapDir: filepath.Join(paths.DataDir, "server", "db", "snapshots")}, fetch, "amd64")
 	}
 
 	r.kube = &adapters.Kube{Ops: ops, Etcd: etcdProbe{dir: dir, image: strings.TrimSpace(string(image))}, Poll: 2 * time.Second, ReadyTimeout: 8 * time.Minute, StableReads: 3}

@@ -169,6 +169,19 @@ func (s *AgentService) RollbackK3S(ctx context.Context, req *pb.RollbackK3SReque
 	return &pb.RollbackK3SResponse{}, nil
 }
 
+// RestoreK3SDatastore runs one step of putting the saved datastore back.
+func (s *AgentService) RestoreK3SDatastore(ctx context.Context, req *pb.RestoreK3SDatastoreRequest) (*pb.RestoreK3SDatastoreResponse, error) {
+	var info *K3sDatastoreInfo
+	err := k3sUpgradeStep(func(u *K3sUpgrader) (err error) {
+		info, err = u.RestoreDatastore(ctx, req.GetRestoreId(), req.GetStep())
+		return
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &pb.RestoreK3SDatastoreResponse{Version: info.Version, Snapshot: info.Snapshot, SnapshotUnix: info.SnapshotUnix}, nil
+}
+
 // PinK3SRestorePoint keeps a K3s restore point from being cleaned up.
 func (s *AgentService) PinK3SRestorePoint(_ context.Context, req *pb.PinK3SRestorePointRequest) (*pb.K3SRestorePoint, error) {
 	var rp *K3sRestore
