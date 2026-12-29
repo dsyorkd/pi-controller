@@ -49,18 +49,28 @@ type K3sRestore struct {
 	Snapshot string // etcd snapshot name, or the saved SQLite file; "" when none was taken
 }
 
-// k3sUpgrader swaps the K3s binary and keeps what it needs to swap it back. It
+// K3sUpgrader swaps the K3s binary and keeps what it needs to swap it back. It
 // never touches the unit file, flags or token, so the node comes back with the
 // same settings it had.
-type k3sUpgrader struct {
+type K3sUpgrader struct {
 	paths  K3sUpgradePaths
 	runner CommandRunner
-	fetch  func(ctx context.Context, url string) (io.ReadCloser, error)
+	fetch  K3sFetch
 	arch   string
 }
 
-func newK3sUpgrader() *k3sUpgrader {
-	return &k3sUpgrader{paths: DefaultK3sUpgradePaths(), runner: execRunner{}, fetch: httpFetch, arch: runtime.GOARCH}
+// K3sFetch downloads a URL for the upgrade.
+type K3sFetch func(ctx context.Context, url string) (io.ReadCloser, error)
+
+func newK3sUpgrader() *K3sUpgrader {
+	return NewK3sUpgrader(DefaultK3sUpgradePaths(), execRunner{}, httpFetch, runtime.GOARCH)
+}
+
+// NewK3sUpgrader builds an upgrader on other paths, another way of running commands
+// and downloading. The agent uses the defaults; the three-server proof in CI uses it
+// to drive K3s servers that run in containers.
+func NewK3sUpgrader(paths K3sUpgradePaths, runner CommandRunner, fetch K3sFetch, arch string) *K3sUpgrader {
+	return &K3sUpgrader{paths: paths, runner: runner, fetch: fetch, arch: arch}
 }
 
 func httpFetch(ctx context.Context, url string) (io.ReadCloser, error) {
@@ -79,16 +89,16 @@ func httpFetch(ctx context.Context, url string) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
-func (u *k3sUpgrader) service() string {
+func (u *K3sUpgrader) service() string {
 	if _, err := os.Stat(u.paths.ServerUnit); err == nil {
 		return "k3s"
 	}
 	return "k3s-agent"
 }
 
-func (u *k3sUpgrader) isServer() bool { return u.service() == "k3s" }
+func (u *K3sUpgrader) isServer() bool { return u.service() == "k3s" }
 
-func (u *k3sUpgrader) runningVersion(ctx context.Context) (string, error) {
+func (u *K3sUpgrader) runningVersion(ctx context.Context) (string, error) {
 	out, err := u.runner.Run(ctx, nil, u.paths.Binary, "--version")
 	if err != nil {
 		return "", fmt.Errorf("k3s --version: %w", err)
@@ -102,7 +112,7 @@ func (u *k3sUpgrader) runningVersion(ctx context.Context) (string, error) {
 
 // Save copies the K3s binary and, on a server, takes a datastore snapshot. It is
 // safe to run twice for the same rollout.
-func (u *k3sUpgrader) Save(ctx context.Context, id string) (*K3sRestore, error) {
+func (u *K3sUpgrader) Save(ctx context.Context, id string) (*K3sRestore, error) {
 	if !restoreIDRe.MatchString(id) {
 		return nil, fmt.Errorf("restore point name %q is not allowed", id)
 	}
@@ -155,7 +165,7 @@ const keepK3sRestorePoints = 2
 // and does not count. Then, of the finished and unpinned points, the newest
 // keepK3sRestorePoints stay, the one just saved among them. Pinned points are never
 // touched. Errors are ignored: a point left behind costs disk, not safety.
-func (u *k3sUpgrader) prune(current string) {
+func (u *K3sUpgrader) prune(current string) {
 	entries, err := os.ReadDir(u.paths.RestoreDir)
 	if err != nil {
 		return
@@ -190,7 +200,7 @@ func (u *k3sUpgrader) prune(current string) {
 	}
 }
 
-func (u *k3sUpgrader) pinnedBy(dir string) string {
+func (u *K3sUpgrader) pinnedBy(dir string) string {
 	b, err := os.ReadFile(filepath.Join(dir, "pinned"))
 	if err != nil {
 		return ""
@@ -201,7 +211,7 @@ func (u *k3sUpgrader) pinnedBy(dir string) string {
 var holderRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$`)
 
 // Pin keeps a finished restore point from being cleaned up. Repeating it is safe.
-func (u *k3sUpgrader) Pin(id, holder string) (*K3sRestore, error) {
+func (u *K3sUpgrader) Pin(id, holder string) (*K3sRestore, error) {
 	if !restoreIDRe.MatchString(id) {
 		return nil, fmt.Errorf("restore point name %q is not allowed", id)
 	}
@@ -220,7 +230,7 @@ func (u *k3sUpgrader) Pin(id, holder string) (*K3sRestore, error) {
 }
 
 // Unpin lets a restore point be cleaned up again. A point that is not there or not pinned is fine.
-func (u *k3sUpgrader) Unpin(id string) (*K3sRestore, error) {
+func (u *K3sUpgrader) Unpin(id string) (*K3sRestore, error) {
 	if !restoreIDRe.MatchString(id) {
 		return nil, fmt.Errorf("restore point name %q is not allowed", id)
 	}
@@ -236,7 +246,7 @@ func (u *k3sUpgrader) Unpin(id string) (*K3sRestore, error) {
 }
 
 // existing returns a finished restore point in dir.
-func (u *k3sUpgrader) existing(dir string) (*K3sRestore, bool) {
+func (u *K3sUpgrader) existing(dir string) (*K3sRestore, bool) {
 	ver, err := os.ReadFile(filepath.Join(dir, "version"))
 	if err != nil {
 		return nil, false
@@ -245,7 +255,7 @@ func (u *k3sUpgrader) existing(dir string) (*K3sRestore, bool) {
 	return &K3sRestore{Version: strings.TrimSpace(string(ver)), Snapshot: strings.TrimSpace(string(snap))}, true
 }
 
-func (u *k3sUpgrader) snapshot(ctx context.Context, id, dir string) (string, error) {
+func (u *K3sUpgrader) snapshot(ctx context.Context, id, dir string) (string, error) {
 	db := filepath.Join(u.paths.DataDir, "server", "db")
 	if st, err := os.Stat(filepath.Join(db, "etcd")); err == nil && st.IsDir() {
 		name := "pc-" + id
@@ -272,7 +282,7 @@ func (u *k3sUpgrader) snapshot(ctx context.Context, id, dir string) (string, err
 	return "state.db", nil
 }
 
-func (u *k3sUpgrader) binaryName() (string, error) {
+func (u *K3sUpgrader) binaryName() (string, error) {
 	switch u.arch {
 	case "amd64":
 		return "k3s", nil
@@ -286,7 +296,7 @@ func (u *k3sUpgrader) binaryName() (string, error) {
 
 // Upgrade downloads the K3s release, checks its sha256 against the release's own
 // list, replaces the binary in one rename and restarts the service.
-func (u *k3sUpgrader) Upgrade(ctx context.Context, version string) error {
+func (u *K3sUpgrader) Upgrade(ctx context.Context, version string) error {
 	if !k3sVersionRe.MatchString(version) {
 		return fmt.Errorf("K3s version %q is not of the form v1.34.1+k3s1", version)
 	}
@@ -347,7 +357,7 @@ func (u *k3sUpgrader) Upgrade(ctx context.Context, version string) error {
 	return u.restart(ctx)
 }
 
-func (u *k3sUpgrader) checksum(ctx context.Context, version, name string) (string, error) {
+func (u *K3sUpgrader) checksum(ctx context.Context, version, name string) (string, error) {
 	list := map[string]string{"k3s": "sha256sum-amd64.txt", "k3s-arm64": "sha256sum-arm64.txt", "k3s-armhf": "sha256sum-arm.txt"}[name]
 	body, err := u.fetch(ctx, u.paths.DownloadBase+"/"+version+"/"+list)
 	if err != nil {
@@ -367,7 +377,7 @@ func (u *k3sUpgrader) checksum(ctx context.Context, version, name string) (strin
 	return "", fmt.Errorf("no checksum for %s in the release's list", name)
 }
 
-func (u *k3sUpgrader) restart(ctx context.Context) error {
+func (u *K3sUpgrader) restart(ctx context.Context) error {
 	if out, err := u.runner.Run(ctx, nil, "systemctl", "restart", u.service()); err != nil {
 		return fmt.Errorf("restart %s: %w: %s", u.service(), err, tail(string(out)))
 	}
@@ -384,7 +394,7 @@ func minorOf(v string) string {
 
 // Rollback puts the saved binary back and restarts. Going back across a minor
 // version also needs the datastore restored: that is refused here.
-func (u *k3sUpgrader) Rollback(ctx context.Context, id string) error {
+func (u *K3sUpgrader) Rollback(ctx context.Context, id string) error {
 	if !restoreIDRe.MatchString(id) {
 		return fmt.Errorf("restore point name %q is not allowed", id)
 	}

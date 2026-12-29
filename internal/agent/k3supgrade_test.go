@@ -61,7 +61,7 @@ func (f *upgradeFake) ran(sub string) bool {
 	return false
 }
 
-func newUpgradeEnv(t *testing.T, server bool, current string) (*k3sUpgrader, *upgradeFake) {
+func newUpgradeEnv(t *testing.T, server bool, current string) (*K3sUpgrader, *upgradeFake) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin", "k3s")
@@ -72,7 +72,7 @@ func newUpgradeEnv(t *testing.T, server bool, current string) (*k3sUpgrader, *up
 		must(t, os.WriteFile(unit, []byte("x"), 0o644))
 	}
 	f := &upgradeFake{binPath: bin, files: map[string]string{}}
-	u := &k3sUpgrader{
+	u := &K3sUpgrader{
 		paths: K3sUpgradePaths{
 			K3sPaths:     K3sPaths{Binary: bin, ServerUnit: unit},
 			RestoreDir:   filepath.Join(dir, "restore"),
@@ -396,7 +396,7 @@ func TestK3sHalfWrittenRestoreFolderIsRemovedAndNotCounted(t *testing.T) {
 	}
 }
 
-func restoreNames(t *testing.T, u *k3sUpgrader) string {
+func restoreNames(t *testing.T, u *K3sUpgrader) string {
 	t.Helper()
 	left, err := os.ReadDir(u.paths.RestoreDir)
 	must(t, err)

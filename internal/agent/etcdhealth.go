@@ -28,7 +28,7 @@ type EtcdPaths struct {
 // DefaultEtcdPaths is where K3s puts the embedded etcd's client credentials.
 func DefaultEtcdPaths() EtcdPaths {
 	dir := "/var/lib/rancher/k3s/server/tls/etcd/"
-	return EtcdPaths{URL: "https://127.0.0.1:2379", CA: dir + "server-ca.crt", ClientCert: dir + "server-client.crt", ClientKey: dir + "server-client.key"}
+	return EtcdPaths{URL: "https://127.0.0.1:2382", CA: dir + "server-ca.crt", ClientCert: dir + "server-client.crt", ClientKey: dir + "server-client.key"}
 }
 
 // etcdChecker asks this node's own etcd member how it is. Nothing here changes etcd.
@@ -136,4 +136,11 @@ func etcdJSON(ctx context.Context, hc *http.Client, method, url string, body []b
 		return fmt.Errorf("answered %d: %.200s", resp.StatusCode, raw)
 	}
 	return json.Unmarshal(raw, into)
+}
+
+// CheckEtcdHealth asks the etcd member whose credentials are at paths how it is,
+// as GetEtcdHealth does on a K3s server. It is exported for tools that run beside a
+// K3s server without an agent (the three-server proof in CI).
+func CheckEtcdHealth(ctx context.Context, paths EtcdPaths) *pb.EtcdHealth {
+	return (&etcdChecker{paths: paths}).Check(ctx)
 }
