@@ -243,3 +243,20 @@ func TestNodeKubeletVersion_IsWhatTheKubeletReported(t *testing.T) {
 	_, err = c.NodeKubeletVersion(context.Background(), "missing")
 	assert.Error(t, err)
 }
+
+func TestNodeStates_ReadyAndVersionOfEveryNode(t *testing.T) {
+	ready := func(s corev1.ConditionStatus) []corev1.NodeCondition {
+		return []corev1.NodeCondition{{Type: corev1.NodeReady, Status: s}}
+	}
+	cs := fake.NewSimpleClientset(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: corev1.NodeStatus{Conditions: ready(corev1.ConditionTrue), NodeInfo: corev1.NodeSystemInfo{KubeletVersion: "v1.34.12+k3s1"}}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "b"}, Status: corev1.NodeStatus{Conditions: ready(corev1.ConditionUnknown)}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "c"}},
+	)
+	got, err := NewClientWithClientset(cs, nil, logrus.New()).NodeStates(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, NodeState{Ready: true, KubeletVersion: "v1.34.12+k3s1"}, got["a"])
+	assert.False(t, got["b"].Ready, "Unknown is not ready")
+	assert.False(t, got["c"].Ready, "no condition is not ready")
+	assert.Len(t, got, 3)
+}
