@@ -44,6 +44,21 @@ type MinorBack struct {
 	Err          string    `json:"err,omitempty"`
 	Started      time.Time `json:"started"`
 	Moved        bool      `json:"moved,omitempty"` // data was moved or restored somewhere: there is no way back by cancel
+	// Servers and Workers are the nodes this rollback covers, fixed when it starts: a run that carries on uses these,
+	// not whatever the cluster looks like by then.
+	Servers []string `json:"servers,omitempty"`
+	Workers []string `json:"workers,omitempty"`
+}
+
+// Holds says the rollback has started and not ended: its nodes belong to it, and no update or other rollback may
+// touch them, also while it has failed and nobody has finished or cancelled it.
+func (mb *MinorBack) Holds() bool {
+	return mb != nil && (mb.Phase == MinorBackRunning || mb.Phase == MinorBackFailed)
+}
+
+// Nodes lists every node the rollback covers.
+func (mb *MinorBack) Nodes() []string {
+	return append(append([]string{}, mb.Servers...), mb.Workers...)
 }
 
 // DatastoreInfo is what an agent's datastore step reports about the saved restore point.
@@ -215,13 +230,22 @@ func (m *MinorBackEngine) Run(ctx context.Context, id string, c MinorBackConfirm
 	if mb := r.MinorBack; mb != nil && mb.Restore != p.Restore {
 		return fmt.Errorf("this rollback was started with %s restoring, not %s: refusing to change that half way", mb.Restore, p.Restore)
 	}
-	servers, workers, _ := m.participants(ctx, r)
+	servers, workers, err := m.participants(ctx, r)
+	if err != nil {
+		return err
+	}
 	if r.MinorBack == nil {
-		r.MinorBack = &MinorBack{Restore: p.Restore, SnapshotUnix: p.SnapshotUnix, Started: m.now().UTC()}
+		r.MinorBack = &MinorBack{Restore: p.Restore, SnapshotUnix: p.SnapshotUnix, Started: m.now().UTC(), Servers: names(servers), Workers: names(workers)}
 	}
 	mb := r.MinorBack
+	if err := mb.matches(servers, workers); err != nil {
+		return err
+	}
 	mb.Phase, mb.Err = MinorBackRunning, ""
-	if err := m.Store.Save(r); err != nil { // a crash from here on leaves the mark
+	for _, n := range append(append([]*mbNode{}, servers...), workers...) {
+		n.ns.RollbackActive = true // the node is in a rollback that has not finished
+	}
+	if err := m.Store.Save(r); err != nil { // a crash from here on leaves the mark; the store refuses nodes another update holds
 		return err
 	}
 	defer func() {
@@ -231,6 +255,37 @@ func (m *MinorBackEngine) Run(ctx context.Context, id string, c MinorBackConfirm
 		}
 	}()
 	return m.steps(ctx, r, mb, orderNodes(servers, mb.Restore), workers)
+}
+
+func names(ns []*mbNode) []string {
+	out := make([]string, 0, len(ns))
+	for _, n := range ns {
+		out = append(out, n.name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// matches refuses to carry on with nodes other than the ones the rollback started with, or without the server that
+// restores: another server would restore a snapshot nobody confirmed.
+func (mb *MinorBack) matches(servers, workers []*mbNode) error {
+	has := false
+	for _, n := range servers {
+		has = has || n.name == mb.Restore
+	}
+	if !has {
+		return fmt.Errorf("server %s, which restores the datastore in this rollback, is no longer part of it: it cannot be carried on safely", mb.Restore)
+	}
+	if strings.Join(names(servers), ",") != strings.Join(sorted(mb.Servers), ",") || strings.Join(names(workers), ",") != strings.Join(sorted(mb.Workers), ",") {
+		return errors.New("the nodes of this cluster rollback are not the ones it started with: it cannot be carried on safely")
+	}
+	return nil
+}
+
+func sorted(in []string) []string {
+	out := append([]string{}, in...)
+	sort.Strings(out)
+	return out
 }
 
 // orderNodes puts the restoring server first and returns the servers.
@@ -255,6 +310,9 @@ func (m *MinorBackEngine) steps(ctx context.Context, r *Rollout, mb *MinorBack, 
 				return nil
 			}
 		}
+		if err := m.Maint.Start(n.name); err != nil { // refreshed before every step: nothing may treat the node as gone
+			return fmt.Errorf("upgrade mode on %s: %w", n.name, err)
+		}
 		if moves { // saved before the agent is asked: from here there is no way back by cancel
 			mb.Moved = true
 			if err := m.Store.Save(r); err != nil {
@@ -268,6 +326,9 @@ func (m *MinorBackEngine) steps(ctx context.Context, r *Rollout, mb *MinorBack, 
 		return m.Store.Save(r)
 	}
 	ready := func(n *mbNode) error {
+		if err := m.Maint.Start(n.name); err != nil {
+			return fmt.Errorf("upgrade mode on %s: %w", n.name, err)
+		}
 		if err := m.Cluster.WaitReady(ctx, n.name); err != nil {
 			return fmt.Errorf("waiting for %s to be Ready: %w", n.name, err)
 		}
@@ -324,7 +385,7 @@ func (m *MinorBackEngine) steps(ctx context.Context, r *Rollout, mb *MinorBack, 
 	}
 	var errs []error
 	for _, n := range append(append([]*mbNode{}, servers...), workers...) {
-		n.ns.RolledBack, n.ns.Changed, n.ns.Err, n.ns.RollbackDone = true, false, "", nil
+		n.ns.RolledBack, n.ns.Changed, n.ns.Err, n.ns.RollbackDone, n.ns.RollbackActive = true, false, "", nil, false
 		errs = append(errs, m.Maint.End(n.name))
 	}
 	mb.Phase, mb.Err = MinorBackDone, ""
@@ -383,6 +444,7 @@ func (m *MinorBackEngine) Cancel(ctx context.Context, id string) error {
 	mb.Phase, mb.Err = MinorBackCancelled, ""
 	var errs []error
 	for _, n := range append(servers, workers...) {
+		n.ns.RollbackActive = false
 		errs = append(errs, m.Maint.End(n.name))
 	}
 	return errors.Join(append(errs, m.Store.Save(r))...)

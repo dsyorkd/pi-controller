@@ -79,9 +79,18 @@ func TestMinorBackPlanPicksTheOldestSnapshotToRestore(t *testing.T) {
 func TestMinorBackRunsInOrder(t *testing.T) {
 	m, f, _, st := minorRig(t)
 	must(t, m.Run(context.Background(), "r1", confirmed(m, t)))
-	got := strings.Join(f.calls(), "\n")
+	calls := f.calls()
+	var plain []string
+	for i, c := range calls {
+		if strings.HasPrefix(c, "ds-") && (i == 0 || calls[i-1] != "maint-on "+strings.SplitN(c, " ", 2)[1]) {
+			t.Fatalf("%s was not preceded by a refresh of the node's upgrade mode: %v", c, calls)
+		}
+		if !strings.HasPrefix(c, "maint-on") {
+			plain = append(plain, c)
+		}
+	}
+	got := strings.Join(plain, "\n")
 	want := []string{
-		"maint-on s2", "maint-on s1", "maint-on s3", "maint-on w1",
 		"ds-stop w1", "ds-stop s1", "ds-stop s3", "ds-stop s2",
 		"ds-move_aside s1", "ds-move_aside s3",
 		"ds-restore s2", "ds-start s2", "ready s2",
@@ -282,5 +291,71 @@ func TestMinorBackOnlyOneRunsAtATime(t *testing.T) {
 	cancel()
 	if err := <-done; err == nil {
 		t.Fatal("the cancelled run did not fail")
+	}
+}
+
+func TestMinorBackAResumeUsesTheSavedNodesAndTheRestoringServer(t *testing.T) {
+	m, f, _, st := minorRig(t)
+	c := confirmed(m, t)
+	f.failOn = "ds-restore s2"
+	if err := m.Run(context.Background(), "r1", c); err == nil {
+		t.Fatal("expected a failure")
+	}
+	f.reset()
+	// the server list cannot be read: no panic, no run
+	m.Servers = func(context.Context, string) ([]string, error) { return nil, errors.New("no api") }
+	if err := m.Run(context.Background(), "r1", c); err == nil || !strings.Contains(err.Error(), "cannot list the cluster's servers") {
+		t.Fatalf("unreadable list: %v", err)
+	}
+	// the restoring server dropped out of the list: another one must not restore
+	m.Servers = func(context.Context, string) ([]string, error) { return []string{"s1", "s3"}, nil }
+	if err := m.Run(context.Background(), "r1", c); err == nil {
+		t.Fatal("ran without the restoring server")
+	}
+	// the rollout record lost the restoring server's restore point
+	r, _ := st.Load("r1")
+	r.Nodes[1].Released = true
+	must(t, st.Save(r))
+	m.Servers = func(context.Context, string) ([]string, error) { return []string{"s1", "s2", "s3"}, nil }
+	if err := m.Run(context.Background(), "r1", c); err == nil {
+		t.Fatal("ran with a node set that changed")
+	}
+	for _, call := range f.calls() {
+		if strings.HasPrefix(call, "ds-") {
+			t.Fatalf("a step ran: %v", f.calls())
+		}
+	}
+	r.Nodes[1].Released = false
+	must(t, st.Save(r))
+	must(t, m.Run(context.Background(), "r1", c))
+	if r, _ := st.Load("r1"); r.MinorBack.Phase != MinorBackDone || strings.Join(r.MinorBack.Servers, ",") != "s1,s2,s3" || strings.Join(r.MinorBack.Workers, ",") != "w1" {
+		t.Fatalf("saved %+v", r.MinorBack)
+	}
+}
+
+func TestMinorBackKeepsTheNodesInUpgradeModeAndRefusesPerNodeRollbacks(t *testing.T) {
+	m, f, _, st := minorRig(t)
+	c := confirmed(m, t)
+	f.failOn = "ds-stop s3"
+	if err := m.Run(context.Background(), "r1", c); err == nil {
+		t.Fatal("expected a failure")
+	}
+	r, _ := st.Load("r1")
+	if !r.MinorBack.Holds() {
+		t.Fatalf("a failed rollback must still hold its nodes: %+v", r.MinorBack)
+	}
+	for i := range r.Nodes {
+		if !r.Nodes[i].NeedsUpgradeMode() {
+			t.Fatalf("%s would be let out of upgrade mode", r.Nodes[i].Step.Node)
+		}
+	}
+	e := &Engine{Cluster: f, Node: f, Maint: f, Store: st}
+	if err := e.Rollback(context.Background(), "r1", "s1", true); !errors.Is(err, ErrClusterRollback) {
+		t.Fatalf("a per-node rollback during a cluster rollback: %v", err)
+	}
+	must(t, m.Cancel(context.Background(), "r1"))
+	r, _ = st.Load("r1")
+	if r.MinorBack.Holds() || r.Nodes[0].NeedsUpgradeMode() {
+		t.Fatalf("a cancelled rollback still holds: %+v", r.MinorBack)
 	}
 }

@@ -562,3 +562,19 @@ func TestARollbackIsRefusedWhenTheSavedUpdatesCannotBeListed(t *testing.T) {
 	got, _ := f.store.Load("ro-list")
 	assert.False(t, got.Nodes[0].RolledBack, "nothing was rolled back")
 }
+
+func TestNothingPerNodeIsAllowedWhileAClusterRollbackHoldsTheUpdate(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	r, err := f.svc.Start(ctx, "alice", allReq())
+	require.NoError(t, err)
+	waitStatus(t, f.store, r.ID, rollout.StatusDone)
+	got, _ := f.store.Load(r.ID)
+	got.MinorBack = &rollout.MinorBack{Phase: rollout.MinorBackFailed, Servers: []string{"w1"}}
+	require.NoError(t, f.store.Save(got))
+
+	assert.True(t, errors.Is(f.svc.Rollback(ctx, "alice", r.ID, "w1", false), ErrConflict))
+	assert.True(t, errors.Is(f.svc.ReleaseNode(ctx, "alice", r.ID, "w1"), ErrConflict))
+	_, err = f.svc.Start(ctx, "alice", allReq())
+	assert.True(t, errors.Is(err, ErrNodeInRollout) || errors.Is(err, ErrConflict), "a new update on the held node: %v", err)
+}
