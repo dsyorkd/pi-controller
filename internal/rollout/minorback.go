@@ -80,9 +80,9 @@ type MinorBackEngine struct {
 	// ClusterFor, when set, gives the Cluster of the named cluster, so that one engine (and so one rollback at a time per
 	// process) serves every cluster. Cluster is used when it is not set.
 	ClusterFor func(ctx context.Context, cluster string) (Cluster, error)
-	Data    Datastore
-	Store   Store
-	Maint   Maintenance
+	Data       Datastore
+	Store      Store
+	Maint      Maintenance
 	// Servers lists every K3s server of the cluster, by node name.
 	Servers func(ctx context.Context, cluster string) ([]string, error)
 	Now     func() time.Time
