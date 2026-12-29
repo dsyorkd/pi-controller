@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 )
 
 // The real-tool tests of package restore points run in a throw-away container (PI_PKG_REAL=apt in debian or ubuntu,
@@ -26,6 +27,12 @@ type realPkgOps struct {
 	installed func(t *testing.T, name string) string // the installed version, as the node reports it
 	dropOld   func(t *testing.T)                     // remove the old versions from the repository
 	check     func(t *testing.T)                     // the package database is consistent
+	// add builds one more package into the repository (depends is its one requirement, or empty) and refreshes the lists.
+	add func(t *testing.T, name, version, depends string)
+	// present says whether the package is installed.
+	present func(t *testing.T, name string) bool
+	// install2 installs exactly this version of one package.
+	install2 func(t *testing.T, name, version string)
 }
 
 const (
@@ -131,10 +138,8 @@ func realFlow(t *testing.T, ops realPkgOps, oldV, newV string) {
 	require.Error(t, err)
 }
 
-func TestRealPackageRestoreWithApt(t *testing.T) {
-	if os.Getenv("PI_PKG_REAL") != "apt" {
-		t.Skip("set PI_PKG_REAL=apt in a throwaway debian or ubuntu container")
-	}
+// realAptOps builds the test repository with the real dpkg tools and returns what drives it.
+func realAptOps(t *testing.T) realPkgOps {
 	// apt fetches as the unprivileged _apt user, so the repository must be readable by everyone.
 	repo, err := os.MkdirTemp("/var/tmp", "pictl-real-repo-")
 	require.NoError(t, err)
@@ -179,7 +184,7 @@ func TestRealPackageRestoreWithApt(t *testing.T) {
 	ver := func(t *testing.T, name string) string {
 		return realSh(t, "dpkg-query", "-W", "-f", "${Version}", name)
 	}
-	realFlow(t, realPkgOps{
+	return realPkgOps{
 		mgr: "apt",
 		install: func(t *testing.T, v string) {
 			realSh(t, "apt-get", "install", "-y", "-qq", "--allow-downgrades", realDemo+"="+v, realLib+"="+v)
@@ -195,15 +200,37 @@ func TestRealPackageRestoreWithApt(t *testing.T) {
 			realSh(t, "dpkg", "--audit")
 			realSh(t, "apt-get", "check", "-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/pictl-real.list", "-o", "Dir::Etc::sourceparts=-")
 		},
-	}, "1.0", "2.0")
+		add: func(t *testing.T, name, version, depends string) {
+			build(name, version, depends)
+			index()
+			t.Cleanup(func() { _ = exec.Command("apt-get", "-y", "-qq", "remove", name).Run() })
+		},
+		install2: func(t *testing.T, name, v string) {
+			realSh(t, "apt-get", "install", "-y", "-qq", "--allow-downgrades", name+"="+v)
+		},
+		present: func(t *testing.T, name string) bool {
+			return strings.Contains(realShOK("dpkg-query", "-W", "-f", "${Status}", name), "install ok installed")
+		},
+	}
+}
+
+func TestRealPackageRestoreWithApt(t *testing.T) {
+	if os.Getenv("PI_PKG_REAL") != "apt" {
+		t.Skip("set PI_PKG_REAL=apt in a throwaway debian or ubuntu container")
+	}
+	realFlow(t, realAptOps(t), "1.0", "2.0")
+}
+
+func TestRealUpgradeOnlyWithApt(t *testing.T) {
+	if os.Getenv("PI_PKG_REAL") != "apt" {
+		t.Skip("set PI_PKG_REAL=apt in a throwaway debian or ubuntu container")
+	}
+	realUpgradeOnlyFlow(t, realAptOps(t), "1.0", "2.0")
 }
 
 // TestRealPackageRestoreWithDnf is the same flow with rpm packages and dnf (4), in a throw-away rocky or fedora
 // container. dnf keeps no saved files here: the old versions come back from the repository by name and version.
-func TestRealPackageRestoreWithDnf(t *testing.T) {
-	if os.Getenv("PI_PKG_REAL") != "dnf" {
-		t.Skip("set PI_PKG_REAL=dnf in a throwaway rocky or fedora container")
-	}
+func realDnfOps(t *testing.T) realPkgOps {
 	repo, err := os.MkdirTemp("/var/tmp", "pictl-real-repo-")
 	require.NoError(t, err)
 	require.NoError(t, os.Chmod(repo, 0o755))
@@ -232,7 +259,7 @@ func TestRealPackageRestoreWithDnf(t *testing.T) {
 		_ = exec.Command("dnf", "-y", "-q", "remove", realDemo, realLib).Run()
 		_ = os.Remove(conf)
 	})
-	realFlow(t, realPkgOps{
+	return realPkgOps{
 		mgr: "dnf",
 		install: func(t *testing.T, v string) {
 			realSh(t, "dnf", "-y", "-q", "install", "--allowerasing", realDemo+"-"+v+"-1", realLib+"-"+v+"-1")
@@ -242,5 +269,92 @@ func TestRealPackageRestoreWithDnf(t *testing.T) {
 			return realSh(t, "rpm", "-q", "--qf", "%{VERSION}", name)
 		},
 		check: func(t *testing.T) { realSh(t, "rpm", "-Va", "--nofiles", realDemo, realLib) },
-	}, "1.0", "2.0")
+		add: func(t *testing.T, name, version, depends string) {
+			build(name, version, depends)
+			realSh(t, "sh", "-c", "cp "+repo+"/noarch/*.rpm "+repo+" 2>/dev/null; rm -rf "+repo+"/noarch; chmod -R a+rX "+repo)
+			realSh(t, "createrepo_c", "--update", repo)
+			realSh(t, "dnf", "-q", "clean", "metadata")
+			realSh(t, "dnf", "-q", "makecache")
+			t.Cleanup(func() { _ = exec.Command("dnf", "-y", "-q", "remove", name).Run() })
+		},
+		install2: func(t *testing.T, name, v string) {
+			realSh(t, "dnf", "-y", "-q", "install", "--allowerasing", name+"-"+v+"-1")
+		},
+		present: func(t *testing.T, name string) bool { return exec.Command("rpm", "-q", name).Run() == nil },
+	}
+}
+
+func TestRealPackageRestoreWithDnf(t *testing.T) {
+	if os.Getenv("PI_PKG_REAL") != "dnf" {
+		t.Skip("set PI_PKG_REAL=dnf in a throwaway rocky or fedora container")
+	}
+	realFlow(t, realDnfOps(t), "1.0", "2.0")
+}
+
+func TestRealUpgradeOnlyWithDnf(t *testing.T) {
+	if os.Getenv("PI_PKG_REAL") != "dnf" {
+		t.Skip("set PI_PKG_REAL=dnf in a throwaway rocky or fedora container")
+	}
+	realUpgradeOnlyFlow(t, realDnfOps(t), "1.0", "2.0")
+}
+
+// realShOK is realSh for a probe: the output, or empty when the command fails.
+func realShOK(name string, args ...string) string {
+	out, _ := exec.Command(name, args...).CombinedOutput()
+	return strings.TrimSpace(string(out))
+}
+
+// realUpgradeOnlyFlow proves the "upgrade only these packages" job against the node's own package manager: the named
+// package moves and the others do not, a plan that would pull anything else in is refused before anything changes,
+// and a package that is not installed or a new dependency is refused too.
+func realUpgradeOnlyFlow(t *testing.T, ops realPkgOps, oldV, newV string) {
+	ctx := context.Background()
+	e := realSysEnv()
+	trustedUID = uint32(os.Getuid())
+	require.Equal(t, ops.mgr, detectPackageManager(e.has))
+	t.Cleanup(func() { _ = os.RemoveAll(restoreDirDefault) })
+	j := &packageJobs{exec: realJobExec, dir: t.TempDir()}
+	newer := func(t *testing.T, name string) bool { return strings.Contains(ops.installed(t, name), newV) }
+
+	// 1. Upgrading the library leaves the program that uses it alone (its old version still works with it).
+	ops.install(t, oldV)
+	id, err := j.startFrom(ctx, e, "upgrade_only", []string{realLib}, false, "")
+	require.NoError(t, err)
+	require.Equal(t, jobSucceeded, realWait(t, j, e, id))
+	assert.True(t, newer(t, realLib), "the named package moved")
+	assert.Equal(t, oldV, strings.Split(ops.installed(t, realDemo), "-")[0], "the other package did not")
+	ops.check(t)
+
+	// 2. The program's new version needs the new library: upgrading it alone would pull the library in, which was not
+	// asked for. It is refused, with the library named, before anything changed.
+	ops.install(t, oldV)
+	require.Equal(t, oldV, strings.Split(ops.installed(t, realLib), "-")[0])
+	_, err = j.startFrom(ctx, e, "upgrade_only", []string{realDemo}, false, "")
+	require.Error(t, err, "a plan that pulls in another package is not put through")
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), realLib, "the extra package is named")
+	assert.Contains(t, err.Error(), "nothing was changed")
+	assert.Equal(t, oldV, strings.Split(ops.installed(t, realDemo), "-")[0], "nothing changed")
+	assert.Equal(t, oldV, strings.Split(ops.installed(t, realLib), "-")[0], "nothing changed")
+	// Naming both is what was planned: it goes through.
+	id, err = j.startFrom(ctx, e, "upgrade_only", []string{realDemo, realLib}, false, "")
+	require.NoError(t, err)
+	require.Equal(t, jobSucceeded, realWait(t, j, e, id))
+	assert.True(t, newer(t, realDemo) && newer(t, realLib))
+	ops.check(t)
+
+	// 3. A package whose new version needs one that is not installed: the new dependency is refused, named.
+	ops.add(t, "pictl-app", "1.0", "")
+	ops.install2(t, "pictl-app", "1.0")
+	ops.add(t, "pictl-newdep", "1.0", "")
+	ops.add(t, "pictl-app", "2.0", "pictl-newdep")
+	_, err = j.startFrom(ctx, e, "upgrade_only", []string{"pictl-app"}, false, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "pictl-newdep")
+	assert.False(t, ops.present(t, "pictl-newdep"), "the new dependency was not installed")
+	assert.Equal(t, "1.0", strings.Split(ops.installed(t, "pictl-app"), "-")[0])
+	// And a name that is not installed at all is not installed by an upgrade.
+	_, err = j.startFrom(ctx, e, "upgrade_only", []string{"pictl-newdep"}, false, "")
+	require.Error(t, err)
+	assert.False(t, ops.present(t, "pictl-newdep"))
 }
