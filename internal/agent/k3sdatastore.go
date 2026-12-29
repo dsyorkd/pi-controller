@@ -59,7 +59,7 @@ func (u *K3sUpgrader) RestoreDatastore(ctx context.Context, id, step string) (*K
 		return nil, err
 	}
 	last := lastStep(dir)
-	run, err := u.stepAllowed(step, last)
+	run, err := u.stepAllowed(ctx, step, last)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +114,7 @@ func lastStep(dir string) string {
 
 // stepAllowed says whether step may run after the last finished step. run=false and no error means the step already
 // finished (or has nothing to do here) and is a no-op.
-func (u *K3sUpgrader) stepAllowed(step, last string) (run bool, err error) {
+func (u *K3sUpgrader) stepAllowed(ctx context.Context, step, last string) (run bool, err error) {
 	past := func() error {
 		return fmt.Errorf("%s is not possible now: this restore point already got as far as %q", step, last)
 	}
@@ -134,6 +134,11 @@ func (u *K3sUpgrader) stepAllowed(step, last string) (run bool, err error) {
 		case DatastoreCancel:
 			return false, nil
 		case "":
+			// A stop that failed after K3s stopped but before it finished leaves no step on disk: the way back is
+			// still open as long as the service is down and no datastore was touched (no step means none was).
+			if u.requireStopped(ctx) == nil {
+				return true, nil
+			}
 			return false, fmt.Errorf("cancel is not needed: nothing was stopped")
 		}
 		return false, fmt.Errorf("cancel is not possible now: this restore point already got as far as %q, and data has been moved or restored", last)

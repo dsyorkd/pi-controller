@@ -423,6 +423,13 @@ func TestDatastoreCancelPutsTheRunningK3sBackWhileNoDataMoved(t *testing.T) {
 	if err := step(DatastoreCancel); err == nil || !strings.Contains(err.Error(), "nothing was stopped") {
 		t.Fatalf("cancel before stop: %v", err)
 	}
+	// stop failed after K3s was down but before the binary was swapped: no step is recorded, the service is down
+	f.failOn = "is-active"
+	must(t, step(DatastoreCancel))
+	if v, _ := u.runningVersion(ctx); v != "v1.35.0+k3s1" || !f.ran("systemctl start k3s") {
+		t.Fatalf("cancel after a half-done stop: %s %v", v, f.cmds)
+	}
+	f.failOn = ""
 	must(t, step(DatastoreStop))
 	must(t, step(DatastoreStop)) // a repeated stop must not lose the K3s that was running
 	if v, _ := u.runningVersion(ctx); v != "v1.34.1+k3s1" {
