@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
@@ -32,7 +33,9 @@ type UpdateService struct {
 	agent   adapters.K3sAgent
 	maint   rollout.Maintenance
 	minor   *rollout.MinorBackEngine // the one cluster-wide rollback engine of this process; nil until EnableClusterRollback
-	log     logger.Interface
+	// minorBusy is taken when a rollback or cancel is accepted and let go when it ends, so two requests at once cannot both be accepted.
+	minorBusy atomic.Bool
+	log       logger.Interface
 
 	ctx    context.Context
 	cancel context.CancelFunc

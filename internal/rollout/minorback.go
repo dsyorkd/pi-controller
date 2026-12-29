@@ -93,15 +93,6 @@ type MinorBackEngine struct {
 	mu sync.Mutex
 }
 
-// Busy says a rollback or cancel is running in this process. It is for an early answer only: Run and Cancel check again.
-func (m *MinorBackEngine) Busy() bool {
-	if !m.mu.TryLock() {
-		return true
-	}
-	m.mu.Unlock()
-	return false
-}
-
 // ErrMinorBackBusy means a cluster rollback is in progress.
 var ErrMinorBackBusy = errors.New("a cluster rollback is already in progress")
 
