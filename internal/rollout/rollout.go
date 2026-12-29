@@ -304,7 +304,9 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 		}
 	}
 	r.Status = StatusDone
-	e.releasePins(ctx, r, false)
+	// A finished update keeps the restore points of the nodes it changed, so a person
+	// can still roll one back; a newer update of the same node, or a person, lets them go.
+	e.releasePins(ctx, r, true)
 	return e.Store.Save(r)
 }
 
@@ -377,6 +379,12 @@ func (ns *NodeState) NeedsUpgradeMode() bool {
 		return false
 	}
 	return (ns.Phase >= PhaseMaintenance && ns.Phase < PhaseUncordoned) || rollbackUnfinished(ns)
+}
+
+// KeepsRestorePoints says the rollout has ended (done or aborted) but a changed node
+// still holds its restore point, so a rollback on it is still allowed.
+func (r *Rollout) KeepsRestorePoints() bool {
+	return (r.Status == StatusDone || r.Status == StatusAborted) && r.HoldsNodes()
 }
 
 // HoldsNodes says whether any node of an ended rollout still needs its restore point.
@@ -633,6 +641,9 @@ func (e *Engine) Rollback(ctx context.Context, id, node string, confirmIrreversi
 // or half-done rollback stays visible. The node stays cordoned and in upgrade
 // mode until the person decides.
 func (e *Engine) rollbackLocked(ctx context.Context, r *Rollout, ns *NodeState) (err error) {
+	if ns.Released {
+		return errors.New("its restore point was let go of: it cannot be rolled back any more")
+	}
 	if !ns.Changed {
 		return errors.New("nothing was changed on this node")
 	}
@@ -719,7 +730,7 @@ func (e *Engine) RolloutActive(ctx context.Context, rolloutID string) (active, k
 	}
 	// An aborted rollout still holds the restore points of nodes that were changed
 	// and not rolled back, so it is active for as long as it does.
-	return r.Status == StatusRunning || r.Status == StatusPaused || (r.Status == StatusAborted && r.HoldsNodes()), true
+	return r.Status == StatusRunning || r.Status == StatusPaused || r.KeepsRestorePoints(), true
 }
 
 func (e *Engine) paused(id string) (*Rollout, *NodeState, error) {

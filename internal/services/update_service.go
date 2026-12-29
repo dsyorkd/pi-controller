@@ -124,6 +124,9 @@ func (s *UpdateService) Start(ctx context.Context, actor string, req UpdatePlanR
 	if err != nil {
 		return nil, err
 	}
+	if notes := s.supersede(ctx, r.ID, nodeNames(r)); len(notes) > 0 {
+		s.log.WithField("rollout", r.ID).WithField("notes", notes).Warn("Earlier restore points were kept")
+	}
 	settle := s.audit(actor, "start", r.ID, nodeNames(r))
 	s.launch(settle, func(ctx context.Context) error { return s.mgr.Run(ctx, r.ID) }, r.ID)
 	return r, nil
@@ -262,6 +265,9 @@ func (s *UpdateService) Skip(ctx context.Context, actor, id string) error {
 	if err != nil {
 		return err
 	}
+	if r.Status != rollout.StatusPaused {
+		return fmt.Errorf("%w: rollout %s is %s, not paused", ErrConflict, id, r.Status)
+	}
 	node := ""
 	if r.Cursor < len(r.Nodes) {
 		node = r.Nodes[r.Cursor].Step.Node
@@ -277,6 +283,9 @@ func (s *UpdateService) Abort(ctx context.Context, actor, id string) error {
 	r, err := s.store.Load(id)
 	if err != nil {
 		return err
+	}
+	if r.Status == rollout.StatusDone || r.Status == rollout.StatusAborted {
+		return fmt.Errorf("%w: rollout %s is %s", ErrConflict, id, r.Status)
 	}
 	settle := s.audit(actor, "abort", id, nodeNames(r))
 	err = s.mgr.Abort(ctx, id)
@@ -321,6 +330,11 @@ func (s *UpdateService) Rollback(ctx context.Context, actor, id, node string, co
 	if !found {
 		return fmt.Errorf("%w: node %s is not in rollout %s", ErrNotFound, node, id)
 	}
+	for i := range r.Nodes {
+		if r.Nodes[i].Step.Node == node && !r.Nodes[i].HoldsRestorePoint() {
+			return fmt.Errorf("%w: %s has nothing to roll back in rollout %s: it was not changed, it was rolled back already, or its restore point was let go of", ErrConflict, node, id)
+		}
+	}
 	if _, err := s.mgr.Engine(id); err != nil {
 		return err
 	}
@@ -360,16 +374,7 @@ func (s *UpdateService) ReleaseNode(ctx context.Context, actor, id, node string)
 }
 
 func (s *UpdateService) release(ctx context.Context, ns *rollout.NodeState, node, id string) error {
-	if ns.Restore != nil && ns.Restore.K3sRef != "" && s.agent != nil {
-		n, err := nodeByName(s.db, node)
-		if err != nil {
-			return err
-		}
-		if err := s.agent.UnpinK3sRestorePoint(ctx, n, ns.Restore.K3sRef); err != nil {
-			return fmt.Errorf("the K3s restore point on %s could not be released (%w); nothing was changed", node, err)
-		}
-	}
-	if err := s.store.ReleaseNode(id, node); err != nil {
+	if err := s.releasePoint(ctx, ns, node, id); err != nil {
 		return err
 	}
 	// The node is the person's again: end the upgrade mode the rollout kept it in, so
@@ -380,6 +385,57 @@ func (s *UpdateService) release(ctx context.Context, ns *rollout.NodeState, node
 		}
 	}
 	return nil
+}
+
+// releasePoint unpins the node's K3s restore point and marks the node released in the
+// rollout's record. Nothing is changed when the node cannot be reached.
+func (s *UpdateService) releasePoint(ctx context.Context, ns *rollout.NodeState, node, id string) error {
+	if ns.Restore != nil && ns.Restore.K3sRef != "" && s.agent != nil {
+		n, err := nodeByName(s.db, node)
+		if err != nil {
+			return err
+		}
+		if err := s.agent.UnpinK3sRestorePoint(ctx, n, ns.Restore.K3sRef); err != nil {
+			return fmt.Errorf("the K3s restore point on %s could not be released (%w); nothing was changed", node, err)
+		}
+	}
+	return s.store.ReleaseNode(id, node)
+}
+
+// supersede lets go of the restore points that finished updates still keep for the
+// nodes of a newer update: the newer update saves its own, and an old point must not
+// stay pinned for ever. A point that cannot be released now is left (it can still be
+// released by hand) and said in the newer rollout's log, never blocks the update.
+func (s *UpdateService) supersede(ctx context.Context, newID string, nodes []string) []string {
+	old, err := s.store.List(false)
+	if err != nil {
+		return []string{fmt.Sprintf("could not look for earlier restore points: %v", err)}
+	}
+	var notes []string
+	for _, o := range old {
+		if o.ID == newID || o.Status != rollout.StatusDone {
+			continue
+		}
+		for i := range o.Nodes {
+			ns := &o.Nodes[i]
+			if !ns.HoldsRestorePoint() || !containsString(nodes, ns.Step.Node) {
+				continue
+			}
+			if err := s.releasePoint(ctx, ns, ns.Step.Node, o.ID); err != nil {
+				notes = append(notes, fmt.Sprintf("the restore point of %s from update %s was kept: %v", ns.Step.Node, o.ID, err))
+			}
+		}
+	}
+	return notes
+}
+
+func containsString(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 // Get returns one rollout.
