@@ -193,7 +193,7 @@ func (h *TrustHandler) Page(c *gin.Context) {
 		_ = trustPage.Execute(c.Writer, view)
 		return
 	}
-	root, err := h.svc.Get()
+	root, err := h.svc.PublicRoot()
 	switch {
 	case err == nil:
 		view.Subject, view.Fingerprint = root.Subject(), root.Fingerprint()

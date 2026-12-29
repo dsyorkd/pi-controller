@@ -45,8 +45,12 @@ func TestOnlyAHolderCanOpenTheRootAndAHolderCanMakeAnother(t *testing.T) {
 	// Nobody else has it, and the fleet secret does not open anything.
 	_, err = b.Get()
 	assert.ErrorIs(t, err, ErrNotHolder)
+	assert.Contains(t, err.Error(), "holders: pi-a", "a page served by a node that cannot sign can say where to go")
 	_, err = c.Get()
 	assert.ErrorIs(t, err, ErrNotHolder)
+	pub, err := c.PublicRoot()
+	require.NoError(t, err, "a node that cannot sign still shows the public root")
+	assert.Equal(t, root.Fingerprint(), pub.Fingerprint())
 	assert.False(t, b.IsHolder())
 	_, legacy := settingValue(t, f.db, caRootSetting)
 	assert.False(t, legacy, "no copy sealed with the fleet secret")

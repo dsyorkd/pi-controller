@@ -453,6 +453,9 @@ func piCfgAction(ctx context.Context, e sysEnv, req *pb.PiConfigRequest) (*pb.Pi
 		if bs := loadBootState(e); bs.Staged {
 			return nil, piCfgRefuse("a kernel command line change is staged; keep or discard it first, because only one change can be tried at a time")
 		}
+		if eepromStaged(ctx, e) {
+			return nil, piCfgRefuse("a bootloader update is staged and waits for the next boot; cancel it first, because only one staged change is allowed at a time")
+		}
 		base := n.text
 		if cur := cfgState(base, s); cur == "conditional" {
 			return nil, piCfgRefuse("%s is also set in a section of config.txt for certain models or conditions, so it is not changed from here", s.id)

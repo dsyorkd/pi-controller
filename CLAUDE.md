@@ -133,8 +133,3 @@ All code changes must be submitted via a Pull Request.
 5. **Code Review**:
   - At least **one** approval from another developer is required before merging.
   - Address all review comments before requesting a final review or merge.
-
-## Task Master AI Instructions
-
-**Import Task Master's development workflow commands and guidelines, treat as if import is in the main CLAUDE.md file.**
-@./.taskmaster/CLAUDE.md

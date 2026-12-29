@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,10 +153,15 @@ func TestOnlyTheReadOnlyCommandsCanRun(t *testing.T) {
 	}
 	e := fakeEnv(t, []string{"fwupdmgr", "rpi-eeprom-update", "vcgencmd"}, nil)
 	writeFile(t, e.fs.root, "proc/device-tree/model", "Raspberry Pi 5 Model B\x00")
-	var ran []string
+	var (
+		mu  sync.Mutex // fwupd's two questions are asked together
+		ran []string
+	)
 	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		cmd := strings.TrimSpace(name + " " + strings.Join(args, " "))
+		mu.Lock()
 		ran = append(ran, cmd)
+		mu.Unlock()
 		if !allowed[cmd] {
 			t.Errorf("the firmware view ran %q, which is not one of the read-only commands", cmd)
 		}
@@ -201,3 +207,20 @@ func TestAMachineWithNothingToReadIsPlatformOther(t *testing.T) {
 type exitStatusErr int
 
 func (e exitStatusErr) Error() string { return "exit status " + strconv.Itoa(int(e)) }
+
+func TestAFwupdThatNeverAnswersDoesNotHoldUpTheRestOfTheFirmwareRead(t *testing.T) {
+	old := fwupdBudget
+	fwupdBudget = 100 * time.Millisecond
+	t.Cleanup(func() { fwupdBudget = old })
+	e := fakeEnv(t, []string{"fwupdmgr"}, nil)
+	e.run = func(ctx context.Context, name string, _ ...string) ([]byte, error) {
+		<-ctx.Done() // a fwupdmgr that waits on a D-Bus service that is not there
+		return nil, ctx.Err()
+	}
+	start := time.Now()
+	r := collectFirmware(context.Background(), e)
+	assert.Less(t, time.Since(start), 2*time.Second, "the read answers inside the controller's window")
+	assert.True(t, r.FwupdInstalled)
+	assert.False(t, r.FwupdKnown)
+	assert.Contains(t, strings.Join(r.Warnings, " "), "did not answer in time")
+}

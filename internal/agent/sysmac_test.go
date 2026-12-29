@@ -205,6 +205,8 @@ func TestPermissiveModeNeedsNoTickAndIsPutBackUnlessConfirmed(t *testing.T) {
 	assert.Empty(t, p.Refused)
 	assert.False(t, p.NeedsAck)
 	assert.Contains(t, strings.Join(p.Warnings, " "), "/etc/selinux/config is not changed")
+	assert.Contains(t, strings.Join(p.Warnings, " "), "short-term troubleshooting only", "permissive is never presented as a fix")
+	assert.Contains(t, strings.Join(p.Warnings, " "), "Do not leave SELinux off")
 	c := newChanges(t)
 	ch, err := c.apply(context.Background(), e, req, 1)
 	require.NoError(t, err)
