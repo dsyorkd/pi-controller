@@ -33,6 +33,14 @@ type PackageVersionView struct {
 	KernelOrFirmware bool   `json:"kernel_or_firmware"`
 	MigratesData     bool   `json:"migrates_data"`
 	ProtectedReason  string `json:"protected_reason,omitempty"`
+	Security         string `json:"security,omitempty"` // security, other or unknown: what kind of update is waiting
+}
+
+// RestartView says whether the node must restart for what was installed to take effect.
+type RestartView struct {
+	State         string   `json:"state"` // yes, no or unknown
+	Reasons       []string `json:"reasons,omitempty"`
+	UnknownReason string   `json:"unknown_reason,omitempty"`
 }
 
 // PackageVersionsView is what is installed, what an upgrade would bring, and whether going back is possible.
@@ -42,6 +50,7 @@ type PackageVersionsView struct {
 	UnsupportedReason string               `json:"unsupported_reason,omitempty"`
 	Packages          []PackageVersionView `json:"packages"`
 	Truncated         bool                 `json:"truncated"`
+	Restart           *RestartView         `json:"restart,omitempty"`
 }
 
 // RestoreEntryView is one package in a restore point.
@@ -179,7 +188,11 @@ func (s *NodeSystemService) PackageVersions(ctx context.Context, nodeID uint, na
 	v := &PackageVersionsView{PackageManager: r.PackageManager, RestoreSupported: r.RestoreSupported, UnsupportedReason: r.UnsupportedReason, Packages: []PackageVersionView{}, Truncated: r.Truncated}
 	for _, p := range r.Packages {
 		v.Packages = append(v.Packages, PackageVersionView{Name: p.Name, InstalledVersion: p.InstalledVersion, CandidateVersion: p.CandidateVersion,
-			OldSource: p.OldSource, KernelOrFirmware: p.KernelOrFirmware, MigratesData: p.MigratesData, ProtectedReason: p.ProtectedReason})
+			OldSource: p.OldSource, KernelOrFirmware: p.KernelOrFirmware, MigratesData: p.MigratesData, ProtectedReason: p.ProtectedReason,
+			Security: p.Security})
+	}
+	if r.Restart != nil {
+		v.Restart = &RestartView{State: r.Restart.State, Reasons: r.Restart.Reasons, UnknownReason: r.Restart.UnknownReason}
 	}
 	return v, nil
 }

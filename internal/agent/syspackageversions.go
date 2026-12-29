@@ -212,15 +212,16 @@ func savedCopy(e sysEnv, name, version string) string {
 }
 
 // versionTargets is the list of packages a request is about: the names given, or every upgradable package.
-func versionTargets(ctx context.Context, e sysEnv, mgr string, names []string) (list []string, newer map[string]string, truncated bool, err error) {
-	newer = map[string]string{}
+func versionTargets(ctx context.Context, e sysEnv, mgr string, names []string) (list []string, newer, kinds map[string]string, truncated bool, err error) {
+	newer, kinds = map[string]string{}, map[string]string{}
 	ups, uerr := collectUpdates(ctx, e, mgr)
 	for _, u := range ups {
 		newer[u.GetName()] = u.GetNewVersion()
+		kinds[u.GetName()] = u.GetSecurity()
 	}
 	if len(names) == 0 {
 		if uerr != nil {
-			return nil, nil, false, status.Errorf(codes.FailedPrecondition, "the upgradable packages could not be listed: %v", uerr)
+			return nil, nil, nil, false, status.Errorf(codes.FailedPrecondition, "the upgradable packages could not be listed: %v", uerr)
 		}
 		for _, u := range ups {
 			names = append(names, u.GetName())
@@ -229,7 +230,7 @@ func versionTargets(ctx context.Context, e sysEnv, mgr string, names []string) (
 	seen := map[string]bool{}
 	for _, n := range names {
 		if !packageName.MatchString(n) {
-			return nil, nil, false, status.Errorf(codes.InvalidArgument, "%q is not a valid package name", n)
+			return nil, nil, nil, false, status.Errorf(codes.InvalidArgument, "%q is not a valid package name", n)
 		}
 		if seen[n] {
 			continue
@@ -241,18 +242,18 @@ func versionTargets(ctx context.Context, e sysEnv, mgr string, names []string) (
 	if len(list) > maxVersionNames {
 		list, truncated = list[:maxVersionNames], true
 	}
-	return list, newer, truncated, nil
+	return list, newer, kinds, truncated, nil
 }
 
 // packageVersions answers GetPackageVersions.
 func packageVersions(ctx context.Context, e sysEnv, names []string) (*pb.PackageVersionsResponse, error) {
 	mgr := detectPackageManager(e.has)
 	ok, why := restoreSupport(mgr)
-	res := &pb.PackageVersionsResponse{PackageManager: mgr, RestoreSupported: ok, UnsupportedReason: why}
+	res := &pb.PackageVersionsResponse{PackageManager: mgr, RestoreSupported: ok, UnsupportedReason: why, Restart: collectRestart(ctx, e, mgr)}
 	if !ok {
 		return res, nil
 	}
-	list, newer, truncated, err := versionTargets(ctx, e, mgr, names)
+	list, newer, kinds, truncated, err := versionTargets(ctx, e, mgr, names)
 	if err != nil {
 		return nil, err
 	}
@@ -272,6 +273,7 @@ func packageVersions(ctx context.Context, e sysEnv, names []string) (*pb.Package
 		}
 		if v := newer[n]; v != "" {
 			info.CandidateVersion = v
+			info.Security = kinds[n]
 		}
 		switch {
 		case savedCopy(e, n, f.version) != "":
@@ -513,7 +515,7 @@ func saveRestorePoint(ctx context.Context, e sysEnv, names []string) (*pb.Restor
 	}
 	restoreMu.Lock()
 	defer restoreMu.Unlock()
-	list, newer, _, err := versionTargets(ctx, e, mgr, names)
+	list, newer, _, _, err := versionTargets(ctx, e, mgr, names)
 	if err != nil {
 		return nil, err
 	}

@@ -190,6 +190,7 @@ func collectInventory(ctx context.Context, e sysEnv) *pb.GetSystemInventoryRespo
 			warn("updates", err)
 		}
 		resp.Updates = ups
+		resp.Restart = collectRestart(ctx, e, resp.PackageManager)
 	}
 	return resp
 }
@@ -514,20 +515,28 @@ func collectUpdates(ctx context.Context, e sysEnv, mgr string) ([]*pb.PackageUpd
 	switch mgr {
 	case "apt":
 		out, err = e.run(ctx, "apt", "list", "--upgradable")
-		return parseAptUpgradable(out), cmdErr("apt list", out, err)
+		ups := parseAptUpgradable(out)
+		markSecurity(ctx, e, mgr, ups, aptPockets(out))
+		return ups, cmdErr("apt list", out, err)
 	case "dnf":
 		out, err = e.run(ctx, "dnf", "-q", "check-update", "--cacheonly")
 		// dnf exits 100 when updates exist.
 		if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 100 {
 			err = nil
 		}
-		return parseDnfCheckUpdate(out), cmdErr("dnf check-update", out, err)
+		ups := parseDnfCheckUpdate(out)
+		markSecurity(ctx, e, mgr, ups, nil)
+		return ups, cmdErr("dnf check-update", out, err)
 	case "pacman":
 		out, err = e.run(ctx, "pacman", "-Qu")
-		return parsePacmanQu(out), cmdErr("pacman -Qu", out, err)
+		ups := parsePacmanQu(out)
+		markSecurity(ctx, e, mgr, ups, nil)
+		return ups, cmdErr("pacman -Qu", out, err)
 	case "apk":
 		out, err = e.run(ctx, "apk", "version", "-l", "<")
-		return parseApkVersion(out), cmdErr("apk version", out, err)
+		ups := parseApkVersion(out)
+		markSecurity(ctx, e, mgr, ups, nil)
+		return ups, cmdErr("apk version", out, err)
 	}
 	return nil, fmt.Errorf("listing updates is not supported for %s yet", mgr)
 }
@@ -557,6 +566,19 @@ func parseAptUpgradable(out []byte) []*pb.PackageUpdateInfo {
 			u.CurrentVersion = strings.TrimSuffix(strings.TrimSpace(v), "]")
 		}
 		res = append(res, u)
+	}
+	return res
+}
+
+// aptPockets maps each upgradable package to the pockets that offer it.
+func aptPockets(out []byte) map[string][]string {
+	res := map[string][]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if name, _, ok := strings.Cut(line, "/"); ok && !strings.ContainsAny(name, " \t") {
+			if ps := aptPocketsOf(line); len(ps) > 0 {
+				res[name] = ps
+			}
+		}
 	}
 	return res
 }

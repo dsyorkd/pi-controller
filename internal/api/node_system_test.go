@@ -137,9 +137,9 @@ func (f *fakeSystemAgent) PackageVersions(_ context.Context, _ *models.Node, nam
 		return nil, f.err
 	}
 	return &pb.PackageVersionsResponse{PackageManager: "apt", RestoreSupported: true, Packages: []*pb.PackageVersionInfo{
-		{Name: "curl", InstalledVersion: "7.88.1", CandidateVersion: "7.88.2", OldSource: "repo"},
-		{Name: "linux-image-6.1.0-18-arm64", InstalledVersion: "6.1.90", CandidateVersion: "6.1.91", OldSource: "cache", KernelOrFirmware: true},
-	}}, nil
+		{Name: "curl", InstalledVersion: "7.88.1", CandidateVersion: "7.88.2", OldSource: "repo", Security: "security"},
+		{Name: "linux-image-6.1.0-18-arm64", InstalledVersion: "6.1.90", CandidateVersion: "6.1.91", OldSource: "cache", KernelOrFirmware: true, Security: "unknown"},
+	}, Restart: &pb.RestartInfo{State: "yes", Reasons: []string{"libc6"}}}, nil
 }
 
 func (f *fakeSystemAgent) ListRestorePoints(context.Context, *models.Node) (*pb.ListRestorePointsResponse, error) {
@@ -1840,12 +1840,21 @@ func TestPackageVersionsAndRestorePointsAreListedForAdminsOnly(t *testing.T) {
 			InstalledVersion string `json:"installed_version"`
 			OldSource        string `json:"old_source"`
 			KernelOrFirmware bool   `json:"kernel_or_firmware"`
+			Security         string
+		}
+		Restart struct {
+			State   string
+			Reasons []string
 		}
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &v))
 	assert.True(t, v.RestoreSupported)
 	require.Len(t, v.Packages, 2)
 	assert.True(t, v.Packages[1].KernelOrFirmware)
+	assert.Equal(t, "security", v.Packages[0].Security, "the kind of update comes through")
+	assert.Equal(t, "unknown", v.Packages[1].Security)
+	assert.Equal(t, "yes", v.Restart.State)
+	assert.Equal(t, []string{"libc6"}, v.Restart.Reasons)
 	assert.Equal(t, []string{"versions curl,wget"}, agent.restoreCalls())
 	for _, bad := range []string{"names=-y", "names=a%3Bb", "names=" + strings.Repeat("a,", 60) + "a"} {
 		assert.Equal(t, http.StatusBadRequest, rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/versions?"+bad, "", "").Code, bad)
