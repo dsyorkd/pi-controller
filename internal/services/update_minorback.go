@@ -54,6 +54,8 @@ func (s *UpdateService) EnableClusterRollback(agent RolloutAgent, kube KubeOpsFa
 			return servers, err
 		},
 		Poll: poll,
+		// the restore points of the upgrade that was just undone are no longer needed
+		Release: &adapters.Packages{Agent: agent, K3s: agent, Resolve: func(name string) (*models.Node, error) { return nodeByName(s.db, name) }},
 	}
 }
 

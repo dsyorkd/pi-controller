@@ -89,6 +89,9 @@ type MinorBackEngine struct {
 	// Settle is how long the servers get, after the last one is Ready, to all answer as healthy: a server that has
 	// just rejoined needs a moment before its etcd member does (default 3 minutes). Poll is the time between asks.
 	Settle, Poll time.Duration
+	// Release, when set, lets go of each node's pinned K3s restore point once the whole cluster is back: those points
+	// belong to the upgrade that has just been undone, and nothing can use them any more.
+	Release Releaser
 
 	mu sync.Mutex
 }
@@ -425,7 +428,25 @@ func (m *MinorBackEngine) steps(ctx context.Context, r *Rollout, mb *MinorBack, 
 		errs = append(errs, m.Maint.End(n.name))
 	}
 	mb.Phase, mb.Err = MinorBackDone, ""
+	m.release(ctx, r)
 	return errors.Join(append(errs, m.Store.Save(r))...)
+}
+
+// release lets go of every node's pinned restore point, best effort: a failure is said in the rollout's message and
+// never fails a rollback that has finished.
+func (m *MinorBackEngine) release(ctx context.Context, r *Rollout) {
+	if m.Release == nil {
+		return
+	}
+	for i := range r.Nodes {
+		ns := &r.Nodes[i]
+		if ns.Restore == nil {
+			continue
+		}
+		if err := m.Release.ReleaseRestorePoints(context.WithoutCancel(ctx), ns.Step.Node, ns.Restore); err != nil {
+			r.Message = strings.TrimSpace(r.Message + fmt.Sprintf(" The restore point on %s (%v) could not be released and stays pinned.", ns.Step.Node, err))
+		}
+	}
 }
 
 // settled asks until every server is healthy, for as long as Settle allows, and returns the last answer when it never is.
