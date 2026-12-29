@@ -250,6 +250,32 @@ func getAllMigrations() []MigrationDefinition {
 			},
 			Down: func(db *gorm.DB) error { return db.Exec("DROP TABLE IF EXISTS sessions").Error },
 		},
+		{
+			ID:          "20261229000001",
+			Description: "Create rollouts, so a rolling cluster update survives a restart and a node is in at most one at a time",
+			Up: func(db *gorm.DB) error {
+				return db.Exec(`
+				CREATE TABLE IF NOT EXISTS rollouts (
+					id TEXT PRIMARY KEY,
+					cluster TEXT NOT NULL,
+					status TEXT NOT NULL,
+					body TEXT NOT NULL,
+					created_at DATETIME,
+					updated_at DATETIME
+				);
+				CREATE TABLE IF NOT EXISTS rollout_nodes (
+					rollout_id TEXT NOT NULL,
+					node TEXT NOT NULL,
+					active INTEGER NOT NULL DEFAULT 1,
+					PRIMARY KEY (rollout_id, node)
+				);
+				CREATE UNIQUE INDEX IF NOT EXISTS idx_rollout_nodes_one_active ON rollout_nodes(node) WHERE active = 1;
+				`).Error
+			},
+			Down: func(db *gorm.DB) error {
+				return db.Exec("DROP TABLE IF EXISTS rollout_nodes; DROP TABLE IF EXISTS rollouts;").Error
+			},
+		},
 	}
 }
 

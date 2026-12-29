@@ -605,6 +605,19 @@ func TestRolloutActive(t *testing.T) {
 			t.Fatalf("%s: active %v known %v", status, a, k)
 		}
 	}
+	// an aborted rollout is active while a changed node has not been rolled back
+	if err := st.Save(&Rollout{ID: "r", Status: StatusAborted, Nodes: []NodeState{{Changed: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if a, k := e.RolloutActive(ctx, "r"); !a || !k {
+		t.Fatalf("aborted with a changed node: active %v known %v", a, k)
+	}
+	if err := st.Save(&Rollout{ID: "r", Status: StatusAborted, Nodes: []NodeState{{Changed: true, RolledBack: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := e.RolloutActive(ctx, "r"); a {
+		t.Fatal("aborted and rolled back: not active")
+	}
 	// a record that cannot be read is not "gone": known stays false
 	st.data["bad"] = []byte("{")
 	if a, k := e.RolloutActive(ctx, "bad"); a || k {
