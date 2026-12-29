@@ -194,6 +194,9 @@ func fileGuard(e sysEnv, p string) (clean, resolved string, err error) {
 	if _, perr := cleanFilePath(resolved); perr != nil {
 		return "", "", status.Error(codes.InvalidArgument, p+" leads into a place that is not browsed here")
 	}
+	if why := bindRefusal(e, resolved); why != "" {
+		return "", "", status.Error(codes.InvalidArgument, why)
+	}
 	return clean, resolved, nil
 }
 
@@ -243,10 +246,10 @@ func fileKind(m os.FileMode) string {
 	return "other"
 }
 
-func fileEntry(e sysEnv, dirPath, name string, fi os.FileInfo) *pb.FileEntry {
+func fileEntry(e sysEnv, mounts []mountRow, dirPath, name string, fi os.FileInfo) *pb.FileEntry {
 	full := path.Join(dirPath, name)
 	owner, group := ownerNames(fi)
-	en := &pb.FileEntry{Name: cleanShown(name, 255), Kind: fileKind(fi.Mode()), Size: fi.Size(), Mode: uint32(fi.Mode().Perm()), Owner: owner, Group: group, MtimeUnix: fi.ModTime().Unix(), Hidden: fileSecretReason(full) != ""}
+	en := &pb.FileEntry{Name: cleanShown(name, 255), Kind: fileKind(fi.Mode()), Size: fi.Size(), Mode: uint32(fi.Mode().Perm()), Owner: owner, Group: group, MtimeUnix: fi.ModTime().Unix(), Hidden: fileSecretReason(full) != "" || bindReasonIn(mounts, full) != ""}
 	if fi.Mode()&os.ModeSymlink != 0 {
 		if t, err := os.Readlink(e.fs.path(full)); err == nil {
 			en.LinkTarget = cleanShown(t, 512)
@@ -286,13 +289,17 @@ func listDir(e sysEnv, dirPath string) (*pb.ListFilesResponse, error) {
 	}
 	sort.Slice(des, func(i, j int) bool { return des[i].Name() < des[j].Name() })
 	out := &pb.ListFilesResponse{Path: dirPath}
+	mounts, merr := readMounts(e)
+	if merr != nil {
+		mounts = nil // an unreadable table already refused the folder itself
+	}
 	for _, de := range des {
 		if len(out.Entries) >= maxFileListing {
 			out.Truncated = true
 			break
 		}
 		if fi, err := de.Info(); err == nil {
-			out.Entries = append(out.Entries, fileEntry(e, dirPath, de.Name(), fi))
+			out.Entries = append(out.Entries, fileEntry(e, mounts, dirPath, de.Name(), fi))
 		}
 	}
 	return out, nil
@@ -354,7 +361,7 @@ func openChecked(e sysEnv, resolved string, wantDir bool) (*os.File, error) {
 		f.Close()
 		return nil, errors.New("what was opened could not be confirmed")
 	}
-	if _, perr := cleanFilePath(opened); perr != nil || fileSecretReason(opened) != "" {
+	if _, perr := cleanFilePath(opened); perr != nil || fileSecretReason(opened) != "" || bindRefusal(e, opened) != "" {
 		f.Close()
 		return nil, errors.New("the path led somewhere that is not shown, so nothing was read")
 	}
@@ -433,14 +440,26 @@ func readFile(ctx context.Context, e sysEnv, req *pb.ReadFileRequest) (*pb.ReadF
 	return r, nil
 }
 
-// fileCritical says whether a file can stop the node or lock the person out when it is wrong.
+// fileHarmlessPlaces are folders whose files no part of the system runs as root or reads at start-up: a mistake there
+// costs only that file. Everything else on the node is treated as critical, because a list of dangerous places always
+// misses one (/opt, where root services often run programs from; cron.d, ld.so.preload, profile.d, rc.local, polkit, udev, modprobe.d, apt hooks, dispatcher scripts ...).
+var fileHarmlessPlaces = []string{"/home/", "/srv/", "/mnt/", "/media/", "/tmp/", "/var/tmp/"}
+
+// fileShellStartup are the files in a home folder that the person's shell runs at login; they are not harmless.
+var fileShellStartup = map[string]bool{".bashrc": true, ".profile": true, ".bash_profile": true, ".bash_login": true, ".bash_logout": true, ".zshrc": true, ".zprofile": true, ".zshenv": true, ".zlogin": true, ".pam_environment": true, ".xprofile": true, ".xinitrc": true}
+
+// fileCritical says whether a file can stop the node, lock the person out, or run code as root when it is wrong or
+// changed by someone else. It is true for every file except those in a place known to be harmless.
 func fileCritical(p string) bool {
-	for _, pre := range []string{"/etc/fstab", "/etc/sudoers", "/etc/ssh/", "/etc/passwd", "/etc/group", "/etc/pam.d/", "/etc/security/", "/etc/systemd/", "/etc/default/grub", "/etc/network/", "/etc/netplan/", "/boot/"} {
-		if p == strings.TrimSuffix(pre, "/") || strings.HasPrefix(p, pre) || (pre == "/etc/sudoers" && strings.HasPrefix(p, "/etc/sudoers.d/")) {
-			return true
+	if inSSHDir(p) {
+		return true
+	}
+	for _, pre := range fileHarmlessPlaces {
+		if strings.HasPrefix(p, pre) {
+			return strings.HasPrefix(pre, "/home/") && fileShellStartup[path.Base(p)]
 		}
 	}
-	return false
+	return true
 }
 
 // fileEditRefusal is why a file is not edited from here, or "". text is the bytes about to be written, when there are some.
@@ -448,6 +467,8 @@ func fileEditRefusal(p string, fi os.FileInfo, text []byte) string {
 	switch {
 	case fileSecretReason(p) != "":
 		return fileSecretReason(p) + ", so it is not edited here"
+	case inSSHDir(p) && path.Base(p) != "authorized_keys" && path.Base(p) != "config":
+		return "only authorized_keys and config are edited in an .ssh folder"
 	case fi == nil:
 		return ""
 	case fi.Mode()&os.ModeSymlink != 0:

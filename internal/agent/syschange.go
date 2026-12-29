@@ -63,6 +63,7 @@ const (
 	changeKindDNS         = "dns"
 	changeKindAccount     = "account"
 	changeKindHosts       = "hosts"
+	changeKindFile        = "file"
 	changeKindSwap        = "swap"
 	changeKindLocale      = "locale"
 	changeKindModule      = "module"
@@ -90,6 +91,8 @@ type undoStep struct {
 	Gid       uint32   `json:"gid,omitempty"`        // keyfile
 	Made      bool     `json:"made,omitempty"`       // keyfile: this change made the .ssh folder
 	Home      string   `json:"home,omitempty"`       // keyfile: the account's home, from which the file is reached without following links
+	Label     string   `json:"label,omitempty"`      // file: the SELinux label the file had, put back as it was (restorecon only when none was saved)
+	Chown     bool     `json:"chown,omitempty"`      // file: put the owner in Uid and Gid back as well (a file written from the editor keeps its owner)
 }
 
 // changeRecord is the journal of one change.
@@ -242,6 +245,11 @@ func (s *stepper) markWritten(paths ...string) {
 
 // atomicWrite writes a file by writing a new one beside it and renaming.
 func atomicWrite(path string, data []byte, mode os.FileMode) error {
+	return atomicWriteOwned(path, data, mode, false, 0, 0)
+}
+
+// atomicWriteOwned is atomicWrite that also gives the new file an owner and group before it is renamed into place.
+func atomicWriteOwned(path string, data []byte, mode os.FileMode, chown bool, uid, gid int) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -251,7 +259,14 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
+	if chown {
+		if err = f.Chown(uid, gid); err == nil {
+			err = f.Chmod(mode) // the mode as it was, whatever the umask or the owner change left
+		}
+	}
+	if err == nil {
+		_, err = f.Write(data)
+	}
 	if err == nil {
 		err = f.Sync() // the data is on disk before the name points at it
 	}
@@ -338,6 +353,8 @@ func applierFor(kind string) (changeApplier, error) {
 		return smartTestChange{}, nil
 	case changeKindWatchdog:
 		return watchdogChange{}, nil
+	case changeKindFile:
+		return fileChange{}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unknown change %q", kind)
 }
@@ -471,8 +488,12 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 				if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
 					errs = append(errs, err)
 				}
-			} else if err := atomicWrite(full, u.Content, os.FileMode(u.Mode)); err != nil {
+			} else if err := atomicWriteOwned(full, u.Content, os.FileMode(u.Mode), u.Chown, int(u.Uid), int(u.Gid)); err != nil {
 				errs = append(errs, err)
+			} else if u.Chown {
+				if note := putBackLabel(sctx, e, full, u); note != "" {
+					notes = append(notes, note)
+				}
 			}
 		case "sysfs":
 			// A kernel setting that is a file: written in place (it cannot be replaced by a rename), never created.
@@ -1059,6 +1080,8 @@ func scopeOf(ch *pb.SystemChange) string {
 		return changeKindSmart + ":" + ch.GetSmartDev()
 	case changeKindWatchdog:
 		return changeKindWatchdog
+	case changeKindFile:
+		return changeKindFile + ":" + ch.GetFilePath()
 	}
 	return ""
 }
