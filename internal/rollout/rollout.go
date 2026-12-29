@@ -116,6 +116,8 @@ type Rollout struct {
 	Message string      `json:"message,omitempty"`
 	// Settings are what the rollout was made with.
 	Settings Settings `json:"settings"`
+	// MinorBack is the saved progress of putting the whole cluster back after a minor K3s upgrade.
+	MinorBack *MinorBack `json:"minor_back,omitempty"`
 }
 
 // ErrNotFound is what a Store's Load returns (possibly wrapped) for a rollout it
