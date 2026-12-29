@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/dsyorkd/pi-controller/internal/models"
@@ -35,7 +36,16 @@ type UpdateSources interface {
 
 const (
 	packageQueryChunk = 50
-	perNodeFactsLimit = 45 * time.Second
+	factsParallel     = 8
+)
+
+// Limits on reading the facts. The API cuts a reply off at 30 seconds, so the whole
+// read must end before that, with one down node costing no more than its own limit.
+// Variables so tests can shorten them.
+var (
+	factsTotalLimit   = 24 * time.Second
+	factsKubeLimit    = 10 * time.Second
+	perNodeFactsLimit = 18 * time.Second
 )
 
 // GatherUpdateFacts reads each node of the cluster and builds the planner's input.
@@ -49,17 +59,33 @@ func GatherUpdateFacts(ctx context.Context, src UpdateSources, cluster string) (
 	if len(nodes) == 0 {
 		return nil, nil, fmt.Errorf("%w: cluster %q has no nodes", ErrNotFound, cluster)
 	}
-	kube, kerr := src.KubeNodes(ctx, cluster)
+	ctx, cancelAll := context.WithTimeout(ctx, factsTotalLimit)
+	defer cancelAll()
+	kctx, cancelKube := context.WithTimeout(ctx, factsKubeLimit)
+	kube, kerr := src.KubeNodes(kctx, cluster)
+	cancelKube()
 	var warnings []string
 	if kerr != nil {
 		warnings = append(warnings, fmt.Sprintf("Kubernetes could not be read (%v): no node counts as ready, so nothing is planned", kerr))
 		kube = nil
 	}
-	out := make([]updateplan.Node, 0, len(nodes))
+	// The nodes are read side by side, so one that does not answer costs its own limit
+	// and not the sum of them.
+	out := make([]updateplan.Node, len(nodes))
+	warns := make([][]string, len(nodes))
+	sem := make(chan struct{}, factsParallel)
+	var wg sync.WaitGroup
 	for i := range nodes {
-		n := &nodes[i]
-		f, w := gatherNode(ctx, src, cluster, n, kube)
-		out = append(out, f)
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			out[i], warns[i] = gatherNode(ctx, src, cluster, &nodes[i], kube)
+		}(i)
+	}
+	wg.Wait()
+	for _, w := range warns {
 		warnings = append(warnings, w...)
 	}
 	warnings = append(warnings,
