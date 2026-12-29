@@ -196,11 +196,15 @@ docker exec -d "$AGENT_NAME" sh -c "exec $WORK/pi-agent -c $WORK/a/config.yaml -
 echo "updates: a real K3s with the agent's node in it"
 docker rm -f "$K3S_NAME" >/dev/null 2>&1 || true
 docker run -d --name "$K3S_NAME" --privileged --network host "$K3S_IMAGE" server --disable=metrics-server --node-name browser-node >/dev/null
-for _ in $(seq 1 90); do
-	docker exec "$K3S_NAME" kubectl get nodes 2>/dev/null | grep -q ' Ready' && break
+# A fresh K3s node reports Ready, can go NotReady again within seconds, and the controller refuses to start an update on a node
+# that is not Ready, so wait until it has stayed Ready for 16 seconds in a row.
+steady=0
+for _ in $(seq 1 120); do
+	if docker exec "$K3S_NAME" kubectl get nodes 2>/dev/null | grep -q ' Ready'; then steady=$((steady + 1)); else steady=0; fi
+	[[ "$steady" -ge 8 ]] && break
 	sleep 2
 done
-docker exec "$K3S_NAME" kubectl get nodes | grep -q ' Ready' || { echo "K3s did not come up" >&2; docker logs --tail 30 "$K3S_NAME" >&2; exit 1; }
+[[ "$steady" -ge 8 ]] || { echo "K3s did not come up and stay Ready" >&2; docker logs --tail 30 "$K3S_NAME" >&2; exit 1; }
 docker cp "$K3S_NAME:/etc/rancher/k3s/k3s.yaml" "$WORK/kubeconfig.yaml"
 (cd "$ROOT" && CGO_ENABLED=0 go build -o "$WORK/seed" ./test/browser/seed)
 "$WORK/seed" -db "$WORK/c/data/pi.db" -kubeconfig "$WORK/kubeconfig.yaml" -endpoint https://127.0.0.1:6443 -node browser-node -name browser-cluster
