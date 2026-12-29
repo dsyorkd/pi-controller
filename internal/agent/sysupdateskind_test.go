@@ -17,9 +17,12 @@ import (
 const ubuntuUpgradable = "Listing...\n" +
 	"openssl/jammy-updates,jammy-security 3.0.2-0ubuntu1.15 amd64 [upgradable from: 3.0.2-0ubuntu1.14]\n" +
 	"vim/jammy-updates 2:8.2.3995-1ubuntu2.17 amd64 [upgradable from: 2:8.2.3995-1ubuntu2.16]\n" +
-	"htop/now 3.0.5 amd64 [upgradable from: 3.0.4]\n"
+	"htop/now 3.0.5 amd64 [upgradable from: 3.0.4]\n" +
+	"docker-ce/jammy 5:26.1.0-1 amd64 [upgradable from: 5:26.0.0-1]\n"
 
 const policyWithSecurity = "Package files:\n" +
+	" 500 https://download.docker.com/linux/ubuntu jammy/stable amd64 Packages\n" +
+	"     release o=Docker,a=jammy,l=Docker CE,c=stable,b=amd64\n" +
 	" 100 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages\n" +
 	"     release v=22.04,o=Ubuntu,a=jammy-updates,n=jammy,l=Ubuntu,c=main,b=amd64\n" +
 	" 100 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages\n" +
@@ -46,8 +49,9 @@ func TestAptUpdatesAreSecurityOnlyWhenOfferedFromASecurityPocket(t *testing.T) {
 	n.answ["apt-cache policy"] = policyWithSecurity
 	got := updatesOf(t, n, "apt")
 	assert.Equal(t, "security", got["openssl"], "one of its pockets is a security pocket")
-	assert.Equal(t, "other", got["vim"], "a security pocket is set up and the package is not in it")
-	assert.Equal(t, "other", got["htop"])
+	assert.Equal(t, "other", got["vim"], "from the same archive as the security pocket")
+	assert.Equal(t, "unknown", got["htop"], "an installed package's \"now\" is not an archive")
+	assert.Equal(t, "unknown", got["docker-ce"], "a vendor's archive: the node cannot know whether this is a security fix")
 }
 
 func TestAptUpdatesAreUnknownWhenNoSecurityPocketIsSetUpOrTheOriginIsMissing(t *testing.T) {
@@ -56,7 +60,7 @@ func TestAptUpdatesAreUnknownWhenNoSecurityPocketIsSetUpOrTheOriginIsMissing(t *
 	n.answ["apt-cache policy"] = policyWithoutSecurity
 	got := updatesOf(t, n, "apt")
 	assert.Equal(t, "security", got["openssl"], "its pocket says so whatever else is set up")
-	assert.Equal(t, "unknown", got["vim"], "without a security archive on the node, a missing security fix could be anywhere")
+	assert.Equal(t, "unknown", got["vim"], "this archive has no security pocket on the node, so a missing security fix could be anywhere")
 	assert.NotContains(t, got, "odd", "a line without an origin is not a package line")
 
 	n.answ["apt-cache policy"] = "" // cannot be read at all
@@ -70,12 +74,15 @@ func TestDnfUpdateinfoGivesSecurityOtherAndUnknown(t *testing.T) {
 		"RLEA-2024:3003 enhancement tzdata-2024a-1.el9.noarch\n" +
 		"RLSA-2024:4004 Moderate/Sec. kernel-5.14.0-362.8.1.el9_3.x86_64\n" +
 		"RLBA-2024:4005 bugfix kernel-5.14.0-362.8.1.el9_3.x86_64\n" +
-		"RLXX-2024:5005 mystery strange-1.0-1.el9.x86_64\n")
+		"RLXX-2024:5005 mystery strange-1.0-1.el9.x86_64\n" +
+		"RLBA-2024:6006 bugfix mixed-1.0-1.el9.noarch\n" +
+		"RLXX-2024:6007 mystery mixed-1.0-1.el9.noarch\n")
 	got := parseDnfUpdateinfo(out)
 	assert.Equal(t, "security", got["openssl"])
 	assert.Equal(t, "other", got["tzdata"])
 	assert.Equal(t, "security", got["kernel"], "a security advisory wins over a bugfix one")
 	assert.Equal(t, "unknown", got["strange"])
+	assert.Equal(t, "unknown", got["mixed"], "an advisory it cannot read keeps it unknown, whatever else says other")
 	dnf5 := parseDnfUpdateinfo([]byte("FEDORA-2024-aaaa security openssl-1:3.2.1-1.fc40.x86_64\n"))
 	assert.Equal(t, "security", dnf5["openssl"], "the word 'security' as the type")
 
@@ -115,22 +122,72 @@ func TestAptRestartFromTheDistributionsOwnFile(t *testing.T) {
 	assert.Contains(t, r.UnknownReason, "update-notifier-common")
 }
 
-func TestANewerKernelThanTheRunningOneNeedsARestartWhateverElseSays(t *testing.T) {
+func kernelNode(t *testing.T, running string, installed ...string) *pkgNode {
+	t.Helper()
 	n := newPkgNode(t)
 	n.answ["dpkg-query -W"] = "ii "
-	writeFile(t, n.fs.root, "proc/sys/kernel/osrelease", "6.1.0-18-arm64\n")
-	require.NoError(t, os.MkdirAll(filepath.Join(n.fs.root, "lib/modules/6.1.0-18-arm64"), 0o755))
-	r := collectRestart(context.Background(), n.sysEnv, "apt")
-	assert.Equal(t, "no", r.State, "the running kernel is the newest one")
+	writeFile(t, n.fs.root, "proc/sys/kernel/osrelease", running+"\n")
+	for _, k := range installed {
+		require.NoError(t, os.MkdirAll(filepath.Join(n.fs.root, "lib/modules", k), 0o755))
+	}
+	return n
+}
+
+func restartOf(n *pkgNode) *pb.RestartInfo {
+	return collectRestart(context.Background(), n.sysEnv, "apt")
+}
+
+func TestANewerKernelOfTheRunningFlavourNeedsARestartWhateverElseSays(t *testing.T) {
+	n := kernelNode(t, "6.1.0-18-arm64", "6.1.0-18-arm64")
+	assert.Equal(t, "no", restartOf(n).State, "the running kernel is the newest one")
 	require.NoError(t, os.MkdirAll(filepath.Join(n.fs.root, "lib/modules/6.1.0-20-arm64"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(n.fs.root, "lib/modules/6.1.0-9-arm64"), 0o755))
-	r = collectRestart(context.Background(), n.sysEnv, "apt")
+	r := restartOf(n)
 	assert.Equal(t, "yes", r.State)
 	require.Len(t, r.Reasons, 1)
 	assert.Contains(t, r.Reasons[0], "6.1.0-20-arm64")
-	assert.True(t, kernelNewer("6.1.0-20-arm64", "6.1.0-9-arm64"), "numbers, not text")
-	assert.False(t, kernelNewer("5.14.0-362.8.1.el9_3.x86_64", "5.14.0-362.8.1.el9_3.x86_64"))
-	assert.True(t, kernelNewer("5.14.0-427.el9.x86_64", "5.14.0-362.8.1.el9_3.x86_64"))
+}
+
+func TestTheOtherRaspberryPiKernelFlavourIsNotANewerKernel(t *testing.T) {
+	// 64-bit Raspberry Pi OS installs both; a Pi 4 runs -v8 and a Pi 5 runs -2712, and neither is newer than the other.
+	n := kernelNode(t, "6.12.34+rpt-rpi-v8", "6.12.34+rpt-rpi-v8", "6.12.34+rpt-rpi-2712")
+	assert.Equal(t, "no", restartOf(n).State)
+	n = kernelNode(t, "6.12.25+rpt-rpi-v8", "6.12.25+rpt-rpi-v8", "6.12.34+rpt-rpi-2712")
+	assert.Equal(t, "no", restartOf(n).State, "a newer build of another flavour does not count")
+	n = kernelNode(t, "6.12.25+rpt-rpi-v8", "6.12.25+rpt-rpi-v8", "6.12.34+rpt-rpi-v8", "6.12.34+rpt-rpi-2712")
+	r := restartOf(n)
+	assert.Equal(t, "yes", r.State, "a newer build of the same flavour does")
+	assert.Contains(t, r.Reasons[0], "6.12.34+rpt-rpi-v8")
+	n = kernelNode(t, "6.1.21-v8+", "6.1.21-v8+", "6.1.21-v7l+")
+	assert.Equal(t, "no", restartOf(n).State, "the older Raspberry Pi OS naming too")
+}
+
+func TestCloudAndPlainKernelsOfDebianAreDifferentFlavours(t *testing.T) {
+	n := kernelNode(t, "6.1.0-18-amd64", "6.1.0-18-amd64", "6.1.0-20-cloud-amd64")
+	assert.Equal(t, "no", restartOf(n).State)
+	n = kernelNode(t, "6.1.0-18-cloud-amd64", "6.1.0-18-cloud-amd64", "6.1.0-20-amd64", "6.1.0-19-cloud-amd64")
+	r := restartOf(n)
+	assert.Equal(t, "yes", r.State)
+	assert.Contains(t, r.Reasons[0], "6.1.0-19-cloud-amd64")
+}
+
+func TestWhenTheKernelFlavourCannotBeWorkedOutANoBecomesUnknown(t *testing.T) {
+	n := kernelNode(t, "weird", "7.0.0-1-generic")
+	r := restartOf(n)
+	assert.Equal(t, "unknown", r.State)
+	assert.Contains(t, r.UnknownReason, "weird")
+	writeFile(t, n.fs.root, "run/reboot-required", "x")
+	assert.Equal(t, "yes", restartOf(n).State, "the distribution's own record still counts")
+}
+
+func TestKernelBuildsAreComparedByNumbersNotText(t *testing.T) {
+	b := func(r string) kernelBuild { k, ok := parseKernelRelease(r); require.True(t, ok, r); return k }
+	assert.True(t, kernelNewer(b("6.1.0-20-arm64"), b("6.1.0-9-arm64")))
+	assert.False(t, kernelNewer(b("6.1.0-9-arm64"), b("6.1.0-20-arm64")))
+	assert.False(t, kernelNewer(b("6.1.0-18-arm64"), b("6.1.0-18-arm64")))
+	assert.True(t, kernelNewer(b("6.12.10+rpt-rpi-v8"), b("6.12.9+rpt-rpi-v8")))
+	_, ok := parseKernelRelease("6.1.0")
+	assert.False(t, ok, "no flavour to compare")
 }
 
 func exitErr(t *testing.T, code string) error {
@@ -162,7 +219,7 @@ func TestVersionsCarryTheKindOfEachUpdateAndTheRestartState(t *testing.T) {
 	n.answ["apt list --upgradable"] = "Listing...\n" +
 		"curl/stable-security 8.0.1 arm64 [upgradable from: 7.88.1]\n" +
 		"libfoo1/stable 2.0 arm64 [upgradable from: 1.9]\n"
-	n.answ["apt-cache policy"] = "     release a=stable-security,n=bookworm-security\n"
+	n.answ["apt-cache policy"] = "     release o=Debian,a=stable-security,n=bookworm-security\n     release o=Debian,a=stable,n=bookworm\n"
 	res, err := packageVersions(context.Background(), n.sysEnv, nil)
 	require.NoError(t, err)
 	kinds := map[string]string{}

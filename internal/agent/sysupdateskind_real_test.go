@@ -18,10 +18,11 @@ import (
 // archive offers each one; the agent's reading of that is what is checked.
 
 const (
-	kindSec   = "pictl-kind-sec"
-	kindBug   = "pictl-kind-bug"
-	kindNone  = "pictl-kind-none"
-	kindAptRP = "/etc/apt/sources.list.d/pictl-kind.list"
+	kindSec    = "pictl-kind-sec"
+	kindBug    = "pictl-kind-bug"
+	kindNone   = "pictl-kind-none"
+	kindVendor = "pictl-kind-vendor"
+	kindAptRP  = "/etc/apt/sources.list.d/pictl-kind.list"
 )
 
 func realKinds(t *testing.T, mgr string) map[string]string {
@@ -48,7 +49,7 @@ func TestRealUpdateKindsWithApt(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	var lines []string
 	// A flat repository whose Release file names the suite (the pocket apt shows beside each update).
-	makeRepo := func(name, suite string, pkgs map[string]string) {
+	makeRepo := func(name, suite, origin string, pkgs map[string]string) {
 		dir := filepath.Join(root, name)
 		require.NoError(t, os.MkdirAll(dir, 0o755))
 		for pkg, version := range pkgs {
@@ -61,7 +62,7 @@ func TestRealUpdateKindsWithApt(t *testing.T) {
 			require.NoError(t, os.Chmod(deb, 0o644))
 		}
 		realSh(t, "sh", "-c", "cd "+dir+" && dpkg-scanpackages -m . /dev/null > Packages && apt-ftparchive release . > Release.tmp && "+
-			fmt.Sprintf("{ printf 'Suite: %s\\nCodename: %s\\n'; cat Release.tmp; } > Release && rm Release.tmp && chmod -R a+rX .", suite, suite))
+			fmt.Sprintf("{ printf 'Origin: %s\\nSuite: %s\\nCodename: %s\\n'; cat Release.tmp; } > Release && rm Release.tmp && chmod -R a+rX .", origin, suite, suite))
 		lines = append(lines, "deb [trusted=yes] file:"+dir+" ./\n")
 		require.NoError(t, os.WriteFile(kindAptRP, []byte(strings.Join(lines, "")), 0o644))
 	}
@@ -70,23 +71,24 @@ func TestRealUpdateKindsWithApt(t *testing.T) {
 	refresh := func() {
 		realSh(t, "apt-get", "update", "-o", "Dir::Etc::sourcelist="+kindAptRP, "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0")
 	}
-	makeRepo("base", "testing", map[string]string{kindSec: "1.0", kindBug: "1.0"})
+	makeRepo("base", "testing", "PictlKind", map[string]string{kindSec: "1.0", kindBug: "1.0", kindVendor: "1.0"})
 	refresh()
-	realSh(t, "apt-get", "install", "-y", "-qq", kindSec+"=1.0", kindBug+"=1.0")
+	realSh(t, "apt-get", "install", "-y", "-qq", kindSec+"=1.0", kindBug+"=1.0", kindVendor+"=1.0")
 	t.Cleanup(func() {
-		_ = exec.Command("apt-get", "-y", "-qq", "remove", kindSec, kindBug).Run()
+		_ = exec.Command("apt-get", "-y", "-qq", "remove", kindSec, kindBug, kindVendor).Run()
 		stale, _ := filepath.Glob("/var/lib/apt/lists/*pictl-kind*")
 		for _, f := range stale {
 			_ = os.Remove(f)
 		}
 	})
-	// The newer versions come from two archives.
-	makeRepo("updates", "testing-updates", map[string]string{kindBug: "2.0"})
-	makeRepo("security", "testing-security", map[string]string{kindSec: "2.0"})
+	// The newer versions come from three archives: the security and updates pockets of one origin, and a vendor's.
+	makeRepo("updates", "testing-updates", "PictlKind", map[string]string{kindBug: "2.0"})
+	makeRepo("security", "testing-security", "PictlKind", map[string]string{kindSec: "2.0"})
+	makeRepo("vendor", "stable", "SomeVendor", map[string]string{kindVendor: "2.0"})
 	refresh()
 	got := realKinds(t, "apt")
-	assert.Equal(t, map[string]string{kindSec: "security", kindBug: "other"}, got,
-		"real apt list says which archive offers each update (the container's own security archive is configured, so the other one is 'other')")
+	assert.Equal(t, map[string]string{kindSec: "security", kindBug: "other", kindVendor: "unknown"}, got,
+		"real apt says which archive offers each update: a security pocket, its sibling pocket of the same origin, and a vendor's archive the node cannot judge")
 
 	// A restart the distribution recorded is read back with its reasons; without one, a node that has no update-notifier
 	// cannot say.

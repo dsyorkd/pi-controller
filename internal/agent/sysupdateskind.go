@@ -42,31 +42,46 @@ func aptPocketsOf(line string) []string {
 	return strings.Split(f[0], ",")
 }
 
-// aptSecurityConfigured says whether a security pocket is among the node's package sources. Without one, an update that
-// is not in a security pocket could still be a security fix from an archive that is not set up here, so it is unknown.
-func aptSecurityConfigured(ctx context.Context, e sysEnv) bool {
+// aptOrigins reads apt-cache policy: the origin of each pocket (suite) the node's sources offer, and the origins that
+// offer a security pocket. An update is "other" only when it comes from an archive that also has a security pocket on
+// this node, like -updates or -backports beside -security: a vendor's repository (Docker, Grafana) offers a package
+// from a pocket of its own, and the node cannot know whether that is a security fix.
+func aptOrigins(ctx context.Context, e sysEnv) (origin map[string]string, security map[string]bool) {
+	origin, security = map[string]string{}, map[string]bool{}
 	out, err := e.run(ctx, "apt-cache", "policy")
 	if err != nil && len(out) == 0 {
-		return false
+		return origin, security
 	}
 	for _, l := range strings.Split(string(out), "\n") {
-		if !strings.Contains(l, "release ") {
+		_, kv, ok := strings.Cut(l, "release ")
+		if !ok {
 			continue
 		}
-		for _, kv := range strings.Split(l[strings.Index(l, "release ")+len("release "):], ",") {
-			kv = strings.TrimSpace(kv)
-			if (strings.HasPrefix(kv, "a=") || strings.HasPrefix(kv, "n=")) && aptSecurityPocket(kv[2:]) {
-				return true
+		var a, o string
+		for _, f := range strings.Split(kv, ",") {
+			f = strings.TrimSpace(f)
+			switch {
+			case strings.HasPrefix(f, "a="):
+				a = f[2:]
+			case strings.HasPrefix(f, "o="):
+				o = f[2:]
 			}
 		}
+		if a == "" || o == "" {
+			continue
+		}
+		origin[a] = o
+		if aptSecurityPocket(a) {
+			security[o] = true
+		}
 	}
-	return false
+	return origin, security
 }
 
 // classifyApt marks each update from the pockets it is offered from.
 func classifyApt(ctx context.Context, e sysEnv, ups []*pb.PackageUpdateInfo, pockets map[string][]string) {
-	configured := false
-	asked := false
+	var origin map[string]string
+	var security map[string]bool
 	for _, u := range ups {
 		u.Security = secUnknown
 		ps := pockets[u.GetName()]
@@ -79,11 +94,14 @@ func classifyApt(ctx context.Context, e sysEnv, ups []*pb.PackageUpdateInfo, poc
 		if u.Security == secSecurity || len(ps) == 0 {
 			continue
 		}
-		if !asked {
-			configured, asked = aptSecurityConfigured(ctx, e), true
+		if origin == nil {
+			origin, security = aptOrigins(ctx, e)
 		}
-		if configured {
-			u.Security = secOther
+		for _, p := range ps {
+			if o := origin[p]; o != "" && security[o] {
+				u.Security = secOther
+				break
+			}
 		}
 	}
 }
@@ -130,11 +148,10 @@ func parseDnfUpdateinfo(out []byte) map[string]string {
 			continue
 		}
 		k := dnfAdvisoryKind(f[1])
+		// A security advisory decides it; otherwise an advisory this code cannot read keeps it unknown.
 		switch {
 		case kinds[name] == secSecurity:
-		case k == secSecurity, kinds[name] == "":
-			kinds[name] = k
-		case kinds[name] == secUnknown:
+		case k == secSecurity, kinds[name] == "", kinds[name] == secOther:
 			kinds[name] = k
 		}
 	}
@@ -178,44 +195,81 @@ func restartInfo(state string, reasons []string, unknown string) *pb.RestartInfo
 	return &pb.RestartInfo{State: state, Reasons: reasons, UnknownReason: unknown}
 }
 
-// numberRun finds the numbers of a kernel release ("6.1.0-18-arm64", "5.14.0-362.8.1.el9_3.x86_64") to compare.
-var numberRun = regexp.MustCompile(`\d+`)
+// kernelRelease is a Debian-family kernel release split into what changes with each build (the version and the package
+// revision) and the flavour (what is left: "-arm64", "-generic", "-cloud-amd64", "+rpt-rpi-v8", "+rpt-rpi-2712").
+var kernelRelease = regexp.MustCompile(`^(\d+(?:\.\d+)*)(?:-(\d+))?(.*)$`)
 
-// kernelNewer says whether release a is a later kernel than b, reading each as a run of numbers.
-func kernelNewer(a, b string) bool {
-	x, y := numberRun.FindAllString(a, -1), numberRun.FindAllString(b, -1)
-	for i := 0; i < len(x) && i < len(y); i++ {
-		p, _ := strconv.ParseInt(x[i], 10, 32)
-		q, _ := strconv.ParseInt(y[i], 10, 32)
-		if p != q {
-			return p > q
-		}
-	}
-	return len(x) > len(y)
+type kernelBuild struct {
+	numbers [2]string // version and package revision
+	flavour string
 }
 
-// newerKernelInstalled returns the newest kernel under /lib/modules when it is later than the one running.
-func newerKernelInstalled(e sysEnv) (installed, running string) {
+func parseKernelRelease(r string) (kernelBuild, bool) {
+	m := kernelRelease.FindStringSubmatch(strings.TrimSpace(r))
+	if m == nil || m[3] == "" {
+		return kernelBuild{}, false
+	}
+	return kernelBuild{numbers: [2]string{m[1], m[2]}, flavour: m[3]}, true
+}
+
+func compareNumbers(a, b string) int {
+	x, y := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(x) || i < len(y); i++ {
+		var p, q int64
+		if i < len(x) && x[i] != "" {
+			p, _ = strconv.ParseInt(x[i], 10, 32)
+		}
+		if i < len(y) && y[i] != "" {
+			q, _ = strconv.ParseInt(y[i], 10, 32)
+		}
+		if p != q {
+			if p > q {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
+}
+
+// kernelNewer says whether kernel build a is later than b. Only builds of the same flavour are compared: the Raspberry
+// Pi OS 64-bit images install -v8 and -2712 side by side, and neither is "newer" than the other.
+func kernelNewer(a, b kernelBuild) bool {
+	if a.flavour != b.flavour {
+		return false
+	}
+	if c := compareNumbers(a.numbers[0], b.numbers[0]); c != 0 {
+		return c > 0
+	}
+	return compareNumbers(a.numbers[1], b.numbers[1]) > 0
+}
+
+// newerKernelInstalled returns the newest kernel of the running kernel's flavour under /lib/modules when it is later
+// than the one running. known is false when the running kernel's flavour cannot be worked out, so the answer is not
+// to be trusted either way.
+func newerKernelInstalled(e sysEnv) (installed, running string, known bool) {
 	raw, err := os.ReadFile(e.fs.path("/proc/sys/kernel/osrelease"))
 	if err != nil {
-		return "", ""
+		return "", "", true // nothing says which kernel runs (a container): there is nothing to compare
 	}
 	running = strings.TrimSpace(string(raw))
+	run, ok := parseKernelRelease(running)
+	if !ok {
+		return "", running, false
+	}
+	best := run
 	for _, dir := range []string{"/lib/modules", "/usr/lib/modules"} {
 		ents, err := os.ReadDir(e.fs.path(dir))
 		if err != nil {
 			continue
 		}
 		for _, d := range ents {
-			if !d.IsDir() {
-				continue
-			}
-			if kernelNewer(d.Name(), running) && (installed == "" || kernelNewer(d.Name(), installed)) {
-				installed = d.Name()
+			if b, ok := parseKernelRelease(d.Name()); d.IsDir() && ok && kernelNewer(b, best) {
+				best, installed = b, d.Name()
 			}
 		}
 	}
-	return installed, running
+	return installed, running, true
 }
 
 // aptRestart reads the file the distribution leaves when an update needs a restart. With update-notifier-common
@@ -256,21 +310,27 @@ func dnfRestart(ctx context.Context, e sysEnv) (state string, reasons []string, 
 	return secUnknown, nil, "dnf needs-restarting is not available on this node (install dnf-plugins-core)"
 }
 
-// collectRestart answers whether the node has to restart: the distribution's own record first, and a later kernel
-// installed than the running one on top of it.
+// collectRestart answers whether the node has to restart: the distribution's own record first, and, for apt, a later
+// kernel of the running flavour installed than the running one on top of it. dnf's needs-restarting already looks at
+// the kernel, and Red Hat style release tags change between builds (el9_3, el9_4), so they are not compared here.
 func collectRestart(ctx context.Context, e sysEnv, mgr string) *pb.RestartInfo {
 	var state, unknown string
 	var reasons []string
 	switch mgr {
 	case "apt":
 		state, reasons, unknown = aptRestart(ctx, e)
+		installed, running, known := newerKernelInstalled(e)
+		switch {
+		case installed != "":
+			return restartInfo("yes", append(reasons, "kernel "+installed+" is installed and "+running+" is running"), "")
+		case !known && state == "no":
+			// The record says no, but a newer kernel of this flavour cannot be ruled out.
+			return restartInfo(secUnknown, nil, "the running kernel ("+running+") is not one whose flavour can be told, so a newer kernel cannot be ruled out")
+		}
 	case "dnf":
 		state, reasons, unknown = dnfRestart(ctx, e)
 	default:
 		state, unknown = secUnknown, "this node's package manager does not say whether a restart is needed"
-	}
-	if installed, running := newerKernelInstalled(e); installed != "" {
-		return restartInfo("yes", append(reasons, "kernel "+installed+" is installed and "+running+" is running"), "")
 	}
 	return restartInfo(state, reasons, unknown)
 }
