@@ -22,7 +22,7 @@ func TestNoReplicationIsAlwaysCaughtUp(t *testing.T) {
 
 // A one-node group (what `pi fleet recover` leaves) becomes caught up by itself.
 func TestAOneNodeGroupBecomesCaughtUp(t *testing.T) {
-	m := newMember(t, "solo", "127.0.0.1:18830", true)
+	m := newMember(t, "solo", reserve(t), true)
 	waitLeader(t, m)
 	require.Eventually(t, m.node.CaughtUp, 10*time.Second, 20*time.Millisecond)
 	require.NoError(t, m.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 5*time.Second))
@@ -42,9 +42,9 @@ func TestANodeThatHasNotBeenCheckedIsNotCaughtUp(t *testing.T) {
 // A session is ended while a follower is down. After the follower restarts it
 // must not report itself caught up before that change is in its own store.
 func TestARestartedFollowerIsNotCaughtUpUntilItHasWhatItMissed(t *testing.T) {
-	t.Run("catching up from the log", func(t *testing.T) { restartedFollower(t, 0, 18920) })
+	t.Run("catching up from the log", func(t *testing.T) { restartedFollower(t, 0) })
 	// The leader has dropped the entries it missed, so it must install a snapshot.
-	t.Run("catching up from a snapshot", func(t *testing.T) { restartedFollower(t, 20, 18960) })
+	t.Run("catching up from a snapshot", func(t *testing.T) { restartedFollower(t, 20) })
 }
 
 // onLeader runs do on whichever of the members is the leader, again on the next
@@ -82,7 +82,7 @@ func leaderChanged(err error) bool {
 		errors.Is(err, raft.ErrLeadershipLost) || strings.Contains(err.Error(), "not the leader")
 }
 
-func restartedFollower(t *testing.T, compactEvery, base int) {
+func restartedFollower(t *testing.T, compactEvery int) {
 	t.Helper()
 	old := readyEvery
 	readyEvery = 20 * time.Millisecond
@@ -94,14 +94,14 @@ func restartedFollower(t *testing.T, compactEvery, base int) {
 
 	tcA := nodeTLS(t, fleetCA, root, "pi-03")
 	compact := func(c *Config) { c.CompactEvery = compactEvery }
-	a := newTLSMember(t, "pi-03", addr(base), true, tcA, compact)
+	a := newTLSMember(t, "pi-03", reserve(t), true, tcA, compact)
 	serveForward(t, a, tcA)
 	waitLeader(t, a)
 	tcB := nodeTLS(t, fleetCA, root, "pi-04")
-	b := newTLSMember(t, "pi-04", addr(base+10), false, tcB, compact)
+	b := newTLSMember(t, "pi-04", reserve(t), false, tcB, compact)
 	serveForward(t, b, tcB)
 	tcC := nodeTLS(t, fleetCA, root, "pi-05")
-	c := newTLSMember(t, "pi-05", addr(base+30), false, tcC, compact)
+	c := newTLSMember(t, "pi-05", reserve(t), false, tcC, compact)
 	serveForward(t, c, tcC)
 	addVoters(t, []*member{a, b, c}, b, c)
 	require.Eventually(t, func() bool { return a.node.CaughtUp() && b.node.CaughtUp() && c.node.CaughtUp() }, 10*time.Second, 20*time.Millisecond)
@@ -121,13 +121,11 @@ func restartedFollower(t *testing.T, compactEvery, base int) {
 		return n.Apply(Command{Type: CmdSetSetting, Key: "session-ended", Value: "yes"}, 10*time.Second)
 	})
 
-	n, err := Start(Config{ID: b.id, Addr: b.addr, DataDir: filepath.Join(b.dir, "raft"), Store: b.store, Fast: true, CompactEvery: compactEvery, TLS: tcB})
+	n, err := Start(Config{ID: b.id, Addr: b.addr, Listener: takeRaft(t, b.addr), DataDir: filepath.Join(b.dir, "raft"), Store: b.store, Fast: true, CompactEvery: compactEvery, TLS: tcB})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	b.node = n
-	fwd, err := ForwardAddr(b.addr)
-	require.NoError(t, err)
-	stop, err := n.ServeForward(fwd, tcB)
+	stop, err := n.ServeForwardOn(takeForward(t, b.addr), tcB)
 	require.NoError(t, err)
 	t.Cleanup(stop)
 
@@ -146,7 +144,7 @@ func restartedFollower(t *testing.T, compactEvery, base int) {
 }
 
 func TestAFollowerThatCannotAskTheLeaderIsNotCaughtUp(t *testing.T) {
-	a, b, _ := threeNodes(t, 18940) // no forwarding port in this group
+	a, b, _ := threeNodes(t) // no forwarding port in this group
 	waitLeader(t, a)
 	require.Eventually(t, func() bool { return b.node.Leader() == a.addr }, settle, 20*time.Millisecond)
 	time.Sleep(3 * readyEvery)

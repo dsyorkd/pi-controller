@@ -4,7 +4,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -57,12 +56,11 @@ func (m *fleetMember) has(key, value string) bool {
 
 // newFleet starts n members on one machine: the first founds the fleet and the
 // others join it with certificates the first one's CA issued.
-func newFleet(t *testing.T, ids []string, basePort int) []*fleetMember {
+func newFleet(t *testing.T, ids []string) []*fleetMember {
 	t.Helper()
 	var ms []*fleetMember
 	for i, id := range ids {
-		port := basePort + i*20 // the forward port is the Raft port + 1
-		m := &fleetMember{id: id, cfg: replConfig(t, id, port, i == 0), db: testDB(t)}
+		m := &fleetMember{id: id, cfg: replConfig(t, id, i == 0), db: testDB(t)}
 		if i > 0 {
 			m.cfg.Fleet.SecretFile = ms[0].cfg.Fleet.SecretFile
 			root, err := ca.Load(filepath.Join(ms[0].cfg.App.DataDir, "ca"))
@@ -82,7 +80,7 @@ func newFleet(t *testing.T, ids []string, basePort int) []*fleetMember {
 			}
 		})
 		if i > 0 {
-			require.NoError(t, ms[0].node.AddVoter(id, m.cfg.Fleet.AdvertiseAddr+":"+strconv.Itoa(port)))
+			require.NoError(t, ms[0].node.AddVoter(id, replAddr(t, m.cfg)))
 		}
 		ms = append(ms, m)
 	}
@@ -111,7 +109,7 @@ func serialOfPEM(t *testing.T, certPEM []byte) string {
 // shares records, loses its leader and carries on, takes the old leader back,
 // removes and locks out a node, and a lone survivor recovers.
 func TestAFleetOfThreeFormsSharesLosesItsLeaderAndRecovers(t *testing.T) {
-	ms := newFleet(t, []string{"pi-a", "pi-b", "pi-c"}, 18600)
+	ms := newFleet(t, []string{"pi-a", "pi-b", "pi-c"})
 	waitFor := func(what string, cond func() bool) {
 		t.Helper()
 		require.Eventually(t, cond, 20*time.Second, 50*time.Millisecond, what)
@@ -202,7 +200,7 @@ func TestAFleetOfThreeFormsSharesLosesItsLeaderAndRecovers(t *testing.T) {
 // until a holder grants it.
 func TestWithHolderKeysAJoinerHasNoRootUntilAHolderGrantsIt(t *testing.T) {
 	log := logger.Default()
-	seedCfg := replConfig(t, "pi-03", 18701, true)
+	seedCfg := replConfig(t, "pi-03", true)
 	seedCfg.Fleet.Replication.CAHolderKeys = true
 	seedDB := testDB(t)
 	seed, err := startReplication(seedCfg, seedDB, log)
@@ -212,7 +210,7 @@ func TestWithHolderKeysAJoinerHasNoRootUntilAHolderGrantsIt(t *testing.T) {
 	require.NoError(t, shareCA(seedCfg, seedCA, services.RaftReplicator{Node: seed}))
 	assert.Equal(t, []string{"pi-03"}, seedCA.Holders())
 
-	joinCfg := replConfig(t, "pi-04", 18721, false)
+	joinCfg := replConfig(t, "pi-04", false)
 	joinCfg.Fleet.SecretFile = seedCfg.Fleet.SecretFile
 	joinCfg.Fleet.Replication.CAHolderKeys = true
 	joinCfg.Fleet.Replication.CAHolder = true
@@ -221,7 +219,7 @@ func TestWithHolderKeysAJoinerHasNoRootUntilAHolderGrantsIt(t *testing.T) {
 	joiner, err := startReplication(joinCfg, joinDB, log)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = joiner.Close() })
-	require.NoError(t, seed.AddVoter("pi-04", "127.0.0.1:18721"))
+	require.NoError(t, seed.AddVoter("pi-04", replAddr(t, joinCfg)))
 	joinCA := services.NewCAService(joinDB, joinCfg.App.DataDir)
 	require.NoError(t, shareCA(joinCfg, joinCA, services.RaftReplicator{Node: joiner}))
 

@@ -23,7 +23,7 @@ func (m *member) nodeByMAC(mac string) (models.Node, bool) {
 }
 
 func TestNodeUpsertAndDeleteReachEveryNode(t *testing.T) {
-	a, b, c := threeNodes(t, 18200)
+	a, b, c := threeNodes(t)
 
 	mustApply(t, a, Command{Type: CmdNodeUpsert, Node: pi("pi-04", "aa:00:00:00:00:04", "10.0.0.4")})
 	for _, m := range []*member{a, b, c} {
@@ -52,7 +52,7 @@ func TestNodeUpsertAndDeleteReachEveryNode(t *testing.T) {
 }
 
 func TestAnUpsertKeepsLocalRuntimeFields(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18210), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	require.NoError(t, a.node.Apply(Command{Type: CmdNodeUpsert, Node: pi("pi-04", "aa:00:00:00:00:04", "10.0.0.4")}, 5*time.Second))
 
@@ -68,7 +68,7 @@ func TestAnUpsertKeepsLocalRuntimeFields(t *testing.T) {
 }
 
 func TestARemovedNodeCanComeBack(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18220), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	up := Command{Type: CmdNodeUpsert, Node: pi("pi-04", "aa:00:00:00:00:04", "10.0.0.4")}
 	require.NoError(t, a.node.Apply(up, 5*time.Second))
@@ -79,7 +79,7 @@ func TestARemovedNodeCanComeBack(t *testing.T) {
 }
 
 func TestNodeCommandsAreValidated(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18230), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	assert.Error(t, a.node.Apply(Command{Type: CmdNodeUpsert}, 2*time.Second))
 	assert.Error(t, a.node.Apply(Command{Type: CmdNodeUpsert, Node: &NodeIdentity{Name: "x"}}, 2*time.Second))
@@ -87,8 +87,8 @@ func TestNodeCommandsAreValidated(t *testing.T) {
 }
 
 func TestSnapshotRestoreMakesNodesMatch(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18240), true)
-	b := newMember(t, "pi-04", addr(18241), true)
+	a := newMember(t, "pi-03", reserve(t), true)
+	b := newMember(t, "pi-04", reserve(t), true)
 	require.NoError(t, a.store.Apply(Command{Type: CmdNodeUpsert, Node: pi("pi-04", "aa:00:00:00:00:04", "10.0.0.4")}))
 	require.NoError(t, a.store.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}))
 	snap, err := a.store.Snapshot()
@@ -108,11 +108,11 @@ func TestSnapshotRestoreMakesNodesMatch(t *testing.T) {
 }
 
 func TestALateJoinerCatchesUpFromTheLog(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18250), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	require.NoError(t, a.node.Apply(Command{Type: CmdNodeUpsert, Node: pi("pi-04", "aa:00:00:00:00:04", "10.0.0.4")}, 5*time.Second))
 
-	late := newMember(t, "pi-05", addr(18251), false)
+	late := newMember(t, "pi-05", reserve(t), false)
 	addVoter(t, []*member{a}, late)
 	require.Eventually(t, func() bool { _, ok := late.nodeByMAC("aa:00:00:00:00:04"); return ok }, settle, 50*time.Millisecond)
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,14 +34,14 @@ func testDB(t *testing.T) *storage.Database {
 	return db
 }
 
-func replConfig(t *testing.T, id string, port int, bootstrap bool) *config.Config {
+func replConfig(t *testing.T, id string, bootstrap bool) *config.Config {
 	t.Helper()
 	cfg := &config.Config{}
 	cfg.App.DataDir = t.TempDir()
 	cfg.Fleet.AdvertiseAddr = "127.0.0.1"
 	cfg.Fleet.SecretFile = filepath.Join(t.TempDir(), "fleet.secret")
 	require.NoError(t, os.WriteFile(cfg.Fleet.SecretFile, []byte("fleet-secret-for-tests"), 0o600))
-	cfg.Fleet.Replication = config.ReplicationConfig{Enabled: true, Port: port, Bootstrap: bootstrap, NodeID: id}
+	cfg.Fleet.Replication = config.ReplicationConfig{Enabled: true, Port: reservePort(t), Bootstrap: bootstrap, NodeID: id}
 	return cfg
 }
 
@@ -57,6 +56,30 @@ func enrol(t *testing.T, seed, joiner *config.Config, id string) {
 	joiner.Fleet.Replication.JoinVia = seed.Fleet.Replication.NodeID
 }
 
+// startSeed starts the first member of a fleet over db, and closes it when the test ends.
+func startSeed(t *testing.T, db *storage.Database) (*config.Config, *replicated.Node) {
+	t.Helper()
+	cfg := replConfig(t, "pi-03", true)
+	node, err := startReplication(cfg, db, logger.Default())
+	require.NoError(t, err)
+	require.NotNil(t, node)
+	t.Cleanup(func() { _ = node.Close() })
+	return cfg, node
+}
+
+// startJoiner starts a second member (pi-04) with an identity the seed's fleet issued, over db, and closes it when the
+// test ends. The seed has not added it as a voter yet.
+func startJoiner(t *testing.T, seedCfg *config.Config, db *storage.Database) (*config.Config, *replicated.Node) {
+	t.Helper()
+	cfg := replConfig(t, "pi-04", false)
+	cfg.Fleet.SecretFile = seedCfg.Fleet.SecretFile
+	enrol(t, seedCfg, cfg, "pi-04")
+	node, err := startReplication(cfg, db, logger.Default())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = node.Close() })
+	return cfg, node
+}
+
 func TestReplicationIsOffUnlessEnabled(t *testing.T) {
 	node, err := startReplication(&config.Config{}, testDB(t), logger.Default())
 	require.NoError(t, err)
@@ -64,31 +87,22 @@ func TestReplicationIsOffUnlessEnabled(t *testing.T) {
 }
 
 func TestReplicationNeedsAnAddressOthersCanReach(t *testing.T) {
-	cfg := replConfig(t, "a", 18500, true)
+	cfg := replConfig(t, "a", true)
 	cfg.Fleet.AdvertiseAddr = ""
 	_, err := startReplication(cfg, testDB(t), logger.Default())
 	assert.ErrorContains(t, err, "advertise_addr")
 }
 
 func TestTheFirstNodeSharesWhatItHoldsAndAJoinerReceivesIt(t *testing.T) {
-	log := logger.Default()
 	seedDB := testDB(t)
 	require.NoError(t, seedDB.DB().Create(&models.Node{Name: "pi-03", IPAddress: "10.0.0.3", MACAddress: "aa:00:00:00:00:03"}).Error)
 	require.NoError(t, seedDB.DB().Create(&models.User{Username: "admin", PasswordHash: "hash", Role: "admin"}).Error)
 
-	seedCfg := replConfig(t, "pi-03", 18501, true)
-	seed, err := startReplication(seedCfg, seedDB, log)
-	require.NoError(t, err)
-	require.NotNil(t, seed)
-	t.Cleanup(func() { _ = seed.Close() })
+	seedCfg, seed := startSeed(t, seedDB)
 
 	joinDB := testDB(t)
-	joinCfg := replConfig(t, "pi-04", 18521, false)
-	enrol(t, seedCfg, joinCfg, "pi-04")
-	joiner, err := startReplication(joinCfg, joinDB, log)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = joiner.Close() })
-	require.NoError(t, seed.AddVoter("pi-04", "127.0.0.1:18521"))
+	joinCfg, _ := startJoiner(t, seedCfg, joinDB)
+	require.NoError(t, seed.AddVoter("pi-04", replAddr(t, joinCfg)))
 
 	require.Eventually(t, func() bool {
 		var nodes, users int64
@@ -101,19 +115,19 @@ func TestTheFirstNodeSharesWhatItHoldsAndAJoinerReceivesIt(t *testing.T) {
 func TestANodeWithRecordsOfItsOwnRefusesToJoin(t *testing.T) {
 	db := testDB(t)
 	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-09", IPAddress: "10.0.0.9", MACAddress: "aa:00:00:00:00:09"}).Error)
-	_, err := startReplication(replConfig(t, "pi-09", 18503, false), db, logger.Default())
+	_, err := startReplication(replConfig(t, "pi-09", false), db, logger.Default())
 	assert.ErrorContains(t, err, "already has")
 }
 
 func TestReplicationNeedsTheFleetSecret(t *testing.T) {
-	cfg := replConfig(t, "a", 18504, true)
+	cfg := replConfig(t, "a", true)
 	cfg.Fleet.SecretFile = ""
 	_, err := startReplication(cfg, testDB(t), logger.Default())
 	assert.ErrorContains(t, err, "secret_file")
 }
 
 func TestReplicationRefusesAWeakFleetSecret(t *testing.T) {
-	cfg := replConfig(t, "a", 18506, true)
+	cfg := replConfig(t, "a", true)
 	require.NoError(t, os.WriteFile(cfg.Fleet.SecretFile, []byte("short"), 0o600))
 	_, err := startReplication(cfg, testDB(t), logger.Default())
 	assert.ErrorContains(t, err, "not good enough")
@@ -134,8 +148,8 @@ func TestLoginKeyAndStoredSecretsKeyAreSharedWithAJoiner(t *testing.T) {
 		am   *middleware.AuthManager
 	}
 	var seedCfg *config.Config
-	build := func(id string, port int, bootstrap bool, secret string) *side {
-		cfg := replConfig(t, id, port, bootstrap)
+	build := func(id string, bootstrap bool, secret string) *side {
+		cfg := replConfig(t, id, bootstrap)
 		if bootstrap {
 			seedCfg = cfg
 		} else {
@@ -156,8 +170,8 @@ func TestLoginKeyAndStoredSecretsKeyAreSharedWithAJoiner(t *testing.T) {
 		t.Cleanup(func() { _ = node.Close() })
 		return &side{cfg: cfg, db: db, node: node, am: am}
 	}
-	seed := build("pi-03", 18531, true, "seed-signing-secret-seed-signing-secret-seed-signing-secret")
-	join := build("pi-04", 18541, false, "joiner-own-secret-joiner-own-secret-joiner-own-secret-123")
+	seed := build("pi-03", true, "seed-signing-secret-seed-signing-secret-seed-signing-secret")
+	join := build("pi-04", false, "joiner-own-secret-joiner-own-secret-joiner-own-secret-123")
 	// Both nodes use one fleet secret, as they would in practice.
 	join.cfg.Fleet.SecretFile = seed.cfg.Fleet.SecretFile
 
@@ -167,7 +181,7 @@ func TestLoginKeyAndStoredSecretsKeyAreSharedWithAJoiner(t *testing.T) {
 		_, serr := startSecretSync(ctx, s.cfg, s.db, services.RaftReplicator{Node: s.node}, s.node, s.am, log)
 		require.NoError(t, serr)
 	}
-	require.NoError(t, seed.node.AddVoter("pi-04", "127.0.0.1:18541"))
+	require.NoError(t, seed.node.AddVoter("pi-04", replAddr(t, join.cfg)))
 
 	token, err := seed.am.GenerateToken("1", "admin", "access")
 	require.NoError(t, err)
@@ -185,30 +199,21 @@ func TestLoginKeyAndStoredSecretsKeyAreSharedWithAJoiner(t *testing.T) {
 }
 
 func TestAJoinerWithoutAnIdentityIsToldHowToGetOne(t *testing.T) {
-	cfg := replConfig(t, "pi-05", 18505, false)
+	cfg := replConfig(t, "pi-05", false)
 	cfg.Fleet.Replication.JoinVia = "pi-03"
 	_, err := startReplication(cfg, testDB(t), logger.Default())
 	assert.ErrorContains(t, err, "pi fleet enrol")
 }
 
 func TestTheFirstNodeShareTheFleetCAAndALaterNodeCanSignWithIt(t *testing.T) {
-	log := logger.Default()
-	seedCfg := replConfig(t, "pi-03", 18551, true)
 	seedDB := testDB(t)
-	seed, err := startReplication(seedCfg, seedDB, log)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = seed.Close() })
+	seedCfg, seed := startSeed(t, seedDB)
 	seedCA := services.NewCAService(seedDB, seedCfg.App.DataDir)
 	require.NoError(t, shareCA(seedCfg, seedCA, services.RaftReplicator{Node: seed}))
 
-	joinCfg := replConfig(t, "pi-04", 18561, false)
-	joinCfg.Fleet.SecretFile = seedCfg.Fleet.SecretFile
-	enrol(t, seedCfg, joinCfg, "pi-04")
 	joinDB := testDB(t)
-	joiner, err := startReplication(joinCfg, joinDB, log)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = joiner.Close() })
-	require.NoError(t, seed.AddVoter("pi-04", "127.0.0.1:18561"))
+	joinCfg, joiner := startJoiner(t, seedCfg, joinDB)
+	require.NoError(t, seed.AddVoter("pi-04", replAddr(t, joinCfg)))
 
 	joinCA := services.NewCAService(joinDB, joinCfg.App.DataDir)
 	require.NoError(t, shareCA(joinCfg, joinCA, services.RaftReplicator{Node: joiner}))
@@ -222,8 +227,8 @@ func TestTheFirstNodeShareTheFleetCAAndALaterNodeCanSignWithIt(t *testing.T) {
 }
 
 func TestAHalfWrittenIdentityIsMadeAgainOnTheFirstNodeAndRefusedOnOthers(t *testing.T) {
-	cfg := replConfig(t, "pi-03", 18581, true)
-	_, err := fleetTLS(cfg, "pi-03", "127.0.0.1:18581")
+	cfg := replConfig(t, "pi-03", true)
+	_, err := fleetTLS(cfg, "pi-03", replAddr(t, cfg))
 	require.NoError(t, err)
 
 	// Only a certificate, no key: what a crash mid-write would have left.
@@ -233,21 +238,21 @@ func TestAHalfWrittenIdentityIsMadeAgainOnTheFirstNodeAndRefusedOnOthers(t *test
 	cert := raw[:bytes.Index(raw, []byte("-----BEGIN EC PRIVATE KEY"))]
 	require.NoError(t, os.WriteFile(nodePath, cert, 0o600))
 
-	tc, err := fleetTLS(cfg, "pi-03", "127.0.0.1:18581")
+	tc, err := fleetTLS(cfg, "pi-03", replAddr(t, cfg))
 	require.NoError(t, err, "the first node makes its identity again")
 	_, err = tc.Cert()
 	assert.NoError(t, err)
 
-	joiner := replConfig(t, "pi-04", 18591, false)
+	joiner := replConfig(t, "pi-04", false)
 	enrol(t, cfg, joiner, "pi-04")
 	require.NoError(t, os.WriteFile(filepath.Join(tlsDir(joiner), tlsNodeFile), cert, 0o600))
-	_, err = fleetTLS(joiner, "pi-04", "127.0.0.1:18591")
+	_, err = fleetTLS(joiner, "pi-04", replAddr(t, joiner))
 	assert.ErrorContains(t, err, "no usable fleet identity", "another node asks to be enrolled again")
 }
 
 func TestTheLoaderKeepsServingTheLastGoodPair(t *testing.T) {
-	cfg := replConfig(t, "pi-03", 18601, true)
-	tc, err := fleetTLS(cfg, "pi-03", "127.0.0.1:18601")
+	cfg := replConfig(t, "pi-03", true)
+	tc, err := fleetTLS(cfg, "pi-03", replAddr(t, cfg))
 	require.NoError(t, err)
 	good, err := tc.Cert()
 	require.NoError(t, err)
@@ -261,7 +266,7 @@ func TestTheLoaderKeepsServingTheLastGoodPair(t *testing.T) {
 }
 
 func TestANodeWithACAOfItsOwnRefusesToJoin(t *testing.T) {
-	cfg := replConfig(t, "pi-06", 18611, false)
+	cfg := replConfig(t, "pi-06", false)
 	_, err := ca.New(filepath.Join(cfg.App.DataDir, "ca"), "old")
 	require.NoError(t, err)
 	cfg.Fleet.Replication.JoinVia = "pi-03"
@@ -270,27 +275,18 @@ func TestANodeWithACAOfItsOwnRefusesToJoin(t *testing.T) {
 }
 
 func TestAJoinerNeverMakesARootAndNeverKeepsADifferentOne(t *testing.T) {
-	log := logger.Default()
-	seedCfg := replConfig(t, "pi-03", 18621, true)
 	seedDB := testDB(t)
-	seed, err := startReplication(seedCfg, seedDB, log)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = seed.Close() })
+	seedCfg, seed := startSeed(t, seedDB)
 	seedCA := services.NewCAService(seedDB, seedCfg.App.DataDir)
 	require.NoError(t, shareCA(seedCfg, seedCA, services.RaftReplicator{Node: seed}))
 
-	joinCfg := replConfig(t, "pi-04", 18631, false)
-	joinCfg.Fleet.SecretFile = seedCfg.Fleet.SecretFile
-	enrol(t, seedCfg, joinCfg, "pi-04")
 	joinDB := testDB(t)
-	joiner, err := startReplication(joinCfg, joinDB, log)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = joiner.Close() })
+	joinCfg, joiner := startJoiner(t, seedCfg, joinDB)
 
 	// Before the fleet's root arrives, asking the joiner for a CA does not make a second one.
 	early := services.NewCAService(joinDB, joinCfg.App.DataDir)
 	early.SetJoiner(true)
-	_, err = early.Init("rogue")
+	_, err := early.Init("rogue")
 	if err == nil {
 		// The root may already have replicated; then it must be the fleet's.
 		root, gerr := early.Get()
@@ -302,7 +298,7 @@ func TestAJoinerNeverMakesARootAndNeverKeepsADifferentOne(t *testing.T) {
 		assert.ErrorIs(t, err, services.ErrNotFound)
 	}
 
-	require.NoError(t, seed.AddVoter("pi-04", "127.0.0.1:18631"))
+	require.NoError(t, seed.AddVoter("pi-04", replAddr(t, joinCfg)))
 	svc := services.NewCAService(joinDB, joinCfg.App.DataDir)
 	require.NoError(t, shareCA(joinCfg, svc, services.RaftReplicator{Node: joiner}))
 	require.Eventually(t, svc.Ready, 10*time.Second, 50*time.Millisecond)
@@ -326,14 +322,13 @@ func TestAJoinerNeverMakesARootAndNeverKeepsADifferentOne(t *testing.T) {
 
 func TestAFirstStartThatFailedHalfwayIsFinishedOnTheNextStart(t *testing.T) {
 	log := logger.Default()
-	seedCfg := replConfig(t, "pi-03", 18641, true)
+	seedCfg := replConfig(t, "pi-03", true)
 	seedDB := testDB(t)
 	require.NoError(t, seedDB.DB().Create(&models.Node{Name: "pi-03", IPAddress: "10.0.0.3", MACAddress: "aa:00:00:00:00:13"}).Error)
 
 	// The forwarding port is taken, so the first start fails after the Raft group exists.
-	busy, err := net.Listen("tcp", "127.0.0.1:18642")
-	require.NoError(t, err)
-	_, err = startReplication(seedCfg, seedDB, log)
+	busy := claimForward(t, seedCfg)
+	_, err := startReplication(seedCfg, seedDB, log)
 	require.Error(t, err)
 	require.NoError(t, busy.Close())
 
@@ -341,13 +336,9 @@ func TestAFirstStartThatFailedHalfwayIsFinishedOnTheNextStart(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = seed.Close() })
 
-	joinCfg := replConfig(t, "pi-04", 18651, false)
-	enrol(t, seedCfg, joinCfg, "pi-04")
 	joinDB := testDB(t)
-	joiner, err := startReplication(joinCfg, joinDB, log)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = joiner.Close() })
-	require.NoError(t, seed.AddVoter("pi-04", "127.0.0.1:18651"))
+	joinCfg, _ := startJoiner(t, seedCfg, joinDB)
+	require.NoError(t, seed.AddVoter("pi-04", replAddr(t, joinCfg)))
 	require.Eventually(t, func() bool {
 		var n int64
 		joinDB.DB().Model(&models.Node{}).Where("mac_address = ?", "aa:00:00:00:00:13").Count(&n)
@@ -356,7 +347,7 @@ func TestAFirstStartThatFailedHalfwayIsFinishedOnTheNextStart(t *testing.T) {
 }
 
 func TestANodeRenewsAnExpiringCertificate(t *testing.T) {
-	cfg := replConfig(t, "pi-03", 18571, true)
+	cfg := replConfig(t, "pi-03", true)
 	db := testDB(t)
 	node, err := startReplication(cfg, db, logger.Default())
 	require.NoError(t, err)
@@ -390,7 +381,7 @@ func TestANodeRenewsAnExpiringCertificate(t *testing.T) {
 func TestTheDatabaseIsBackedUpBeforeReplicationFirstStarts(t *testing.T) {
 	db := testDB(t)
 	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-03", IPAddress: "10.0.0.3", MACAddress: "aa:00:00:00:00:03"}).Error)
-	cfg := replConfig(t, "pi-03", 18860, true)
+	cfg := replConfig(t, "pi-03", true)
 	node, err := startReplication(cfg, db, logger.Default())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = node.Close() })
@@ -411,7 +402,7 @@ func TestTheDatabaseIsBackedUpBeforeReplicationFirstStarts(t *testing.T) {
 }
 
 func TestReplicationDoesNotStartWhenTheBackupCannotBeMade(t *testing.T) {
-	cfg := replConfig(t, "pi-03", 18861, true)
+	cfg := replConfig(t, "pi-03", true)
 	// a file where the backup folder should be
 	require.NoError(t, os.WriteFile(filepath.Join(cfg.App.DataDir, "backups"), []byte("x"), 0o600))
 	node, err := startReplication(cfg, testDB(t), logger.Default())
@@ -425,19 +416,16 @@ func TestAJoinerWithDataOfItsOwnJoinsOnlyWhenToldToDiscardIt(t *testing.T) {
 	log := logger.Default()
 	seedDB := testDB(t)
 	require.NoError(t, seedDB.DB().Create(&models.User{Username: "admin", PasswordHash: "fleet", Role: "admin", TokenVersion: 4000}).Error)
-	seedCfg := replConfig(t, "pi-03", 18862, true)
-	seed, err := startReplication(seedCfg, seedDB, log)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = seed.Close() })
+	seedCfg, seed := startSeed(t, seedDB)
 
 	// the joiner is an old control plane with an account of the same name
 	joinDB := testDB(t)
 	require.NoError(t, joinDB.DB().Create(&models.User{Username: "admin", PasswordHash: "mine", Role: "admin", TokenVersion: 777}).Error)
 	require.NoError(t, joinDB.DB().Create(&models.Node{Name: "old", IPAddress: "10.0.0.8", MACAddress: "aa:00:00:00:00:08"}).Error)
-	joinCfg := replConfig(t, "pi-04", 18872, false)
+	joinCfg := replConfig(t, "pi-04", false)
 	enrol(t, seedCfg, joinCfg, "pi-04")
 
-	_, err = startReplication(joinCfg, joinDB, log)
+	_, err := startReplication(joinCfg, joinDB, logger.Default())
 	require.ErrorContains(t, err, "discard_local")
 	_, statErr := os.Stat(filepath.Join(joinCfg.App.DataDir, "backups"))
 	assert.True(t, os.IsNotExist(statErr), "a refused join changes nothing, not even a backup")
@@ -446,7 +434,7 @@ func TestAJoinerWithDataOfItsOwnJoinsOnlyWhenToldToDiscardIt(t *testing.T) {
 	joiner, err := startReplication(joinCfg, joinDB, log)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = joiner.Close() })
-	require.NoError(t, seed.AddVoter("pi-04", "127.0.0.1:18872"))
+	require.NoError(t, seed.AddVoter("pi-04", replAddr(t, joinCfg)))
 
 	backups, _ := filepath.Glob(filepath.Join(joinCfg.App.DataDir, "backups", "pre-fleet-*.db"))
 	require.Len(t, backups, 1, "the joiner's own data is kept in a backup")
@@ -471,14 +459,11 @@ func TestDiscardLocalActsOnlyOnTheFirstJoin(t *testing.T) {
 	log := logger.Default()
 	seedDB := testDB(t)
 	require.NoError(t, seedDB.DB().Create(&models.User{Username: "admin", PasswordHash: "fleet", Role: "admin", TokenVersion: 4000}).Error)
-	seedCfg := replConfig(t, "pi-03", 18863, true)
-	seed, err := startReplication(seedCfg, seedDB, log)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = seed.Close() })
+	seedCfg, _ := startSeed(t, seedDB)
 
 	joinDB := testDB(t)
 	require.NoError(t, joinDB.DB().Create(&models.Node{Name: "old", IPAddress: "10.0.0.8", MACAddress: "aa:00:00:00:00:08"}).Error)
-	joinCfg := replConfig(t, "pi-04", 18873, false)
+	joinCfg := replConfig(t, "pi-04", false)
 	joinCfg.Fleet.Replication.DiscardLocal = true
 	enrol(t, seedCfg, joinCfg, "pi-04")
 	joiner, err := startReplication(joinCfg, joinDB, log)
@@ -519,7 +504,7 @@ func TestAFirstStartThatDidNotFinishSharingIsFinishedOnTheNextStart(t *testing.T
 	log := logger.Default()
 	db := testDB(t)
 	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-03", IPAddress: "10.0.0.3", MACAddress: "aa:00:00:00:00:03"}).Error)
-	cfg := replConfig(t, "pi-03", 18570, true)
+	cfg := replConfig(t, "pi-03", true)
 	seeded := func() int64 {
 		var n int64
 		require.NoError(t, db.DB().Model(&models.Setting{}).Where("key = ?", seededSetting).Count(&n).Error)

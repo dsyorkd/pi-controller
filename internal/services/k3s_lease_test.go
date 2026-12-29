@@ -18,16 +18,12 @@ import (
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
-var leasePort atomic.Int32
-
-func init() { leasePort.Store(18980) }
-
 // raftOn starts a one-node Raft group over db, as a leader would run it.
 func raftOn(t *testing.T, db *storage.Database) Replicator {
 	t.Helper()
-	addr := fmt.Sprintf("127.0.0.1:%d", leasePort.Add(2))
+	ln := heldListener(t)
 	n, err := replicated.Start(replicated.Config{
-		ID: "a", Addr: addr, DataDir: filepath.Join(t.TempDir(), "raft"),
+		ID: "a", Addr: ln.Addr().String(), Listener: ln, DataDir: filepath.Join(t.TempDir(), "raft"),
 		Store: replicated.NewMultiStore(db.DB()), Bootstrap: true, Fast: true, PlaintextForTests: true,
 	})
 	require.NoError(t, err)

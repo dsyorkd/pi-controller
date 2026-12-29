@@ -132,7 +132,7 @@ func settingFor(t *testing.T, s *JoinService, key string) (string, bool) {
 }
 
 func TestReplicatedApprovalRefusesToMoveANodeToANewMACAndChangesNothing(t *testing.T) {
-	db, repl := raftFixture(t, "127.0.0.1:18447")
+	db, repl := raftFixture(t)
 	join := NewJoinService(db, logger.Default())
 	join.SetReplicator(repl)
 

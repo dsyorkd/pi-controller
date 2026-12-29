@@ -57,11 +57,11 @@ func (g *storedGroup) reopen(t *testing.T, m *rotMember) {
 	g.boxes[m.id] = box
 }
 
-func newStoredGroup(t *testing.T, basePort int) *storedGroup {
+func newStoredGroup(t *testing.T) *storedGroup {
 	t.Helper()
 	sealed.Use(nil)
 	t.Cleanup(func() { sealed.Use(nil) })
-	ms := newRotationGroup(t, basePort)
+	ms := newRotationGroup(t)
 	g := &storedGroup{ms: ms, boxes: map[string]*services.SecretBox{}, paths: map[string]string{}, key: []byte(strings.Repeat("s", 32))}
 	for _, m := range ms {
 		g.paths[m.id] = filepath.Join(t.TempDir(), "secrets.key")
@@ -137,7 +137,7 @@ func rawToken(t *testing.T, m *rotMember) string {
 }
 
 func TestTheStoredSecretsKeyChangesOnARealGroupAndEveryRowIsSealedAgain(t *testing.T) {
-	g := newStoredGroup(t, 19880)
+	g := newStoredGroup(t)
 	g.rowsOpen(t)
 	for _, m := range g.ms {
 		require.True(t, strings.HasPrefix(rawToken(t, m), sealed.Prefix), "starts sealed in the old format")
@@ -192,7 +192,7 @@ func TestTheStoredSecretsKeyChangesOnARealGroupAndEveryRowIsSealedAgain(t *testi
 }
 
 func TestAnAbortedStoredKeyChangeLeavesEveryMemberOnTheOldKey(t *testing.T) {
-	g := newStoredGroup(t, 19940)
+	g := newStoredGroup(t)
 	eng := g.leader().shared.stored.Load()
 	var err error
 	g.as(g.leader(), func() { err = eng.Start(keychange.StartOptions{}) })
@@ -226,7 +226,7 @@ func TestAnAbortedStoredKeyChangeLeavesEveryMemberOnTheOldKey(t *testing.T) {
 }
 
 func TestTheStoredKeyChangeWaitsForEveryMemberToReadTheNewFormat(t *testing.T) {
-	g := newStoredGroup(t, 20000)
+	g := newStoredGroup(t)
 	l := g.leader()
 	absent := g.ms[0].id
 	if absent == l.id {
@@ -254,7 +254,7 @@ func TestTheStoredKeyChangeWaitsForEveryMemberToReadTheNewFormat(t *testing.T) {
 }
 
 func TestAMemberThatMissedAWholeStoredKeyChangeStillOpensItsRowsWhenItComesBack(t *testing.T) {
-	g := newStoredGroup(t, 20060)
+	g := newStoredGroup(t)
 	l := g.leader()
 	away := g.ms[0]
 	if away == l {

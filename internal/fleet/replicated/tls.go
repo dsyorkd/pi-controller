@@ -237,12 +237,17 @@ type tlsLayer struct {
 	every time.Duration // recheckEvery when the layer was made
 }
 
-func newTLSLayer(bind string, advertise net.Addr, t *TLS) (*tlsLayer, error) {
+func newTLSLayer(bind string, held net.Listener, advertise net.Addr, t *TLS) (*tlsLayer, error) {
 	pool, err := t.pool()
 	if err != nil {
 		return nil, err
 	}
-	ln, err := listenTLS(bind, t.serverConfig(pool, t.allowRaft))
+	var ln *tlsListener
+	if held != nil {
+		ln = serveTLS(held, t.serverConfig(pool, t.allowRaft))
+	} else {
+		ln, err = listenTLS(bind, t.serverConfig(pool, t.allowRaft))
+	}
 	if err != nil {
 		return nil, err
 	}

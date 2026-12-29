@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -43,7 +42,7 @@ func newMemberCfg(t *testing.T, id, addr string, bootstrap bool, tune func(*Conf
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 	store := NewMultiStore(db.DB())
-	c := Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true, PlaintextForTests: true}
+	c := Config{ID: id, Addr: addr, Listener: takeRaft(t, addr), DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true, PlaintextForTests: true}
 	if tune != nil {
 		tune(&c)
 	}
@@ -79,12 +78,12 @@ func waitLeader(t *testing.T, ms ...*member) *member {
 	return leader
 }
 
-func threeNodes(t *testing.T, base int) (a, b, c *member) {
+func threeNodes(t *testing.T) (a, b, c *member) {
 	t.Helper()
-	a = newMember(t, "pi-03", addr(base), true)
+	a = newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
-	b = newMember(t, "pi-04", addr(base+1), false)
-	c = newMember(t, "pi-05", addr(base+2), false)
+	b = newMember(t, "pi-04", reserve(t), false)
+	c = newMember(t, "pi-05", reserve(t), false)
 	all := []*member{a, b, c}
 	addVoter(t, all, b)
 	// With two voters the leader needs the second one to answer before its lease runs out. A node still
@@ -166,8 +165,6 @@ func addVoters(t *testing.T, members []*member, joiners ...*member) {
 	}
 }
 
-func addr(port int) string { return "127.0.0.1:" + strconv.Itoa(port) }
-
 // freeAddr is an address nothing is listening on right now, for tests that must not depend on a fixed port being free.
 func freeAddr(t *testing.T) string {
 	t.Helper()
@@ -179,7 +176,7 @@ func freeAddr(t *testing.T) string {
 }
 
 func TestAWriteOnTheLeaderReachesEveryNode(t *testing.T) {
-	a, b, c := threeNodes(t, 18100)
+	a, b, c := threeNodes(t)
 
 	mustApply(t, a, Command{Type: CmdSetSetting, Key: "netdata_url", Value: "http://10.0.0.5:19999"})
 
@@ -194,7 +191,7 @@ func TestAWriteOnTheLeaderReachesEveryNode(t *testing.T) {
 }
 
 func TestAFollowerRefusesWritesAndNamesTheLeader(t *testing.T) {
-	a, b, _ := threeNodes(t, 18110)
+	a, b, _ := threeNodes(t)
 	// b learns who leads from the first heartbeat, which can arrive after
 	// the join returns; wait for it so the error can name the leader.
 	require.Eventually(t, func() bool { return b.node.Leader() == a.addr }, settle, 20*time.Millisecond)
@@ -205,7 +202,7 @@ func TestAFollowerRefusesWritesAndNamesTheLeader(t *testing.T) {
 }
 
 func TestTheFleetKeepsWorkingAfterTheLeaderDies(t *testing.T) {
-	a, b, c := threeNodes(t, 18120)
+	a, b, c := threeNodes(t)
 	mustApply(t, a, Command{Type: CmdSetSetting, Key: "before", Value: "1"})
 	require.Eventually(t, func() bool { _, ok := c.setting("before"); return ok }, settle, 50*time.Millisecond)
 
@@ -223,7 +220,7 @@ func TestTheFleetKeepsWorkingAfterTheLeaderDies(t *testing.T) {
 }
 
 func TestWithoutAMajorityWritesFailInsteadOfHanging(t *testing.T) {
-	a, b, c := threeNodes(t, 18130)
+	a, b, c := threeNodes(t)
 	require.NoError(t, b.node.Close())
 	require.NoError(t, c.node.Close())
 
@@ -234,13 +231,13 @@ func TestWithoutAMajorityWritesFailInsteadOfHanging(t *testing.T) {
 }
 
 func TestARestartedNodeKeepsItsState(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18140), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 5*time.Second))
 	require.NoError(t, a.node.Close())
 
 	// Same data dir and database, started again without bootstrapping.
-	n, err := Start(Config{ID: a.id, Addr: a.addr, DataDir: filepath.Join(a.dir, "raft"), Store: a.store, Fast: true, PlaintextForTests: true})
+	n, err := Start(Config{ID: a.id, Addr: a.addr, Listener: takeRaft(t, a.addr), DataDir: filepath.Join(a.dir, "raft"), Store: a.store, Fast: true, PlaintextForTests: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	a.node = n
@@ -251,13 +248,13 @@ func TestARestartedNodeKeepsItsState(t *testing.T) {
 }
 
 func TestSnapshotRoundTrip(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18150), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	require.NoError(t, a.store.Apply(Command{Type: CmdSetSetting, Key: "x", Value: "1"}))
 	require.NoError(t, a.store.Apply(Command{Type: CmdSetSetting, Key: "y", Value: "2"}))
 	snap, err := a.store.Snapshot()
 	require.NoError(t, err)
 
-	b := newMember(t, "pi-04", addr(18151), true)
+	b := newMember(t, "pi-04", reserve(t), true)
 	require.NoError(t, b.store.Apply(Command{Type: CmdSetSetting, Key: "stale", Value: "old"}))
 	require.NoError(t, b.store.Restore(snap))
 	_, stale := b.setting("stale")
@@ -269,7 +266,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 func TestInvalidConfigAndUnknownCommand(t *testing.T) {
 	_, err := Start(Config{})
 	assert.Error(t, err)
-	a := newMember(t, "pi-03", addr(18160), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	assert.Error(t, a.node.Apply(Command{Type: "nope"}, 2*time.Second))
 }
@@ -308,7 +305,7 @@ const settle = 20 * time.Second
 // A write made right after the leader steps down still lands, once. Leadership is moved on purpose here, the thing a
 // busy machine does by accident, and the write goes through the helper that follows the leader.
 func TestAWriteFollowsTheLeaderWhenItStepsDown(t *testing.T) {
-	a, b, c := threeNodes(t, 18170)
+	a, b, c := threeNodes(t)
 	all := []*member{a, b, c}
 	first := stepLeaderDown(t, all)
 
@@ -343,7 +340,7 @@ func (h *holdStore) Apply(cmd Command) error {
 // it, instead of waiting for an answer raft may never give.
 func TestACommandInFlightWhenTheNodeClosesIsNotWaitedOnForever(t *testing.T) {
 	var hold *holdStore
-	a := newMemberCfg(t, "pi-03", addr(18180), true, func(c *Config) {
+	a := newMemberCfg(t, "pi-03", reserve(t), true, func(c *Config) {
 		hold = &holdStore{Store: c.Store, entered: make(chan struct{}, 1), release: make(chan struct{})}
 		c.Store = hold
 	})

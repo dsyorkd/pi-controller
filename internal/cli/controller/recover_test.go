@@ -17,7 +17,7 @@ import (
 func TestRecoverMakesTheSurvivingNodeAFleetOfOne(t *testing.T) {
 	log := logger.Default()
 	db := testDB(t)
-	cfg := replConfig(t, "pi-03", 18910, true)
+	cfg := replConfig(t, "pi-03", true)
 	node, err := startReplication(cfg, db, log)
 	require.NoError(t, err)
 	require.NoError(t, node.Apply(replicated.Command{Type: replicated.CmdSetSetting, Key: "kept", Value: "yes"}, 10*time.Second))
@@ -42,12 +42,12 @@ func TestRecoverMakesTheSurvivingNodeAFleetOfOne(t *testing.T) {
 
 func TestRecoverRefusesWhenThereIsNothingToRecover(t *testing.T) {
 	db := testDB(t)
-	off := replConfig(t, "pi-03", 18911, true)
+	off := replConfig(t, "pi-03", true)
 	off.Fleet.Replication.Enabled = false
 	_, err := recoverFleet(off, db, time.Now())
 	assert.ErrorContains(t, err, "not enabled")
 
-	never := replConfig(t, "pi-03", 18912, true)
+	never := replConfig(t, "pi-03", true)
 	_, err = recoverFleet(never, db, time.Now())
 	assert.ErrorContains(t, err, "never been part of a fleet")
 	_, statErr := os.Stat(filepath.Join(never.App.DataDir, "backups"))

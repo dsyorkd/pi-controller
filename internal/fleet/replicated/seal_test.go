@@ -52,7 +52,7 @@ func writeSecrets(t *testing.T, a *member) {
 
 func TestTheLogAndItsSnapshotsNeverHoldASecretInPlainText(t *testing.T) {
 	sealedtest.Set(t, sealedtest.NewBox("l"), sealedtest.NewRing("f"))
-	a, b, c := threeNodes(t, 18700)
+	a, b, c := threeNodes(t)
 	writeSecrets(t, a)
 	for _, m := range []*member{a, b, c} {
 		require.NoError(t, m.node.r.Snapshot().Error()) // the log is compacted into a snapshot file as well
@@ -84,7 +84,7 @@ func TestTheLogAndItsSnapshotsNeverHoldASecretInPlainText(t *testing.T) {
 
 func TestAMemberThatCannotOpenAnEnvelopeStoresItAsItIsAndPassesItOn(t *testing.T) {
 	sealedtest.Set(t, sealedtest.NewBox("l"), sealedtest.NewRing("f"))
-	a := newMember(t, "pi-03", addr(18710), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 
 	env, err := sealed.SealRecord(sealed.KindNode, fieldAgentToken, mac4, secretNodeToken)

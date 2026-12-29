@@ -1,8 +1,10 @@
 package agentcmd
 
 import (
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,29 +14,34 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/fleet"
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	testutils "github.com/dsyorkd/pi-controller/internal/testing"
 )
 
-func gossipConfig(t *testing.T, port int) *config.Config {
+func gossipConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg := &config.Config{}
 	key := filepath.Join(t.TempDir(), "fleet.key")
 	require.NoError(t, os.WriteFile(key, []byte("fleet-secret-for-tests"), 0o600))
-	cfg.Fleet = config.FleetConfig{Enabled: true, Port: port, AdvertiseAddr: "127.0.0.1", SecretFile: key}
+	cfg.Fleet = config.FleetConfig{Enabled: true, AdvertiseAddr: "127.0.0.1", SecretFile: key}
 	return cfg
 }
 
 func TestAnAgentOnlyNodeAppearsInTheFleetAsOneThatDoesNotServe(t *testing.T) {
 	log := logger.Default()
-	serverCfg := gossipConfig(t, 18971)
-	server, err := fleet.StartFromConfig(serverCfg, "pi-03", fleet.Meta{Serves: true, APIPort: 8080}, nil, log)
-	require.NoError(t, err)
+	serverCfg := gossipConfig(t)
+	server := testutils.WithFreePort(t, func(port int) (*fleet.Fleet, error) {
+		serverCfg.Fleet.Port = port
+		return fleet.StartFromConfig(serverCfg, "pi-03", fleet.Meta{Serves: true, APIPort: 8080}, nil, log)
+	})
 	t.Cleanup(func() { _ = server.Leave() })
 
-	agentCfg := gossipConfig(t, 18972)
+	agentCfg := gossipConfig(t)
 	agentCfg.Fleet.SecretFile = serverCfg.Fleet.SecretFile
-	agentCfg.Fleet.Seeds = []string{"127.0.0.1:18971"}
-	leave, err := startAgentGossip(agentCfg, log)
-	require.NoError(t, err)
+	agentCfg.Fleet.Seeds = []string{net.JoinHostPort("127.0.0.1", strconv.Itoa(server.Port()))}
+	leave := testutils.WithFreePort(t, func(port int) (func(), error) {
+		agentCfg.Fleet.Port = port
+		return startAgentGossip(agentCfg, log)
+	})
 	t.Cleanup(leave)
 
 	host, _ := os.Hostname()

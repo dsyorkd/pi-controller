@@ -26,9 +26,9 @@ func (g *keyGroup) leader() *rotMember { return leaderRot(g.ms) }
 
 func (m *rotMember) auth() *middleware.AuthManager { return m.shared.auth }
 
-func newKeyGroup(t *testing.T, basePort int) *keyGroup {
+func newKeyGroup(t *testing.T) *keyGroup {
 	t.Helper()
-	ms := newRotationGroup(t, basePort)
+	ms := newRotationGroup(t)
 	g := &keyGroup{ms: ms, key: []byte(strings.Repeat("k", 64))}
 	for _, m := range ms {
 		auth, err := middleware.NewAuthManager(&middleware.AuthConfig{JWTSecret: g.key, AccessTokenExpiry: time.Minute,
@@ -120,7 +120,7 @@ func (g *keyGroup) runUntilDone(t *testing.T, before func(round int), check func
 }
 
 func TestTheSigningKeyChangesOnARealGroupAndMembersNeverRefuseEachOther(t *testing.T) {
-	g := newKeyGroup(t, 19640)
+	g := newKeyGroup(t)
 	old := g.token(t, g.ms[1])
 	for _, m := range g.ms {
 		require.True(t, accepts(m, old), "%s accepts the token before anything changes", m.id)
@@ -163,7 +163,7 @@ func TestTheSigningKeyChangesOnARealGroupAndMembersNeverRefuseEachOther(t *testi
 }
 
 func TestTheSigningKeyChangedNowDropsTheOldKeyAtTheSwitch(t *testing.T) {
-	g := newKeyGroup(t, 19700)
+	g := newKeyGroup(t)
 	old := g.token(t, g.ms[0])
 	require.NoError(t, g.leader().shared.keys.Load().Start(keychange.StartOptions{Now: true}))
 	g.runUntilDone(t, nil, func() {})
@@ -174,7 +174,7 @@ func TestTheSigningKeyChangedNowDropsTheOldKeyAtTheSwitch(t *testing.T) {
 }
 
 func TestAnAbortedSigningKeyChangeLeavesEveryMemberOnTheOldKey(t *testing.T) {
-	g := newKeyGroup(t, 19760)
+	g := newKeyGroup(t)
 	old := g.token(t, g.ms[0])
 	eng := g.leader().shared.keys.Load()
 	require.NoError(t, eng.Start(keychange.StartOptions{}))
@@ -209,7 +209,7 @@ func TestAnAbortedSigningKeyChangeLeavesEveryMemberOnTheOldKey(t *testing.T) {
 }
 
 func TestAKeyChangeWaitsWhileANodeRemovedAsCompromisedHasNotBeenFollowedByANewFleetSecret(t *testing.T) {
-	g := newKeyGroup(t, 19820)
+	g := newKeyGroup(t)
 	l := g.leader()
 	require.NoError(t, compromisedMarker{s: l.shared, secretFile: l.secretFile}.MarkCompromised("pi-lost"))
 	require.Eventually(t, func() bool { return l.hasSetting(replicated.CompromisedPrefix + "pi-lost") }, 20*time.Second, 50*time.Millisecond)

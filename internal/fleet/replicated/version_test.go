@@ -64,7 +64,7 @@ func TestProposedCommandsCarryTheVersion(t *testing.T) {
 }
 
 func TestACommandProposedByANodeIsStampedInTheLog(t *testing.T) {
-	a := newMember(t, "pi-03", addr(19010), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 2*time.Second))
 	var c Command
@@ -101,7 +101,7 @@ func TestSnapshotsAreStampedAndOlderOnesStillRestore(t *testing.T) {
 	require.NoError(t, f.Restore(io.NopCloser(strings.NewReader(`{"settings":{},"_version":1}`))))
 	assert.Equal(t, 2, st.restored)
 
-	a := newMember(t, "pi-03", addr(19020), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	b, err := a.store.Snapshot()
 	require.NoError(t, err)
 	var got map[string]json.RawMessage
@@ -120,11 +120,11 @@ func TestAnUnknownOutcomeIsNeverForwardedOrRetried(t *testing.T) {
 // first: with the short timeouts of the other tests it could step down before the write was sent (see the next test).
 func TestALeaderThatLosesLeadershipMidWriteReportsAnUnknownOutcome(t *testing.T) {
 	long := func(c *Config) { c.LeaseForTests = 3 * time.Second }
-	a := newMemberCfg(t, "pi-03", freeAddr(t), true, long)
+	a := newMemberCfg(t, "pi-03", reserve(t), true, long)
 	waitLeader(t, a)
 	// The followers wait as long as the leader, or they would call elections between its slow heartbeats.
-	b := newMemberCfg(t, "pi-04", freeAddr(t), false, long)
-	c := newMemberCfg(t, "pi-05", freeAddr(t), false, long)
+	b := newMemberCfg(t, "pi-04", reserve(t), false, long)
+	c := newMemberCfg(t, "pi-05", reserve(t), false, long)
 	addVoters(t, []*member{a, b, c}, b, c)
 
 	require.NoError(t, b.node.Close())
@@ -143,10 +143,10 @@ func TestALeaderThatLosesLeadershipMidWriteReportsAnUnknownOutcome(t *testing.T)
 // has not grown, so a caller may safely try again. Raft answers not-leader only for writes it never took into its log;
 // one it had taken in ends with ErrLeadershipLost, which is the unknown outcome above.
 func TestAWriteRefusedForWantOfALeaderWasNeverSent(t *testing.T) {
-	a := newMember(t, "pi-03", freeAddr(t), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
-	b := newMember(t, "pi-04", freeAddr(t), false)
-	c := newMember(t, "pi-05", freeAddr(t), false)
+	b := newMember(t, "pi-04", reserve(t), false)
+	c := newMember(t, "pi-05", reserve(t), false)
 	addVoters(t, []*member{a, b, c}, b, c)
 	require.NoError(t, b.node.Close())
 	require.NoError(t, c.node.Close())
