@@ -139,6 +139,7 @@ func (j *packageJobs) logPath(id string) string  { return filepath.Join(j.dir, i
 func (j *packageJobs) metaPath(id string) string { return filepath.Join(j.dir, id+".json") }
 func (j *packageJobs) exitPath(id string) string { return filepath.Join(j.dir, id+".exit") }
 func (j *packageJobs) planPath(id string) string { return filepath.Join(j.dir, id+".plan") }
+func (j *packageJobs) snapPath(id string) string { return filepath.Join(j.dir, id+".before") }
 func (j *packageJobs) scriptPath(id string) string {
 	return filepath.Join(j.dir, id+".sh")
 }
@@ -252,22 +253,61 @@ func (j *packageJobs) recoverLatest(e sysEnv) {
 		go j.monitor(e, job)
 		return
 	}
-	j.finishFromExitFile(job)
+	j.finishFromExitFile(e, job)
 }
 
 // finishFromExitFile settles a job that is no longer running: by its exit file
 // if the wrapper wrote one, and otherwise as interrupted.
-func (j *packageJobs) finishFromExitFile(job *pkgJob) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
+func (j *packageJobs) finishFromExitFile(e sysEnv, job *pkgJob) {
 	if b, err := os.ReadFile(j.exitPath(job.ID)); err == nil {
 		if code, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-			j.settle(job, code, nil)
+			var runErr error
+			if code == 0 {
+				runErr = j.othersMoved(e, job)
+			}
+			j.mu.Lock()
+			defer j.mu.Unlock()
+			j.settle(job, code, runErr)
 			return
 		}
 	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	job.State, job.Error, job.Finished = jobInterrupted, "the package job was lost, probably because the agent or the node restarted; check the packages before trying again", time.Now()
 	j.save(job)
+}
+
+// saveSnapshot keeps the installed versions from before a downgrade job starts, for the check afterwards.
+func (j *packageJobs) saveSnapshot(ctx context.Context, e sysEnv, mgr string, job *pkgJob) error {
+	before, ok := allInstalled(ctx, e, mgr)
+	if !ok {
+		return errors.New("the installed packages could not be listed, so a change could not be checked afterwards")
+	}
+	b, err := json.Marshal(before)
+	if err != nil {
+		return err
+	}
+	return writeNew(j.snapPath(job.ID), b, 0o600)
+}
+
+// othersMoved is the last check of a downgrade: any package besides the ones asked for whose version is not what it
+// was before the job ran. It returns an error that says which, or nil.
+func (j *packageJobs) othersMoved(e sysEnv, job *pkgJob) error {
+	if job.Action != "downgrade" {
+		return nil
+	}
+	var before map[string]string
+	if b, err := os.ReadFile(j.snapPath(job.ID)); err != nil || json.Unmarshal(b, &before) != nil {
+		return errors.New("the installed versions from before the job were not kept, so whether anything else changed could not be checked")
+	}
+	after, ok := allInstalled(context.Background(), e, detectPackageManager(e.has))
+	if !ok {
+		return errors.New("the installed packages could not be listed after the job, so whether anything else changed could not be checked")
+	}
+	if moved := movedBesides(before, after, job.Pkgs); len(moved) > 0 {
+		return fmt.Errorf("the job ended, but these packages that were not asked for have changed too: %s", strings.Join(moved, ", "))
+	}
+	return nil
 }
 
 // settle records an ended job. j.mu must be held.
@@ -433,12 +473,28 @@ func pidFileAlive(p string) bool {
 var changeInFlight = func() string { return agentChanges.inFlight() }
 
 func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs []string, allowNetboot bool) (string, error) {
+	return j.startFrom(ctx, e, action, pkgs, allowNetboot, "")
+}
+
+// jobCommand is the command and its dry run for an action. For "downgrade" the names are turned into what the
+// package manager is given (saved package files, or name and old version) from the restore point ref.
+func jobCommand(ctx context.Context, e sysEnv, mgr, action string, pkgs []string, ref string) (argv, sim []string, err error) {
+	if action == "downgrade" {
+		if pkgs, err = restoreTokens(ctx, e, mgr, ref, pkgs); err != nil {
+			return nil, nil, err
+		}
+	}
+	return pkgCommand(mgr, action, pkgs)
+}
+
+// startFrom is start, with the restore point a "downgrade" goes back to.
+func (j *packageJobs) startFrom(ctx context.Context, e sysEnv, action string, pkgs []string, allowNetboot bool, ref string) (string, error) {
 	pc := newProtectCtx(e)
 	if err := checkPackageJob(action, pkgs, pc); err != nil {
 		return "", err
 	}
 	mgr := detectPackageManager(e.has)
-	argv, sim, err := pkgCommand(mgr, action, pkgs)
+	argv, sim, err := jobCommand(ctx, e, mgr, action, pkgs, ref)
 	if err != nil {
 		return "", err
 	}
@@ -464,7 +520,13 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 		argv, sim = withDnfProtection(argv, prot), withDnfProtection(sim, prot)
 	}
 	// What the change would do, before it does it.
-	plan, err := simulatePlan(ctx, e, mgr, sim, pc)
+	var only []string
+	if action == "downgrade" {
+		if only = stillToPutBack(ctx, e, mgr, ref, pkgs); len(only) == 0 {
+			return "", status.Error(codes.FailedPrecondition, alreadyBackMessage)
+		}
+	}
+	plan, err := simulatePlan(ctx, e, mgr, sim, pc, only)
 	if err != nil {
 		return "", err
 	}
@@ -497,6 +559,14 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 		return "", status.Errorf(codes.Internal, "cannot create the job's log: %v", err)
 	}
 
+	if action == "downgrade" {
+		if err := j.saveSnapshot(ctx, e, mgr, job); err != nil {
+			j.mu.Lock()
+			j.settle(job, -1, err)
+			j.mu.Unlock()
+			return "", status.Errorf(codes.Internal, "%v", err)
+		}
+	}
 	if job.Mode == "systemd" {
 		if err := j.startUnit(ctx, e, job, mgr, argv, sim, plan); err != nil {
 			j.mu.Lock()
@@ -608,7 +678,7 @@ func (j *packageJobs) monitor(e sysEnv, job *pkgJob) {
 		time.Sleep(pollEvery())
 		if pathExists(j.exitPath(job.ID)) || !j.unitActive(context.Background(), e, job) {
 			time.Sleep(pollEvery() / 4) // let the wrapper finish writing the exit code
-			j.finishFromExitFile(job)
+			j.finishFromExitFile(e, job)
 			return
 		}
 	}
@@ -636,11 +706,14 @@ func (j *packageJobs) runDirect(e sysEnv, job *pkgJob, mgr string, argv, sim []s
 		}
 	}
 	code, runErr := j.exec(ctx, argv, &cappedWriter{w: f, left: maxLogWrite})
-	j.mu.Lock()
-	defer j.mu.Unlock()
 	if runErr == nil && ctx.Err() != nil && code != 0 {
 		runErr = fmt.Errorf("stopped after %s", jobMaxRuntime)
 	}
+	if runErr == nil && code == 0 {
+		runErr = j.othersMoved(e, job)
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	j.settle(job, code, runErr)
 }
 
@@ -685,7 +758,7 @@ func (j *packageJobs) get(e sysEnv, id string, from int) (*pb.PackageJobStatus, 
 
 // StartPackageJob starts one package action in the background.
 func (s *AgentService) StartPackageJob(ctx context.Context, req *pb.StartPackageJobRequest) (*pb.StartPackageJobResponse, error) {
-	id, err := agentJobs.start(ctx, realSysEnv(), req.GetAction(), req.GetPackages(), req.GetAllowNetboot())
+	id, err := agentJobs.startFrom(ctx, realSysEnv(), req.GetAction(), req.GetPackages(), req.GetAllowNetboot(), req.GetRestoreRef())
 	if err != nil {
 		return nil, err
 	}
@@ -728,12 +801,17 @@ const maxPreviewLines = 200
 // preview runs the package manager's own dry run of a request and reports
 // everything it would remove, marking what is protected. It changes nothing.
 func (j *packageJobs) preview(ctx context.Context, e sysEnv, action string, pkgs []string) (*pb.PackagePreview, error) {
+	return j.previewFrom(ctx, e, action, pkgs, "")
+}
+
+// previewFrom is preview, with the restore point a "downgrade" goes back to.
+func (j *packageJobs) previewFrom(ctx context.Context, e sysEnv, action string, pkgs []string, ref string) (*pb.PackagePreview, error) {
 	pc := newProtectCtx(e)
 	if err := checkPackageJob(action, pkgs, pc); err != nil {
 		return nil, err
 	}
 	mgr := detectPackageManager(e.has)
-	_, sim, err := pkgCommand(mgr, action, pkgs)
+	_, sim, err := jobCommand(ctx, e, mgr, action, pkgs, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -759,6 +837,18 @@ func (j *packageJobs) preview(ctx context.Context, e sysEnv, action string, pkgs
 		res.Refused = fmt.Sprintf("could not work out what this change would do (%s), so it would not be run", firstLine(string(out), runErr))
 		return res, nil
 	}
+	if action == "downgrade" && res.Refused == "" {
+		only := stillToPutBack(ctx, e, mgr, ref, pkgs)
+		extra, why := otherChanges(mgr, out, only)
+		switch {
+		case len(only) == 0:
+			res.Refused = alreadyBackMessage
+		case why != "":
+			res.Refused = fmt.Sprintf("could not check what else this change would do (%s), so it would not be run", why)
+		case len(extra) > 0:
+			res.Refused = fmt.Sprintf("this change would also change %s, which was not asked for, so nothing would be changed", strings.Join(extra, ", "))
+		}
+	}
 	for _, r := range rems {
 		why := pc.protectedReason(r.name, r.version)
 		res.Removals = append(res.Removals, &pb.PackageRemoval{Name: r.name, Version: r.version, KeptReason: why})
@@ -771,5 +861,5 @@ func (j *packageJobs) preview(ctx context.Context, e sysEnv, action string, pkgs
 
 // PreviewPackageJob shows what a package request would do, without doing it.
 func (s *AgentService) PreviewPackageJob(ctx context.Context, req *pb.StartPackageJobRequest) (*pb.PackagePreview, error) {
-	return agentJobs.preview(ctx, realSysEnv(), req.GetAction(), req.GetPackages())
+	return agentJobs.previewFrom(ctx, realSysEnv(), req.GetAction(), req.GetPackages(), req.GetRestoreRef())
 }

@@ -1,13 +1,13 @@
 #!/bin/sh
 # Runs the gated real-tool tests of the node agent (PI_FW_REAL, PI_SSH_REAL) against the real ufw, nftables and
 # sshd, of the partition changes against real sfdisk on loop devices, of the LVM changes against real lvm2 on a loop device, of the RAID changes against real mdadm on loop devices, of the AppArmor mode changes against a real kernel, and of the MTU and route changes against a real dummy interface, in throw-away ubuntu:24.04 containers.
-# Usage: test/real/run.sh [ufw|nftables|ssh|partition|lvm|raid|apparmor|accounts|accounts-debian|certs|certs-debian|security|storage|format|netplan|ifupdown|dhcpcd|route ...]; no argument runs all.
-# The -debian scenarios run in debian:12 (Raspberry Pi OS is Debian); the others in ubuntu:24.04.
+# Usage: test/real/run.sh [ufw|nftables|ssh|partition|lvm|raid|apparmor|accounts|accounts-debian|certs|certs-debian|security|storage|format|netplan|ifupdown|dhcpcd|route|packages|packages-debian|packages-rocky ...]; no argument runs all.
+# The -debian scenarios run in debian:12 (Raspberry Pi OS is Debian), -rocky in rockylinux:9 (dnf); the others in ubuntu:24.04.
 set -eu
 cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 CGO_ENABLED=0 go test -c -o "$out/agent.test" ./internal/agent
-[ $# -gt 0 ] || set -- ufw nftables ssh partition lvm raid apparmor accounts accounts-debian certs certs-debian security storage format netplan ifupdown dhcpcd route
+[ $# -gt 0 ] || set -- ufw nftables ssh partition lvm raid apparmor accounts accounts-debian certs certs-debian security storage format netplan ifupdown dhcpcd route packages packages-debian packages-rocky
 status=0
 for s in "$@"; do
   echo "=== $s"
@@ -39,7 +39,7 @@ for s in "$@"; do
     dhcpcd) flags="--privileged" ;;
   esac
   image=ubuntu:24.04
-  case "$s" in *-debian) image=debian:12 ;; esac
+  case "$s" in *-debian) image=debian:12 ;; *-rocky) image=rockylinux:9 ;; esac
   # shellcheck disable=SC2086
   docker run --rm $flags \
     -v "$out/agent.test:/agent.test:ro" -v "$PWD/test/real/inside.sh:/inside.sh:ro" \
@@ -62,6 +62,16 @@ for s in "$@"; do
   fi
   if [ "$s" = route ] && ! grep -q -- "--- PASS: TestRealMTUAndRouteChanges" "$out/$s.log"; then
     echo "FAIL: TestRealMTUAndRouteChanges did not pass in $s" >&2
+    status=1
+  fi
+  # Putting a package back to its old version was proven with the node's own package manager, or it was not tested at all
+  case "$s" in
+    packages|packages-debian) t=TestRealPackageRestoreWithApt ;;
+    packages-rocky) t=TestRealPackageRestoreWithDnf ;;
+    *) t= ;;
+  esac
+  if [ -n "$t" ] && ! grep -q -- "--- PASS: $t" "$out/$s.log"; then
+    echo "FAIL: $t did not pass in $s" >&2
     status=1
   fi
   if [ "$s" = lvm ] && ! grep -q -- "--- PASS: TestRealLvmOnALoopDevice" "$out/$s.log"; then

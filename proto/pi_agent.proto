@@ -65,6 +65,10 @@ service PiAgentService {
   rpc StartPackageJob(StartPackageJobRequest) returns (StartPackageJobResponse);
   rpc GetPackageJob(GetPackageJobRequest) returns (PackageJobStatus);
   rpc PreviewPackageJob(StartPackageJobRequest) returns (PackagePreview);
+  // Installed and candidate versions of packages, and whether the installed (old) version can still be installed.
+  rpc GetPackageVersions(GetPackageVersionsRequest) returns (PackageVersionsResponse);
+  // Records the installed versions of packages, with a copy of each old package where one can be had, to go back to.
+  rpc SaveRestorePoint(SaveRestorePointRequest) returns (RestorePoint);
   rpc PlanPower(PowerRequest) returns (PowerPlan);
   rpc ApplyPower(PowerRequest) returns (PowerStatus);
   rpc GetBootLine(GetBootLineRequest) returns (BootLineView);
@@ -462,6 +466,53 @@ message StartPackageJobRequest {
   string action = 1;               // refresh, install, remove or upgrade_all
   repeated string packages = 2;    // for install and remove
   bool allow_netboot = 3;          // upgrade_all on a node that boots from the network
+  string restore_ref = 4;          // action "downgrade": the restore point (SaveRestorePoint) whose versions to go back to
+}
+
+message GetPackageVersionsRequest {
+  repeated string packages = 1;    // empty: every package the package manager reports as upgradable
+}
+
+message PackageVersionInfo {
+  string name = 1;
+  string installed_version = 2;
+  string candidate_version = 3;    // the version an upgrade would bring; the installed one when none is waiting
+  string old_source = 4;           // where the installed version could be had again: saved, cache, repo or none
+  bool kernel_or_firmware = 5;     // a kernel, firmware or boot loader package
+  bool migrates_data = 6;          // a database or container runtime whose data may not go back with the package
+  string protected_reason = 7;     // set when the package is kept as it is and cannot be downgraded from here
+}
+
+message PackageVersionsResponse {
+  string package_manager = 1;
+  bool restore_supported = 2;      // false: a restore point cannot be made on this node
+  string unsupported_reason = 3;
+  repeated PackageVersionInfo packages = 4;
+  bool truncated = 5;              // more packages were asked for than are answered
+}
+
+message SaveRestorePointRequest {
+  repeated string packages = 1;    // empty: every upgradable package
+}
+
+message RestorePointEntry {
+  string name = 1;
+  string old_version = 2;          // what is installed now
+  string new_version = 3;          // what an upgrade would bring, empty when none is waiting
+  bool saved = 4;                  // the old version can be installed again
+  string source = 5;               // file: a copy of the package is kept; repo: it can be fetched from the repository
+  string not_saved_reason = 6;
+  int64 bytes = 7;
+}
+
+message RestorePoint {
+  string ref = 1;                  // empty when nothing could be saved
+  string package_manager = 2;
+  bool supported = 3;
+  string unsupported_reason = 4;
+  repeated RestorePointEntry entries = 5;
+  int64 bytes = 6;                 // kept on the node
+  google.protobuf.Timestamp created_at = 7;
 }
 
 message StartPackageJobResponse {

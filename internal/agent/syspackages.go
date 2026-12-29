@@ -91,14 +91,20 @@ type removal struct{ name, version string }
 // simulation is nil where the manager cannot remove anything unasked.
 func pkgCommand(mgr, action string, pkgs []string) (argv, sim []string, err error) {
 	var base, simBase []string
+	if action == "downgrade" && mgr != "apt" && mgr != "dnf" {
+		return nil, nil, status.Errorf(codes.FailedPrecondition, "restore points are not supported with %q", mgr)
+	}
 	switch mgr {
 	case "apt":
 		conf := []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", dpkgLock}
 		switch action {
 		case "refresh":
 			base = []string{aptGet, "update", "-o", dpkgLock}
-		case "install":
+		case "install", "downgrade":
 			base = append([]string{aptGet, "install", "-y"}, conf...)
+			if action == "downgrade" {
+				base = append(base, "--allow-downgrades")
+			}
 		case "remove":
 			base = append([]string{aptGet, "remove", "-y"}, conf...)
 		case "upgrade_all":
@@ -108,11 +114,11 @@ func pkgCommand(mgr, action string, pkgs []string) (argv, sim []string, err erro
 			simBase = append([]string{aptGet, "-s", base[1]}, base[3:]...)
 		}
 		// The dry run must show what would be removed, so only the real command refuses removals.
-		if action == "install" || action == "upgrade_all" {
+		if action == "install" || action == "upgrade_all" || action == "downgrade" {
 			base = append(base, "--no-remove")
 		}
 	case "dnf":
-		verb := map[string]string{"install": "install", "remove": "remove", "upgrade_all": "upgrade"}[action]
+		verb := map[string]string{"install": "install", "remove": "remove", "upgrade_all": "upgrade", "downgrade": "downgrade"}[action]
 		if action == "refresh" {
 			base = []string{"dnf", "-y", "makecache"}
 		} else {
@@ -152,7 +158,7 @@ func pkgCommand(mgr, action string, pkgs []string) (argv, sim []string, err erro
 		return nil, nil, status.Errorf(codes.FailedPrecondition, "package management is not supported for %q", mgr)
 	}
 	names := []string(nil)
-	if action == "install" || action == "remove" {
+	if action == "install" || action == "remove" || action == "downgrade" {
 		names = pkgs
 	}
 	argv = append(append([]string{}, base...), names...)
@@ -170,12 +176,16 @@ func checkPackageJob(action string, pkgs []string, c protectCtx) error {
 			return status.Errorf(codes.InvalidArgument, "%s takes no package names", action)
 		}
 		return nil
-	case "install", "remove":
+	case "install", "remove", "downgrade":
 	default:
 		return status.Errorf(codes.InvalidArgument, "unknown action %q", action)
 	}
-	if len(pkgs) == 0 || len(pkgs) > maxJobPackages {
-		return status.Errorf(codes.InvalidArgument, "give between 1 and %d package names", maxJobPackages)
+	most := maxJobPackages
+	if action == "downgrade" {
+		most = maxDowngradeNames
+	}
+	if len(pkgs) == 0 || len(pkgs) > most {
+		return status.Errorf(codes.InvalidArgument, "give between 1 and %d package names", most)
 	}
 	for _, p := range pkgs {
 		if !packageName.MatchString(p) {
@@ -186,6 +196,11 @@ func checkPackageJob(action string, pkgs []string, c protectCtx) error {
 				return status.Errorf(codes.FailedPrecondition, "%s is kept installed: %s", p, why)
 			}
 		}
+		if action == "downgrade" {
+			if why := c.protectedReason(p, ""); why != "" {
+				return status.Errorf(codes.FailedPrecondition, "%s is not put back to an older version from here: %s", p, why)
+			}
+		}
 	}
 	return nil
 }
@@ -194,13 +209,15 @@ func checkPackageJob(action string, pkgs []string, c protectCtx) error {
 // would remove anything protected. If the dry run cannot be run or read, the
 // job does not run: an unknown effect is not a safe one.
 func simulate(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx) error {
-	_, err := simulatePlan(ctx, e, mgr, sim, c)
+	_, err := simulatePlan(ctx, e, mgr, sim, c, nil)
 	return err
 }
 
 // simulatePlan is simulate, and also returns the plan's fingerprint (see
 // planNames) so the job can check that the plan has not changed when it runs.
-func simulatePlan(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx) (string, error) {
+//
+// only, when it is not nil, are the packages the request names: a plan that would touch any other package is refused.
+func simulatePlan(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx, only []string) (string, error) {
 	if sim == nil {
 		return "", nil
 	}
@@ -212,6 +229,15 @@ func simulatePlan(ctx context.Context, e sysEnv, mgr string, sim []string, c pro
 	for _, r := range rems {
 		if why := c.protectedReason(r.name, r.version); why != "" {
 			return "", status.Errorf(codes.FailedPrecondition, "this change would also remove %s, which is kept installed: %s", r.name, why)
+		}
+	}
+	if only != nil {
+		extra, why := otherChanges(mgr, out, only)
+		if why != "" {
+			return "", status.Errorf(codes.FailedPrecondition, "could not check what else this change would do (%s), so it was not run", why)
+		}
+		if len(extra) > 0 {
+			return "", status.Errorf(codes.FailedPrecondition, "this change would also change %s, which was not asked for, so nothing was changed", strings.Join(extra, ", "))
 		}
 	}
 	return planNames(mgr, string(out)), nil

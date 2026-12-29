@@ -4,7 +4,8 @@
 set -eu
 scenario=$1
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null
+# the rocky scenario uses dnf, not apt
+[ "$scenario" = packages-rocky ] || apt-get update -qq >/dev/null
 
 # The agent port the firewall tests expect to find listening, and must never lock out.
 listen_agent() { (python3 -m http.server 9091 --bind 0.0.0.0 >/dev/null 2>&1 &); sleep 1; }
@@ -68,6 +69,17 @@ case "$scenario" in
   accounts|accounts-debian)
     apt-get install -y -qq --no-install-recommends sudo passwd login adduser >/dev/null
     PI_ACCT_REAL=1 /agent.test -test.run 'TestAccountsWithTheRealTools' -test.v
+    ;;
+  packages|packages-debian)
+    # two versions of two small packages in a repository on local disk; the real apt and dpkg install, upgrade and go back
+    apt-get install -y -qq --no-install-recommends dpkg-dev apt-utils ca-certificates >/dev/null
+    PI_PKG_REAL=apt /agent.test -test.run 'TestRealPackageRestoreWithApt' -test.v
+    ;;
+  packages-rocky)
+    dnf -y -q install rpm-build createrepo_c >/dev/null
+    # only the test's own repository: no mirrors needed once the tools are in
+    sed -i 's/^enabled=1/enabled=0/' /etc/yum.repos.d/rocky*.repo
+    PI_PKG_REAL=dnf /agent.test -test.run 'TestRealPackageRestoreWithDnf' -test.v
     ;;
   certs|certs-debian)
     apt-get install -y -qq --no-install-recommends ca-certificates openssl >/dev/null

@@ -748,6 +748,69 @@ func (c *Client) PreviewPackageJob(ctx context.Context, node *models.Node, actio
 	return resp, nil
 }
 
+// PackageVersions asks the node which versions of packages are installed, what an upgrade would bring and whether the
+// installed version could be installed again. No names means every upgradable package.
+func (c *Client) PackageVersions(ctx context.Context, node *models.Node, names []string) (*pb.PackageVersionsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 2*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetPackageVersions(ctx, &pb.GetPackageVersionsRequest{Packages: names})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s package versions: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// SaveRestorePoint has the node write down the installed versions of packages and keep copies of the old packages.
+// It can download packages, so it is given minutes, not seconds.
+func (c *Client) SaveRestorePoint(ctx context.Context, node *models.Node, names []string) (*pb.RestorePoint, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 15*time.Minute)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.SaveRestorePoint(ctx, &pb.SaveRestorePointRequest{Packages: names})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s restore point: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// StartPackageRestore starts a package job that puts the named packages back to the versions in a restore point and
+// returns the job id (read it with the package job calls).
+func (c *Client) StartPackageRestore(ctx context.Context, node *models.Node, ref string, names []string) (string, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return "", err
+	}
+	resp, err := stub.StartPackageJob(ctx, &pb.StartPackageJobRequest{Action: "downgrade", Packages: names, RestoreRef: ref})
+	if err != nil {
+		return "", fmt.Errorf("agent %s package restore: %w", node.IPAddress, err)
+	}
+	return resp.GetJobId(), nil
+}
+
+// PreviewPackageRestore is the package manager's own dry run of putting packages back to a restore point's versions.
+func (c *Client) PreviewPackageRestore(ctx context.Context, node *models.Node, ref string, names []string) (*pb.PackagePreview, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 3*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.PreviewPackageJob(ctx, &pb.StartPackageJobRequest{Action: "downgrade", Packages: names, RestoreRef: ref})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s package restore preview: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // PlanSystemChange asks the node what a change to its time, name or DNS would do.
 func (c *Client) PlanSystemChange(ctx context.Context, node *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
