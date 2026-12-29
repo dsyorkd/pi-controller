@@ -167,6 +167,7 @@ func Build(nodes []Node, o Options) Plan {
 		moveToEnd(&p, apiHost)
 	}
 	p.Warnings = append(p.Warnings, unclassifiedWarnings(nodes, o)...)
+	p.Warnings = append(p.Warnings, pulledInWarnings(nodes, o)...)
 	return p
 }
 
@@ -574,11 +575,6 @@ func unclassifiedWarnings(nodes []Node, o Options) []string {
 	if total > 0 {
 		out = append(out, fmt.Sprintf("%d updates could not be classed as security or other updates and are left out of this security-only plan: %s. The nodes are not fully patched after it.", total, strings.Join(parts, ", ")))
 	}
-	for _, n := range nodes {
-		if o.Scope != ScopeAll && len(n.PulledIn) > 0 && wantPackages(n, o) {
-			out = append(out, fmt.Sprintf("%s: upgrading its security packages also upgrades %d package%s they need (%s). They are in the plan and in the restore point.", n.Name, len(n.PulledIn), plural(len(n.PulledIn)), strings.Join(n.PulledIn, ", ")))
-		}
-	}
 	var notRestarted, restartedForKernel []string
 	for _, n := range nodes {
 		if !n.RestartUnknown || !wantPackages(n, o) {
@@ -595,6 +591,20 @@ func unclassifiedWarnings(nodes []Node, o Options) []string {
 	}
 	if len(restartedForKernel) > 0 {
 		out = append(out, "these nodes cannot tell whether they need a restart, but they are restarted anyway because a kernel update is among the updates: "+strings.Join(restartedForKernel, ", "))
+	}
+	return out
+}
+
+// pulledInWarnings says, per node of a security-only plan, which more packages the security upgrade brings along.
+func pulledInWarnings(nodes []Node, o Options) []string {
+	var out []string
+	if o.Scope == ScopeAll {
+		return out
+	}
+	for _, n := range nodes {
+		if len(n.PulledIn) > 0 && wantPackages(n, o) {
+			out = append(out, fmt.Sprintf("%s: upgrading its security packages also upgrades %d package%s they need (%s). They are in the plan and in the restore point.", n.Name, len(n.PulledIn), plural(len(n.PulledIn)), strings.Join(n.PulledIn, ", ")))
+		}
 	}
 	return out
 }

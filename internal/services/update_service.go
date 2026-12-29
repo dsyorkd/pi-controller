@@ -40,7 +40,9 @@ type UpdateService struct {
 // NewUpdateService creates the service. Runs it starts live until Close.
 func NewUpdateService(db *storage.Database, planner *UpdatePlanner, mgr *RolloutManager, store *RolloutStore, agent adapters.K3sAgent, maint rollout.Maintenance, log logger.Interface) *UpdateService {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &UpdateService{db: db, planner: planner, mgr: mgr, store: store, agent: agent, maint: maint, log: log, ctx: ctx, cancel: cancel}
+	s := &UpdateService{db: db, planner: planner, mgr: mgr, store: store, agent: agent, maint: maint, log: log, ctx: ctx, cancel: cancel}
+	mgr.onPoint = s.supersede
+	return s
 }
 
 // Close stops the runs in progress (they stay saved, paused) and waits for them.
@@ -123,9 +125,6 @@ func (s *UpdateService) Start(ctx context.Context, actor string, req UpdatePlanR
 	r, err := s.mgr.Create(req.Cluster, view.Plan, settings)
 	if err != nil {
 		return nil, err
-	}
-	if notes := s.supersede(ctx, r.ID, nodeNames(r)); len(notes) > 0 {
-		s.log.WithField("rollout", r.ID).WithField("notes", notes).Warn("Earlier restore points were kept")
 	}
 	settle := s.audit(actor, "start", r.ID, nodeNames(r))
 	s.launch(settle, func(ctx context.Context) error { return s.mgr.Run(ctx, r.ID) }, r.ID)
@@ -335,6 +334,9 @@ func (s *UpdateService) Rollback(ctx context.Context, actor, id, node string, co
 			return fmt.Errorf("%w: %s has nothing to roll back in rollout %s: it was not changed, it was rolled back already, or its restore point was let go of", ErrConflict, node, id)
 		}
 	}
+	if newer := s.newerChange(id, node); newer != "" {
+		return fmt.Errorf("%w: %s was updated again by %s after this update, so rolling this one back would undo that newer update too; roll the newer update back instead, or choose Keep as it is here", ErrConflict, node, newer)
+	}
 	if _, err := s.mgr.Engine(id); err != nil {
 		return err
 	}
@@ -402,40 +404,50 @@ func (s *UpdateService) releasePoint(ctx context.Context, ns *rollout.NodeState,
 	return s.store.ReleaseNode(id, node)
 }
 
-// supersede lets go of the restore points that finished updates still keep for the
-// nodes of a newer update: the newer update saves its own, and an old point must not
-// stay pinned for ever. A point that cannot be released now is left (it can still be
-// released by hand) and said in the newer rollout's log, never blocks the update.
-func (s *UpdateService) supersede(ctx context.Context, newID string, nodes []string) []string {
+// supersede lets go of the restore point that a finished update still keeps for this node, once the newer update
+// has saved its own for it: the older point must not stay pinned for ever, and must not be given up before the newer
+// one exists. A point that cannot be released now stays (it is logged, and a rollback of the older update is refused
+// while a newer update has changed the node, so it can never undo the newer one); it can be released by hand.
+func (s *UpdateService) supersede(ctx context.Context, newID, node string) {
 	old, err := s.store.List(false)
 	if err != nil {
-		return []string{fmt.Sprintf("could not look for earlier restore points: %v", err)}
+		s.log.WithError(err).WithField("rollout", newID).Warn("Could not look for earlier restore points")
+		return
 	}
-	var notes []string
 	for _, o := range old {
 		if o.ID == newID || o.Status != rollout.StatusDone {
 			continue
 		}
 		for i := range o.Nodes {
 			ns := &o.Nodes[i]
-			if !ns.HoldsRestorePoint() || !containsString(nodes, ns.Step.Node) {
+			if ns.Step.Node != node || !ns.HoldsRestorePoint() {
 				continue
 			}
-			if err := s.releasePoint(ctx, ns, ns.Step.Node, o.ID); err != nil {
-				notes = append(notes, fmt.Sprintf("the restore point of %s from update %s was kept: %v", ns.Step.Node, o.ID, err))
+			if err := s.releasePoint(ctx, ns, node, o.ID); err != nil {
+				s.log.WithError(err).WithField("rollout", o.ID).WithField("node", node).Warn("An earlier restore point was kept")
 			}
 		}
 	}
-	return notes
 }
 
-func containsString(list []string, v string) bool {
-	for _, x := range list {
-		if x == v {
-			return true
+// newerChange names the newer update that changed the node after this one, "" when none did. A rollback of this
+// update would put the node back to before that newer update too.
+func (s *UpdateService) newerChange(id, node string) string {
+	all, err := s.store.List(false) // newest first
+	if err != nil {
+		return ""
+	}
+	for _, o := range all {
+		if o.ID == id {
+			return ""
+		}
+		for i := range o.Nodes {
+			if o.Nodes[i].Step.Node == node && o.Nodes[i].Changed {
+				return o.ID
+			}
 		}
 	}
-	return false
+	return ""
 }
 
 // Get returns one rollout.

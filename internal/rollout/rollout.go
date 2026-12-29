@@ -183,6 +183,10 @@ type Engine struct {
 	AutoRollbackFailing bool
 	Soak                time.Duration
 	Sleep               func(context.Context, time.Duration) // tests replace it
+	// OnRestorePointSaved, when set, is called once a node's restore point is saved and recorded, before the node is
+	// changed. The service uses it to let go of the older finished update's point for that node, so the older point
+	// is never given up before the newer one exists. A failure is its own to handle; it never stops the update.
+	OnRestorePointSaved func(ctx context.Context, rolloutID, node string)
 
 	runMu  sync.Mutex // held while a rollout runs
 	curMu  sync.Mutex
@@ -560,6 +564,9 @@ func (e *Engine) runNode(ctx context.Context, r *Rollout, ns *NodeState) error {
 		ns.Phase = s.to
 		if err := e.Store.Save(r); err != nil {
 			return err
+		}
+		if s.to == PhaseRestorePoint && ns.Restore != nil && e.OnRestorePointSaved != nil {
+			e.OnRestorePointSaved(ctx, r.ID, node)
 		}
 	}
 	return nil

@@ -906,3 +906,32 @@ func TestNoRestartWhenTheBootCannotBeRead(t *testing.T) {
 		t.Fatalf("status %s", r.Status)
 	}
 }
+
+func TestTheRestorePointHookRunsAfterThePointIsSavedAndBeforeTheNodeChanges(t *testing.T) {
+	e, f, st := setup(t, "w1")
+	var told []string
+	e.OnRestorePointSaved = func(_ context.Context, id, node string) {
+		r, _ := st.Load(id)
+		told = append(told, node)
+		if r.Nodes[0].Restore == nil || r.Nodes[0].Phase < PhaseRestorePoint || r.Nodes[0].Changed {
+			t.Errorf("the hook must see the saved point and an unchanged node: %+v", r.Nodes[0])
+		}
+		f.rec("hook", node) //nolint:errcheck // the fake records only
+	}
+	if err := e.Run(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	if len(told) != 1 || index(c, "hook w1") < 0 || index(c, "hook w1") > index(c, "pkgs w1") || index(c, "save w1") > index(c, "hook w1") {
+		t.Fatalf("told %v, calls %v", told, c)
+	}
+
+	// no point saved because the first health check failed: the hook is not called
+	e2, f2, _ := setup(t, "w1")
+	f2.unhealthy = true
+	called := false
+	e2.OnRestorePointSaved = func(context.Context, string, string) { called = true }
+	if err := e2.Run(context.Background(), "r1"); err == nil || called {
+		t.Fatalf("err %v called %v", err, called)
+	}
+}

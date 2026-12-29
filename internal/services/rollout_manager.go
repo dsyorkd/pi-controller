@@ -21,6 +21,9 @@ type RolloutManager struct {
 	// adapters are incomplete (for example no way to read a node's K3s version).
 	build func(r *rollout.Rollout) (*rollout.Engine, error)
 
+	// onPoint is told when a node's new restore point is saved; the update service sets it.
+	onPoint func(ctx context.Context, rolloutID, node string)
+
 	mu      sync.Mutex
 	engines map[string]*rollout.Engine
 }
@@ -47,6 +50,7 @@ func (m *RolloutManager) Create(cluster string, p updateplan.Plan, settings roll
 	if err != nil {
 		return nil, err
 	}
+	e.OnRestorePointSaved = m.onPoint
 	if err := m.store.Create(r); err != nil {
 		if errors.Is(err, ErrNodeInRollout) {
 			return nil, fmt.Errorf("%w: %v", ErrConflict, err)
@@ -82,6 +86,7 @@ func (m *RolloutManager) Engine(id string) (*rollout.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	e.OnRestorePointSaved = m.onPoint
 	m.engines[id] = e
 	return e, nil
 }

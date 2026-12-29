@@ -203,6 +203,21 @@ func gatherNode(ctx context.Context, src UpdateSources, cluster string, n *model
 	return f, warns
 }
 
+// namesNotIn returns the names of list that are not in have, in order.
+func namesNotIn(have, list []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(have))
+	for _, x := range have {
+		seen[x] = true
+	}
+	for _, x := range list {
+		if !seen[x] {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 // maxClosureRounds bounds how often the dry run is repeated while packages pulled in bring in more.
 const maxClosureRounds = 4
 
@@ -225,16 +240,7 @@ func pullInDependencies(ctx context.Context, src UpdateSources, n *models.Node, 
 		if prev.GetRefused() != "" {
 			return fmt.Sprintf("%s: upgrading its security packages would be refused: %s; the node is held", n.Name, prev.GetRefused()), true
 		}
-		var added []string
-		have := map[string]bool{}
-		for _, x := range names {
-			have[x] = true
-		}
-		for _, x := range prev.GetAlsoChanges() {
-			if !have[x] {
-				added = append(added, x)
-			}
-		}
+		added := namesNotIn(names, prev.GetAlsoChanges())
 		if len(added) == 0 {
 			break
 		}
