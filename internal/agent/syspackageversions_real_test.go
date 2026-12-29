@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,6 +40,14 @@ func realSh(t *testing.T, name string, args ...string) string {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s %s: %s", name, strings.Join(args, " "), out)
 	return strings.TrimSpace(string(out))
+}
+
+// realWait is waitState with the time a real package manager takes on a slow runner.
+func realWait(t *testing.T, j *packageJobs, e sysEnv, id string) string {
+	t.Helper()
+	require.Eventually(t, func() bool { s, _ := j.get(e, id, 0); return s != nil && s.State != jobRunning }, 3*time.Minute, 100*time.Millisecond)
+	s, _ := j.get(e, id, 0)
+	return s.State
 }
 
 func realFlow(t *testing.T, ops realPkgOps, oldV, newV string) {
@@ -85,13 +94,16 @@ func realFlow(t *testing.T, ops realPkgOps, oldV, newV string) {
 
 	j := &packageJobs{exec: realJobExec, dir: t.TempDir()}
 
-	// Putting back only the library would break the program that needs the newer one: the package manager refuses,
-	// and nothing changes.
+	// Putting back only the library would leave the program that needs the newer one without it. apt refuses and
+	// nothing changes; dnf may take the program back to the old version too. Either way nothing is removed, and the
+	// versions that go together are left together.
 	id, err := j.startFrom(ctx, e, "downgrade", []string{realLib}, false, rp.Ref)
-	if err == nil {
-		assert.Equal(t, jobFailed, waitState(t, j, e, id), "a dependency that would break is not put through")
+	if err == nil && realWait(t, j, e, id) == jobSucceeded {
+		require.NotEmpty(t, ops.installed(t, realDemo), "the program that needs the library is not removed")
+		assert.Equal(t, strings.Split(ops.installed(t, realLib), "-")[0], strings.Split(ops.installed(t, realDemo), "-")[0], "the pair stays at one version")
+		ops.upgrade(t) // back to the newest for the steps below
 	}
-	require.Contains(t, ops.installed(t, realLib), newV, "nothing changed")
+	require.Contains(t, ops.installed(t, realLib), newV, "the library is at the newest version again, or never left it")
 
 	// Both together, with the dry run first. The second run does the same again and changes nothing more.
 	pv, err := j.previewFrom(ctx, e, "downgrade", []string{realDemo, realLib}, rp.Ref)
@@ -102,7 +114,7 @@ func realFlow(t *testing.T, ops realPkgOps, oldV, newV string) {
 	for i := 0; i < 2; i++ {
 		id, err = j.startFrom(ctx, e, "downgrade", []string{realDemo, realLib}, false, rp.Ref)
 		require.NoError(t, err)
-		require.Equal(t, jobSucceeded, waitState(t, j, e, id), "run %d", i+1)
+		require.Equal(t, jobSucceeded, realWait(t, j, e, id), "run %d", i+1)
 		assert.Equal(t, oldV, strings.Split(ops.installed(t, realDemo), "-")[0])
 		assert.Equal(t, oldV, strings.Split(ops.installed(t, realLib), "-")[0])
 		ops.check(t)
