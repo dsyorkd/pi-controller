@@ -544,3 +544,21 @@ func TestARollbackOfAnOlderUpdateIsRefusedOnceANewerOneChangedTheNode(t *testing
 	// ... but the newer update can be rolled back
 	require.NoError(t, f.svc.Rollback(ctx, "alice", "ro-b-new", "w1", false))
 }
+
+func TestARollbackIsRefusedWhenTheSavedUpdatesCannotBeListed(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	old := &rollout.Rollout{ID: "ro-list", Cluster: "home", Status: rollout.StatusReady, Nodes: []rollout.NodeState{{Step: updateplan.Step{Node: "w1", Packages: true}}}}
+	require.NoError(t, f.store.Create(old))
+	old.Status = rollout.StatusDone
+	old.Nodes[0].Changed, old.Nodes[0].Restore = true, &rollout.RestorePoint{K3sRef: "ro-list"}
+	require.NoError(t, f.store.Save(old))
+
+	f.svc.list = func(bool) ([]*rollout.Rollout, error) { return nil, errors.New("database is locked") }
+	err := f.svc.Rollback(ctx, "alice", "ro-list", "w1", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cannot be checked")
+	assert.False(t, errors.Is(err, ErrConflict), "this is a failure to check, not a conflict")
+	got, _ := f.store.Load("ro-list")
+	assert.False(t, got.Nodes[0].RolledBack, "nothing was rolled back")
+}
