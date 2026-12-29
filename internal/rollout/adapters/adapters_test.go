@@ -689,6 +689,15 @@ type fakePower struct {
 	calls   []string
 	applied *pb.PowerRequest
 	st      *pb.PowerStatus
+	netboot bool
+	invErr  error
+}
+
+func (f *fakePower) SystemInventory(context.Context, *models.Node) (*pb.GetSystemInventoryResponse, error) {
+	if f.invErr != nil {
+		return nil, f.invErr
+	}
+	return &pb.GetSystemInventoryResponse{Netboot: f.netboot}, nil
 }
 
 func (f *fakePower) PlanPower(context.Context, *models.Node, *pb.PowerRequest) (*pb.PowerPlan, error) {
@@ -761,5 +770,44 @@ func TestPowerRebootRefusalsAndTimeout(t *testing.T) {
 	err := stuck.WaitAgent(context.Background(), "n1")
 	if err == nil || !strings.Contains(err.Error(), "did not come back") || !strings.Contains(err.Error(), "still the same boot") {
 		t.Fatalf("a node that never restarts must time out and say what it saw, got %v", err)
+	}
+}
+
+func TestPowerRefusesANetworkBootNodeUntilAPersonConfirmedIt(t *testing.T) {
+	ctx := context.Background()
+	f := &fakePower{plans: []*pb.PowerPlan{{BootId: "b1", Digest: "d1"}}, st: &pb.PowerStatus{BootId: "b1"}, netboot: true}
+	p := powerFor(f)
+	err := p.Reboot(ctx, "pi-01")
+	if err == nil || !strings.Contains(err.Error(), "pi-01") || !strings.Contains(err.Error(), "network") || !strings.Contains(err.Error(), "someone at the machine") {
+		t.Fatalf("an unconfirmed network boot node must be refused by name, got %v", err)
+	}
+	if f.applied != nil || len(f.calls) != 0 {
+		t.Fatalf("nothing may reach the node: calls %v applied %v", f.calls, f.applied)
+	}
+	// confirming another node does not cover this one
+	p.AllowNetboot = func(n string) bool { return n == "pi-02" }
+	if err := p.Reboot(ctx, "pi-01"); err == nil || f.applied != nil {
+		t.Fatalf("the confirmation is per node, got %v", err)
+	}
+	p.AllowNetboot = func(n string) bool { return n == "pi-01" }
+	if err := p.Reboot(ctx, "pi-01"); err != nil || f.applied == nil {
+		t.Fatalf("a confirmed node restarts, got %v", err)
+	}
+	// a node that boots from its own disk needs no confirmation
+	f2 := &fakePower{plans: []*pb.PowerPlan{{BootId: "b1"}}, st: &pb.PowerStatus{BootId: "b1"}}
+	if err := powerFor(f2).Reboot(ctx, "w1"); err != nil || f2.applied == nil {
+		t.Fatalf("a local-boot node restarts, got %v", err)
+	}
+}
+
+func TestPowerFailsClosedWhenTheBootTypeCannotBeRead(t *testing.T) {
+	f := &fakePower{plans: []*pb.PowerPlan{{BootId: "b1"}}, st: &pb.PowerStatus{BootId: "b1"}, invErr: errors.New("unknown method")}
+	p := powerFor(f)
+	p.AllowNetboot = func(string) bool { return true }
+	if err := p.Reboot(context.Background(), "n1"); err == nil || !strings.Contains(err.Error(), "boot type") {
+		t.Fatalf("an unreadable boot type must refuse, got %v", err)
+	}
+	if f.applied != nil || len(f.calls) != 0 {
+		t.Fatalf("nothing may reach the node, calls %v", f.calls)
 	}
 }

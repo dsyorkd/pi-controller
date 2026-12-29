@@ -99,7 +99,7 @@ func NewRolloutEngineBuilder(d RolloutEngineDeps) func(*rollout.Rollout) (*rollo
 		if err := pkgs.Validate(); err != nil {
 			return nil, err
 		}
-		power := &adapters.Power{Agent: d.Agent, Resolve: pkgs.Resolve, Poll: d.Poll}
+		power := &adapters.Power{Agent: d.Agent, Resolve: pkgs.Resolve, Poll: d.Poll, AllowNetboot: pkgs.AllowNetboot}
 		return &rollout.Engine{
 			Cluster: &adapters.Kube{Ops: kube, Etcd: etcdByName{db: d.DB, agent: d.Agent}, Owner: r.ID, Poll: d.Poll},
 			Node:    adapters.Machine{Packages: pkgs, Power: power},

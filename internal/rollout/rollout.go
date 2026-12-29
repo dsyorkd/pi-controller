@@ -315,9 +315,9 @@ func (ns *NodeState) HoldsRestorePoint() bool {
 // NeedsUpgradeMode says the node is in upgrade mode as far as the engine is
 // concerned and must stay there until the person decides or the step ends: from its
 // upgrade-mode phase until it is uncordoned, and while a rollback on it is unfinished.
-// A skipped or rolled back node has been released.
+// A skipped, rolled back or released node needs nothing more.
 func (ns *NodeState) NeedsUpgradeMode() bool {
-	if ns.Skipped || ns.RolledBack {
+	if ns.Skipped || ns.RolledBack || ns.Released {
 		return false
 	}
 	return (ns.Phase >= PhaseMaintenance && ns.Phase < PhaseUncordoned) || rollbackUnfinished(ns)

@@ -17,6 +17,8 @@ import (
 type PowerAgent interface {
 	PlanPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerPlan, error)
 	ApplyPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerStatus, error)
+	// SystemInventory tells whether the node boots from the network.
+	SystemInventory(ctx context.Context, node *models.Node) (*pb.GetSystemInventoryResponse, error)
 }
 
 // Power does the reboot side of the rollout Node interface. The rollout has already
@@ -26,6 +28,10 @@ type Power struct {
 	Agent   PowerAgent
 	Resolve func(name string) (*models.Node, error)
 	Poll    time.Duration
+	// AllowNetboot says a person confirmed that this node may be restarted although it
+	// boots from the network and may not come back without someone at the machine.
+	// Nil means nobody did.
+	AllowNetboot func(node string) bool
 	// BackTimeout bounds the wait for the node to restart and answer again (default 15 minutes).
 	BackTimeout time.Duration
 
@@ -38,6 +44,15 @@ func (p *Power) Reboot(ctx context.Context, node string) error {
 	n, err := p.Resolve(node)
 	if err != nil {
 		return err
+	}
+	// Fail closed: a node that boots from the network is restarted only with a person's
+	// yes for that node, and one whose boot type cannot be read is not restarted at all.
+	inv, err := p.Agent.SystemInventory(ctx, n)
+	if err != nil {
+		return fmt.Errorf("reboot of %s refused: its boot type could not be read (%w), so it is not known whether it comes back by itself", node, err)
+	}
+	if inv.GetNetboot() && (p.AllowNetboot == nil || !p.AllowNetboot(node)) {
+		return fmt.Errorf("reboot of %s refused: it boots from the network and may not come back without someone at the machine; a person must confirm this node first", node)
 	}
 	plan, err := p.Agent.PlanPower(ctx, n, &pb.PowerRequest{Action: "reboot"})
 	if err != nil {

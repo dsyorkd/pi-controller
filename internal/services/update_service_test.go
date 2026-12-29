@@ -31,6 +31,20 @@ type okMaint struct{}
 func (okMaint) Start(string) error { return nil }
 func (okMaint) End(string) error   { return nil }
 
+type recMaint struct {
+	mu    sync.Mutex
+	ended []string
+	err   error
+}
+
+func (*recMaint) Start(string) error { return nil }
+func (m *recMaint) End(n string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ended = append(m.ended, n)
+	return m.err
+}
+
 type gateNode struct {
 	hold    chan struct{} // when non-nil, UpgradePackages waits for it to close
 	mu      sync.Mutex
@@ -84,6 +98,7 @@ type updateFx struct {
 	store *RolloutStore
 	node  *gateNode
 	agent *fakeUnpin
+	maint *recMaint
 	db    *k3sFixture
 }
 
@@ -119,9 +134,10 @@ func newUpdateFx(t *testing.T) *updateFx {
 	}
 	mgr := NewRolloutManager(st, build)
 	agent := &fakeUnpin{}
-	svc := NewUpdateService(fx.db, &UpdatePlanner{src: src}, mgr, st, agent, logger.Default())
+	maint := &recMaint{}
+	svc := NewUpdateService(fx.db, &UpdatePlanner{src: src}, mgr, st, agent, maint, logger.Default())
 	t.Cleanup(svc.Close)
-	return &updateFx{svc: svc, src: src, store: st, node: node, agent: agent, db: fx}
+	return &updateFx{svc: svc, src: src, store: st, node: node, agent: agent, maint: maint, db: fx}
 }
 
 func waitStatus(t *testing.T, st *RolloutStore, id string, want rollout.Status) *rollout.Rollout {
@@ -289,4 +305,38 @@ func TestReleaseNodeUnpinsTheK3sPointThenMarksTheRecord(t *testing.T) {
 	var failed int64
 	f.db.db.DB().Model(&models.NodeAction{}).Where("action = ? AND result = ?", "release", models.NodeActionFailed).Count(&failed)
 	assert.EqualValues(t, 1, failed, "the failed attempt is on record too")
+}
+
+func TestReleaseEndsUpgradeModeAndTheKeeperStopsRenewing(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	r := &rollout.Rollout{ID: "ro-um", Cluster: "home", Status: rollout.StatusReady, Nodes: []rollout.NodeState{{Step: updateplan.Step{Node: "w1"}}}}
+	require.NoError(t, f.store.Create(r))
+	r.Status = rollout.StatusAborted
+	r.Nodes[0].Changed, r.Nodes[0].Restore = true, &rollout.RestorePoint{K3sBinary: true, K3sRef: "ro-um"}
+	r.Nodes[0].Phase = rollout.PhasePackages
+	require.NoError(t, f.store.Save(r))
+	assert.True(t, r.Nodes[0].NeedsUpgradeMode(), "an unfinished rollback keeps the node in upgrade mode")
+
+	require.NoError(t, f.svc.ReleaseNode(ctx, "alice", "ro-um", "w1"))
+	assert.Equal(t, []string{"w1"}, f.maint.ended, "release ends upgrade mode")
+	got, err := f.store.Load("ro-um")
+	require.NoError(t, err)
+	assert.True(t, got.Nodes[0].Released)
+	assert.False(t, got.Nodes[0].NeedsUpgradeMode(), "a released node needs no upgrade mode, so nothing renews it")
+}
+
+func TestReleaseReportsAnUpgradeModeThatCouldNotBeEnded(t *testing.T) {
+	f := newUpdateFx(t)
+	r := &rollout.Rollout{ID: "ro-um2", Cluster: "home", Status: rollout.StatusReady, Nodes: []rollout.NodeState{{Step: updateplan.Step{Node: "w1"}}}}
+	require.NoError(t, f.store.Create(r))
+	r.Status = rollout.StatusAborted
+	r.Nodes[0].Changed, r.Nodes[0].Restore = true, &rollout.RestorePoint{K3sBinary: true, K3sRef: "ro-um2"}
+	require.NoError(t, f.store.Save(r))
+	f.maint.err = errors.New("agent unreachable")
+	err := f.svc.ReleaseNode(context.Background(), "alice", "ro-um2", "w1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "upgrade mode")
+	got, _ := f.store.Load("ro-um2")
+	assert.True(t, got.Nodes[0].Released, "the release itself stands, and the keeper no longer renews the node")
 }

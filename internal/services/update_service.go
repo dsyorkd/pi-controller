@@ -28,6 +28,7 @@ type UpdateService struct {
 	mgr     *RolloutManager
 	store   *RolloutStore
 	agent   adapters.K3sAgent
+	maint   rollout.Maintenance
 	log     logger.Interface
 
 	ctx    context.Context
@@ -36,9 +37,9 @@ type UpdateService struct {
 }
 
 // NewUpdateService creates the service. Runs it starts live until Close.
-func NewUpdateService(db *storage.Database, planner *UpdatePlanner, mgr *RolloutManager, store *RolloutStore, agent adapters.K3sAgent, log logger.Interface) *UpdateService {
+func NewUpdateService(db *storage.Database, planner *UpdatePlanner, mgr *RolloutManager, store *RolloutStore, agent adapters.K3sAgent, maint rollout.Maintenance, log logger.Interface) *UpdateService {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &UpdateService{db: db, planner: planner, mgr: mgr, store: store, agent: agent, log: log, ctx: ctx, cancel: cancel}
+	return &UpdateService{db: db, planner: planner, mgr: mgr, store: store, agent: agent, maint: maint, log: log, ctx: ctx, cancel: cancel}
 }
 
 // Close stops the runs in progress (they stay saved, paused) and waits for them.
@@ -317,7 +318,17 @@ func (s *UpdateService) release(ctx context.Context, ns *rollout.NodeState, node
 			return fmt.Errorf("the K3s restore point on %s could not be released (%w); nothing was changed", node, err)
 		}
 	}
-	return s.store.ReleaseNode(id, node)
+	if err := s.store.ReleaseNode(id, node); err != nil {
+		return err
+	}
+	// The node is the person's again: end the upgrade mode the rollout kept it in, so
+	// nothing renews it any more. A failure here is reported; the release itself stands.
+	if s.maint != nil {
+		if err := s.maint.End(node); err != nil {
+			return fmt.Errorf("%s was released, but its upgrade mode could not be ended (%w); end it from the node's page", node, err)
+		}
+	}
+	return nil
 }
 
 // Get returns one rollout.

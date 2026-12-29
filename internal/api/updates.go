@@ -26,7 +26,7 @@ func (s *Server) setupUpdates() {
 		DB: s.database, Agent: s.rolloutAgent, Kube: s.rolloutKube, Maint: maint, Store: store,
 	})
 	mgr := services.NewRolloutManager(store, build)
-	s.updates = services.NewUpdateService(s.database, s.updatePlanner, mgr, store, s.rolloutAgent, s.logger)
+	s.updates = services.NewUpdateService(s.database, s.updatePlanner, mgr, store, s.rolloutAgent, maint, s.logger)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s.stopUpdates = cancel
