@@ -1,0 +1,209 @@
+// Package adapters connects the rollout engine to the real world: the node
+// agents (package upgrades, restore points, downgrades) and the Kubernetes API
+// (cordon, drain, Ready, server health). Each side is a small interface, so the
+// tests run with fakes.
+package adapters
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/rollout"
+	"github.com/dsyorkd/pi-controller/internal/updateplan"
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+// PackageAgent is the part of the agent client the package side needs.
+// *agentclient.Client satisfies it.
+type PackageAgent interface {
+	PackageVersions(ctx context.Context, node *models.Node, names []string) (*pb.PackageVersionsResponse, error)
+	SaveRestorePoint(ctx context.Context, node *models.Node, names []string) (*pb.RestorePoint, error)
+	StartPackageJob(ctx context.Context, node *models.Node, action string, pkgs []string, allowNetboot bool) (string, error)
+	StartPackageRestore(ctx context.Context, node *models.Node, ref string, names []string) (string, error)
+	PreviewPackageRestore(ctx context.Context, node *models.Node, ref string, names []string) (*pb.PackagePreview, error)
+	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
+}
+
+// Packages does the package side of the rollout Node interface.
+type Packages struct {
+	Agent   PackageAgent
+	Resolve func(name string) (*models.Node, error)
+	// Names is what to upgrade on a node. Nil or empty means everything that is
+	// upgradable (the package manager's own "upgrade all").
+	Names func(node string) []string
+	// AllowNetboot says the person agreed to upgrading a netboot node's packages.
+	AllowNetboot func(node string) bool
+	Poll         time.Duration
+}
+
+func (p *Packages) poll() time.Duration {
+	if p.Poll > 0 {
+		return p.Poll
+	}
+	return 2 * time.Second
+}
+
+// SaveRestorePoint saves the old versions on the node. It fails, so that
+// nothing is changed, when the node cannot keep them.
+func (p *Packages) SaveRestorePoint(ctx context.Context, node, _ string, _ updateplan.Step) (*rollout.RestorePoint, error) {
+	n, err := p.Resolve(node)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	if p.Names != nil {
+		names = p.Names(node)
+	}
+	rp, err := p.Agent.SaveRestorePoint(ctx, n, names)
+	if err != nil {
+		return nil, err
+	}
+	if !rp.GetSupported() {
+		return nil, fmt.Errorf("a restore point cannot be made on %s: %s", node, rp.GetUnsupportedReason())
+	}
+	if rp.GetRef() == "" {
+		return nil, fmt.Errorf("nothing could be saved on %s", node)
+	}
+	out := &rollout.RestorePoint{Ref: rp.GetRef(), SavedAt: time.Now()}
+	var missing []string
+	for _, e := range rp.GetEntries() {
+		if !e.GetSaved() {
+			missing = append(missing, e.GetName()+" ("+e.GetNotSavedReason()+")")
+			continue
+		}
+		if e.GetNewVersion() != "" {
+			out.Packages = append(out.Packages, fmt.Sprintf("%s %s->%s", e.GetName(), e.GetOldVersion(), e.GetNewVersion()))
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("the old version could not be kept for %s", strings.Join(missing, ", "))
+	}
+	return out, nil
+}
+
+// UpgradePackages runs the upgrade and waits for the job to end.
+func (p *Packages) UpgradePackages(ctx context.Context, node string) error {
+	n, err := p.Resolve(node)
+	if err != nil {
+		return err
+	}
+	var names []string
+	if p.Names != nil {
+		names = p.Names(node)
+	}
+	action := "upgrade_all"
+	if len(names) > 0 {
+		action = "install" // installing a named package that is installed upgrades it
+	}
+	allow := p.AllowNetboot != nil && p.AllowNetboot(node)
+	id, err := p.Agent.StartPackageJob(ctx, n, action, names, allow)
+	if err != nil {
+		return err
+	}
+	return p.wait(ctx, n, id)
+}
+
+// RollbackPackages puts the upgraded packages back to the saved versions. It
+// is a rollback that DID NOT HAPPEN whenever the dry run cannot be read, is
+// refused, or would remove anything, and the error says so.
+func (p *Packages) RollbackPackages(ctx context.Context, node string, rp *rollout.RestorePoint) error {
+	n, err := p.Resolve(node)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, e := range rp.Packages {
+		name, _, _ := strings.Cut(e, " ")
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	pre, err := p.Agent.PreviewPackageRestore(ctx, n, rp.Ref, names)
+	if err != nil {
+		return fmt.Errorf("the rollback did not happen: the dry run failed: %w", err)
+	}
+	if pre.GetRefused() != "" {
+		return fmt.Errorf("the rollback did not happen: the node refused it: %s", pre.GetRefused())
+	}
+	if !pre.GetSimulated() {
+		return errors.New("the rollback did not happen: the dry run could not be read")
+	}
+	if len(pre.GetRemovals()) > 0 {
+		return fmt.Errorf("the rollback did not happen: it would also remove %s", pre.GetRemovals()[0].GetName())
+	}
+	id, err := p.Agent.StartPackageRestore(ctx, n, rp.Ref, names)
+	if err != nil {
+		return fmt.Errorf("the rollback did not happen: %w", err)
+	}
+	if err := p.wait(ctx, n, id); err != nil {
+		return fmt.Errorf("the rollback failed: %w", err)
+	}
+	return nil
+}
+
+func (p *Packages) wait(ctx context.Context, n *models.Node, id string) error {
+	for {
+		st, err := p.Agent.PackageJob(ctx, n, id, 0)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		switch st.GetState() {
+		case "succeeded":
+			return nil
+		case "failed":
+			msg := st.GetError()
+			if msg == "" && len(st.GetLines()) > 0 {
+				msg = st.GetLines()[len(st.GetLines())-1]
+			}
+			return fmt.Errorf("package job %s failed (exit %d): %s", id, st.GetExitCode(), msg)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(p.poll()):
+		}
+	}
+}
+
+// Facts is what the planner needs to know about a node's packages.
+type Facts struct {
+	RestorePointOK bool     // a restore point can keep every old version this upgrade replaces
+	KernelUpdate   bool     // a kernel, firmware or boot loader package is among them
+	DataMigrating  []string // packages whose data may not go back with the package
+	Reason         string   // why RestorePointOK is false
+}
+
+// FactsFromVersions reads an agent's answer about the upgradable packages.
+func FactsFromVersions(r *pb.PackageVersionsResponse) Facts {
+	f := Facts{RestorePointOK: r.GetRestoreSupported()}
+	if !f.RestorePointOK {
+		f.Reason = r.GetUnsupportedReason()
+		if f.Reason == "" {
+			f.Reason = "restore points are not supported on this node"
+		}
+	}
+	for _, pk := range r.GetPackages() {
+		if pk.GetCandidateVersion() == pk.GetInstalledVersion() {
+			continue // nothing waiting
+		}
+		if pk.GetOldSource() == "none" && f.RestorePointOK {
+			f.RestorePointOK = false
+			f.Reason = "the old version of " + pk.GetName() + " can no longer be installed"
+		}
+		if pk.GetKernelOrFirmware() {
+			f.KernelUpdate = true
+		}
+		if pk.GetMigratesData() {
+			f.DataMigrating = append(f.DataMigrating, pk.GetName())
+		}
+	}
+	return f
+}
