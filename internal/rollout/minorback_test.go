@@ -423,3 +423,47 @@ func TestMinorBackWaitsForTheServersToSettleBeforeTheFinalCheck(t *testing.T) {
 		t.Fatalf("phase %s", r.MinorBack.Phase)
 	}
 }
+
+type pinRecorder struct {
+	released []string
+	failOn   string
+}
+
+func (p *pinRecorder) ReleaseRestorePoints(_ context.Context, node string, rp *RestorePoint) error {
+	if node == p.failOn {
+		return errors.New("the agent did not answer")
+	}
+	p.released = append(p.released, node+":"+rp.K3sRef)
+	return nil
+}
+
+func TestMinorBackLetsGoOfTheRestorePointsOnlyWhenTheWholeClusterIsBack(t *testing.T) {
+	m, f, _, st := minorRig(t)
+	pins := &pinRecorder{}
+	m.Release = pins
+	f.failOn = "ds-restore s2"
+	if err := m.Run(context.Background(), "r1", confirmed(m, t)); err == nil {
+		t.Fatal("the failing step did not stop the rollback")
+	}
+	if len(pins.released) != 0 {
+		t.Fatalf("restore points were released while the rollback was unfinished: %v", pins.released)
+	}
+	must(t, m.Run(context.Background(), "r1", confirmed(m, t)))
+	if strings.Join(sorted(pins.released), ",") != "s1:r1,s2:r1,s3:r1,w1:r1" {
+		t.Fatalf("released %v", pins.released)
+	}
+	r, _ := st.Load("r1")
+	if r.MinorBack.Phase != MinorBackDone {
+		t.Fatalf("phase %s", r.MinorBack.Phase)
+	}
+}
+
+func TestMinorBackFinishesEvenWhenARestorePointCannotBeReleased(t *testing.T) {
+	m, _, _, st := minorRig(t)
+	m.Release = &pinRecorder{failOn: "s3"}
+	must(t, m.Run(context.Background(), "r1", confirmed(m, t)))
+	r, _ := st.Load("r1")
+	if r.MinorBack.Phase != MinorBackDone || !strings.Contains(r.Message, "s3") || !strings.Contains(r.Message, "stays pinned") {
+		t.Fatalf("phase %s message %q", r.MinorBack.Phase, r.Message)
+	}
+}
