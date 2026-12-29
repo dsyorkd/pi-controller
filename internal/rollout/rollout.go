@@ -263,30 +263,32 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 		}
 	}
 	r.Status = StatusDone
-	e.releasePins(ctx, r)
+	e.releasePins(ctx, r, false)
 	return e.Store.Save(r)
 }
 
-// releasePins lets go of every node's pinned restore point once the rollout has
-// ended. A failure is said in the rollout's message, never fails the rollout.
-func (e *Engine) releasePins(ctx context.Context, r *Rollout) {
-	rel, ok := e.Node.(Releaser)
-	if !ok {
-		return
-	}
-	ctx = context.WithoutCancel(ctx)
-	var failed []string
+// releasePins lets go of the pinned restore points once the rollout has ended.
+// With keepChanged, a node that was changed and not rolled back (or whose rollback
+// is unfinished) keeps its pin: it can still be rolled back, and that rollback needs
+// the point. A failure is said in the rollout's message, never fails the rollout.
+func (e *Engine) releasePins(ctx context.Context, r *Rollout, keepChanged bool) {
 	for i := range r.Nodes {
 		ns := &r.Nodes[i]
-		if ns.Restore == nil {
+		if keepChanged && (ns.Changed || rollbackUnfinished(ns)) && !ns.RolledBack {
 			continue
 		}
-		if err := rel.ReleaseRestorePoints(ctx, ns.Step.Node, ns.Restore); err != nil {
-			failed = append(failed, fmt.Sprintf("%s (%v)", ns.Step.Node, err))
-		}
+		e.releaseNode(ctx, r, ns)
 	}
-	if len(failed) > 0 {
-		r.Message = strings.TrimSpace(r.Message + " The restore points on " + strings.Join(failed, ", ") + " could not be released and stay pinned.")
+}
+
+// releaseNode lets go of one node's pinned restore point, best effort.
+func (e *Engine) releaseNode(ctx context.Context, r *Rollout, ns *NodeState) {
+	rel, ok := e.Node.(Releaser)
+	if !ok || ns.Restore == nil {
+		return
+	}
+	if err := rel.ReleaseRestorePoints(context.WithoutCancel(ctx), ns.Step.Node, ns.Restore); err != nil {
+		r.Message = strings.TrimSpace(r.Message + fmt.Sprintf(" The restore point on %s (%v) could not be released and stays pinned.", ns.Step.Node, err))
 	}
 }
 
@@ -474,7 +476,9 @@ func (e *Engine) Abort(ctx context.Context, id string) error {
 		}
 	}
 	r.Status = StatusAborted
-	e.releasePins(ctx, r)
+	// A rollback is still allowed after an abort: a node that was changed and not
+	// rolled back keeps its pin until its rollback finishes.
+	e.releasePins(ctx, r, true)
 	return e.Store.Save(r)
 }
 
@@ -572,6 +576,7 @@ func (e *Engine) rollbackLocked(ctx context.Context, r *Rollout, ns *NodeState) 
 		return err
 	}
 	ns.RolledBack, ns.Changed, ns.Err, ns.RollbackDone = true, false, "", nil
+	e.releaseNode(ctx, r, ns) // the point has done its job
 	return nil
 }
 

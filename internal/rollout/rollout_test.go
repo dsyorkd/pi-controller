@@ -650,12 +650,12 @@ func TestPinsAreReleasedWhenTheRolloutEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	r2, _ := st2.Load("r1")
-	if r2.Status != StatusDone || !strings.Contains(r2.Message, "stay pinned") {
+	if r2.Status != StatusDone || !strings.Contains(r2.Message, "stays pinned") {
 		t.Fatalf("%s %q", r2.Status, r2.Message)
 	}
 	_ = st
-	// aborted: the nodes that were saved are released, the ones never reached are not
-	e3, f3, _ := setup(t, "w1", "s1")
+	// aborted after a node was changed: its pin stays, because a rollback is still allowed
+	e3, f3, st3 := setup(t, "w1", "s1")
 	f3.failOn = "pkgs w1"
 	e3.Node = releaser{fake: f3}
 	if err := e3.Run(context.Background(), "r1"); err == nil {
@@ -667,7 +667,54 @@ func TestPinsAreReleasedWhenTheRolloutEnds(t *testing.T) {
 	if err := e3.Abort(context.Background(), "r1"); err != nil {
 		t.Fatal(err)
 	}
-	if index(f3.calls(), "release w1") < 0 || index(f3.calls(), "release s1") >= 0 {
-		t.Fatalf("calls %v", f3.calls())
+	if index(f3.calls(), "release w1") >= 0 {
+		t.Fatalf("a changed node lost its pin on abort: %v", f3.calls())
+	}
+	// its rollback after the abort finishes: now the pin is released
+	if err := e3.Rollback(context.Background(), "r1", "w1", false); err != nil {
+		t.Fatal(err)
+	}
+	if index(f3.calls(), "release w1") < 0 {
+		t.Fatalf("pin kept after the rollback finished: %v", f3.calls())
+	}
+	_ = st3
+	// aborted before anything was changed: the saved point is released at once
+	e4, f4, _ := setup(t, "w1", "s1")
+	f4.failOn = "maint-on w1"
+	e4.Node = releaser{fake: f4}
+	if err := e4.Run(context.Background(), "r1"); err == nil {
+		t.Fatal("expected a pause")
+	}
+	if err := e4.Abort(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if index(f4.calls(), "release w1") < 0 || index(f4.calls(), "release s1") >= 0 {
+		t.Fatalf("calls %v", f4.calls())
+	}
+}
+
+// A rollback that started and did not finish keeps its pin through an abort; the retry that finishes releases it.
+func TestUnfinishedRollbackKeepsItsPinThroughAnAbort(t *testing.T) {
+	e, f, _ := setup(t, "w1")
+	f.failOn = "pkgs w1"
+	e.Node = releaser{fake: f}
+	if err := e.Run(context.Background(), "r1"); err == nil {
+		t.Fatal("expected a pause")
+	}
+	f.failOn = "undo-pkgs w1"
+	if err := e.Rollback(context.Background(), "r1", "w1", false); err == nil {
+		t.Fatal("expected the rollback to fail")
+	}
+	if err := e.Abort(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if index(f.calls(), "release w1") >= 0 {
+		t.Fatalf("pin released with a rollback unfinished: %v", f.calls())
+	}
+	if err := e.Rollback(context.Background(), "r1", "w1", false); err != nil {
+		t.Fatal(err)
+	}
+	if index(f.calls(), "release w1") < 0 {
+		t.Fatalf("pin kept after the rollback finished: %v", f.calls())
 	}
 }
