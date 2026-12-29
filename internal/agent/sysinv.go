@@ -192,6 +192,7 @@ func collectInventory(ctx context.Context, e sysEnv) *pb.GetSystemInventoryRespo
 		resp.Updates = ups
 		resp.Restart = collectRestart(ctx, e, resp.PackageManager)
 	}
+	resp.BootFallback = collectBootFallback(ctx, e)
 	return resp
 }
 

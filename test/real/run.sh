@@ -66,7 +66,7 @@ for s in "$@"; do
   fi
   # Putting a package back to its old version was proven with the node's own package manager, or it was not tested at all
   case "$s" in
-    packages|packages-debian) tt="TestRealPackageRestoreWithApt TestRealUpdateKindsWithApt" ;;
+    packages|packages-debian) tt="TestRealPackageRestoreWithApt TestRealUpdateKindsWithApt TestRealFatTopNamesAgainstMkfsVfat" ;;
     packages-rocky) tt="TestRealPackageRestoreWithDnf TestRealUpdateKindsWithDnf" ;;
     *) tt= ;;
   esac
