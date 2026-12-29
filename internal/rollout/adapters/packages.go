@@ -61,6 +61,43 @@ type Packages struct {
 	// before anything is changed.
 	K3s       K3sAgent
 	TargetK3s string
+	// NodeVersion reads the version the node's kubelet reports. When set, a K3s
+	// upgrade or rollback only counts once the node reports the wanted version: a
+	// node that has not noticed its own restart still shows the old one, and still
+	// shows Ready. VersionTimeout bounds the wait (default 10 minutes).
+	NodeVersion    func(ctx context.Context, node string) (string, error)
+	VersionTimeout time.Duration
+}
+
+// waitVersion waits until the node reports the version. Errors reading it are
+// retried until the timeout: the API may be briefly unreachable while the node restarts.
+func (p *Packages) waitVersion(ctx context.Context, node, want string) error {
+	if p.NodeVersion == nil || want == "" {
+		return nil
+	}
+	timeout := p.VersionTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	last := "no answer yet"
+	for {
+		v, err := p.NodeVersion(ctx, node)
+		switch {
+		case err == nil && v == want:
+			return nil
+		case err == nil:
+			last = "reports " + v
+		default:
+			last = err.Error()
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s did not report K3s %s in time (%s)", node, want, last)
+		case <-time.After(p.poll()):
+		}
+	}
 }
 
 func (p *Packages) poll() time.Duration {
@@ -169,7 +206,10 @@ func (p *Packages) UpgradeK3s(ctx context.Context, node string) error {
 	if err != nil {
 		return err
 	}
-	return p.K3s.UpgradeK3s(ctx, n, p.TargetK3s)
+	if err := p.K3s.UpgradeK3s(ctx, n, p.TargetK3s); err != nil {
+		return err
+	}
+	return p.waitVersion(ctx, node, p.TargetK3s)
 }
 
 // RollbackK3s puts the saved K3s binary back. A restore point without one is an error.
@@ -184,7 +224,10 @@ func (p *Packages) RollbackK3s(ctx context.Context, node string, rp *rollout.Res
 	if err != nil {
 		return err
 	}
-	return p.K3s.RollbackK3s(ctx, n, rp.K3sRef)
+	if err := p.K3s.RollbackK3s(ctx, n, rp.K3sRef); err != nil {
+		return err
+	}
+	return p.waitVersion(ctx, node, rp.K3sVersion)
 }
 
 // UpgradePackages runs the upgrade and waits for the job to end.

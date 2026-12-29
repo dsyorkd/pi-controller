@@ -127,7 +127,7 @@ func (s *AgentService) GetEtcdHealth(ctx context.Context, _ *pb.GetEtcdHealthReq
 // k3sUpgrade runs one K3s upgrade step at a time on this node.
 var k3sUpgradeMu sync.Mutex
 
-func k3sUpgradeStep(run func(u *k3sUpgrader) error) error {
+func k3sUpgradeStep(run func(u *K3sUpgrader) error) error {
 	end, err := beginInstaller()
 	if err != nil {
 		return status.Error(codes.Unavailable, err.Error())
@@ -144,7 +144,7 @@ func k3sUpgradeStep(run func(u *k3sUpgrader) error) error {
 // SaveK3SRestorePoint saves the running K3s binary and datastore.
 func (s *AgentService) SaveK3SRestorePoint(ctx context.Context, req *pb.SaveK3SRestorePointRequest) (*pb.K3SRestorePoint, error) {
 	var rp *K3sRestore
-	err := k3sUpgradeStep(func(u *k3sUpgrader) (err error) { rp, err = u.Save(ctx, req.GetRestoreId()); return })
+	err := k3sUpgradeStep(func(u *K3sUpgrader) (err error) { rp, err = u.Save(ctx, req.GetRestoreId()); return })
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +153,7 @@ func (s *AgentService) SaveK3SRestorePoint(ctx context.Context, req *pb.SaveK3SR
 
 // UpgradeK3S swaps in a K3s release and restarts the service.
 func (s *AgentService) UpgradeK3S(ctx context.Context, req *pb.UpgradeK3SRequest) (*pb.UpgradeK3SResponse, error) {
-	err := k3sUpgradeStep(func(u *k3sUpgrader) error { return u.Upgrade(ctx, req.GetVersion()) })
+	err := k3sUpgradeStep(func(u *K3sUpgrader) error { return u.Upgrade(ctx, req.GetVersion()) })
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +162,7 @@ func (s *AgentService) UpgradeK3S(ctx context.Context, req *pb.UpgradeK3SRequest
 
 // RollbackK3S puts the saved K3s binary back and restarts the service.
 func (s *AgentService) RollbackK3S(ctx context.Context, req *pb.RollbackK3SRequest) (*pb.RollbackK3SResponse, error) {
-	err := k3sUpgradeStep(func(u *k3sUpgrader) error { return u.Rollback(ctx, req.GetRestoreId()) })
+	err := k3sUpgradeStep(func(u *K3sUpgrader) error { return u.Rollback(ctx, req.GetRestoreId()) })
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +172,7 @@ func (s *AgentService) RollbackK3S(ctx context.Context, req *pb.RollbackK3SReque
 // PinK3SRestorePoint keeps a K3s restore point from being cleaned up.
 func (s *AgentService) PinK3SRestorePoint(_ context.Context, req *pb.PinK3SRestorePointRequest) (*pb.K3SRestorePoint, error) {
 	var rp *K3sRestore
-	err := k3sUpgradeStep(func(u *k3sUpgrader) (err error) { rp, err = u.Pin(req.GetRestoreId(), req.GetHolder()); return })
+	err := k3sUpgradeStep(func(u *K3sUpgrader) (err error) { rp, err = u.Pin(req.GetRestoreId(), req.GetHolder()); return })
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +182,7 @@ func (s *AgentService) PinK3SRestorePoint(_ context.Context, req *pb.PinK3SResto
 // UnpinK3SRestorePoint lets a K3s restore point be cleaned up again.
 func (s *AgentService) UnpinK3SRestorePoint(_ context.Context, req *pb.UnpinK3SRestorePointRequest) (*pb.K3SRestorePoint, error) {
 	var rp *K3sRestore
-	err := k3sUpgradeStep(func(u *k3sUpgrader) (err error) { rp, err = u.Unpin(req.GetRestoreId()); return })
+	err := k3sUpgradeStep(func(u *K3sUpgrader) (err error) { rp, err = u.Unpin(req.GetRestoreId()); return })
 	if err != nil {
 		return nil, err
 	}

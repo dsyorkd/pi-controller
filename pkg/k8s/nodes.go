@@ -146,6 +146,17 @@ func (c *Client) NodeNotReady(ctx context.Context, nodeName string) (bool, error
 	return true, nil
 }
 
+// NodeKubeletVersion is the version the node's kubelet last reported (for K3s, the
+// K3s version, e.g. v1.34.13+k3s1). It is how a restart onto a new binary is told
+// from a node that has not noticed its own restart yet.
+func (c *Client) NodeKubeletVersion(ctx context.Context, nodeName string) (string, error) {
+	n, err := c.clientset.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("get node %s: %w", nodeName, err)
+	}
+	return n.Status.NodeInfo.KubeletVersion, nil
+}
+
 // NodeExists reports whether Kubernetes still has a Node object called nodeName.
 func (c *Client) NodeExists(ctx context.Context, nodeName string) (bool, error) {
 	_, err := c.clientset.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})

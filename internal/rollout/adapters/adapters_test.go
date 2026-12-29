@@ -623,3 +623,42 @@ func TestRestorePointsArePinnedByTheRollout(t *testing.T) {
 		t.Fatal("unpinned K3s point accepted")
 	}
 }
+
+// A node that has not noticed its own restart still reports the old version and Ready:
+// an upgrade or rollback only counts once the node reports the wanted one.
+func TestK3sStepsWaitForTheNodeToReportTheVersion(t *testing.T) {
+	ctx := context.Background()
+	k := &fakeK3s{running: "v1.34.1+k3s1"}
+	p := pkK3s(&fakeAgent{rp: goodRP()}, k)
+	p.Poll = time.Millisecond
+	var reads int
+	reports := []string{"v1.34.1+k3s1", "v1.34.1+k3s1", "", "v1.34.2+k3s1"} // old, old, API unreachable, new
+	p.NodeVersion = func(context.Context, string) (string, error) {
+		v := reports[min(reads, len(reports)-1)]
+		reads++
+		if v == "" {
+			return "", errors.New("api unreachable")
+		}
+		return v, nil
+	}
+	if err := p.UpgradeK3s(ctx, "s1"); err != nil || reads != 4 {
+		t.Fatalf("err %v after %d reads", err, reads)
+	}
+	// rollback waits for the saved version
+	reads, reports = 0, []string{"v1.34.2+k3s1", "v1.34.1+k3s1"}
+	rp := &rollout.RestorePoint{K3sBinary: true, K3sRef: "r1", K3sVersion: "v1.34.1+k3s1"}
+	if err := p.RollbackK3s(ctx, "s1", rp); err != nil || reads != 2 {
+		t.Fatalf("err %v after %d reads", err, reads)
+	}
+	// a node that never reports it: the step fails, naming what it saw
+	p.VersionTimeout = 20 * time.Millisecond
+	p.NodeVersion = func(context.Context, string) (string, error) { return "v1.34.1+k3s1", nil }
+	if err := p.UpgradeK3s(ctx, "s1"); err == nil || !strings.Contains(err.Error(), "v1.34.1+k3s1") {
+		t.Fatalf("err %v", err)
+	}
+	// without a way to read it, nothing is waited for (as before)
+	p.NodeVersion = nil
+	if err := p.UpgradeK3s(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+}

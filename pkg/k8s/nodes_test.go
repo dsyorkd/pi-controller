@@ -232,3 +232,14 @@ func TestListServerNodes_ReturnsOnlyServersWithTheirAddressAndReadiness(t *testi
 	assert.False(t, byName["s2"].Ready, "unknown is not ready")
 	assert.Equal(t, since.Time, byName["s2"].ReadySince)
 }
+
+func TestNodeKubeletVersion_IsWhatTheKubeletReported(t *testing.T) {
+	cs := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "s1"},
+		Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{KubeletVersion: "v1.34.13+k3s1"}}})
+	c := NewClientWithClientset(cs, nil, logrus.New())
+	v, err := c.NodeKubeletVersion(context.Background(), "s1")
+	require.NoError(t, err)
+	assert.Equal(t, "v1.34.13+k3s1", v)
+	_, err = c.NodeKubeletVersion(context.Background(), "missing")
+	assert.Error(t, err)
+}
