@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -51,6 +53,7 @@ type restoreEntry struct {
 	File   string `json:"file,omitempty"` // the saved package, relative to the restore point's folder
 	Repo   bool   `json:"repo,omitempty"` // the old version was still in the repository when this was saved
 	Bytes  int64  `json:"bytes,omitempty"`
+	Sum    string `json:"sha256,omitempty"` // SHA-256 of the saved file, checked again before it is installed
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -305,6 +308,9 @@ func copyFile(src, dst string) (int64, error) {
 		return 0, err
 	}
 	n, err := io.Copy(out, in)
+	if err == nil {
+		err = out.Sync()
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
@@ -314,48 +320,171 @@ func copyFile(src, dst string) (int64, error) {
 	return n, err
 }
 
+// fileSum is the SHA-256 and size of a file, and makes sure its data is on disk.
+func fileSum(p string) (sum string, size int64, err error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	size, err = io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	if err = f.Sync(); err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), size, nil
+}
+
+// printedSize reads the size a repository gives for a package from "apt-get download --print-uris", whose line is
+// 'uri' file size hash. It is 0 when the line cannot be read.
+func printedSize(out []byte, wantName string) int64 {
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 3 && strings.HasPrefix(f[0], "'") && strings.HasSuffix(f[1], ".deb") && strings.HasPrefix(f[1], wantName+"_") {
+			if n, err := strconv.ParseInt(f[2], 10, 64); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// roomFor checks that size more bytes fit under the restore point's limit and leave the margin free on the disk.
+func roomFor(e sysEnv, dir string, used, size int64) string {
+	if used+size > maxRestoreBytes {
+		return "the restore point would grow past its size limit"
+	}
+	if free, err := freeBytes(e, dir); err != nil || free < size+restoreMargin {
+		return "there is not enough free disk space to keep a copy"
+	}
+	return ""
+}
+
 // keepOldPackage puts a copy of the installed package in the restore point's folder where one can be had: from the
-// package cache, or downloaded (the repository may no longer have it). It returns the file name and size, or why not.
-func keepOldPackage(ctx context.Context, e sysEnv, dir, name string, f pkgFact, used int64, repo bool) (file string, size int64, reason string) {
+// package cache, or downloaded (the repository may no longer have it). The size is known before anything is
+// copied or downloaded, the free space is checked again afterwards, and the file is synced to disk. It returns the
+// file name, size and SHA-256, or why nothing was kept.
+func keepOldPackage(ctx context.Context, e sysEnv, dir, name string, f pkgFact, used int64, repo bool) (file string, size int64, sum, reason string) {
 	if !archPattern.MatchString(f.arch) {
-		return "", 0, "its architecture could not be read"
+		return "", 0, "", "its architecture could not be read"
 	}
 	file = aptFileName(name, f.version, f.arch)
 	dst := filepath.Join(dir, file)
 	if src := cachedDeb(e, name, f); src != "" {
-		if fi, err := os.Stat(e.fs.path(src)); err == nil && used+fi.Size() > maxRestoreBytes {
-			return "", 0, "the restore point would grow past its size limit"
+		fi, err := os.Stat(e.fs.path(src))
+		if err != nil {
+			return "", 0, "", "the cached package could not be read"
 		}
-		if free, err := freeBytes(e, dir); err == nil {
-			if fi, serr := os.Stat(e.fs.path(src)); serr == nil && free < fi.Size()+restoreMargin {
-				return "", 0, "there is not enough free disk space to keep a copy"
+		if why := roomFor(e, dir, used, fi.Size()); why != "" {
+			return "", 0, "", why
+		}
+		if _, err := copyFile(e.fs.path(src), dst); err != nil {
+			return "", 0, "", "the copy failed: " + err.Error()
+		}
+	} else {
+		if !repo {
+			return "", 0, "", "the old version is not in the package cache or the repository"
+		}
+		// The repository says how big the package is before it is downloaded.
+		out, err := e.run(ctx, "apt-get", "download", "--print-uris", name+"="+f.version)
+		want := printedSize(out, name)
+		if err != nil || want == 0 {
+			return "", 0, "", "the size of the old package could not be found, so it was not downloaded"
+		}
+		if why := roomFor(e, dir, used, want); why != "" {
+			return "", 0, "", why
+		}
+		out, err = e.run(ctx, "sh", "-c", `cd "$1" && exec apt-get download "$2"`, "sh", dir, name+"="+f.version)
+		if err != nil {
+			_ = os.Remove(dst)
+			return "", 0, "", "it could not be downloaded: " + firstLine(string(out), err)
+		}
+		if fi, err := os.Stat(dst); err != nil || fi.Size() != want {
+			_ = os.Remove(dst)
+			return "", 0, "", "the download is not the size the repository gave"
+		}
+	}
+	sum, size, err := fileSum(dst)
+	if err == nil {
+		err = syncDir(dir)
+	}
+	if err != nil {
+		_ = os.Remove(dst)
+		return "", 0, "", "the copy could not be written to disk: " + err.Error()
+	}
+	// The disk may have filled while the copy was made: look again, and give the copy up rather than leave no room.
+	if free, ferr := freeBytes(e, dir); ferr != nil || free < restoreMargin {
+		_ = os.Remove(dst)
+		return "", 0, "", "the disk would be left too full"
+	}
+	if used+size > maxRestoreBytes {
+		_ = os.Remove(dst)
+		return "", 0, "", "the restore point would grow past its size limit"
+	}
+	return file, size, sum, ""
+}
+
+// savedFileProblem checks a kept package before it is given to the package manager as root: its size and SHA-256
+// are those written down when it was saved, and the package inside is the one, at the version and architecture,
+// that the restore point says. It returns what is wrong, or "".
+func savedFileProblem(ctx context.Context, e sysEnv, mgr, p string, en restoreEntry) string {
+	fi, err := os.Stat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		return "the saved package file is gone"
+	}
+	if en.Sum == "" || en.Bytes <= 0 {
+		return "the saved package has no recorded size and checksum"
+	}
+	if fi.Size() != en.Bytes {
+		return fmt.Sprintf("the saved package is %d bytes, not the %d bytes that were saved", fi.Size(), en.Bytes)
+	}
+	sum, _, err := fileSum(p)
+	if err != nil || sum != en.Sum {
+		return "the saved package does not match its checksum"
+	}
+	var args []string
+	var tool string
+	switch mgr {
+	case "apt":
+		tool, args = "dpkg-deb", []string{"-f", p, "Package", "Version", "Architecture"}
+	case "dnf":
+		tool, args = "rpm", []string{"-qp", "--qf", "%{NAME}\n%{VERSION}-%{RELEASE}\n%{ARCH}\n", p}
+	default:
+		return "restore points are not supported with " + mgr
+	}
+	if !e.has(tool) {
+		return tool + " is not installed, so the saved package cannot be checked"
+	}
+	out, err := e.run(ctx, tool, args...)
+	if err != nil {
+		return "the saved package could not be read: " + firstLine(string(out), err)
+	}
+	var name, version, arch string
+	if mgr == "apt" {
+		for _, line := range strings.Split(string(out), "\n") {
+			k, v, ok := strings.Cut(line, ": ")
+			if !ok {
+				continue
+			}
+			switch k {
+			case "Package":
+				name = strings.TrimSpace(v)
+			case "Version":
+				version = strings.TrimSpace(v)
+			case "Architecture":
+				arch = strings.TrimSpace(v)
 			}
 		}
-		n, err := copyFile(e.fs.path(src), dst)
-		if err != nil {
-			return "", 0, "the copy failed: " + err.Error()
-		}
-		return file, n, ""
+	} else if f := strings.Split(strings.TrimSpace(string(out)), "\n"); len(f) == 3 {
+		name, version, arch = f[0], f[1], f[2]
 	}
-	if !repo {
-		return "", 0, "the old version is not in the package cache or the repository"
+	if name != en.Name || version != en.Old || (en.Arch != "" && arch != en.Arch && arch != "all" && arch != "noarch") {
+		return fmt.Sprintf("the saved package is %s %s (%s), not %s %s (%s)", name, version, arch, en.Name, en.Old, en.Arch)
 	}
-	if free, err := freeBytes(e, dir); err != nil || free < restoreMargin+(64<<20) {
-		return "", 0, "there is not enough free disk space to download a copy"
-	}
-	out, err := e.run(ctx, "sh", "-c", `cd "$1" && exec apt-get download "$2"`, "sh", dir, name+"="+f.version)
-	if err != nil {
-		return "", 0, "it could not be downloaded: " + firstLine(string(out), err)
-	}
-	fi, err := os.Stat(dst)
-	if err != nil {
-		return "", 0, "the download did not leave the expected file"
-	}
-	if used+fi.Size() > maxRestoreBytes {
-		_ = os.Remove(dst)
-		return "", 0, "the restore point would grow past its size limit"
-	}
-	return file, fi.Size(), ""
+	return ""
 }
 
 // dnfHistoryID is the id of the newest transaction in dnf's history, or "".
@@ -405,12 +534,9 @@ func saveRestorePoint(ctx context.Context, e sysEnv, names []string) (*pb.Restor
 		}
 		en := restoreEntry{Name: n, Old: f.version, New: newer[n], Arch: f.arch, Repo: repo[n+"="+f.version]}
 		if mgr == "apt" {
-			file, size, reason := keepOldPackage(ctx, e, dir, n, f, used, en.Repo)
-			en.File, en.Bytes, en.Reason = file, size, reason
+			file, size, sum, reason := keepOldPackage(ctx, e, dir, n, f, used, en.Repo)
+			en.File, en.Bytes, en.Sum, en.Reason = file, size, sum, reason
 			used += size
-			if en.File == "" && en.Repo {
-				en.Reason = "" // not kept here, but the repository still has it
-			}
 		} else if !en.Repo {
 			en.Reason = "the old version is no longer in the repository"
 		}
@@ -432,8 +558,8 @@ func saveRestorePoint(ctx context.Context, e sysEnv, names []string) (*pb.Restor
 		case en.File != "":
 			re.Saved, re.Source = true, "file"
 		case en.Repo:
+			// No copy was kept (the reason is given), but the repository still has the old version.
 			re.Saved, re.Source = true, "repo"
-			re.NotSavedReason = ""
 		}
 		res.Entries = append(res.Entries, re)
 	}
@@ -451,7 +577,7 @@ func pruneRestorePoints(e sysEnv, keep int) {
 
 // restoreTokens turns the names to put back into what the package manager is given: a saved package file where one
 // is kept, otherwise the name with the old version. It refuses a name the restore point does not hold.
-func restoreTokens(e sysEnv, mgr, ref string, names []string) ([]string, error) {
+func restoreTokens(ctx context.Context, e sysEnv, mgr, ref string, names []string) ([]string, error) {
 	if ok, why := restoreSupport(mgr); !ok {
 		return nil, status.Error(codes.FailedPrecondition, why)
 	}
@@ -487,8 +613,9 @@ func restoreTokens(e sysEnv, mgr, ref string, names []string) ([]string, error) 
 		switch {
 		case en.File != "":
 			p := filepath.Join(restoreDir(e), ref, en.File)
-			if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
-				return nil, status.Errorf(codes.FailedPrecondition, "the saved package file of %s is gone", n)
+			// A saved file is installed as root, so it is checked first, and one bad file refuses the whole request.
+			if why := savedFileProblem(ctx, e, mgr, p, en); why != "" {
+				return nil, status.Errorf(codes.FailedPrecondition, "%s: %s, so nothing was put back", n, why)
 			}
 			tokens = append(tokens, path.Join(restoreDirDefault, ref, en.File)) // the path as the package manager sees it
 		case !en.Repo:

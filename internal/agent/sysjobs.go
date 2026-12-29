@@ -438,9 +438,9 @@ func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs [
 
 // jobCommand is the command and its dry run for an action. For "downgrade" the names are turned into what the
 // package manager is given (saved package files, or name and old version) from the restore point ref.
-func jobCommand(e sysEnv, mgr, action string, pkgs []string, ref string) (argv, sim []string, err error) {
+func jobCommand(ctx context.Context, e sysEnv, mgr, action string, pkgs []string, ref string) (argv, sim []string, err error) {
 	if action == "downgrade" {
-		if pkgs, err = restoreTokens(e, mgr, ref, pkgs); err != nil {
+		if pkgs, err = restoreTokens(ctx, e, mgr, ref, pkgs); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -454,7 +454,7 @@ func (j *packageJobs) startFrom(ctx context.Context, e sysEnv, action string, pk
 		return "", err
 	}
 	mgr := detectPackageManager(e.has)
-	argv, sim, err := jobCommand(e, mgr, action, pkgs, ref)
+	argv, sim, err := jobCommand(ctx, e, mgr, action, pkgs, ref)
 	if err != nil {
 		return "", err
 	}
@@ -754,7 +754,7 @@ func (j *packageJobs) previewFrom(ctx context.Context, e sysEnv, action string, 
 		return nil, err
 	}
 	mgr := detectPackageManager(e.has)
-	_, sim, err := jobCommand(e, mgr, action, pkgs, ref)
+	_, sim, err := jobCommand(ctx, e, mgr, action, pkgs, ref)
 	if err != nil {
 		return nil, err
 	}

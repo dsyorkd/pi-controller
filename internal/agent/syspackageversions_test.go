@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -27,11 +28,15 @@ type pkgNode struct {
 	answ map[string]string // command prefix -> output
 	fail map[string]bool
 	free int64
+	// lowAfterDownload, when set, is the free space reported once a package has been downloaded.
+	lowAfterDownload int64
+	meta             map[string]string // dpkg-deb -f answers by file base name, to make a file say it is another package
+	size             map[string]int64  // the size apt-get download --print-uris gives, by "name=version"
 }
 
 func newPkgNode(t *testing.T, bins ...string) *pkgNode {
-	n := &pkgNode{answ: map[string]string{}, fail: map[string]bool{}, free: 10 << 30}
-	n.sysEnv = fakeEnv(t, append([]string{"apt-get", "dpkg-query", "apt-cache"}, bins...), nil)
+	n := &pkgNode{answ: map[string]string{}, fail: map[string]bool{}, free: 10 << 30, meta: map[string]string{}, size: map[string]int64{}}
+	n.sysEnv = fakeEnv(t, append([]string{"apt-get", "dpkg-query", "apt-cache", "dpkg-deb"}, bins...), nil)
 	n.statfs = func(string) (int64, int64, int64, error) { return 100 << 30, 0, n.free, nil }
 	n.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		key := strings.Join(append([]string{name}, args...), " ")
@@ -43,10 +48,31 @@ func newPkgNode(t *testing.T, bins ...string) *pkgNode {
 				return []byte("E: failed"), errors.New("exit 100")
 			}
 		}
+		if name == "apt-get" && len(args) == 3 && args[0] == "download" && args[1] == "--print-uris" {
+			nv := strings.SplitN(args[2], "=", 2)
+			sz := n.size[args[2]]
+			if sz == 0 {
+				sz = int64(len("deb of " + args[2]))
+			}
+			return []byte(fmt.Sprintf("'file:///repo/%s' %s %d SHA256:abc\n", aptFileName(nv[0], nv[1], "arm64"), aptFileName(nv[0], nv[1], "arm64"), sz)), nil
+		}
+		if name == "dpkg-deb" && len(args) >= 2 && args[0] == "-f" {
+			base := filepath.Base(args[1])
+			if m, ok := n.meta[base]; ok {
+				return []byte(m), nil
+			}
+			parts := strings.Split(strings.TrimSuffix(base, ".deb"), "_")
+			if len(parts) == 3 {
+				return []byte("Package: " + parts[0] + "\nVersion: " + strings.ReplaceAll(parts[1], "%3a", ":") + "\nArchitecture: " + parts[2] + "\n"), nil
+			}
+		}
 		if name == "sh" && len(args) >= 5 && strings.Contains(args[1], "apt-get download") {
 			// "apt-get download name=version" leaves the .deb in the folder it was started in
 			nv := strings.SplitN(args[4], "=", 2)
 			_ = os.WriteFile(filepath.Join(args[3], aptFileName(nv[0], nv[1], "arm64")), []byte("deb of "+args[4]), 0o600)
+			if n.lowAfterDownload > 0 {
+				n.free = n.lowAfterDownload
+			}
 			return nil, nil
 		}
 		for p, out := range n.answ {
@@ -235,25 +261,25 @@ func TestGoingBackUsesTheSavedFileOtherwiseTheNameAndOldVersion(t *testing.T) {
 	n := aptPkgNode(t)
 	rp, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"libfoo1", "curl"})
 	require.NoError(t, err)
-	tokens, err := restoreTokens(n.sysEnv, "apt", rp.Ref, []string{"libfoo1", "curl"})
+	tokens, err := restoreTokens(context.Background(), n.sysEnv, "apt", rp.Ref, []string{"libfoo1", "curl"})
 	require.NoError(t, err)
 	assert.Equal(t, path.Join(restoreDirDefault, rp.Ref, aptFileName("libfoo1", "1.9", "arm64")), tokens[0])
 	assert.Equal(t, path.Join(restoreDirDefault, rp.Ref, aptFileName("curl", "7.88.1", "arm64")), tokens[1])
 
 	// A package whose file was lost is fetched by name and version while the repository has it; otherwise it is refused.
 	require.NoError(t, os.Remove(filepath.Join(n.fs.root, restoreDirDefault, rp.Ref, aptFileName("curl", "7.88.1", "arm64"))))
-	_, err = restoreTokens(n.sysEnv, "apt", rp.Ref, []string{"curl"})
+	_, err = restoreTokens(context.Background(), n.sysEnv, "apt", rp.Ref, []string{"curl"})
 	assert.Equal(t, codes.FailedPrecondition, code(err), "the saved file is gone")
 
-	_, err = restoreTokens(n.sysEnv, "apt", rp.Ref, []string{"wget"})
+	_, err = restoreTokens(context.Background(), n.sysEnv, "apt", rp.Ref, []string{"wget"})
 	assert.Equal(t, codes.NotFound, code(err))
-	_, err = restoreTokens(n.sysEnv, "apt", "rp-1-1", []string{"curl"})
+	_, err = restoreTokens(context.Background(), n.sysEnv, "apt", "rp-1-1", []string{"curl"})
 	assert.Equal(t, codes.NotFound, code(err))
 	for _, bad := range []string{"", "../etc", "rp-1", "rp-1-1/../../x"} {
-		_, err = restoreTokens(n.sysEnv, "apt", bad, []string{"curl"})
+		_, err = restoreTokens(context.Background(), n.sysEnv, "apt", bad, []string{"curl"})
 		assert.Equal(t, codes.InvalidArgument, code(err), bad)
 	}
-	_, err = restoreTokens(n.sysEnv, "dnf", rp.Ref, []string{"libfoo1"})
+	_, err = restoreTokens(context.Background(), n.sysEnv, "dnf", rp.Ref, []string{"libfoo1"})
 	assert.Equal(t, codes.FailedPrecondition, code(err), "a restore point made with apt is not used with dnf")
 }
 
@@ -344,7 +370,133 @@ func TestDnfVersionsAndRestorePointUseTheHistoryAndTheRepository(t *testing.T) {
 	m := manifests(n.sysEnv)
 	require.Len(t, m, 1)
 	assert.Equal(t, "42", m[0].HistoryID)
-	tokens, err := restoreTokens(n.sysEnv, "dnf", rp.Ref, []string{"curl"})
+	tokens, err := restoreTokens(context.Background(), n.sysEnv, "dnf", rp.Ref, []string{"curl"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"curl-7.88.1-2.fc40"}, tokens)
+}
+
+// savedPackage saves a restore point of libfoo1 (from the package cache) and curl (downloaded) and returns it.
+func savedPackages(t *testing.T, n *pkgNode) (ref string) {
+	rp, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"libfoo1", "curl"})
+	require.NoError(t, err)
+	return rp.Ref
+}
+
+func TestASavedPackageThatWasCutShortOrChangedIsNotInstalledAsRoot(t *testing.T) {
+	for name, damage := range map[string]func(p string){
+		"cut down to five bytes": func(p string) { require.NoError(t, os.WriteFile(p, []byte("12345"), 0o600)) },
+		"same size, other bytes": func(p string) {
+			b, err := os.ReadFile(p)
+			require.NoError(t, err)
+			b[0] ^= 0xff
+			require.NoError(t, os.WriteFile(p, b, 0o600))
+		},
+		"gone": func(p string) { require.NoError(t, os.Remove(p)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := aptPkgNode(t)
+			ref := savedPackages(t, n)
+			// Both are fine on disk first; damage one of them.
+			_, err := restoreTokens(context.Background(), n.sysEnv, "apt", ref, []string{"libfoo1", "curl"})
+			require.NoError(t, err)
+			damage(filepath.Join(n.fs.root, restoreDirDefault, ref, aptFileName("libfoo1", "1.9", "arm64")))
+			_, err = restoreTokens(context.Background(), n.sysEnv, "apt", ref, []string{"curl", "libfoo1"})
+			require.Error(t, err, "one bad file refuses the whole request")
+			assert.Equal(t, codes.FailedPrecondition, code(err))
+			assert.Contains(t, err.Error(), "libfoo1")
+			assert.Contains(t, err.Error(), "nothing was put back")
+		})
+	}
+}
+
+func TestASavedPackageThatIsAnotherPackageOrVersionIsRefusedAndSoIsOneThatCannotBeChecked(t *testing.T) {
+	n := aptPkgNode(t)
+	ref := savedPackages(t, n)
+	base := aptFileName("libfoo1", "1.9", "arm64")
+	for name, meta := range map[string]string{
+		"another name":    "Package: evil\nVersion: 1.9\nArchitecture: arm64\n",
+		"another version": "Package: libfoo1\nVersion: 6.6.6\nArchitecture: arm64\n",
+		"another arch":    "Package: libfoo1\nVersion: 1.9\nArchitecture: amd64\n",
+	} {
+		n.meta[base] = meta
+		_, err := restoreTokens(context.Background(), n.sysEnv, "apt", ref, []string{"libfoo1"})
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "not libfoo1 1.9", name)
+	}
+	delete(n.meta, base)
+	_, err := restoreTokens(context.Background(), n.sysEnv, "apt", ref, []string{"libfoo1"})
+	require.NoError(t, err)
+
+	// Without the tool that reads a package, a saved file is not trusted.
+	has := n.has
+	n.has = func(b string) bool { return b != "dpkg-deb" && has(b) }
+	_, err = restoreTokens(context.Background(), n.sysEnv, "apt", ref, []string{"libfoo1"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "dpkg-deb is not installed")
+
+	// A restore point from before the checksum was kept is not trusted either.
+	n.has = has
+	m := manifests(n.sysEnv)[0]
+	for i := range m.Entries {
+		m.Entries[i].Sum = ""
+	}
+	b, err := json.Marshal(m)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(n.fs.root, restoreDirDefault, ref, "manifest.json"), b, 0o600))
+	_, err = restoreTokens(context.Background(), n.sysEnv, "apt", ref, []string{"libfoo1"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no recorded size and checksum")
+}
+
+func TestTheManifestRecordsEachSavedFilesSizeAndChecksum(t *testing.T) {
+	n := aptPkgNode(t)
+	ref := savedPackages(t, n)
+	for _, en := range manifests(n.sysEnv)[0].Entries {
+		if en.File == "" {
+			continue
+		}
+		sum, size, err := fileSum(filepath.Join(n.fs.root, restoreDirDefault, ref, en.File))
+		require.NoError(t, err)
+		assert.Equal(t, sum, en.Sum, en.Name)
+		assert.Equal(t, size, en.Bytes, en.Name)
+		assert.Len(t, en.Sum, 64)
+	}
+}
+
+func TestADownloadIsSizedFirstAndTheDiskIsLookedAtAgainAfterwards(t *testing.T) {
+	// A big package is not downloaded at all when it would pass the limit or leave too little room.
+	n := aptPkgNode(t)
+	n.size["curl=7.88.1"] = 900 << 20
+	n.free = 1 << 30 // room for 900 MiB would leave less than the margin
+	rp, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"curl"})
+	require.NoError(t, err)
+	require.Len(t, rp.Entries, 1)
+	assert.Equal(t, "repo", rp.Entries[0].Source, "no copy was kept; the repository still has the version")
+	assert.Contains(t, rp.Entries[0].NotSavedReason, "free disk space")
+	for _, c := range n.commands() {
+		assert.False(t, strings.HasPrefix(c, "sh -c"), "nothing was downloaded: %s", c)
+	}
+	n.size["curl=7.88.1"] = 2 << 30
+	n.free = 100 << 30
+	rp, err = saveRestorePoint(context.Background(), n.sysEnv, []string{"curl"})
+	require.NoError(t, err)
+	assert.Contains(t, rp.Entries[0].NotSavedReason, "size limit")
+
+	// A disk that fills while the package downloads: the copy is given up and removed.
+	n = aptPkgNode(t)
+	n.lowAfterDownload = 10 << 20
+	rp, err = saveRestorePoint(context.Background(), n.sysEnv, []string{"curl"})
+	require.NoError(t, err)
+	assert.Equal(t, "repo", rp.Entries[0].Source)
+	assert.Contains(t, rp.Entries[0].NotSavedReason, "too full")
+	_, err = os.Stat(filepath.Join(n.fs.root, restoreDirDefault, rp.Ref, aptFileName("curl", "7.88.1", "arm64")))
+	assert.True(t, errors.Is(err, os.ErrNotExist), "the half-made copy is not left behind")
+
+	// A download that is not the size the repository gave is not kept.
+	n = aptPkgNode(t)
+	n.size["curl=7.88.1"] = 4
+	rp, err = saveRestorePoint(context.Background(), n.sysEnv, []string{"curl"})
+	require.NoError(t, err)
+	assert.Equal(t, "repo", rp.Entries[0].Source)
+	assert.Contains(t, rp.Entries[0].NotSavedReason, "not the size")
 }
