@@ -32,8 +32,12 @@ func (m *memStore) Save(r *Rollout) error {
 func (m *memStore) Load(id string) (*Rollout, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	b, ok := m.data[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
 	var r Rollout
-	return &r, json.Unmarshal(m.data[id], &r)
+	return &r, json.Unmarshal(b, &r)
 }
 
 // fake implements Cluster, Node and Maintenance and records every call.
@@ -583,5 +587,32 @@ func TestPausedMessageSaysTheNodeStaysCordoned(t *testing.T) {
 	r, _ := st.Load("r1")
 	if !strings.Contains(r.Message, "stays cordoned") {
 		t.Fatalf("message %q", r.Message)
+	}
+}
+
+func TestRolloutActive(t *testing.T) {
+	st := &memStore{}
+	e := &Engine{Store: st}
+	ctx := context.Background()
+	if a, k := e.RolloutActive(ctx, "none"); a || k {
+		t.Fatalf("unknown rollout: active %v known %v", a, k)
+	}
+	for status, want := range map[Status]bool{StatusRunning: true, StatusPaused: true, StatusDone: false, StatusAborted: false} {
+		if err := st.Save(&Rollout{ID: "r", Status: status}); err != nil {
+			t.Fatal(err)
+		}
+		if a, k := e.RolloutActive(ctx, "r"); a != want || !k {
+			t.Fatalf("%s: active %v known %v", status, a, k)
+		}
+	}
+	// a record that cannot be read is not "gone": known stays false
+	st.data["bad"] = []byte("{")
+	if a, k := e.RolloutActive(ctx, "bad"); a || k {
+		t.Fatalf("unreadable: active %v known %v", a, k)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, k := e.RolloutActive(cctx, "r"); k {
+		t.Fatal("a cancelled call must not claim to know")
 	}
 }
