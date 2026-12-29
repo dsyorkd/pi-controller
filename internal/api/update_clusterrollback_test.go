@@ -112,3 +112,37 @@ func TestClusterRollbackOnlyOneRunsAtATimeAndAUpdateCannotTouchItsNodes(t *testi
 		return err == nil && r.MinorBack.Phase == rollout.MinorBackDone
 	}, 30*time.Second, 50*time.Millisecond)
 }
+
+// Several requests at the same moment: exactly one is accepted, and every other one is told 409 at once. It must not be
+// accepted with a 202 and then fail in the background.
+func TestClusterRollbackOfSeveralRequestsAtOnceAcceptsOnlyOne(t *testing.T) {
+	srv, _, agent := rolloutServer(t, minorUpdateDone(t))
+	agent.dsSnap = time.Now().Add(-time.Hour).Unix()
+	agent.dsHold, agent.dsRelease = "stop", make(chan struct{})
+	body := map[string]any{"cluster": "home", "snapshot_unix": agent.dsSnap}
+
+	const n = 8
+	codes := make(chan int, n)
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		go func() {
+			<-start
+			codes <- agentCall(srv, "POST", crPath, "", "", body).Code
+		}()
+	}
+	close(start)
+	got := map[int]int{}
+	for i := 0; i < n; i++ {
+		got[<-codes]++
+	}
+	assert.Equal(t, 1, got[http.StatusAccepted], "answers: %v", got)
+	assert.Equal(t, n-1, got[http.StatusConflict], "answers: %v", got)
+
+	// a cancel while it runs is refused the same way, and once it has ended the next request is accepted again
+	assert.Equal(t, http.StatusConflict, agentCall(srv, "POST", crPath+"/cancel", "", "", nil).Code)
+	close(agent.dsRelease)
+	require.Eventually(t, func() bool {
+		rec := agentCall(srv, "POST", crPath+"/cancel", "", "", nil) // ended: the answer is "already ended", no longer "in progress"
+		return rec.Code == http.StatusConflict && !strings.Contains(rec.Body.String(), "in progress")
+	}, 30*time.Second, 100*time.Millisecond)
+}

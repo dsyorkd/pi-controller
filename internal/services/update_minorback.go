@@ -121,16 +121,19 @@ func (s *UpdateService) ClusterRollback(ctx context.Context, actor, id, cluster 
 	if cluster != p.Cluster || snapshotUnix != p.SnapshotUnix {
 		return fmt.Errorf("%w: not confirmed: type the cluster's name (%s) and confirm the snapshot of %s", ErrInvalidInput, p.Cluster, p.SnapshotTime)
 	}
-	if s.minor.Busy() {
-		return fmt.Errorf("%w: %v", ErrConflict, rollout.ErrMinorBackBusy)
-	}
 	r, err := s.store.Load(id)
 	if err != nil {
 		return err
 	}
+	if !s.minorBusy.CompareAndSwap(false, true) { // taken here, before the answer, so of two starts at once the loser gets the 409
+		return fmt.Errorf("%w: %v", ErrConflict, rollout.ErrMinorBackBusy)
+	}
 	settle := s.audit(actor, "cluster_rollback", id, nodeNames(r))
 	confirm := rollout.MinorBackConfirm{Cluster: cluster, SnapshotUnix: snapshotUnix}
-	s.launch(settle, func(ctx context.Context) error { return s.minor.Run(ctx, id, confirm) }, id)
+	s.launch(settle, func(ctx context.Context) error {
+		defer s.minorBusy.Store(false)
+		return s.minor.Run(ctx, id, confirm)
+	}, id)
 	return nil
 }
 
@@ -152,10 +155,13 @@ func (s *UpdateService) ClusterRollbackCancel(ctx context.Context, actor, id str
 	case mb.Moved:
 		return fmt.Errorf("%w: data has already been moved or restored, so it cannot be cancelled: confirm the rollback again to finish it", ErrConflict)
 	}
-	if s.minor.Busy() {
+	if !s.minorBusy.CompareAndSwap(false, true) {
 		return fmt.Errorf("%w: %v", ErrConflict, rollout.ErrMinorBackBusy)
 	}
 	settle := s.audit(actor, "cluster_rollback_cancel", id, nodeNames(r))
-	s.launch(settle, func(ctx context.Context) error { return s.minor.Cancel(ctx, id) }, id)
+	s.launch(settle, func(ctx context.Context) error {
+		defer s.minorBusy.Store(false)
+		return s.minor.Cancel(ctx, id)
+	}, id)
 	return nil
 }
