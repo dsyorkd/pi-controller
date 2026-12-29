@@ -28,6 +28,7 @@ type UpdateService struct {
 	planner *UpdatePlanner
 	mgr     *RolloutManager
 	store   *RolloutStore
+	list    func(onlyActive bool) ([]*rollout.Rollout, error) // the saved updates, newest first; tests replace it
 	agent   adapters.K3sAgent
 	maint   rollout.Maintenance
 	log     logger.Interface
@@ -41,6 +42,7 @@ type UpdateService struct {
 func NewUpdateService(db *storage.Database, planner *UpdatePlanner, mgr *RolloutManager, store *RolloutStore, agent adapters.K3sAgent, maint rollout.Maintenance, log logger.Interface) *UpdateService {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &UpdateService{db: db, planner: planner, mgr: mgr, store: store, agent: agent, maint: maint, log: log, ctx: ctx, cancel: cancel}
+	s.list = store.List
 	mgr.onPoint = s.supersede
 	return s
 }
@@ -334,7 +336,11 @@ func (s *UpdateService) Rollback(ctx context.Context, actor, id, node string, co
 			return fmt.Errorf("%w: %s has nothing to roll back in rollout %s: it was not changed, it was rolled back already, or its restore point was let go of", ErrConflict, node, id)
 		}
 	}
-	if newer := s.newerChange(id, node); newer != "" {
+	newer, err := s.newerChange(id, node)
+	if err != nil {
+		return err // a rollback is refused when it cannot be shown that nothing newer changed the node
+	}
+	if newer != "" {
 		return fmt.Errorf("%w: %s was updated again by %s after this update, so rolling this one back would undo that newer update too; roll the newer update back instead, or choose Keep as it is here", ErrConflict, node, newer)
 	}
 	if _, err := s.mgr.Engine(id); err != nil {
@@ -432,22 +438,22 @@ func (s *UpdateService) supersede(ctx context.Context, newID, node string) {
 
 // newerChange names the newer update that changed the node after this one, "" when none did. A rollback of this
 // update would put the node back to before that newer update too.
-func (s *UpdateService) newerChange(id, node string) string {
-	all, err := s.store.List(false) // newest first
+func (s *UpdateService) newerChange(id, node string) (string, error) {
+	all, err := s.list(false) // newest first
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("the earlier updates could not be listed, so it cannot be checked that no newer update changed %s: %w", node, err)
 	}
 	for _, o := range all {
 		if o.ID == id {
-			return ""
+			return "", nil
 		}
 		for i := range o.Nodes {
 			if o.Nodes[i].Step.Node == node && o.Nodes[i].Changed {
-				return o.ID
+				return o.ID, nil
 			}
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // Get returns one rollout.
