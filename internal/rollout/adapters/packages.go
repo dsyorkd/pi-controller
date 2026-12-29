@@ -255,7 +255,9 @@ func (p *Packages) UpgradePackages(ctx context.Context, node string) error {
 	}
 	action := "upgrade_all"
 	if len(names) > 0 {
-		action = "install" // installing a named package that is installed upgrades it
+		// Only the named packages: the agent refuses, before changing anything, a plan that would change any other
+		// (a new dependency, a kernel), because those are neither in the plan nor in the restore point.
+		action = "upgrade_only"
 	}
 	allow := p.AllowNetboot != nil && p.AllowNetboot(node)
 	id, err := p.Agent.StartPackageJob(ctx, n, action, names, allow)

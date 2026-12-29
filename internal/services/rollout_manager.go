@@ -97,6 +97,15 @@ func (m *RolloutManager) Run(ctx context.Context, id string) error {
 	return e.Run(ctx, id)
 }
 
+// Pause asks a running rollout to stop after its current node.
+func (m *RolloutManager) Pause(id string) error {
+	e, err := m.Engine(id)
+	if err != nil {
+		return err
+	}
+	return e.Pause(id)
+}
+
 // Abort ends the rollout (cancelling a run in progress).
 func (m *RolloutManager) Abort(ctx context.Context, id string) error {
 	e, err := m.Engine(id)

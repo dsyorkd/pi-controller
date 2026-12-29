@@ -87,6 +87,10 @@ type NodeState struct {
 	RollbackDone   []string `json:"rollback_done,omitempty"` // rollback steps that finished
 	RollbackErr    string   `json:"rollback_err,omitempty"`
 	RollbackActive bool     `json:"rollback_active,omitempty"`
+	// BootBefore is the boot the node was on when its restart was about to be asked
+	// for, saved before the request, so that a controller that restarts in between
+	// can tell whether the node has already restarted and not ask a second time.
+	BootBefore string `json:"boot_before,omitempty"`
 	// Released: a person let go of this node's restore point without rolling it back.
 	Released bool `json:"released,omitempty"`
 }
@@ -94,6 +98,7 @@ type NodeState struct {
 // Settings are the choices a rollout was made with. They are saved with it, so a
 // run that resumes after a restart uses the same ones.
 type Settings struct {
+	Scope               string   `json:"scope,omitempty"` // "security" or "all"
 	TargetK3s           string   `json:"target_k3s,omitempty"`
 	AllowNetboot        []string `json:"allow_netboot,omitempty"`        // nodes whose package upgrade the person confirmed
 	ConfirmedMigrations []string `json:"confirmed_migrations,omitempty"` // nodes whose data-migrating packages the person confirmed
@@ -147,6 +152,15 @@ type Node interface {
 	RollbackK3s(ctx context.Context, node string, rp *RestorePoint) error
 }
 
+// BootTracker is optional on a Node: it lets the engine tell, after the controller
+// itself restarted, whether a node has already restarted.
+type BootTracker interface {
+	// CurrentBoot reads the boot the node is on now; it fails when the node cannot say.
+	CurrentBoot(ctx context.Context, node string) (string, error)
+	// ExpectNewBoot says the node was on this boot before the restart that is being waited for.
+	ExpectNewBoot(node, before string)
+}
+
 // Releaser is optional on a Node: it lets go of what the node keeps for a rollout
 // (a pinned K3s restore point) once the rollout is done or aborted.
 type Releaser interface {
@@ -173,7 +187,12 @@ type Engine struct {
 	runMu  sync.Mutex // held while a rollout runs
 	curMu  sync.Mutex
 	cancel context.CancelFunc // of the run in progress
+	// pauseAfter is a person's request to stop once the node being updated is done.
+	pauseAfter bool
 }
+
+// ErrNotRunning means the rollout has no run in progress.
+var ErrNotRunning = errors.New("the rollout is not running")
 
 // ErrNeedsAnswers means the plan still has questions for the person.
 var ErrNeedsAnswers = errors.New("the plan still needs answers")
@@ -251,6 +270,9 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 	case StatusRunning:
 		return e.markInterrupted(r)
 	}
+	e.curMu.Lock()
+	e.pauseAfter = false // a request made before this run does not apply to it
+	e.curMu.Unlock()
 	r.Status, r.Message = StatusRunning, ""
 	if err := e.Store.Save(r); err != nil {
 		return err
@@ -272,6 +294,11 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 		}
 		ns.Err = ""
 		r.Cursor++
+		if e.takePauseRequest() && r.Cursor < len(r.Nodes) {
+			r.Status = StatusPaused
+			r.Message = fmt.Sprintf("paused by a person after %s; resume to go on with %s", ns.Step.Node, r.Nodes[r.Cursor].Step.Node)
+			return e.Store.Save(r)
+		}
 		if err := e.Store.Save(r); err != nil {
 			return err
 		}
@@ -279,6 +306,35 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 	r.Status = StatusDone
 	e.releasePins(ctx, r, false)
 	return e.Store.Save(r)
+}
+
+// Pause asks a running rollout to stop once the node it is working on is done and
+// healthy. Nothing is interrupted: the node is finished, uncordoned and verified
+// first, and the rollout stays paused until it is resumed, skipped on or aborted.
+// It fails when no run is in progress.
+func (e *Engine) Pause(id string) error {
+	e.curMu.Lock()
+	defer e.curMu.Unlock()
+	if e.cancel == nil {
+		return fmt.Errorf("%w: rollout %s is not running", ErrNotRunning, id)
+	}
+	e.pauseAfter = true
+	return nil
+}
+
+// PauseRequested says a person asked for a pause after the current node.
+func (e *Engine) PauseRequested() bool {
+	e.curMu.Lock()
+	defer e.curMu.Unlock()
+	return e.pauseAfter
+}
+
+func (e *Engine) takePauseRequest() bool {
+	e.curMu.Lock()
+	defer e.curMu.Unlock()
+	was := e.pauseAfter
+	e.pauseAfter = false
+	return was
 }
 
 // releasePins lets go of the pinned restore points once the rollout has ended.
@@ -417,12 +473,36 @@ func (e *Engine) runNode(ctx context.Context, r *Rollout, ns *NodeState) error {
 			if !ns.Step.Reboot {
 				return nil
 			}
-			if err := e.Node.Reboot(ctx, node); err != nil {
-				return err
+			restarted := false
+			if bt, ok := e.Node.(BootTracker); ok {
+				cur, err := bt.CurrentBoot(ctx, node)
+				if err != nil {
+					// A node that cannot say which boot it is on cannot be told from one that
+					// has not restarted: it is not asked to restart again.
+					return fmt.Errorf("%s: its boot could not be read, so it is not known whether it has restarted: %w", node, err)
+				}
+				switch {
+				case ns.BootBefore == "":
+					ns.BootBefore = cur
+					if err := e.Store.Save(r); err != nil {
+						return err
+					}
+				case cur != ns.BootBefore:
+					restarted = true // an earlier run asked for it and the node has come back
+				}
+				if restarted {
+					bt.ExpectNewBoot(node, ns.BootBefore)
+				}
+			}
+			if !restarted {
+				if err := e.Node.Reboot(ctx, node); err != nil {
+					return err
+				}
 			}
 			if err := e.Node.WaitAgent(ctx, node); err != nil {
 				return gateError{err}
 			}
+			ns.BootBefore = ""
 			return nil
 		}},
 		{PhaseReady, "waiting for Ready", false, func() error {

@@ -69,7 +69,7 @@ func TestGatherUpdateFacts(t *testing.T) {
 			{Name: "w2", Role: models.NodeRoleWorker},
 		},
 		inv: map[string]*pb.GetSystemInventoryResponse{
-			"s1": {PackageManager: "apt", Updates: upd("linux-image-6", "curl")},
+			"s1": {PackageManager: "apt", Restart: &pb.RestartInfo{State: "yes"}, Updates: []*pb.PackageUpdateInfo{{Name: "linux-image-6", Security: "security"}, {Name: "curl", Security: "other"}}},
 			"w1": {PackageManager: "apt", Architecture: "amd64", Netboot: true, Updates: upd("postgresql-16")},
 			"w2": {PackageManager: "apt", Updates: nil},
 		},
@@ -100,7 +100,12 @@ func TestGatherUpdateFacts(t *testing.T) {
 	assert.Equal(t, updateplan.RoleServer, s1.Role)
 	assert.True(t, s1.Ready && s1.EtcdHealthy && s1.ServesAPI && s1.RestorePointOK)
 	assert.True(t, s1.KernelUpdate, "a kernel update waits")
-	assert.Equal(t, 2, s1.OtherUpdates)
+	assert.Equal(t, 1, s1.SecurityUpdates)
+	assert.Equal(t, 1, s1.OtherUpdates)
+	assert.Equal(t, []string{"linux-image-6"}, s1.SecurityPackages)
+	assert.True(t, s1.SecurityKernel, "the kernel package is a security update")
+	assert.True(t, s1.RebootRequired)
+	assert.False(t, s1.RestartUnknown)
 	assert.Equal(t, "v1.34.12+k3s1", s1.K3sVersion)
 	assert.Equal(t, "arm64", s1.Arch)
 	assert.Equal(t, "home", s1.Cluster)
@@ -109,6 +114,10 @@ func TestGatherUpdateFacts(t *testing.T) {
 	assert.True(t, w1.Netboot)
 	assert.False(t, w1.RestorePointOK)
 	assert.Equal(t, []string{"postgresql-16"}, w1.DataMigrating)
+	assert.Equal(t, 1, w1.UnknownUpdates, "an update the node does not class is unknown, never other")
+	assert.Zero(t, w1.OtherUpdates+w1.SecurityUpdates)
+	assert.Empty(t, w1.SecurityDataMigrating, "an unclassed package is not part of a security-only step")
+	assert.True(t, w1.RestartUnknown, "a node that does not report its restart need cannot say")
 	assert.Equal(t, "amd64", w1.Arch, "the agent's architecture fills a gap")
 
 	assert.False(t, w2.Ready, "Kubernetes says not ready")
@@ -163,7 +172,7 @@ func TestGatherAsksAboutPackagesInChunks(t *testing.T) {
 	}
 	got, _, err := GatherUpdateFacts(context.Background(), src, "home")
 	require.NoError(t, err)
-	assert.Equal(t, 120, got[0].OtherUpdates)
+	assert.Equal(t, 120, got[0].UnknownUpdates)
 	q := src.queries["w1"]
 	require.Len(t, q, 3)
 	assert.Len(t, q[0], 50)

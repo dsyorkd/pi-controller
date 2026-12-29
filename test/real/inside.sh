@@ -73,13 +73,13 @@ case "$scenario" in
   packages|packages-debian)
     # two versions of two small packages in a repository on local disk; the real apt and dpkg install, upgrade and go back
     apt-get install -y -qq --no-install-recommends dpkg-dev apt-utils ca-certificates dosfstools mtools >/dev/null
-    PI_PKG_REAL=apt /agent.test -test.run 'TestRealPackageRestoreWithApt|TestRealUpdateKindsWithApt|TestRealFatTopNamesAgainstMkfsVfat' -test.v
+    PI_PKG_REAL=apt /agent.test -test.run 'TestRealPackageRestoreWithApt|TestRealUpgradeOnlyWithApt|TestRealUpdateKindsWithApt|TestRealFatTopNamesAgainstMkfsVfat' -test.v
     ;;
   packages-rocky)
     dnf -y -q install rpm-build createrepo_c dnf-plugins-core >/dev/null
     # only the test's own repository: no mirrors needed once the tools are in
     sed -i 's/^enabled=1/enabled=0/' /etc/yum.repos.d/rocky*.repo
-    PI_PKG_REAL=dnf /agent.test -test.run 'TestRealPackageRestoreWithDnf|TestRealUpdateKindsWithDnf' -test.v
+    PI_PKG_REAL=dnf /agent.test -test.run 'TestRealPackageRestoreWithDnf|TestRealUpgradeOnlyWithDnf|TestRealUpdateKindsWithDnf' -test.v
     ;;
   certs|certs-debian)
     apt-get install -y -qq --no-install-recommends ca-certificates openssl >/dev/null
