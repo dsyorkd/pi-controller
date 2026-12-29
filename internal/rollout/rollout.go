@@ -3,13 +3,19 @@
 // work (Kubernetes calls, package managers, K3s) sits behind small interfaces.
 //
 // Rules the engine enforces:
-//   - nothing changes a node before its restore point is saved (or the node was
-//     explicitly accepted as "no rollback");
+//   - nothing changes a node before its restore point is saved (or the plan
+//     accepted the node as "no rollback");
 //   - the first failed step pauses the whole rollout, and the node stays
 //     cordoned and in upgrade mode until the person resumes, skips, rolls back
 //     or aborts;
-//   - a server is only touched while every server is healthy;
-//   - state is saved after every step so a restart resumes where it stopped.
+//   - the other servers must be healthy before every step that changes or takes
+//     down a node, also after a resume and before a rollback;
+//   - what is about to change is saved BEFORE the node is touched, so a crash
+//     leaves a record: a rollout found "running" after a restart comes back
+//     paused, never silently repeating a step;
+//   - an automatic rollback follows only the node's own health gate failing,
+//     never a cancel or another failure, and never for what is marked
+//     irreversible; a person's rollback of those needs an explicit confirm.
 package rollout
 
 import (
@@ -28,6 +34,7 @@ type Status string
 
 // Rollout statuses.
 const (
+	StatusReady   Status = "ready" // saved, never run
 	StatusRunning Status = "running"
 	StatusPaused  Status = "paused"
 	StatusDone    Status = "done"
@@ -64,14 +71,18 @@ type RestorePoint struct {
 
 // NodeState is the saved progress of one node.
 type NodeState struct {
-	Step           updateplan.Step `json:"step"`
-	Phase          Phase           `json:"phase"`
-	Restore        *RestorePoint   `json:"restore,omitempty"`
-	NoRestorePoint bool            `json:"no_restore_point,omitempty"`
-	Err            string          `json:"err,omitempty"`
-	Skipped        bool            `json:"skipped,omitempty"`
-	RolledBack     bool            `json:"rolled_back,omitempty"`
-	Changed        bool            `json:"changed,omitempty"` // something was changed on the node
+	Step     updateplan.Step `json:"step"`
+	Phase    Phase           `json:"phase"`               // last finished phase
+	InFlight string          `json:"in_flight,omitempty"` // phase being run; set before the node is touched
+	Restore  *RestorePoint   `json:"restore,omitempty"`
+	Err      string          `json:"err,omitempty"`
+	Skipped  bool            `json:"skipped,omitempty"`
+	Changed  bool            `json:"changed,omitempty"` // saved BEFORE the first change is made
+
+	RolledBack     bool     `json:"rolled_back,omitempty"`
+	RollbackDone   []string `json:"rollback_done,omitempty"` // rollback steps that finished
+	RollbackErr    string   `json:"rollback_err,omitempty"`
+	RollbackActive bool     `json:"rollback_active,omitempty"`
 }
 
 // Rollout is the whole saved run.
@@ -96,11 +107,13 @@ type Cluster interface {
 	Uncordon(ctx context.Context, node string) error
 	Drain(ctx context.Context, node string) error
 	WaitReady(ctx context.Context, node string) error
-	// ServersHealthy errors unless every server is Ready and etcd is healthy.
-	ServersHealthy(ctx context.Context) error
+	// ServersHealthy errors unless every server other than except is Ready and
+	// etcd is healthy. except is the node under change ("" = all servers).
+	ServersHealthy(ctx context.Context, except string) error
 }
 
-// Node is the work done on one machine through its agent.
+// Node is the work done on one machine through its agent. Every call must honour
+// its context: an abort cancels it.
 type Node interface {
 	SaveRestorePoint(ctx context.Context, node, rolloutID string, st updateplan.Step) (*RestorePoint, error)
 	UpgradePackages(ctx context.Context, node string) error
@@ -119,30 +132,46 @@ type Maintenance interface {
 
 // Engine runs rollouts.
 type Engine struct {
-	Cluster             Cluster
-	Node                Node
-	Maint               Maintenance
-	Store               Store
+	Cluster Cluster
+	Node    Node
+	Maint   Maintenance
+	Store   Store
+	// AutoRollbackFailing rolls back the node whose own health gate failed.
 	AutoRollbackFailing bool
 	Soak                time.Duration
 	Sleep               func(context.Context, time.Duration) // tests replace it
-	mu                  sync.Mutex
+
+	runMu  sync.Mutex // held while a rollout runs
+	curMu  sync.Mutex
+	cancel context.CancelFunc // of the run in progress
 }
 
 // ErrNeedsAnswers means the plan still has questions for the person.
 var ErrNeedsAnswers = errors.New("the plan still needs answers")
 
-// New builds a saved rollout from a plan. It refuses a plan with open asks or
-// no steps.
-func New(id, cluster string, p updateplan.Plan, noRestore map[string]bool) (*Rollout, error) {
-	r := &Rollout{ID: id, Cluster: cluster, Status: StatusRunning}
+// ErrBusy means a run is in progress.
+var ErrBusy = errors.New("a rollout run is in progress; abort it first")
+
+// ErrNeedsConfirm means a rollback of something irreversible needs the person's yes.
+var ErrNeedsConfirm = errors.New("part of this update cannot be undone from the restore point; confirm to roll back anyway")
+
+// gateError marks a failure of the node's own health gate (it did not come back).
+type gateError struct{ err error }
+
+func (g gateError) Error() string { return g.err.Error() }
+func (g gateError) Unwrap() error { return g.err }
+
+// New builds a saved rollout from a plan. It refuses a plan with open questions
+// or no steps. Which nodes go without a restore point comes from the plan.
+func New(id, cluster string, p updateplan.Plan) (*Rollout, error) {
+	r := &Rollout{ID: id, Cluster: cluster, Status: StatusReady}
 	var asks []string
 	for _, b := range p.Batches {
 		for _, s := range b.Steps {
 			for _, a := range s.NeedsAsk {
 				asks = append(asks, s.Node+": "+a)
 			}
-			r.Nodes = append(r.Nodes, NodeState{Step: s, NoRestorePoint: noRestore[s.Node]})
+			r.Nodes = append(r.Nodes, NodeState{Step: s})
 		}
 	}
 	if len(asks) > 0 {
@@ -165,19 +194,38 @@ func (e *Engine) sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
-// Run goes on from the saved cursor until done, paused or cancelled. It is
-// also how a paused rollout resumes (after the person clears the problem).
+// Run goes on from the saved cursor until done, paused or cancelled. It is also
+// how a paused rollout resumes. A rollout found "running" was interrupted by a
+// restart: it comes back paused and the person decides (Run again) to repeat the
+// step that was in flight.
 func (e *Engine) Run(ctx context.Context, id string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.runMu.Lock()
+	defer e.runMu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	e.curMu.Lock()
+	e.cancel = cancel
+	e.curMu.Unlock()
+	defer func() {
+		cancel()
+		e.curMu.Lock()
+		e.cancel = nil
+		e.curMu.Unlock()
+	}()
+
 	r, err := e.Store.Load(id)
 	if err != nil {
 		return err
 	}
-	if r.Status == StatusDone || r.Status == StatusAborted {
+	switch r.Status {
+	case StatusDone, StatusAborted:
 		return fmt.Errorf("rollout %s is %s", id, r.Status)
+	case StatusRunning:
+		return e.markInterrupted(r)
 	}
 	r.Status, r.Message = StatusRunning, ""
+	if err := e.Store.Save(r); err != nil {
+		return err
+	}
 	for r.Cursor < len(r.Nodes) {
 		ns := &r.Nodes[r.Cursor]
 		if ns.Skipped || ns.RolledBack || ns.Phase == PhaseDone {
@@ -185,15 +233,7 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 			continue
 		}
 		if err := e.runNode(ctx, r, ns); err != nil {
-			ns.Err = err.Error()
-			r.Status = StatusPaused
-			r.Message = fmt.Sprintf("%s: %v", ns.Step.Node, err)
-			if e.AutoRollbackFailing && ns.Changed && ns.Restore != nil {
-				if rerr := e.rollbackLocked(context.WithoutCancel(ctx), r, ns); rerr != nil {
-					r.Message += "; automatic rollback failed: " + rerr.Error()
-				}
-			}
-			return errors.Join(err, e.Store.Save(r))
+			return e.pause(ctx, r, ns, err)
 		}
 		ns.Err = ""
 		r.Cursor++
@@ -205,21 +245,52 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 	return e.Store.Save(r)
 }
 
-func (e *Engine) advance(r *Rollout, ns *NodeState, p Phase) error {
-	ns.Phase = p
-	return e.Store.Save(r)
+func (e *Engine) markInterrupted(r *Rollout) error {
+	r.Status = StatusPaused
+	msg := "interrupted by a restart"
+	if r.Cursor < len(r.Nodes) {
+		ns := &r.Nodes[r.Cursor]
+		if ns.InFlight != "" {
+			msg = fmt.Sprintf("%s: interrupted during %s; run again to repeat that step", ns.Step.Node, ns.InFlight)
+		}
+		ns.Err = msg
+	}
+	r.Message = msg
+	return errors.Join(errors.New(msg), e.Store.Save(r))
+}
+
+// pause saves the failure and, only for the node's own health gate failing,
+// may start the automatic rollback.
+func (e *Engine) pause(ctx context.Context, r *Rollout, ns *NodeState, err error) error {
+	save := context.WithoutCancel(ctx)
+	ns.Err = err.Error()
+	r.Status = StatusPaused
+	r.Message = fmt.Sprintf("%s: %v", ns.Step.Node, err)
+	var ge gateError
+	if ctx.Err() == nil && errors.As(err, &ge) && e.AutoRollbackFailing &&
+		ns.Changed && ns.Restore != nil && !ns.Step.Irreversible {
+		if rerr := e.rollbackLocked(save, r, ns); rerr != nil {
+			r.Message += "; automatic rollback failed: " + rerr.Error()
+		}
+	}
+	return errors.Join(err, e.Store.Save(r))
+}
+
+type phaseStep struct {
+	to   Phase
+	name string
+	// changes: the step changes or takes down the node, so the other servers
+	// must be healthy first.
+	changes bool
+	run     func() error
 }
 
 func (e *Engine) runNode(ctx context.Context, r *Rollout, ns *NodeState) error {
 	node := ns.Step.Node
-	type step struct {
-		to  Phase
-		run func() error
-	}
-	steps := []step{
-		{PhaseChecked, func() error { return e.Cluster.ServersHealthy(ctx) }},
-		{PhaseRestorePoint, func() error {
-			if ns.NoRestorePoint {
+	steps := []phaseStep{
+		{PhaseChecked, "health check", false, func() error { return e.Cluster.ServersHealthy(ctx, "") }},
+		{PhaseRestorePoint, "saving the restore point", false, func() error {
+			if ns.Step.NoRestorePoint {
 				return nil
 			}
 			rp, err := e.Node.SaveRestorePoint(ctx, node, r.ID, ns.Step)
@@ -229,40 +300,46 @@ func (e *Engine) runNode(ctx context.Context, r *Rollout, ns *NodeState) error {
 			ns.Restore = rp
 			return nil
 		}},
-		{PhaseMaintenance, func() error { return e.Maint.Start(node) }},
-		{PhaseDrained, func() error {
+		{PhaseMaintenance, "upgrade mode", false, func() error { return e.Maint.Start(node) }},
+		{PhaseDrained, "drain", true, func() error {
 			if err := e.Cluster.Cordon(ctx, node); err != nil {
 				return err
 			}
 			return e.Cluster.Drain(ctx, node)
 		}},
-		{PhasePackages, func() error {
+		{PhasePackages, "package upgrade", true, func() error {
 			if !ns.Step.Packages {
 				return nil
 			}
-			ns.Changed = true
 			return e.Node.UpgradePackages(ctx, node)
 		}},
-		{PhaseK3s, func() error {
+		{PhaseK3s, "K3s upgrade", true, func() error {
 			if !ns.Step.K3s {
 				return nil
 			}
-			ns.Changed = true
 			return e.Node.UpgradeK3s(ctx, node)
 		}},
-		{PhaseRebooted, func() error {
+		{PhaseRebooted, "reboot", true, func() error {
 			if !ns.Step.Reboot {
 				return nil
 			}
 			if err := e.Node.Reboot(ctx, node); err != nil {
 				return err
 			}
-			return e.Node.WaitAgent(ctx, node)
+			if err := e.Node.WaitAgent(ctx, node); err != nil {
+				return gateError{err}
+			}
+			return nil
 		}},
-		{PhaseReady, func() error { return e.Cluster.WaitReady(ctx, node) }},
-		{PhaseUncordoned, func() error { return e.Cluster.Uncordon(ctx, node) }},
-		{PhaseVerified, func() error { return e.Cluster.ServersHealthy(ctx) }},
-		{PhaseDone, func() error {
+		{PhaseReady, "waiting for Ready", false, func() error {
+			if err := e.Cluster.WaitReady(ctx, node); err != nil {
+				return gateError{err}
+			}
+			return nil
+		}},
+		{PhaseUncordoned, "uncordon", false, func() error { return e.Cluster.Uncordon(ctx, node) }},
+		{PhaseVerified, "final health check", false, func() error { return e.Cluster.ServersHealthy(ctx, "") }},
+		{PhaseDone, "soak", false, func() error {
 			e.sleep(ctx, e.Soak)
 			if err := ctx.Err(); err != nil {
 				return err
@@ -274,16 +351,32 @@ func (e *Engine) runNode(ctx context.Context, r *Rollout, ns *NodeState) error {
 		if ns.Phase >= s.to {
 			continue
 		}
-		if s.to >= PhasePackages && s.to <= PhaseRebooted && ns.Restore == nil && !ns.NoRestorePoint {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if s.to >= PhasePackages && s.to <= PhaseRebooted && ns.Restore == nil && !ns.Step.NoRestorePoint {
 			return errors.New("refusing to change the node without a restore point")
 		}
-		if err := ctx.Err(); err != nil {
+		if s.changes {
+			// also after a resume: health is asked again before every such step
+			if err := e.Cluster.ServersHealthy(ctx, node); err != nil {
+				return err
+			}
+		}
+		// Save what is about to happen BEFORE the node is touched.
+		ns.InFlight = s.name
+		if (s.to == PhasePackages && ns.Step.Packages) || (s.to == PhaseK3s && ns.Step.K3s) || (s.to == PhaseRebooted && ns.Step.Reboot) {
+			ns.Changed = true
+		}
+		if err := e.Store.Save(r); err != nil {
 			return err
 		}
 		if err := s.run(); err != nil {
 			return err
 		}
-		if err := e.advance(r, ns, s.to); err != nil {
+		ns.InFlight = ""
+		ns.Phase = s.to
+		if err := e.Store.Save(r); err != nil {
 			return err
 		}
 	}
@@ -292,8 +385,10 @@ func (e *Engine) runNode(ctx context.Context, r *Rollout, ns *NodeState) error {
 
 // Skip leaves the paused node as it is (uncordoned, upgrade mode off) and moves on.
 func (e *Engine) Skip(ctx context.Context, id string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	if !e.runMu.TryLock() {
+		return ErrBusy
+	}
+	defer e.runMu.Unlock()
 	r, ns, err := e.paused(id)
 	if err != nil {
 		return err
@@ -305,10 +400,16 @@ func (e *Engine) Skip(ctx context.Context, id string) error {
 	return e.Store.Save(r)
 }
 
-// Abort ends the rollout: the current node is released, nothing further runs.
+// Abort ends the rollout. A run in progress is cancelled first (node calls must
+// honour their context), then the current node is released and nothing further runs.
 func (e *Engine) Abort(ctx context.Context, id string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.curMu.Lock()
+	if e.cancel != nil {
+		e.cancel()
+	}
+	e.curMu.Unlock()
+	e.runMu.Lock()
+	defer e.runMu.Unlock()
 	r, err := e.Store.Load(id)
 	if err != nil {
 		return err
@@ -316,7 +417,7 @@ func (e *Engine) Abort(ctx context.Context, id string) error {
 	if r.Status == StatusDone || r.Status == StatusAborted {
 		return fmt.Errorf("rollout %s is %s", id, r.Status)
 	}
-	if r.Cursor < len(r.Nodes) && r.Nodes[r.Cursor].Phase >= PhaseMaintenance {
+	if r.Cursor < len(r.Nodes) && (r.Nodes[r.Cursor].Phase >= PhaseMaintenance || r.Nodes[r.Cursor].InFlight != "") {
 		if err := e.release(ctx, r.Nodes[r.Cursor].Step.Node); err != nil {
 			return err
 		}
@@ -325,27 +426,36 @@ func (e *Engine) Abort(ctx context.Context, id string) error {
 	return e.Store.Save(r)
 }
 
-// Rollback undoes one node's changes from its restore point. The node must be
-// the paused one, or one that finished earlier (newest first is up to the caller).
-func (e *Engine) Rollback(ctx context.Context, id, node string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+// Rollback undoes one node's changes from its restore point. The node is the
+// paused one, or one that finished earlier. Irreversible parts (a K3s minor
+// upgrade, data-migrating packages) need confirmIrreversible.
+func (e *Engine) Rollback(ctx context.Context, id, node string, confirmIrreversible bool) error {
+	if !e.runMu.TryLock() {
+		return ErrBusy
+	}
+	defer e.runMu.Unlock()
 	r, err := e.Store.Load(id)
 	if err != nil {
 		return err
 	}
 	for i := range r.Nodes {
-		if r.Nodes[i].Step.Node == node {
-			if err := e.rollbackLocked(ctx, r, &r.Nodes[i]); err != nil {
-				return err
-			}
-			return e.Store.Save(r)
+		if r.Nodes[i].Step.Node != node {
+			continue
 		}
+		ns := &r.Nodes[i]
+		if ns.Step.Irreversible && !confirmIrreversible {
+			return ErrNeedsConfirm
+		}
+		rerr := e.rollbackLocked(ctx, r, ns)
+		return errors.Join(rerr, e.Store.Save(r)) // saved also when it failed half way
 	}
 	return fmt.Errorf("node %s is not in rollout %s", node, id)
 }
 
-func (e *Engine) rollbackLocked(ctx context.Context, r *Rollout, ns *NodeState) error {
+// rollbackLocked records every finished rollback step on the node, so a failed
+// or half-done rollback stays visible. The node stays cordoned and in upgrade
+// mode until the person decides.
+func (e *Engine) rollbackLocked(ctx context.Context, r *Rollout, ns *NodeState) (err error) {
 	if !ns.Changed {
 		return errors.New("nothing was changed on this node")
 	}
@@ -353,32 +463,60 @@ func (e *Engine) rollbackLocked(ctx context.Context, r *Rollout, ns *NodeState) 
 		return errors.New("no restore point was saved for this node: it cannot be rolled back")
 	}
 	node := ns.Step.Node
-	if err := e.Maint.Start(node); err != nil {
-		return err
+	ns.RollbackActive = true
+	defer func() {
+		ns.RollbackErr = ""
+		if err != nil {
+			ns.RollbackErr = err.Error()
+		}
+		ns.RollbackActive = false
+	}()
+	done := func(step string) { ns.RollbackDone = append(ns.RollbackDone, step) }
+	has := func(step string) bool {
+		for _, d := range ns.RollbackDone {
+			if d == step {
+				return true
+			}
+		}
+		return false
 	}
-	if err := e.Cluster.Cordon(ctx, node); err != nil {
-		return err
+	type rstep struct {
+		name string
+		run  func() error
 	}
-	if err := e.Cluster.Drain(ctx, node); err != nil {
-		return err
+	steps := []rstep{
+		{"health check", func() error { return e.Cluster.ServersHealthy(ctx, node) }},
+		{"upgrade mode", func() error { return e.Maint.Start(node) }},
+		{"drain", func() error {
+			if err := e.Cluster.Cordon(ctx, node); err != nil {
+				return err
+			}
+			return e.Cluster.Drain(ctx, node)
+		}},
 	}
 	if ns.Step.K3s {
-		if err := e.Node.RollbackK3s(ctx, node, ns.Restore); err != nil {
-			return err
-		}
+		steps = append(steps, rstep{"K3s", func() error { return e.Node.RollbackK3s(ctx, node, ns.Restore) }})
 	}
 	if ns.Step.Packages {
-		if err := e.Node.RollbackPackages(ctx, node, ns.Restore); err != nil {
+		steps = append(steps, rstep{"packages", func() error { return e.Node.RollbackPackages(ctx, node, ns.Restore) }})
+	}
+	steps = append(steps, rstep{"ready", func() error { return e.Cluster.WaitReady(ctx, node) }})
+	for _, s := range steps {
+		if has(s.name) && s.name != "health check" {
+			continue // a retried rollback skips what already finished
+		}
+		if err := s.run(); err != nil {
+			return fmt.Errorf("rollback step %q failed: %w", s.name, err)
+		}
+		done(s.name)
+		if err := e.Store.Save(r); err != nil {
 			return err
 		}
-	}
-	if err := e.Cluster.WaitReady(ctx, node); err != nil {
-		return err
 	}
 	if err := e.release(ctx, node); err != nil {
 		return err
 	}
-	ns.RolledBack, ns.Changed, ns.Err = true, false, ""
+	ns.RolledBack, ns.Changed, ns.Err, ns.RollbackDone = true, false, "", nil
 	return nil
 }
 
