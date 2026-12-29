@@ -158,7 +158,7 @@ func (h *UpdateRolloutHandler) Rollback(c *gin.Context) {
 		h.fail(c, err, "Could not roll the node back")
 		return
 	}
-	c.Status(http.StatusAccepted)
+	c.JSON(http.StatusAccepted, gin.H{"message": "the node is being rolled back"}) // a body, because the page reads every 2xx answer as JSON
 }
 
 // Release gives up the rollback of one node of an ended rollout and lets its restore point go.
