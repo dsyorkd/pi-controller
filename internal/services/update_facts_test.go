@@ -3,7 +3,9 @@ package services
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,6 +26,7 @@ type fakeSources struct {
 	etcdErr  map[string]error
 	api      string
 	queries  map[string][][]string
+	mu       sync.Mutex
 }
 
 func (f *fakeSources) ClusterNodes(string) ([]models.Node, error) { return f.nodes, nil }
@@ -34,6 +37,8 @@ func (f *fakeSources) Inventory(_ context.Context, n *models.Node) (*pb.GetSyste
 	return f.inv[n.Name], nil
 }
 func (f *fakeSources) PackageVersions(_ context.Context, n *models.Node, names []string) (*pb.PackageVersionsResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.queries == nil {
 		f.queries = map[string][][]string{}
 	}
@@ -169,4 +174,69 @@ func TestGatherRefusesAnUnknownCluster(t *testing.T) {
 	_, _, err := GatherUpdateFacts(context.Background(), &fakeSources{}, "ghost")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotFound))
+}
+
+type slowSources struct {
+	*fakeSources
+	hang map[string]bool
+}
+
+func (s *slowSources) Inventory(ctx context.Context, n *models.Node) (*pb.GetSystemInventoryResponse, error) {
+	if s.hang[n.Name] {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.fakeSources.Inventory(ctx, n)
+}
+
+func TestGatherReadsNodesSideBySideAndBoundsEachRead(t *testing.T) {
+	oldTotal, oldNode := factsTotalLimit, perNodeFactsLimit
+	factsTotalLimit, perNodeFactsLimit = 2*time.Second, 300*time.Millisecond
+	defer func() { factsTotalLimit, perNodeFactsLimit = oldTotal, oldNode }()
+
+	var nodes []models.Node
+	inv := map[string]*pb.GetSystemInventoryResponse{}
+	vers := map[string]*pb.PackageVersionsResponse{}
+	kube := map[string]KubeNodeFact{}
+	hang := map[string]bool{}
+	for i := 0; i < 6; i++ {
+		name := "w" + string(rune('1'+i))
+		nodes = append(nodes, models.Node{Name: name})
+		inv[name] = &pb.GetSystemInventoryResponse{PackageManager: "apt"}
+		vers[name] = &pb.PackageVersionsResponse{RestoreSupported: true}
+		kube[name] = KubeNodeFact{Ready: true}
+		hang[name] = i < 4 // four nodes never answer
+	}
+	src := &slowSources{fakeSources: &fakeSources{nodes: nodes, inv: inv, versions: vers, kube: kube}, hang: hang}
+	start := time.Now()
+	got, warns, err := GatherUpdateFacts(context.Background(), src, "home")
+	took := time.Since(start)
+	require.NoError(t, err)
+	assert.Less(t, took, 900*time.Millisecond, "four silent nodes cost one limit, not four")
+	require.Len(t, got, 6)
+	for i, n := range got {
+		assert.Equal(t, "w"+string(rune('1'+i)), n.Name, "the order of the nodes is kept")
+		assert.Equal(t, i >= 4, n.Ready, n.Name)
+	}
+	assert.GreaterOrEqual(t, len(warns), 4)
+}
+
+type slowKube struct{ *fakeSources }
+
+func (s slowKube) KubeNodes(ctx context.Context, _ string) (map[string]KubeNodeFact, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestGatherBoundsTheKubernetesRead(t *testing.T) {
+	old := factsKubeLimit
+	factsKubeLimit = 200 * time.Millisecond
+	defer func() { factsKubeLimit = old }()
+	src := slowKube{&fakeSources{nodes: []models.Node{{Name: "w1"}}, inv: map[string]*pb.GetSystemInventoryResponse{"w1": {}}}}
+	start := time.Now()
+	got, warns, err := GatherUpdateFacts(context.Background(), src, "home")
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.False(t, got[0].Ready)
+	assert.Contains(t, warns[0], "Kubernetes could not be read")
 }

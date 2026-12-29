@@ -19,20 +19,20 @@ type RolloutManager struct {
 	// build makes the engine for one rollout. Its Cluster adapter marks nodes with
 	// the rollout's id, so each rollout has its own. It returns an error when the
 	// adapters are incomplete (for example no way to read a node's K3s version).
-	build func(id, cluster string) (*rollout.Engine, error)
+	build func(r *rollout.Rollout) (*rollout.Engine, error)
 
 	mu      sync.Mutex
 	engines map[string]*rollout.Engine
 }
 
 // NewRolloutManager creates the manager.
-func NewRolloutManager(store *RolloutStore, build func(id, cluster string) (*rollout.Engine, error)) *RolloutManager {
+func NewRolloutManager(store *RolloutStore, build func(r *rollout.Rollout) (*rollout.Engine, error)) *RolloutManager {
 	return &RolloutManager{store: store, build: build, engines: map[string]*rollout.Engine{}}
 }
 
 // Create saves a rollout for the plan under a new id and claims its nodes. The plan
 // must have no open questions; a node that is in another rollout refuses it.
-func (m *RolloutManager) Create(cluster string, p updateplan.Plan) (*rollout.Rollout, error) {
+func (m *RolloutManager) Create(cluster string, p updateplan.Plan, settings rollout.Settings) (*rollout.Rollout, error) {
 	id, err := NewRolloutID()
 	if err != nil {
 		return nil, err
@@ -41,8 +41,9 @@ func (m *RolloutManager) Create(cluster string, p updateplan.Plan) (*rollout.Rol
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
+	r.Settings = settings
 	// Build the engine first: incomplete adapters refuse before anything is saved.
-	e, err := m.build(id, cluster)
+	e, err := m.build(r)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +78,7 @@ func (m *RolloutManager) Engine(id string) (*rollout.Engine, error) {
 	if e, ok := m.engines[id]; ok {
 		return e, nil
 	}
-	e, err := m.build(id, r.Cluster)
+	e, err := m.build(r)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,342 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/rollout"
+	"github.com/dsyorkd/pi-controller/internal/updateplan"
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+// okCluster, okMaint and gateNode make every engine step succeed; gateNode can hold the package step.
+type okCluster struct{}
+
+func (okCluster) Cordon(context.Context, string) error         { return nil }
+func (okCluster) Uncordon(context.Context, string) error       { return nil }
+func (okCluster) Drain(context.Context, string) error          { return nil }
+func (okCluster) WaitReady(context.Context, string) error      { return nil }
+func (okCluster) ServersHealthy(context.Context, string) error { return nil }
+
+type okMaint struct{}
+
+func (okMaint) Start(string) error { return nil }
+func (okMaint) End(string) error   { return nil }
+
+type recMaint struct {
+	mu    sync.Mutex
+	ended []string
+	err   error
+}
+
+func (*recMaint) Start(string) error { return nil }
+func (m *recMaint) End(n string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ended = append(m.ended, n)
+	return m.err
+}
+
+type gateNode struct {
+	hold    chan struct{} // when non-nil, UpgradePackages waits for it to close
+	mu      sync.Mutex
+	changed []string
+}
+
+func (g *gateNode) SaveRestorePoint(_ context.Context, node, id string, st updateplan.Step) (*rollout.RestorePoint, error) {
+	return &rollout.RestorePoint{Ref: "rp-" + node, K3sRef: id, K3sBinary: st.K3s}, nil
+}
+
+func (g *gateNode) UpgradePackages(ctx context.Context, node string) error {
+	if g.hold != nil {
+		select {
+		case <-g.hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	g.mu.Lock()
+	g.changed = append(g.changed, node)
+	g.mu.Unlock()
+	return nil
+}
+func (g *gateNode) UpgradeK3s(context.Context, string) error                              { return nil }
+func (g *gateNode) Reboot(context.Context, string) error                                  { return nil }
+func (g *gateNode) WaitAgent(context.Context, string) error                               { return nil }
+func (g *gateNode) RollbackPackages(context.Context, string, *rollout.RestorePoint) error { return nil }
+func (g *gateNode) RollbackK3s(context.Context, string, *rollout.RestorePoint) error      { return nil }
+
+type fakeUnpin struct {
+	err   error
+	unpin []string
+}
+
+func (f *fakeUnpin) SaveK3sRestorePoint(context.Context, *models.Node, string) (*pb.K3SRestorePoint, error) {
+	return nil, errors.New("not used")
+}
+func (f *fakeUnpin) UpgradeK3s(context.Context, *models.Node, string) error  { return nil }
+func (f *fakeUnpin) RollbackK3s(context.Context, *models.Node, string) error { return nil }
+func (f *fakeUnpin) PinK3sRestorePoint(context.Context, *models.Node, string, string) error {
+	return nil
+}
+func (f *fakeUnpin) UnpinK3sRestorePoint(_ context.Context, n *models.Node, id string) error {
+	f.unpin = append(f.unpin, n.Name+"/"+id)
+	return f.err
+}
+
+type updateFx struct {
+	svc   *UpdateService
+	src   *fakeSources
+	store *RolloutStore
+	node  *gateNode
+	agent *fakeUnpin
+	maint *recMaint
+	db    *k3sFixture
+}
+
+func newUpdateFx(t *testing.T) *updateFx {
+	t.Helper()
+	fx := newK3sFixture(t)
+	nodes := []models.Node{
+		{Name: "s1", Role: models.NodeRoleMaster, Architecture: "arm64"},
+		{Name: "w1", Role: models.NodeRoleWorker},
+		{Name: "w2", Role: models.NodeRoleWorker},
+	}
+	for i := range nodes {
+		n := fx.addNode(t, nodes[i].Name, "10.7.0."+string(rune('1'+i)), "02:00:00:00:07:0"+string(rune('1'+i)))
+		nodes[i].ID = n.ID
+	}
+	src := &fakeSources{
+		nodes: nodes,
+		inv: map[string]*pb.GetSystemInventoryResponse{
+			"s1": {PackageManager: "apt", Updates: upd("curl")},
+			"w1": {PackageManager: "apt", Updates: upd("curl")},
+			"w2": {PackageManager: "apt", Updates: upd("curl")},
+		},
+		versions: map[string]*pb.PackageVersionsResponse{
+			"s1": {RestoreSupported: true}, "w1": {RestoreSupported: true}, "w2": {RestoreSupported: true},
+		},
+		kube: map[string]KubeNodeFact{"s1": {Ready: true}, "w1": {Ready: true}, "w2": {Ready: true}},
+		etcd: map[string]bool{"s1": true},
+	}
+	st := NewRolloutStore(fx.db)
+	node := &gateNode{}
+	build := func(*rollout.Rollout) (*rollout.Engine, error) {
+		return &rollout.Engine{Cluster: okCluster{}, Node: node, Maint: okMaint{}, Store: st, Sleep: func(context.Context, time.Duration) {}}, nil
+	}
+	mgr := NewRolloutManager(st, build)
+	agent := &fakeUnpin{}
+	maint := &recMaint{}
+	svc := NewUpdateService(fx.db, &UpdatePlanner{src: src}, mgr, st, agent, maint, logger.Default())
+	t.Cleanup(svc.Close)
+	return &updateFx{svc: svc, src: src, store: st, node: node, agent: agent, maint: maint, db: fx}
+}
+
+func waitStatus(t *testing.T, st *RolloutStore, id string, want rollout.Status) *rollout.Rollout {
+	t.Helper()
+	var r *rollout.Rollout
+	require.Eventually(t, func() bool {
+		var err error
+		r, err = st.Load(id)
+		return err == nil && r.Status == want
+	}, 5*time.Second, 10*time.Millisecond, "rollout %s never became %s", id, want)
+	return r
+}
+
+func allReq() UpdatePlanRequest {
+	low := true
+	_ = low
+	return UpdatePlanRequest{Cluster: "home", Scope: "all", AllowLowQuorum: true, ConfirmedAPIHost: true}
+}
+
+func TestStartRunsTheRolloutAndWritesAnAuditRecordPerNode(t *testing.T) {
+	f := newUpdateFx(t)
+	r, err := f.svc.Start(context.Background(), "alice", allReq())
+	require.NoError(t, err)
+	assert.Regexp(t, `^ro-[0-9a-f]{16}$`, r.ID)
+	got := waitStatus(t, f.store, r.ID, rollout.StatusDone)
+	assert.Len(t, got.Nodes, 3)
+	assert.ElementsMatch(t, []string{"s1", "w1", "w2"}, f.node.changed)
+
+	var recs []models.NodeAction
+	require.NoError(t, f.db.db.DB().Where("area = ? AND action = ?", "update", "start").Find(&recs).Error)
+	require.Len(t, recs, 3)
+	for _, rec := range recs {
+		assert.Equal(t, "alice", rec.Actor)
+		assert.Equal(t, r.ID, rec.Target)
+	}
+	require.Eventually(t, func() bool {
+		var n int64
+		f.db.db.DB().Model(&models.NodeAction{}).Where("area = ? AND result = ?", "update", models.NodeActionOK).Count(&n)
+		return n == 3
+	}, 5*time.Second, 10*time.Millisecond, "the records are settled when the run ends")
+}
+
+func TestStartRefusals(t *testing.T) {
+	f := newUpdateFx(t)
+	req := allReq()
+	req.Scope = "security"
+	_, err := f.svc.Start(context.Background(), "alice", req)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrInvalidInput), "security-only is not offered until the nodes report it")
+
+	// nothing waits: no steps
+	f.src.inv = map[string]*pb.GetSystemInventoryResponse{"s1": {PackageManager: "apt"}, "w1": {PackageManager: "apt"}, "w2": {PackageManager: "apt"}}
+	_, err = f.svc.Start(context.Background(), "alice", allReq())
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrConflict))
+	rs, lerr := f.store.List(false)
+	require.NoError(t, lerr)
+	assert.Empty(t, rs, "a refused start leaves nothing behind")
+}
+
+func TestStartReadsTheClusterItselfAndRefusesWhenANodeIsNotReady(t *testing.T) {
+	f := newUpdateFx(t)
+	f.src.kube["w1"] = KubeNodeFact{Ready: false}
+	_, err := f.svc.Start(context.Background(), "alice", allReq())
+	require.Error(t, err, "a node that is not ready stops the whole update, whatever the caller says")
+	assert.True(t, errors.Is(err, ErrConflict))
+	assert.Contains(t, err.Error(), "w1")
+	rs, lerr := f.store.List(false)
+	require.NoError(t, lerr)
+	assert.Empty(t, rs)
+}
+
+func TestOneRolloutPerNodeWhileOneRuns(t *testing.T) {
+	f := newUpdateFx(t)
+	f.node.hold = make(chan struct{})
+	r, err := f.svc.Start(context.Background(), "alice", allReq())
+	require.NoError(t, err)
+	_, err = f.svc.Start(context.Background(), "bob", allReq())
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrConflict))
+
+	require.NoError(t, f.svc.Abort(context.Background(), "alice", r.ID))
+	got := waitStatus(t, f.store, r.ID, rollout.StatusAborted)
+	assert.False(t, got.HoldsNodes(), "nothing was changed, so nothing is held")
+	close(f.node.hold)
+}
+
+func TestResumeRechecksWhatHasNotStarted(t *testing.T) {
+	f := newUpdateFx(t)
+	st := f.store
+	r, err := rollout.New("ro-fixed", "home", planFor(t, f))
+	require.NoError(t, err)
+	r.Settings = rollout.Settings{}
+	require.NoError(t, st.Create(r))
+	r.Status = rollout.StatusPaused
+	require.NoError(t, st.Save(r))
+
+	// w1 stopped being ready since the plan
+	f.src.kube["w1"] = KubeNodeFact{Ready: false}
+	_, err = f.svc.Resume(context.Background(), "alice", "ro-fixed")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrConflict))
+	assert.Contains(t, err.Error(), "w1: not ready")
+
+	// a netboot node needs its own confirmation, a missing restore point stops a package step
+	f.src.kube["w1"] = KubeNodeFact{Ready: true}
+	f.src.inv["w2"].Netboot = true
+	f.src.versions["s1"] = &pb.PackageVersionsResponse{RestoreSupported: false, UnsupportedReason: "no cache"}
+	_, err = f.svc.Resume(context.Background(), "alice", "ro-fixed")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "w2: a netboot node needs its own confirmation")
+	assert.Contains(t, err.Error(), "s1: no restore point is possible any more")
+
+	// all clear: it runs
+	f.src.inv["w2"].Netboot = false
+	f.src.versions["s1"] = &pb.PackageVersionsResponse{RestoreSupported: true}
+	_, err = f.svc.Resume(context.Background(), "alice", "ro-fixed")
+	require.NoError(t, err)
+	waitStatus(t, st, "ro-fixed", rollout.StatusDone)
+
+	_, err = f.svc.Resume(context.Background(), "alice", "ro-fixed")
+	assert.True(t, errors.Is(err, ErrConflict), "a finished rollout does not resume")
+}
+
+func planFor(t *testing.T, f *updateFx) updateplan.Plan {
+	t.Helper()
+	view, err := f.svc.planner.Plan(context.Background(), allReq())
+	require.NoError(t, err)
+	return view.Plan
+}
+
+func TestReleaseNodeUnpinsTheK3sPointThenMarksTheRecord(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	r := &rollout.Rollout{ID: "ro-rel", Cluster: "home", Status: rollout.StatusReady, Nodes: []rollout.NodeState{
+		{Step: updateplan.Step{Node: "w1"}}, {Step: updateplan.Step{Node: "w2"}}}}
+	require.NoError(t, f.store.Create(r))
+	r.Status = rollout.StatusAborted
+	r.Nodes[0].Changed, r.Nodes[0].Restore = true, &rollout.RestorePoint{K3sBinary: true, K3sRef: "ro-rel"}
+	require.NoError(t, f.store.Save(r))
+
+	err := f.svc.ReleaseNode(ctx, "alice", "ro-nope", "w1")
+	assert.True(t, errors.Is(err, rollout.ErrNotFound))
+	assert.True(t, errors.Is(f.svc.ReleaseNode(ctx, "alice", "ro-rel", "w2"), ErrConflict), "w2 holds nothing")
+
+	// the node cannot be reached: nothing changes
+	f.agent.err = errors.New("connection refused")
+	require.Error(t, f.svc.ReleaseNode(ctx, "alice", "ro-rel", "w1"))
+	got, _ := f.store.Load("ro-rel")
+	assert.False(t, got.Nodes[0].Released)
+	_, e := f.svc.mgr.Engine("ro-rel")
+	assert.NoError(t, e, "still rollback-able")
+
+	f.agent.err = nil
+	require.NoError(t, f.svc.ReleaseNode(ctx, "alice", "ro-rel", "w1"))
+	assert.Equal(t, []string{"w1/ro-rel", "w1/ro-rel"}, f.agent.unpin)
+	got, _ = f.store.Load("ro-rel")
+	assert.True(t, got.Nodes[0].Released)
+	active, _ := f.svc.mgr.RolloutActive(ctx, "ro-rel")
+	assert.False(t, active)
+
+	var rec models.NodeAction
+	require.NoError(t, f.db.db.DB().Where("action = ? AND result = ?", "release", models.NodeActionOK).Take(&rec).Error)
+	assert.Equal(t, "alice", rec.Actor)
+	var failed int64
+	f.db.db.DB().Model(&models.NodeAction{}).Where("action = ? AND result = ?", "release", models.NodeActionFailed).Count(&failed)
+	assert.EqualValues(t, 1, failed, "the failed attempt is on record too")
+}
+
+func TestReleaseEndsUpgradeModeAndTheKeeperStopsRenewing(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	r := &rollout.Rollout{ID: "ro-um", Cluster: "home", Status: rollout.StatusReady, Nodes: []rollout.NodeState{{Step: updateplan.Step{Node: "w1"}}}}
+	require.NoError(t, f.store.Create(r))
+	r.Status = rollout.StatusAborted
+	r.Nodes[0].Changed, r.Nodes[0].Restore = true, &rollout.RestorePoint{K3sBinary: true, K3sRef: "ro-um"}
+	r.Nodes[0].Phase = rollout.PhasePackages
+	require.NoError(t, f.store.Save(r))
+	assert.True(t, r.Nodes[0].NeedsUpgradeMode(), "an unfinished rollback keeps the node in upgrade mode")
+
+	require.NoError(t, f.svc.ReleaseNode(ctx, "alice", "ro-um", "w1"))
+	assert.Equal(t, []string{"w1"}, f.maint.ended, "release ends upgrade mode")
+	got, err := f.store.Load("ro-um")
+	require.NoError(t, err)
+	assert.True(t, got.Nodes[0].Released)
+	assert.False(t, got.Nodes[0].NeedsUpgradeMode(), "a released node needs no upgrade mode, so nothing renews it")
+}
+
+func TestReleaseReportsAnUpgradeModeThatCouldNotBeEnded(t *testing.T) {
+	f := newUpdateFx(t)
+	r := &rollout.Rollout{ID: "ro-um2", Cluster: "home", Status: rollout.StatusReady, Nodes: []rollout.NodeState{{Step: updateplan.Step{Node: "w1"}}}}
+	require.NoError(t, f.store.Create(r))
+	r.Status = rollout.StatusAborted
+	r.Nodes[0].Changed, r.Nodes[0].Restore = true, &rollout.RestorePoint{K3sBinary: true, K3sRef: "ro-um2"}
+	require.NoError(t, f.store.Save(r))
+	f.maint.err = errors.New("agent unreachable")
+	err := f.svc.ReleaseNode(context.Background(), "alice", "ro-um2", "w1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "upgrade mode")
+	got, _ := f.store.Load("ro-um2")
+	assert.True(t, got.Nodes[0].Released, "the release itself stands, and the keeper no longer renews the node")
+}

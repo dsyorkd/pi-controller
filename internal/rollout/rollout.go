@@ -87,6 +87,18 @@ type NodeState struct {
 	RollbackDone   []string `json:"rollback_done,omitempty"` // rollback steps that finished
 	RollbackErr    string   `json:"rollback_err,omitempty"`
 	RollbackActive bool     `json:"rollback_active,omitempty"`
+	// Released: a person let go of this node's restore point without rolling it back.
+	Released bool `json:"released,omitempty"`
+}
+
+// Settings are the choices a rollout was made with. They are saved with it, so a
+// run that resumes after a restart uses the same ones.
+type Settings struct {
+	TargetK3s           string   `json:"target_k3s,omitempty"`
+	AllowNetboot        []string `json:"allow_netboot,omitempty"`        // nodes whose package upgrade the person confirmed
+	ConfirmedMigrations []string `json:"confirmed_migrations,omitempty"` // nodes whose data-migrating packages the person confirmed
+	AutoRollbackFailing bool     `json:"auto_rollback_failing,omitempty"`
+	SoakSeconds         int      `json:"soak_seconds,omitempty"`
 }
 
 // Rollout is the whole saved run.
@@ -97,6 +109,8 @@ type Rollout struct {
 	Nodes   []NodeState `json:"nodes"` // in plan order
 	Cursor  int         `json:"cursor"`
 	Message string      `json:"message,omitempty"`
+	// Settings are what the rollout was made with.
+	Settings Settings `json:"settings"`
 }
 
 // ErrNotFound is what a Store's Load returns (possibly wrapped) for a rollout it
@@ -295,7 +309,18 @@ func (e *Engine) releaseNode(ctx context.Context, r *Rollout, ns *NodeState) {
 // HoldsRestorePoint says the node was changed (or a rollback on it is unfinished)
 // and not rolled back: its restore point is still needed, also after an abort.
 func (ns *NodeState) HoldsRestorePoint() bool {
-	return (ns.Changed || rollbackUnfinished(ns)) && !ns.RolledBack
+	return (ns.Changed || rollbackUnfinished(ns)) && !ns.RolledBack && !ns.Released
+}
+
+// NeedsUpgradeMode says the node is in upgrade mode as far as the engine is
+// concerned and must stay there until the person decides or the step ends: from its
+// upgrade-mode phase until it is uncordoned, and while a rollback on it is unfinished.
+// A skipped, rolled back or released node needs nothing more.
+func (ns *NodeState) NeedsUpgradeMode() bool {
+	if ns.Skipped || ns.RolledBack || ns.Released {
+		return false
+	}
+	return (ns.Phase >= PhaseMaintenance && ns.Phase < PhaseUncordoned) || rollbackUnfinished(ns)
 }
 
 // HoldsNodes says whether any node of an ended rollout still needs its restore point.

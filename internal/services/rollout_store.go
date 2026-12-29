@@ -139,8 +139,10 @@ func syncClaims(tx *gorm.DB, r *rollout.Rollout) error {
 	return nil
 }
 
-// ReleaseNode lets a person free one node of an ended rollout without rolling it
-// back: the node can then be in a new rollout. It refuses a rollout that has not ended.
+// ReleaseNode records that a person let go of one node of an ended rollout without
+// rolling it back, and frees the node for a new rollout. It refuses a rollout that has
+// not ended, a node that is not in it, and one that holds nothing. Letting go of the
+// restore point on the node itself is the caller's step, and comes first.
 func (s *RolloutStore) ReleaseNode(id, node string) error {
 	r, err := s.Load(id)
 	if err != nil {
@@ -149,7 +151,17 @@ func (s *RolloutStore) ReleaseNode(id, node string) error {
 	if activeStatus(r.Status) {
 		return fmt.Errorf("%w: rollout %s has not ended", ErrConflict, id)
 	}
-	return s.db.DB().Model(&rolloutNodeRow{}).Where("rollout_id = ? AND node = ?", id, node).Update("active", false).Error
+	for i := range r.Nodes {
+		if r.Nodes[i].Step.Node != node {
+			continue
+		}
+		if !r.Nodes[i].HoldsRestorePoint() {
+			return fmt.Errorf("%w: rollout %s holds nothing of %s", ErrConflict, id, node)
+		}
+		r.Nodes[i].Released = true
+		return s.Save(r)
+	}
+	return fmt.Errorf("%w: node %s is not in rollout %s", ErrNotFound, node, id)
 }
 
 // Load reads one rollout; an unknown id gives rollout.ErrNotFound.

@@ -32,6 +32,8 @@ type KubeOps interface {
 	DrainNode(ctx context.Context, nodeName string) error
 	NodeNotReady(ctx context.Context, nodeName string) (bool, error)
 	ListServerNodes(ctx context.Context) ([]k8s.ServerNode, error)
+	// NodeKubeletVersion is the version the node's kubelet last reported.
+	NodeKubeletVersion(ctx context.Context, nodeName string) (string, error)
 }
 
 // Kube does the Kubernetes side of the rollout Cluster interface. The Kubernetes
