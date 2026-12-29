@@ -433,12 +433,28 @@ func pidFileAlive(p string) bool {
 var changeInFlight = func() string { return agentChanges.inFlight() }
 
 func (j *packageJobs) start(ctx context.Context, e sysEnv, action string, pkgs []string, allowNetboot bool) (string, error) {
+	return j.startFrom(ctx, e, action, pkgs, allowNetboot, "")
+}
+
+// jobCommand is the command and its dry run for an action. For "downgrade" the names are turned into what the
+// package manager is given (saved package files, or name and old version) from the restore point ref.
+func jobCommand(e sysEnv, mgr, action string, pkgs []string, ref string) (argv, sim []string, err error) {
+	if action == "downgrade" {
+		if pkgs, err = restoreTokens(e, mgr, ref, pkgs); err != nil {
+			return nil, nil, err
+		}
+	}
+	return pkgCommand(mgr, action, pkgs)
+}
+
+// startFrom is start, with the restore point a "downgrade" goes back to.
+func (j *packageJobs) startFrom(ctx context.Context, e sysEnv, action string, pkgs []string, allowNetboot bool, ref string) (string, error) {
 	pc := newProtectCtx(e)
 	if err := checkPackageJob(action, pkgs, pc); err != nil {
 		return "", err
 	}
 	mgr := detectPackageManager(e.has)
-	argv, sim, err := pkgCommand(mgr, action, pkgs)
+	argv, sim, err := jobCommand(e, mgr, action, pkgs, ref)
 	if err != nil {
 		return "", err
 	}
@@ -685,7 +701,7 @@ func (j *packageJobs) get(e sysEnv, id string, from int) (*pb.PackageJobStatus, 
 
 // StartPackageJob starts one package action in the background.
 func (s *AgentService) StartPackageJob(ctx context.Context, req *pb.StartPackageJobRequest) (*pb.StartPackageJobResponse, error) {
-	id, err := agentJobs.start(ctx, realSysEnv(), req.GetAction(), req.GetPackages(), req.GetAllowNetboot())
+	id, err := agentJobs.startFrom(ctx, realSysEnv(), req.GetAction(), req.GetPackages(), req.GetAllowNetboot(), req.GetRestoreRef())
 	if err != nil {
 		return nil, err
 	}
@@ -728,12 +744,17 @@ const maxPreviewLines = 200
 // preview runs the package manager's own dry run of a request and reports
 // everything it would remove, marking what is protected. It changes nothing.
 func (j *packageJobs) preview(ctx context.Context, e sysEnv, action string, pkgs []string) (*pb.PackagePreview, error) {
+	return j.previewFrom(ctx, e, action, pkgs, "")
+}
+
+// previewFrom is preview, with the restore point a "downgrade" goes back to.
+func (j *packageJobs) previewFrom(ctx context.Context, e sysEnv, action string, pkgs []string, ref string) (*pb.PackagePreview, error) {
 	pc := newProtectCtx(e)
 	if err := checkPackageJob(action, pkgs, pc); err != nil {
 		return nil, err
 	}
 	mgr := detectPackageManager(e.has)
-	_, sim, err := pkgCommand(mgr, action, pkgs)
+	_, sim, err := jobCommand(e, mgr, action, pkgs, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -771,5 +792,5 @@ func (j *packageJobs) preview(ctx context.Context, e sysEnv, action string, pkgs
 
 // PreviewPackageJob shows what a package request would do, without doing it.
 func (s *AgentService) PreviewPackageJob(ctx context.Context, req *pb.StartPackageJobRequest) (*pb.PackagePreview, error) {
-	return agentJobs.preview(ctx, realSysEnv(), req.GetAction(), req.GetPackages())
+	return agentJobs.previewFrom(ctx, realSysEnv(), req.GetAction(), req.GetPackages(), req.GetRestoreRef())
 }

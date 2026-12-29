@@ -1,0 +1,513 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+// Restore points for packages: before an upgrade the installed versions are written down, with a copy of each old
+// package where one can be had, so a package can be put back to the version it had. Only apt and dnf are supported;
+// on any other package manager the answer is "not supported", so a plan can mark the node "no rollback".
+const (
+	restoreDirDefault = "/var/lib/pi-controller/rollback/packages"
+	restoreKeep       = 2         // restore points kept per node; older ones are deleted
+	restoreMargin     = 256 << 20 // free space that must stay free after a download
+	maxVersionNames   = 500
+	maxDowngradeNames = 500
+)
+
+// maxRestoreBytes caps what one restore point keeps on the node. A variable so tests can lower it.
+var maxRestoreBytes = int64(1 << 30)
+
+var (
+	restoreRefPattern = regexp.MustCompile(`^rp-[0-9]+-[0-9]+$`)
+	// versionPattern is what Debian and RPM versions are made of; it cannot start with a dash, so it is never an option.
+	versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+~:_-]{0,100}$`)
+	archPattern    = regexp.MustCompile(`^[A-Za-z0-9_]{1,20}$`)
+)
+
+type restoreEntry struct {
+	Name   string `json:"name"`
+	Old    string `json:"old"`
+	New    string `json:"new,omitempty"`
+	Arch   string `json:"arch,omitempty"`
+	File   string `json:"file,omitempty"` // the saved package, relative to the restore point's folder
+	Repo   bool   `json:"repo,omitempty"` // the old version was still in the repository when this was saved
+	Bytes  int64  `json:"bytes,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type restoreManifest struct {
+	Ref       string         `json:"ref"`
+	Manager   string         `json:"manager"`
+	Created   time.Time      `json:"created"`
+	HistoryID string         `json:"history_id,omitempty"` // dnf: the newest transaction when this was saved
+	Entries   []restoreEntry `json:"entries"`
+}
+
+var restoreMu sync.Mutex
+
+func restoreDir(e sysEnv) string { return e.fs.path(restoreDirDefault) }
+
+// restoreSupport says whether this package manager can make a restore point, and why not.
+func restoreSupport(mgr string) (bool, string) {
+	switch mgr {
+	case "apt", "dnf":
+		return true, ""
+	case "":
+		return false, "no package manager was found on this node, so restore points are not supported"
+	}
+	return false, "restore points are not supported with " + mgr + ", so an upgrade on this node cannot be rolled back"
+}
+
+var kernelFirmwarePatterns = []string{
+	"linux-image*", "linux-modules*", "linux-headers*", "linux-firmware*", "linux-rpi*", "kernel", "kernel-*", "raspberrypi-kernel*",
+	"raspberrypi-bootloader*", "raspi-firmware", "rpi-eeprom*", "firmware-*", "grub*", "u-boot*", "shim*", "intel-microcode", "amd64-microcode",
+}
+
+var migratesDataPatterns = []string{
+	"postgresql*", "mariadb*", "mysql*", "percona*", "mongodb*", "docker*", "containerd*", "etcd*", "influxdb*", "couchdb*", "cassandra*", "rabbitmq*",
+	"timescaledb*", "elasticsearch*", "opensearch*",
+}
+
+func matchesAny(patterns []string, name string) bool {
+	n := strings.ToLower(name)
+	for _, p := range patterns {
+		if ok, _ := path.Match(p, n); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// pkgFact is what the node's package database says about one installed package.
+type pkgFact struct{ version, arch string }
+
+// installedVersions reads the installed version of each named package. A package that is not installed is absent.
+func installedVersions(ctx context.Context, e sysEnv, mgr string, names []string) map[string]pkgFact {
+	out := map[string]pkgFact{}
+	var raw []byte
+	switch mgr {
+	case "apt":
+		raw, _ = e.run(ctx, "dpkg-query", append([]string{"-W", "-f", "${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\n"}, names...)...)
+	case "dnf":
+		raw, _ = e.run(ctx, "rpm", append([]string{"-q", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\tii\n"}, names...)...)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) < 4 || !strings.HasPrefix(f[3], "ii") || !packageName.MatchString(f[0]) || !versionPattern.MatchString(f[1]) {
+			continue
+		}
+		if _, dup := out[f[0]]; dup { // a package for two architectures: the first is the one a name alone means
+			continue
+		}
+		out[f[0]] = pkgFact{version: f[1], arch: f[2]}
+	}
+	return out
+}
+
+// repoVersions says which of the versions the package manager can still fetch from its repositories, from its own
+// cache of the lists (nothing is refreshed). The result is keyed by name and version.
+func repoVersions(ctx context.Context, e sysEnv, mgr string, names []string) map[string]bool {
+	out := map[string]bool{}
+	for len(names) > 0 {
+		n := names
+		if len(n) > 50 {
+			n = n[:50]
+		}
+		names = names[len(n):]
+		switch mgr {
+		case "apt":
+			raw, _ := e.run(ctx, "apt-cache", append([]string{"madison"}, n...)...)
+			for _, line := range strings.Split(string(raw), "\n") {
+				if f := strings.Split(line, "|"); len(f) >= 3 {
+					out[strings.TrimSpace(f[0])+"="+strings.TrimSpace(f[1])] = true
+				}
+			}
+		case "dnf":
+			raw, _ := e.run(ctx, "dnf", append([]string{"-q", "repoquery", "--cacheonly", "--showduplicates", "--qf", "%{name}\t%{version}-%{release}\n"}, n...)...)
+			for _, line := range strings.Split(string(raw), "\n") {
+				if f := strings.Split(line, "\t"); len(f) == 2 {
+					out[strings.TrimSpace(f[0])+"="+strings.TrimSpace(f[1])] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// aptFileName is how apt names a package in its cache: a colon in the version becomes %3a.
+func aptFileName(name, version, arch string) string {
+	return name + "_" + strings.ReplaceAll(version, ":", "%3a") + "_" + arch + ".deb"
+}
+
+func cachedDeb(e sysEnv, name string, f pkgFact) string {
+	p := path.Join("/var/cache/apt/archives", aptFileName(name, f.version, f.arch))
+	if fi, err := os.Stat(e.fs.path(p)); err == nil && fi.Mode().IsRegular() {
+		return p
+	}
+	return ""
+}
+
+// manifests lists the restore points on the node, newest first.
+func manifests(e sysEnv) []restoreManifest {
+	ents, err := os.ReadDir(restoreDir(e))
+	if err != nil {
+		return nil
+	}
+	var out []restoreManifest
+	for _, d := range ents {
+		if !d.IsDir() || !restoreRefPattern.MatchString(d.Name()) {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(restoreDir(e), d.Name(), "manifest.json"))
+		if err != nil {
+			continue
+		}
+		var m restoreManifest
+		if json.Unmarshal(b, &m) != nil || m.Ref != d.Name() {
+			continue
+		}
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
+	return out
+}
+
+// savedCopy is a kept package file for the name and version, in any restore point, or "".
+func savedCopy(e sysEnv, name, version string) string {
+	for _, m := range manifests(e) {
+		for _, en := range m.Entries {
+			if en.Name == name && en.Old == version && en.File != "" {
+				p := filepath.Join(restoreDir(e), m.Ref, en.File)
+				if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+					return p
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// versionTargets is the list of packages a request is about: the names given, or every upgradable package.
+func versionTargets(ctx context.Context, e sysEnv, mgr string, names []string) (list []string, newer map[string]string, truncated bool, err error) {
+	newer = map[string]string{}
+	ups, uerr := collectUpdates(ctx, e, mgr)
+	for _, u := range ups {
+		newer[u.GetName()] = u.GetNewVersion()
+	}
+	if len(names) == 0 {
+		if uerr != nil {
+			return nil, nil, false, status.Errorf(codes.FailedPrecondition, "the upgradable packages could not be listed: %v", uerr)
+		}
+		for _, u := range ups {
+			names = append(names, u.GetName())
+		}
+	}
+	seen := map[string]bool{}
+	for _, n := range names {
+		if !packageName.MatchString(n) {
+			return nil, nil, false, status.Errorf(codes.InvalidArgument, "%q is not a valid package name", n)
+		}
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		list = append(list, n)
+	}
+	sort.Strings(list)
+	if len(list) > maxVersionNames {
+		list, truncated = list[:maxVersionNames], true
+	}
+	return list, newer, truncated, nil
+}
+
+// packageVersions answers GetPackageVersions.
+func packageVersions(ctx context.Context, e sysEnv, names []string) (*pb.PackageVersionsResponse, error) {
+	mgr := detectPackageManager(e.has)
+	ok, why := restoreSupport(mgr)
+	res := &pb.PackageVersionsResponse{PackageManager: mgr, RestoreSupported: ok, UnsupportedReason: why}
+	if !ok {
+		return res, nil
+	}
+	list, newer, truncated, err := versionTargets(ctx, e, mgr, names)
+	if err != nil {
+		return nil, err
+	}
+	res.Truncated = truncated
+	have := installedVersions(ctx, e, mgr, list)
+	repo := repoVersions(ctx, e, mgr, list)
+	pc := newProtectCtx(e)
+	for _, n := range list {
+		f, installed := have[n]
+		if !installed {
+			continue
+		}
+		info := &pb.PackageVersionInfo{
+			Name: n, InstalledVersion: f.version, CandidateVersion: f.version,
+			KernelOrFirmware: matchesAny(kernelFirmwarePatterns, n), MigratesData: matchesAny(migratesDataPatterns, n),
+			ProtectedReason: pc.protectedReason(n, f.version), OldSource: "none",
+		}
+		if v := newer[n]; v != "" {
+			info.CandidateVersion = v
+		}
+		switch {
+		case savedCopy(e, n, f.version) != "":
+			info.OldSource = "saved"
+		case mgr == "apt" && cachedDeb(e, n, f) != "":
+			info.OldSource = "cache"
+		case repo[n+"="+f.version]:
+			info.OldSource = "repo"
+		}
+		res.Packages = append(res.Packages, info)
+	}
+	return res, nil
+}
+
+// freeBytes is the space left where the restore points are kept (or the nearest folder above that exists).
+func freeBytes(e sysEnv, dir string) (int64, error) {
+	for p := dir; ; p = filepath.Dir(p) {
+		if _, err := os.Stat(p); err == nil {
+			_, _, avail, err := e.statfs(p)
+			return avail, err
+		}
+		if p == "/" || p == "." || p == e.fs.root {
+			return 0, os.ErrNotExist
+		}
+	}
+}
+
+func copyFile(src, dst string) (int64, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return 0, err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	n, err := io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(dst)
+	}
+	return n, err
+}
+
+// keepOldPackage puts a copy of the installed package in the restore point's folder where one can be had: from the
+// package cache, or downloaded (the repository may no longer have it). It returns the file name and size, or why not.
+func keepOldPackage(ctx context.Context, e sysEnv, dir, name string, f pkgFact, used int64, repo bool) (file string, size int64, reason string) {
+	if !archPattern.MatchString(f.arch) {
+		return "", 0, "its architecture could not be read"
+	}
+	file = aptFileName(name, f.version, f.arch)
+	dst := filepath.Join(dir, file)
+	if src := cachedDeb(e, name, f); src != "" {
+		if fi, err := os.Stat(e.fs.path(src)); err == nil && used+fi.Size() > maxRestoreBytes {
+			return "", 0, "the restore point would grow past its size limit"
+		}
+		if free, err := freeBytes(e, dir); err == nil {
+			if fi, serr := os.Stat(e.fs.path(src)); serr == nil && free < fi.Size()+restoreMargin {
+				return "", 0, "there is not enough free disk space to keep a copy"
+			}
+		}
+		n, err := copyFile(e.fs.path(src), dst)
+		if err != nil {
+			return "", 0, "the copy failed: " + err.Error()
+		}
+		return file, n, ""
+	}
+	if !repo {
+		return "", 0, "the old version is not in the package cache or the repository"
+	}
+	if free, err := freeBytes(e, dir); err != nil || free < restoreMargin+(64<<20) {
+		return "", 0, "there is not enough free disk space to download a copy"
+	}
+	out, err := e.run(ctx, "sh", "-c", `cd "$1" && exec apt-get download "$2"`, "sh", dir, name+"="+f.version)
+	if err != nil {
+		return "", 0, "it could not be downloaded: " + firstLine(string(out), err)
+	}
+	fi, err := os.Stat(dst)
+	if err != nil {
+		return "", 0, "the download did not leave the expected file"
+	}
+	if used+fi.Size() > maxRestoreBytes {
+		_ = os.Remove(dst)
+		return "", 0, "the restore point would grow past its size limit"
+	}
+	return file, fi.Size(), ""
+}
+
+// dnfHistoryID is the id of the newest transaction in dnf's history, or "".
+func dnfHistoryID(ctx context.Context, e sysEnv) string {
+	out, _ := e.run(ctx, "dnf", "-q", "history", "list")
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) > 0 {
+			if _, err := strconv.Atoi(f[0]); err == nil {
+				return f[0]
+			}
+		}
+	}
+	return ""
+}
+
+// saveRestorePoint writes down the installed versions of the packages and keeps what it can of the old packages.
+func saveRestorePoint(ctx context.Context, e sysEnv, names []string) (*pb.RestorePoint, error) {
+	mgr := detectPackageManager(e.has)
+	ok, why := restoreSupport(mgr)
+	res := &pb.RestorePoint{PackageManager: mgr, Supported: ok, UnsupportedReason: why}
+	if !ok {
+		return res, nil
+	}
+	restoreMu.Lock()
+	defer restoreMu.Unlock()
+	list, newer, _, err := versionTargets(ctx, e, mgr, names)
+	if err != nil {
+		return nil, err
+	}
+	have := installedVersions(ctx, e, mgr, list)
+	repo := repoVersions(ctx, e, mgr, list)
+	ref := fmt.Sprintf("rp-%d-%d", time.Now().Unix(), time.Now().Nanosecond()%1000000)
+	dir := filepath.Join(restoreDir(e), ref)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, status.Errorf(codes.Internal, "the restore point's folder could not be made: %v", err)
+	}
+	m := restoreManifest{Ref: ref, Manager: mgr, Created: time.Now().UTC()}
+	if mgr == "dnf" {
+		m.HistoryID = dnfHistoryID(ctx, e)
+	}
+	var used int64
+	for _, n := range list {
+		f, installed := have[n]
+		if !installed {
+			continue
+		}
+		en := restoreEntry{Name: n, Old: f.version, New: newer[n], Arch: f.arch, Repo: repo[n+"="+f.version]}
+		if mgr == "apt" {
+			file, size, reason := keepOldPackage(ctx, e, dir, n, f, used, en.Repo)
+			en.File, en.Bytes, en.Reason = file, size, reason
+			used += size
+			if en.File == "" && en.Repo {
+				en.Reason = "" // not kept here, but the repository still has it
+			}
+		} else if !en.Repo {
+			en.Reason = "the old version is no longer in the repository"
+		}
+		m.Entries = append(m.Entries, en)
+	}
+	b, err := json.MarshalIndent(m, "", " ")
+	if err == nil {
+		err = atomicWrite(filepath.Join(dir, "manifest.json"), b, 0o600)
+	}
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, status.Errorf(codes.Internal, "the restore point could not be written: %v", err)
+	}
+	pruneRestorePoints(e, restoreKeep)
+	res.Ref, res.Bytes, res.CreatedAt = ref, used, timestamppb.New(m.Created)
+	for _, en := range m.Entries {
+		re := &pb.RestorePointEntry{Name: en.Name, OldVersion: en.Old, NewVersion: en.New, Bytes: en.Bytes, NotSavedReason: en.Reason}
+		switch {
+		case en.File != "":
+			re.Saved, re.Source = true, "file"
+		case en.Repo:
+			re.Saved, re.Source = true, "repo"
+			re.NotSavedReason = ""
+		}
+		res.Entries = append(res.Entries, re)
+	}
+	return res, nil
+}
+
+// pruneRestorePoints deletes all but the newest keep restore points.
+func pruneRestorePoints(e sysEnv, keep int) {
+	for i, m := range manifests(e) {
+		if i >= keep {
+			_ = os.RemoveAll(filepath.Join(restoreDir(e), m.Ref))
+		}
+	}
+}
+
+// restoreTokens turns the names to put back into what the package manager is given: a saved package file where one
+// is kept, otherwise the name with the old version. It refuses a name the restore point does not hold.
+func restoreTokens(e sysEnv, mgr, ref string, names []string) ([]string, error) {
+	if ok, why := restoreSupport(mgr); !ok {
+		return nil, status.Error(codes.FailedPrecondition, why)
+	}
+	if !restoreRefPattern.MatchString(ref) {
+		return nil, status.Error(codes.InvalidArgument, "give the restore point to go back to")
+	}
+	var m *restoreManifest
+	for _, c := range manifests(e) {
+		if c.Ref == ref {
+			cc := c
+			m = &cc
+		}
+	}
+	if m == nil {
+		return nil, status.Errorf(codes.NotFound, "the restore point %s is not on this node (only the newest %d are kept)", ref, restoreKeep)
+	}
+	if m.Manager != mgr {
+		return nil, status.Errorf(codes.FailedPrecondition, "the restore point was made with %s, not %s", m.Manager, mgr)
+	}
+	byName := map[string]restoreEntry{}
+	for _, en := range m.Entries {
+		byName[en.Name] = en
+	}
+	var tokens []string
+	for _, n := range names {
+		en, ok := byName[n]
+		if !ok {
+			return nil, status.Errorf(codes.NotFound, "%s is not in restore point %s", n, ref)
+		}
+		if !versionPattern.MatchString(en.Old) {
+			return nil, status.Errorf(codes.FailedPrecondition, "the saved version of %s is not one that can be installed", n)
+		}
+		switch {
+		case en.File != "":
+			p := filepath.Join(restoreDir(e), ref, en.File)
+			if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
+				return nil, status.Errorf(codes.FailedPrecondition, "the saved package file of %s is gone", n)
+			}
+			tokens = append(tokens, path.Join(restoreDirDefault, ref, en.File)) // the path as the package manager sees it
+		case !en.Repo:
+			return nil, status.Errorf(codes.FailedPrecondition, "the old version of %s was not kept and is not in the repository: %s", n, en.Reason)
+		case mgr == "apt":
+			tokens = append(tokens, n+"="+en.Old)
+		default:
+			tokens = append(tokens, n+"-"+en.Old)
+		}
+	}
+	return tokens, nil
+}
+
+// GetPackageVersions says what is installed, what an upgrade would bring and whether the old version can be had again.
+func (s *AgentService) GetPackageVersions(ctx context.Context, req *pb.GetPackageVersionsRequest) (*pb.PackageVersionsResponse, error) {
+	return packageVersions(ctx, realSysEnv(), req.GetPackages())
+}
+
+// SaveRestorePoint records the installed versions of packages and keeps copies of the old packages where it can.
+func (s *AgentService) SaveRestorePoint(ctx context.Context, req *pb.SaveRestorePointRequest) (*pb.RestorePoint, error) {
+	return saveRestorePoint(ctx, realSysEnv(), req.GetPackages())
+}

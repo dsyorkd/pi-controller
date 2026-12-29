@@ -1,0 +1,350 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+)
+
+// pkgNode is a Debian-like node whose package tools answer from a table of command prefixes, and which records what
+// it was asked to run. Plenty of free disk space is reported.
+type pkgNode struct {
+	sysEnv
+	mu   sync.Mutex
+	ran  []string
+	answ map[string]string // command prefix -> output
+	fail map[string]bool
+	free int64
+}
+
+func newPkgNode(t *testing.T, bins ...string) *pkgNode {
+	n := &pkgNode{answ: map[string]string{}, fail: map[string]bool{}, free: 10 << 30}
+	n.sysEnv = fakeEnv(t, append([]string{"apt-get", "dpkg-query", "apt-cache"}, bins...), nil)
+	n.statfs = func(string) (int64, int64, int64, error) { return 100 << 30, 0, n.free, nil }
+	n.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		key := strings.Join(append([]string{name}, args...), " ")
+		n.mu.Lock()
+		n.ran = append(n.ran, key)
+		n.mu.Unlock()
+		for p := range n.fail {
+			if strings.HasPrefix(key, p) {
+				return []byte("E: failed"), errors.New("exit 100")
+			}
+		}
+		if name == "sh" && len(args) >= 5 && strings.Contains(args[1], "apt-get download") {
+			// "apt-get download name=version" leaves the .deb in the folder it was started in
+			nv := strings.SplitN(args[4], "=", 2)
+			_ = os.WriteFile(filepath.Join(args[3], aptFileName(nv[0], nv[1], "arm64")), []byte("deb of "+args[4]), 0o600)
+			return nil, nil
+		}
+		for p, out := range n.answ {
+			if strings.HasPrefix(key, p) {
+				return []byte(out), nil
+			}
+		}
+		return nil, errors.New("not faked: " + key)
+	}
+	return n
+}
+
+func (n *pkgNode) cache(t *testing.T, name, version, content string) {
+	writeFile(t, n.fs.root, "var/cache/apt/archives/"+aptFileName(name, version, "arm64"), content)
+}
+
+func (n *pkgNode) commands() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]string(nil), n.ran...)
+}
+
+const upgradable = "Listing...\n" +
+	"curl/stable 8.0.1 arm64 [upgradable from: 7.88.1]\n" +
+	"libfoo1/stable 2.0 arm64 [upgradable from: 1.9]\n" +
+	"postgresql-15/stable 15.5 arm64 [upgradable from: 15.4]\n" +
+	"linux-image-6.1.0-18-arm64/stable 6.1.99 arm64 [upgradable from: 6.1.90]\n" +
+	"libc6/stable 2.37 arm64 [upgradable from: 2.36]\n"
+
+const dpkgOut = "curl\t7.88.1\tarm64\tii \nlibfoo1\t1.9\tarm64\tii \npostgresql-15\t15.4\tarm64\tii \nlinux-image-6.1.0-18-arm64\t6.1.90\tarm64\tii \nlibc6\t2.36\tarm64\tii \n"
+
+const madison = " curl | 7.88.1 | http://deb.debian.org stable/main arm64 Packages\n curl | 8.0.1 | http://deb.debian.org stable/main arm64 Packages\n" +
+	" libfoo1 | 2.0 | http://deb.debian.org stable/main arm64 Packages\n"
+
+func aptPkgNode(t *testing.T) *pkgNode {
+	n := newPkgNode(t)
+	n.answ["apt list --upgradable"] = upgradable
+	n.answ["dpkg-query"] = dpkgOut
+	n.answ["apt-cache madison"] = madison
+	n.cache(t, "libfoo1", "1.9", "old libfoo1 package")
+	return n
+}
+
+func TestVersionsSayWhereTheOldVersionCouldBeHadAgainAndFlagWhatNeedsCare(t *testing.T) {
+	n := aptPkgNode(t)
+	res, err := packageVersions(context.Background(), n.sysEnv, nil)
+	require.NoError(t, err)
+	assert.True(t, res.RestoreSupported)
+	assert.Equal(t, "apt", res.PackageManager)
+	by := map[string]int{}
+	for i, p := range res.Packages {
+		by[p.Name] = i
+	}
+	require.Len(t, res.Packages, 5)
+	curl, foo, pg, kern, libc := res.Packages[by["curl"]], res.Packages[by["libfoo1"]], res.Packages[by["postgresql-15"]], res.Packages[by["linux-image-6.1.0-18-arm64"]], res.Packages[by["libc6"]]
+	assert.Equal(t, "7.88.1", curl.InstalledVersion)
+	assert.Equal(t, "8.0.1", curl.CandidateVersion)
+	assert.Equal(t, "repo", curl.OldSource, "the repository still has the installed version")
+	assert.Equal(t, "cache", foo.OldSource, "the package cache has it, and the repository does not")
+	assert.Equal(t, "none", pg.OldSource)
+	assert.True(t, pg.MigratesData)
+	assert.False(t, pg.KernelOrFirmware)
+	assert.True(t, kern.KernelOrFirmware)
+	assert.NotEmpty(t, libc.ProtectedReason, "it cannot be put back from here")
+	assert.Empty(t, curl.ProtectedReason)
+}
+
+func TestVersionsOfNamedPackagesOnlyAndAPackageThatIsNotInstalledIsLeftOut(t *testing.T) {
+	n := aptPkgNode(t)
+	res, err := packageVersions(context.Background(), n.sysEnv, []string{"curl", "nothere"})
+	require.NoError(t, err)
+	require.Len(t, res.Packages, 1)
+	assert.Equal(t, "curl", res.Packages[0].Name)
+	_, err = packageVersions(context.Background(), n.sysEnv, []string{"--bad"})
+	assert.Equal(t, codes.InvalidArgument, code(err))
+}
+
+func TestOtherPackageManagersSayRestorePointsAreNotSupported(t *testing.T) {
+	for _, bin := range []string{"apk", "pacman", "zypper"} {
+		e := fakeEnv(t, []string{bin}, nil)
+		res, err := packageVersions(context.Background(), e, nil)
+		require.NoError(t, err)
+		assert.False(t, res.RestoreSupported, bin)
+		assert.Contains(t, res.UnsupportedReason, "not supported", bin)
+		rp, err := saveRestorePoint(context.Background(), e, nil)
+		require.NoError(t, err)
+		assert.False(t, rp.Supported, bin)
+		assert.Empty(t, rp.Ref, bin)
+	}
+	_, _, err := pkgCommand("apk", "downgrade", []string{"x"})
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+}
+
+func TestARestorePointKeepsCopiesFromTheCacheAndTheRepositoryAndSaysWhatItCouldNotKeep(t *testing.T) {
+	n := aptPkgNode(t)
+	rp, err := saveRestorePoint(context.Background(), n.sysEnv, nil)
+	require.NoError(t, err)
+	require.Regexp(t, restoreRefPattern, rp.Ref)
+	by := map[string]*struct {
+		saved  bool
+		source string
+		reason string
+	}{}
+	for _, en := range rp.Entries {
+		by[en.Name] = &struct {
+			saved  bool
+			source string
+			reason string
+		}{en.Saved, en.Source, en.NotSavedReason}
+	}
+	assert.Equal(t, "file", by["libfoo1"].source, "copied from the package cache")
+	assert.Equal(t, "file", by["curl"].source, "downloaded, because the repository still had it")
+	assert.True(t, by["curl"].saved)
+	assert.False(t, by["postgresql-15"].saved)
+	assert.Contains(t, by["postgresql-15"].reason, "not in the package cache or the repository")
+	assert.Positive(t, rp.Bytes)
+	b, err := os.ReadFile(filepath.Join(n.fs.root, restoreDirDefault, rp.Ref, aptFileName("libfoo1", "1.9", "arm64")))
+	require.NoError(t, err)
+	assert.Equal(t, "old libfoo1 package", string(b))
+	assert.Contains(t, strings.Join(n.commands(), "\n"), "curl=7.88.1", "the old curl was downloaded")
+	fi, err := os.Stat(filepath.Join(n.fs.root, restoreDirDefault, rp.Ref))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), fi.Mode().Perm(), "only root reads the kept packages")
+}
+
+func TestARestorePointKeepsTheNewestTwoOnly(t *testing.T) {
+	n := aptPkgNode(t)
+	var refs []string
+	for i := 0; i < 4; i++ {
+		rp, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"libfoo1"})
+		require.NoError(t, err)
+		refs = append(refs, rp.Ref)
+		// The ref carries the time to a millionth of a second, which makes the order certain only if it is made so.
+		manifestAge(t, n, rp.Ref, i)
+		pruneRestorePoints(n.sysEnv, restoreKeep)
+	}
+	got := manifests(n.sysEnv)
+	require.Len(t, got, restoreKeep)
+	assert.Equal(t, refs[3], got[0].Ref, "the newest is kept")
+	assert.Equal(t, refs[2], got[1].Ref)
+	_, err := os.Stat(filepath.Join(n.fs.root, restoreDirDefault, refs[0]))
+	assert.True(t, errors.Is(err, os.ErrNotExist), "the oldest is deleted")
+}
+
+// manifestAge sets the creation time of a restore point to i seconds after a fixed start, so the order is certain.
+func manifestAge(t *testing.T, n *pkgNode, ref string, i int) {
+	p := filepath.Join(n.fs.root, restoreDirDefault, ref, "manifest.json")
+	b, err := os.ReadFile(p)
+	require.NoError(t, err)
+	var m restoreManifest
+	require.NoError(t, json.Unmarshal(b, &m))
+	m.Created = time.Date(2026, 12, 28, 0, 0, i, 0, time.UTC)
+	b, err = json.Marshal(m)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(p, b, 0o600))
+}
+
+func TestARestorePointStaysUnderItsSizeLimitAndRefusesToFillTheDisk(t *testing.T) {
+	n := aptPkgNode(t)
+	n.cache(t, "bigone", "1.0", strings.Repeat("x", 100))
+	n.answ["dpkg-query"] = "bigone\t1.0\tarm64\tii \nlibfoo1\t1.9\tarm64\tii \n"
+	old := maxRestoreBytes
+	maxRestoreBytes = 110
+	defer func() { maxRestoreBytes = old }()
+	rp, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"bigone", "libfoo1"})
+	require.NoError(t, err)
+	saved := 0
+	for _, en := range rp.Entries {
+		if en.Saved {
+			saved++
+		} else {
+			assert.Contains(t, en.NotSavedReason, "size limit")
+		}
+	}
+	assert.Equal(t, 1, saved, "the second copy would not fit")
+
+	n.free = 1 << 20
+	rp, err = saveRestorePoint(context.Background(), n.sysEnv, []string{"libfoo1"})
+	require.NoError(t, err)
+	require.Len(t, rp.Entries, 1)
+	assert.False(t, rp.Entries[0].Saved)
+	assert.Contains(t, rp.Entries[0].NotSavedReason, "free disk space")
+}
+
+func TestGoingBackUsesTheSavedFileOtherwiseTheNameAndOldVersion(t *testing.T) {
+	n := aptPkgNode(t)
+	rp, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"libfoo1", "curl"})
+	require.NoError(t, err)
+	tokens, err := restoreTokens(n.sysEnv, "apt", rp.Ref, []string{"libfoo1", "curl"})
+	require.NoError(t, err)
+	assert.Equal(t, path.Join(restoreDirDefault, rp.Ref, aptFileName("libfoo1", "1.9", "arm64")), tokens[0])
+	assert.Equal(t, path.Join(restoreDirDefault, rp.Ref, aptFileName("curl", "7.88.1", "arm64")), tokens[1])
+
+	// A package whose file was lost is fetched by name and version while the repository has it; otherwise it is refused.
+	require.NoError(t, os.Remove(filepath.Join(n.fs.root, restoreDirDefault, rp.Ref, aptFileName("curl", "7.88.1", "arm64"))))
+	_, err = restoreTokens(n.sysEnv, "apt", rp.Ref, []string{"curl"})
+	assert.Equal(t, codes.FailedPrecondition, code(err), "the saved file is gone")
+
+	_, err = restoreTokens(n.sysEnv, "apt", rp.Ref, []string{"wget"})
+	assert.Equal(t, codes.NotFound, code(err))
+	_, err = restoreTokens(n.sysEnv, "apt", "rp-1-1", []string{"curl"})
+	assert.Equal(t, codes.NotFound, code(err))
+	for _, bad := range []string{"", "../etc", "rp-1", "rp-1-1/../../x"} {
+		_, err = restoreTokens(n.sysEnv, "apt", bad, []string{"curl"})
+		assert.Equal(t, codes.InvalidArgument, code(err), bad)
+	}
+	_, err = restoreTokens(n.sysEnv, "dnf", rp.Ref, []string{"libfoo1"})
+	assert.Equal(t, codes.FailedPrecondition, code(err), "a restore point made with apt is not used with dnf")
+}
+
+func TestADowngradeJobHasTheDryRunAndTheRefusalsOfOtherPackageJobs(t *testing.T) {
+	argv, sim, err := pkgCommand("apt", "downgrade", []string{"/var/lib/pi-controller/rollback/packages/rp-1-1/x.deb", "curl=7.88.1"})
+	require.NoError(t, err)
+	assert.Contains(t, argv, "--allow-downgrades")
+	assert.Contains(t, argv, "--no-remove", "a downgrade never removes anything")
+	assert.Equal(t, []string{"apt-get", "-s", "install", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", dpkgLock, "--allow-downgrades", "/var/lib/pi-controller/rollback/packages/rp-1-1/x.deb", "curl=7.88.1"}, sim)
+	dargv, dsim, err := pkgCommand("dnf", "downgrade", []string{"curl-7.88.1"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"dnf", "-y", "downgrade", "curl-7.88.1"}, dargv)
+	assert.Equal(t, []string{"dnf", "--assumeno", "downgrade", "curl-7.88.1"}, dsim)
+
+	c := protectCtx{}
+	assert.NoError(t, checkPackageJob("downgrade", []string{"curl"}, c))
+	for _, protected := range []string{"libc6", "systemd", "openssh-server", "k3s", "linux-image-amd64"} {
+		err = checkPackageJob("downgrade", []string{protected}, c)
+		assert.Equal(t, codes.FailedPrecondition, code(err), protected)
+		assert.Contains(t, err.Error(), "not put back to an older version", protected)
+	}
+	assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("downgrade", nil, c)))
+	assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("downgrade", []string{"-bad"}, c)))
+	many := make([]string, maxDowngradeNames+1)
+	for i := range many {
+		many[i] = "p" + strings.Repeat("a", i%5)
+	}
+	assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("downgrade", many, c)))
+}
+
+func TestDowngradePreviewAndStartGoThroughTheDryRunAndRunTheRightCommandTwiceSafely(t *testing.T) {
+	n := aptPkgNode(t)
+	rp, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"libfoo1"})
+	require.NoError(t, err)
+	n.answ["apt-get -s install"] = "Inst libfoo1 [2.0] (1.9 stable [arm64])\n"
+
+	var got [][]string
+	var mu sync.Mutex
+	j := newJobs(t, func(_ context.Context, argv []string, out io.Writer) (int, error) {
+		mu.Lock()
+		got = append(got, argv)
+		mu.Unlock()
+		_, _ = out.Write([]byte("Setting up libfoo1 (1.9)\n"))
+		return 0, nil
+	})
+	pv, err := j.previewFrom(context.Background(), n.sysEnv, "downgrade", []string{"libfoo1"}, rp.Ref)
+	require.NoError(t, err)
+	assert.True(t, pv.Simulated)
+	assert.Empty(t, pv.Refused)
+	assert.Empty(t, pv.Removals)
+
+	for i := 0; i < 2; i++ { // safe to run twice: the same command each time
+		id, err := j.startFrom(context.Background(), n.sysEnv, "downgrade", []string{"libfoo1"}, false, rp.Ref)
+		require.NoError(t, err)
+		assert.Equal(t, jobSucceeded, waitState(t, j, n.sysEnv, id))
+	}
+	require.Len(t, got, 2)
+	assert.Equal(t, got[0], got[1])
+	assert.Contains(t, got[0], "--allow-downgrades")
+	assert.Contains(t, got[0], path.Join(restoreDirDefault, rp.Ref, aptFileName("libfoo1", "1.9", "arm64")))
+
+	// A dry run that would remove a protected package refuses the whole thing.
+	n.answ["apt-get -s install"] = "Remv openssh-server [1]\n"
+	_, err = j.startFrom(context.Background(), n.sysEnv, "downgrade", []string{"libfoo1"}, false, rp.Ref)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "openssh-server")
+	// A restore point that is not on the node is refused before anything runs.
+	_, err = j.startFrom(context.Background(), n.sysEnv, "downgrade", []string{"libfoo1"}, false, "rp-9-9")
+	assert.Equal(t, codes.NotFound, code(err))
+}
+
+func TestDnfVersionsAndRestorePointUseTheHistoryAndTheRepository(t *testing.T) {
+	n := newPkgNode(t, "dnf", "rpm")
+	has := n.has
+	n.has = func(b string) bool { return b != "apt-get" && has(b) } // a Fedora-like node
+	n.answ["dnf -q check-update --cacheonly"] = "curl.aarch64  8.0.1-1.fc40  updates\n"
+	n.answ["rpm -q"] = "curl\t7.88.1-2.fc40\taarch64\tii\n"
+	n.answ["dnf -q repoquery"] = "curl\t7.88.1-2.fc40\ncurl\t8.0.1-1.fc40\n"
+	n.answ["dnf -q history list"] = "ID | Command line | Date and time | Action(s) | Altered\n---\n  42 | upgrade -y | 2026-12-28 | Upgrade | 3\n"
+	res, err := packageVersions(context.Background(), n.sysEnv, nil)
+	require.NoError(t, err)
+	require.Len(t, res.Packages, 1)
+	assert.Equal(t, "repo", res.Packages[0].OldSource)
+	rp, err := saveRestorePoint(context.Background(), n.sysEnv, nil)
+	require.NoError(t, err)
+	require.Len(t, rp.Entries, 1)
+	assert.Equal(t, "repo", rp.Entries[0].Source)
+	m := manifests(n.sysEnv)
+	require.Len(t, m, 1)
+	assert.Equal(t, "42", m[0].HistoryID)
+	tokens, err := restoreTokens(n.sysEnv, "dnf", rp.Ref, []string{"curl"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"curl-7.88.1-2.fc40"}, tokens)
+}

@@ -76,7 +76,13 @@ PASSWORD="$(tr -d '\n' < "$WORK/c/data/initial-admin-password")"
 
 # The file the node page opens and edits. It is owned by the user running the test, so the test can also change it
 # from outside; /srv is a place the editor treats as harmless, so saving needs no tick.
-EDIT_FILE="${PI_EDIT_FILE:-/srv/pictl-browser-test.txt}"
+WANT_EDIT_FILE="${PI_EDIT_FILE:-/srv/pictl-browser-test.txt}"
+# The test overwrites this file and deletes it when it ends, so it must not be a file that is already there.
+if $SUDO test -e "$WANT_EDIT_FILE" || $SUDO test -L "$WANT_EDIT_FILE"; then
+	echo "run.sh: $WANT_EDIT_FILE already exists; the test would overwrite and delete it. Set PI_EDIT_FILE to a path that does not exist." >&2
+	exit 2
+fi
+EDIT_FILE="$WANT_EDIT_FILE" # set only now, so the clean-up never deletes a file that was already there
 $SUDO mkdir -p "$(dirname "$EDIT_FILE")"
 $SUDO install -m 0666 -o "$(id -u)" -g "$(id -g)" /dev/null "$EDIT_FILE"
 printf 'first text\n' > "$EDIT_FILE"
