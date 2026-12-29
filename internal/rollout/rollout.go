@@ -95,9 +95,14 @@ type Rollout struct {
 	Message string      `json:"message,omitempty"`
 }
 
+// ErrNotFound is what a Store's Load returns (possibly wrapped) for a rollout it
+// has no record of.
+var ErrNotFound = errors.New("rollout not found")
+
 // Store saves rollouts between steps.
 type Store interface {
 	Save(*Rollout) error
+	// Load returns ErrNotFound for an unknown id.
 	Load(id string) (*Rollout, error)
 }
 
@@ -537,6 +542,21 @@ func (e *Engine) rollbackLocked(ctx context.Context, r *Rollout, ns *NodeState) 
 
 func (e *Engine) release(ctx context.Context, node string) error {
 	return errors.Join(e.Cluster.Uncordon(ctx, node), e.Maint.End(node))
+}
+
+// RolloutActive says whether a rollout still holds its restore points: it is
+// running or paused. Done and aborted rollouts are not active. known is false when
+// there is no record of the rollout or it cannot be read; the caller must then
+// keep whatever it holds for the rollout rather than let it go.
+func (e *Engine) RolloutActive(ctx context.Context, rolloutID string) (active, known bool) {
+	if ctx.Err() != nil {
+		return false, false
+	}
+	r, err := e.Store.Load(rolloutID)
+	if err != nil || r == nil {
+		return false, false
+	}
+	return r.Status == StatusRunning || r.Status == StatusPaused, true
 }
 
 func (e *Engine) paused(id string) (*Rollout, *NodeState, error) {
