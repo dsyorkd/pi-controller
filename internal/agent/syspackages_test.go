@@ -973,15 +973,23 @@ func TestUpgradeOnlyRefusesANameThatIsNotInstalled(t *testing.T) {
 	assert.Contains(t, err.Error(), "typo-pkg is not installed")
 }
 
-func TestPreviewOfAnUpgradeSplitsWhatElseChangesIntoInstalledAndNew(t *testing.T) {
+// previewJobs is an apt node whose installed list and dry run answer with the given text.
+func previewJobs(t *testing.T, installed, dryRun string) (*packageJobs, sysEnv) {
+	t.Helper()
 	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { return 0, nil })
 	e := aptEnv(t)
-	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+	e.run = func(_ context.Context, name string, _ ...string) ([]byte, error) {
 		if name == "dpkg-query" {
-			return []byte("openssl\t3.0\tarm64\tii \nlibssl3\t3.0\tarm64\tii \n"), nil
+			return []byte(installed), nil
 		}
-		return []byte("Inst openssl [3.1] (3.0 repo [arm64])\nInst libssl3 [3.1] (3.0 repo [arm64])\nInst libnew1 (1.0 repo [arm64])\nConf openssl (3.0 repo [arm64])\n"), nil
+		return []byte(dryRun), nil
 	}
+	return j, e
+}
+
+func TestPreviewOfAnUpgradeSplitsWhatElseChangesIntoInstalledAndNew(t *testing.T) {
+	j, e := previewJobs(t, "openssl\t3.0\tarm64\tii \nlibssl3\t3.0\tarm64\tii \n",
+		"Inst openssl [3.1] (3.0 repo [arm64])\nInst libssl3 [3.1] (3.0 repo [arm64])\nInst libnew1 (1.0 repo [arm64])\nConf openssl (3.0 repo [arm64])\n")
 	res, err := j.preview(context.Background(), e, "upgrade_only", []string{"openssl"})
 	require.NoError(t, err)
 	assert.Empty(t, res.Refused)
@@ -996,14 +1004,7 @@ func TestPreviewOfAnUpgradeSplitsWhatElseChangesIntoInstalledAndNew(t *testing.T
 }
 
 func TestPreviewOfAnUpgradeRefusesWhatItCannotPutBackOrRead(t *testing.T) {
-	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { return 0, nil })
-	e := aptEnv(t)
-	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		if name == "dpkg-query" {
-			return []byte("openssl\t3.0\tarm64\tii \n"), nil
-		}
-		return []byte("Inst openssl [3.1] (3.0 repo [arm64])\nRemv libold [1.0]\n"), nil
-	}
+	j, e := previewJobs(t, "openssl\t3.0\tarm64\tii \n", "Inst openssl [3.1] (3.0 repo [arm64])\nRemv libold [1.0]\n")
 	res, err := j.preview(context.Background(), e, "upgrade_only", []string{"openssl"})
 	require.NoError(t, err)
 	assert.Contains(t, res.Refused, "would remove libold")

@@ -144,14 +144,23 @@ type nodeRequest struct {
 	Confirm bool   `json:"confirm"`
 }
 
+// bindNodeRequest reads the body that names a node; it answers 400 itself when the body is not usable.
+func bindNodeRequest(c *gin.Context) (nodeRequest, bool) {
+	var req nodeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "node is required"})
+		return req, false
+	}
+	return req, true
+}
+
 // Rollback undoes one node from its restore point (in the background).
 func (h *UpdateRolloutHandler) Rollback(c *gin.Context) {
 	if !h.ready(c) {
 		return
 	}
-	var req nodeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "node is required"})
+	req, ok := bindNodeRequest(c)
+	if !ok {
 		return
 	}
 	if err := h.svc.Rollback(c.Request.Context(), middleware.GetUsername(c), c.Param("id"), req.Node, req.Confirm); err != nil {
@@ -166,9 +175,8 @@ func (h *UpdateRolloutHandler) Release(c *gin.Context) {
 	if !h.ready(c) {
 		return
 	}
-	var req nodeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "node is required"})
+	req, ok := bindNodeRequest(c)
+	if !ok {
 		return
 	}
 	if err := h.svc.ReleaseNode(c.Request.Context(), middleware.GetUsername(c), c.Param("id"), req.Node); err != nil {
