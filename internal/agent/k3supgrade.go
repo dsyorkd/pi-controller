@@ -112,7 +112,7 @@ func (u *k3sUpgrader) Save(ctx context.Context, id string) (*K3sRestore, error) 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("make restore dir: %w", err)
 	}
-	if err := copyFileAtomic(u.paths.Binary, filepath.Join(dir, "k3s"), 0o755); err != nil {
+	if err := copyFileAtomic(u.paths.Binary, filepath.Join(dir, "k3s"), 0o750); err != nil {
 		return nil, fmt.Errorf("save the K3s binary: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "version"), []byte(ver+"\n"), 0o600); err != nil {
@@ -205,7 +205,7 @@ func (u *k3sUpgrader) Upgrade(ctx context.Context, version string) error {
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {
 		return fmt.Errorf("the downloaded K3s does not match its published checksum (%s, expected %s)", got, want)
 	}
-	if err := os.Chmod(tmp.Name(), 0o755); err != nil {
+	if err := os.Chmod(tmp.Name(), 0o750); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp.Name(), u.paths.Binary); err != nil {
@@ -271,7 +271,7 @@ func (u *k3sUpgrader) Rollback(ctx context.Context, id string) error {
 	if minorOf(cur) != minorOf(was) {
 		return fmt.Errorf("going back from %s to %s crosses a minor version: the datastore has to be restored too, and that is not done automatically", cur, was)
 	}
-	if err := copyFileAtomic(filepath.Join(dir, "k3s"), u.paths.Binary, 0o755); err != nil {
+	if err := copyFileAtomic(filepath.Join(dir, "k3s"), u.paths.Binary, 0o750); err != nil {
 		return fmt.Errorf("put the saved K3s back: %w", err)
 	}
 	return u.restart(ctx)
