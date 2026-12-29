@@ -77,10 +77,15 @@ type Step struct {
 	Packages   bool // upgrade packages
 	K3s        bool // upgrade K3s
 	Reboot     bool
-	SkipKernel bool     // upgrade userland only: kernel and firmware packages are left alone
-	NeedsAsk   []string // confirmations still missing (the node is held until given)
-	NoRollback []string // what cannot be undone for this node
-	Reason     string
+	SkipKernel bool // upgrade userland only: kernel and firmware packages are left alone
+	// Irreversible: part of this step cannot be undone from a restore point (K3s minor
+	// upgrade, data-migrating packages). Never rolled back automatically.
+	Irreversible bool
+	// NoRestorePoint: the person accepted updating this node with no way back.
+	NoRestorePoint bool
+	NeedsAsk       []string // confirmations still missing (the node is held until given)
+	NoRollback     []string // what cannot be undone for this node
+	Reason         string
 }
 
 // Batch is a set of nodes updated at the same time. Servers are always alone.
@@ -363,6 +368,7 @@ func stepFor(n Node, o Options) (*Step, string) {
 			if !o.AllowMinorK3s {
 				return nil, "K3s minor version change needs an explicit yes (it cannot be undone without a datastore restore)"
 			}
+			st.Irreversible = true
 			st.NoRollback = append(st.NoRollback, "K3s minor upgrade: Kubernetes cannot downgrade a minor; undo means restoring the datastore snapshot and loses newer cluster changes")
 		}
 	}
@@ -383,12 +389,14 @@ func stepFor(n Node, o Options) (*Step, string) {
 		st.NeedsAsk = append(st.NeedsAsk, "packages that migrate data are skipped unless confirmed: "+strings.Join(n.DataMigrating, ", "))
 	}
 	if len(n.DataMigrating) > 0 && o.ConfirmedMigrations[n.Name] {
+		st.Irreversible = true
 		st.NoRollback = append(st.NoRollback, "data migrating packages cannot be undone: "+strings.Join(n.DataMigrating, ", "))
 	}
 	if !n.RestorePointOK && !o.AcceptNoRollback[n.Name] {
 		return nil, "cannot save a restore point (old versions or disk space); confirm to proceed with no rollback"
 	}
 	if !n.RestorePointOK {
+		st.NoRestorePoint = true
 		st.NoRollback = append(st.NoRollback, "no restore point: packages and K3s cannot be rolled back on this node")
 	}
 	return st, ""
