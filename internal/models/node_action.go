@@ -11,6 +11,8 @@ const (
 	NodeActionInterrupted = "interrupted"
 	// NodeActionUnknown: no answer came in time; the action may have run.
 	NodeActionUnknown = "unknown"
+	// NodeActionRefused: a read that the node did not allow (a hidden or unreadable file); nothing was shown.
+	NodeActionRefused = "refused"
 )
 
 // NodeAction is the audit record of one change an admin made to a node's

@@ -508,6 +508,26 @@ func (h *NodeSystemHandler) Network(c *gin.Context) {
 	}
 }
 
+// Files lists one folder on the node (?path=/etc). Admin only; read only.
+func (h *NodeSystemHandler) Files(c *gin.Context) {
+	if id, ok := h.readyFor(c); ok {
+		out, err := h.service.Files(c.Request.Context(), id, c.DefaultQuery("path", "/"), middleware.GetUsername(c))
+		if !h.fail(c, err, "Failed to list the folder") {
+			c.JSON(http.StatusOK, out)
+		}
+	}
+}
+
+// FileContent returns one text file on the node (?path=/etc/hostname). Admin only; read only.
+func (h *NodeSystemHandler) FileContent(c *gin.Context) {
+	if id, ok := h.readyFor(c); ok {
+		out, err := h.service.FileContent(c.Request.Context(), id, c.Query("path"), middleware.GetUsername(c))
+		if !h.fail(c, err, "Failed to read the file") {
+			c.JSON(http.StatusOK, out)
+		}
+	}
+}
+
 // readyFor answers false (after replying) when system access is off or the node id is bad.
 func (h *NodeSystemHandler) readyFor(c *gin.Context) (uint, bool) {
 	if h.unavailable(c) {
