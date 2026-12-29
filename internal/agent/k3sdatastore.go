@@ -19,6 +19,7 @@ const (
 	DatastoreMoveAside = "move_aside" // a server that will rejoin: set its own datastore aside (never deleted)
 	DatastoreRestore   = "restore"    // the one server that restores the snapshot
 	DatastoreStart     = "start"      // start K3s again
+	DatastoreCancel    = "cancel"     // after stop, before any data moved: put the K3s that was running back and start it
 )
 
 // K3sDatastoreInfo is what a datastore step says about the restore point.
@@ -30,6 +31,7 @@ type K3sDatastoreInfo struct {
 
 const (
 	snapshotSumFile = "snapshot.sum"    // "<sha256> <size>" of the snapshot, written when the restore point is saved
+	currentBinary   = "k3s.before-stop" // the K3s that was running when stop swapped the saved one back
 	stepFile        = "datastore-step"  // the last datastore step that finished on this node, for this restore point
 	stepRestoring   = "restore_started" // the restore began and has not finished: only restore may run again
 	// datastoreMargin is kept free beyond the size of what is written.
@@ -61,8 +63,14 @@ func (u *K3sUpgrader) RestoreDatastore(ctx context.Context, id, step string) (*K
 	if err != nil {
 		return nil, err
 	}
-	if u.isServer() && (step == DatastoreCheck || (run && (step == DatastoreMoveAside || step == DatastoreRestore))) {
+	// Everything that can be found out is found out before K3s is stopped: a node must never be down with no way on.
+	if u.isServer() && (step == DatastoreCheck || (run && (step == DatastoreStop || step == DatastoreMoveAside || step == DatastoreRestore))) {
 		if err := u.checkSnapshot(dir, id, info); err != nil {
+			return nil, err
+		}
+	}
+	if u.isServer() && run && step == DatastoreStop {
+		if err := u.requireRoomToRestore(dir, info); err != nil {
 			return nil, err
 		}
 	}
@@ -85,6 +93,10 @@ func (u *K3sUpgrader) RestoreDatastore(ctx context.Context, id, step string) (*K
 	case DatastoreStart:
 		if out, err := u.runner.Run(ctx, nil, "systemctl", "start", u.service()); err != nil {
 			return nil, fmt.Errorf("start %s: %w: %s", u.service(), err, tail(string(out)))
+		}
+	case DatastoreCancel:
+		if err := u.cancelStop(ctx, dir); err != nil {
+			return nil, err
 		}
 	default: // check
 		return info, nil
@@ -111,10 +123,20 @@ func (u *K3sUpgrader) stepAllowed(step, last string) (run bool, err error) {
 	case DatastoreCheck:
 		return false, nil
 	case DatastoreStop:
-		if last == "" || last == DatastoreStop {
+		if last == "" || last == DatastoreStop || last == DatastoreCancel {
 			return true, nil
 		}
 		return false, past()
+	case DatastoreCancel:
+		switch last {
+		case DatastoreStop:
+			return true, nil
+		case DatastoreCancel:
+			return false, nil
+		case "":
+			return false, fmt.Errorf("cancel is not needed: nothing was stopped")
+		}
+		return false, fmt.Errorf("cancel is not possible now: this restore point already got as far as %q, and data has been moved or restored", last)
 	case DatastoreMoveAside:
 		if !u.isServer() {
 			return false, nil // a worker has no datastore
@@ -261,16 +283,63 @@ func (u *K3sUpgrader) requireSpace(path string, need int64) error {
 	return nil
 }
 
-func (u *K3sUpgrader) stopAndSwapBack(ctx context.Context, dir string) error {
-	if out, err := u.runner.Run(ctx, nil, "systemctl", "stop", u.service()); err != nil {
-		return fmt.Errorf("stop %s: %w: %s", u.service(), err, tail(string(out)))
+// requireRoomToRestore refuses, before anything is stopped, unless the restore (and the copy of the K3s binary that
+// stop keeps) will fit.
+func (u *K3sUpgrader) requireRoomToRestore(dir string, info *K3sDatastoreInfo) error {
+	st, err := os.Stat(u.snapshotPath(dir, info.Snapshot))
+	if err != nil {
+		return err
 	}
+	need := st.Size()
+	if info.Snapshot != "state.db" {
+		need *= 2 // K3s unpacks the snapshot next to the old datastore
+	}
+	if bin, err := os.Stat(u.paths.Binary); err == nil {
+		need += bin.Size()
+	}
+	return u.requireSpace(filepath.Join(u.paths.DataDir, "server"), need)
+}
+
+func (u *K3sUpgrader) stopAndSwapBack(ctx context.Context, dir string) error {
 	mode, err := fileMode(u.paths.Binary)
 	if err != nil {
 		return err
 	}
+	// Keep the K3s that is running now, so cancel can put it back. A repeated stop keeps the first copy.
+	cur, saved := filepath.Join(dir, currentBinary), filepath.Join(dir, "k3s")
+	if have, err := k3sFileSum(u.paths.Binary); err != nil {
+		return err
+	} else if want, err := k3sFileSum(saved); err != nil {
+		return err
+	} else if have != want {
+		if err := copyFileAtomic(u.paths.Binary, cur, mode); err != nil {
+			return fmt.Errorf("keep the K3s that is running: %w", err)
+		}
+	}
+	if out, err := u.runner.Run(ctx, nil, "systemctl", "stop", u.service()); err != nil {
+		return fmt.Errorf("stop %s: %w: %s", u.service(), err, tail(string(out)))
+	}
 	if err := copyFileAtomic(filepath.Join(dir, "k3s"), u.paths.Binary, mode); err != nil {
 		return fmt.Errorf("put the saved K3s back: %w", err)
+	}
+	return nil
+}
+
+// cancelStop is the way back for a node that was stopped but whose data has not been touched: the K3s that was
+// running before the stop goes back in and the service starts again.
+func (u *K3sUpgrader) cancelStop(ctx context.Context, dir string) error {
+	cur := filepath.Join(dir, currentBinary)
+	if _, err := os.Stat(cur); err == nil {
+		mode, err := fileMode(u.paths.Binary)
+		if err != nil {
+			return err
+		}
+		if err := copyFileAtomic(cur, u.paths.Binary, mode); err != nil {
+			return fmt.Errorf("put the K3s that was running back: %w", err)
+		}
+	}
+	if out, err := u.runner.Run(ctx, nil, "systemctl", "start", u.service()); err != nil {
+		return fmt.Errorf("start %s: %w: %s", u.service(), err, tail(string(out)))
 	}
 	return nil
 }

@@ -344,20 +344,44 @@ func (r *stoppedRunner) Run(ctx context.Context, env []string, name string, args
 	return r.upgradeFake.Run(ctx, env, name, args...)
 }
 
-func TestDatastoreSnapshotIsCheckedBeforeAnythingMoves(t *testing.T) {
+func TestDatastoreSnapshotIsCheckedBeforeAnythingStopsOrMoves(t *testing.T) {
 	ctx := context.Background()
-	// changed after it was saved
 	u, f, snap := minorUpgraded(t)
+	before, _ := os.ReadFile(u.paths.Binary)
+	notStopped := func(what string) {
+		t.Helper()
+		if f.ran("systemctl stop") {
+			t.Fatalf("%s: K3s was stopped: %v", what, f.cmds)
+		}
+		if b, _ := os.ReadFile(u.paths.Binary); string(b) != string(before) {
+			t.Fatalf("%s: the binary was swapped", what)
+		}
+	}
+	// changed after it was saved
 	must(t, os.WriteFile(snap, []byte("snapshot but different"), 0o600))
-	_, err := u.RestoreDatastore(ctx, "r1", DatastoreStop)
-	must(t, err)
-	f.failOn = "is-active"
-	for _, step := range []string{DatastoreCheck, DatastoreMoveAside, DatastoreRestore} {
+	for _, step := range []string{DatastoreCheck, DatastoreStop} {
 		if _, err := u.RestoreDatastore(ctx, "r1", step); err == nil || !strings.Contains(err.Error(), "bytes") {
 			t.Fatalf("%s with a changed snapshot: %v", step, err)
 		}
 	}
+	notStopped("changed size")
 	// same size, other content
+	must(t, os.WriteFile(snap, []byte("SNAPSHOT"), 0o600))
+	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreStop); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("stop with other content: %v", err)
+	}
+	notStopped("other content")
+	// gone
+	must(t, os.Remove(snap))
+	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreStop); err == nil || !strings.Contains(err.Error(), "not on this server any more") {
+		t.Fatalf("stop without a snapshot: %v", err)
+	}
+	notStopped("gone")
+	// and later steps check again: the snapshot changing between stop and move_aside is still caught
+	must(t, os.WriteFile(snap, []byte("snapshot"), 0o600))
+	_, err := u.RestoreDatastore(ctx, "r1", DatastoreStop)
+	must(t, err)
+	f.failOn = "is-active"
 	must(t, os.WriteFile(snap, []byte("SNAPSHOT"), 0o600))
 	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreMoveAside); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("move_aside with other content: %v", err)
@@ -365,13 +389,16 @@ func TestDatastoreSnapshotIsCheckedBeforeAnythingMoves(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(u.paths.DataDir, "server", "db", "etcd")); err != nil {
 		t.Fatalf("the datastore moved: %v", err)
 	}
-	// gone: move_aside must not carry on either
-	must(t, os.Remove(snap))
-	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreMoveAside); err == nil || !strings.Contains(err.Error(), "not on this server any more") {
-		t.Fatalf("move_aside without a snapshot: %v", err)
+}
+
+func TestDatastoreStopNeedsRoomBeforeItStopsAnything(t *testing.T) {
+	u, f, _ := minorUpgraded(t)
+	u.free = func(string) (uint64, error) { return 1, nil }
+	if _, err := u.RestoreDatastore(context.Background(), "r1", DatastoreStop); err == nil || !strings.Contains(err.Error(), "not enough disk space") {
+		t.Fatalf("stop on a full disk: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(u.paths.DataDir, "server", "db", "etcd")); err != nil {
-		t.Fatalf("the datastore moved: %v", err)
+	if f.ran("systemctl stop") {
+		t.Fatalf("K3s was stopped: %v", f.cmds)
 	}
 }
 
@@ -379,17 +406,51 @@ func TestDatastoreRestorePointWithoutASnapshotChecksumIsNotTrusted(t *testing.T)
 	ctx := context.Background()
 	u, f, _ := minorUpgraded(t)
 	must(t, os.Remove(filepath.Join(u.paths.RestoreDir, "r1", snapshotSumFile)))
-	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreCheck); err == nil || !strings.Contains(err.Error(), "no checksum for its datastore snapshot") {
-		t.Fatalf("check: %v", err)
-	}
-	// the binary can still be put back
-	_, err := u.RestoreDatastore(ctx, "r1", DatastoreStop)
-	must(t, err)
-	f.failOn = "is-active"
-	for _, step := range []string{DatastoreMoveAside, DatastoreRestore} {
+	for _, step := range []string{DatastoreCheck, DatastoreStop} {
 		if _, err := u.RestoreDatastore(ctx, "r1", step); err == nil || !strings.Contains(err.Error(), "older version") {
 			t.Fatalf("%s: %v", step, err)
 		}
+	}
+	if f.ran("systemctl stop") {
+		t.Fatalf("K3s was stopped: %v", f.cmds)
+	}
+}
+
+func TestDatastoreCancelPutsTheRunningK3sBackWhileNoDataMoved(t *testing.T) {
+	u, f, _ := minorUpgraded(t)
+	ctx := context.Background()
+	step := func(s string) error { _, err := u.RestoreDatastore(ctx, "r1", s); return err }
+	if err := step(DatastoreCancel); err == nil || !strings.Contains(err.Error(), "nothing was stopped") {
+		t.Fatalf("cancel before stop: %v", err)
+	}
+	must(t, step(DatastoreStop))
+	must(t, step(DatastoreStop)) // a repeated stop must not lose the K3s that was running
+	if v, _ := u.runningVersion(ctx); v != "v1.34.1+k3s1" {
+		t.Fatalf("after stop: %s", v)
+	}
+	must(t, step(DatastoreCancel))
+	if v, _ := u.runningVersion(ctx); v != "v1.35.0+k3s1" {
+		t.Fatalf("after cancel the node runs %s, want the version it was running", v)
+	}
+	if !f.ran("systemctl start k3s") {
+		t.Fatalf("not started: %v", f.cmds)
+	}
+	must(t, step(DatastoreCancel)) // repeat: nothing
+	for _, s := range []string{DatastoreMoveAside, DatastoreRestore, DatastoreStart} {
+		if err := step(s); err == nil {
+			t.Fatalf("%s after cancel was accepted", s)
+		}
+	}
+	// the person can try again
+	must(t, step(DatastoreStop))
+	if v, _ := u.runningVersion(ctx); v != "v1.34.1+k3s1" {
+		t.Fatalf("second stop: %s", v)
+	}
+	// once data moved there is no way back by cancel
+	f.failOn = "is-active"
+	must(t, step(DatastoreMoveAside))
+	if err := step(DatastoreCancel); err == nil || !strings.Contains(err.Error(), "data has been moved") {
+		t.Fatalf("cancel after move_aside: %v", err)
 	}
 }
 
