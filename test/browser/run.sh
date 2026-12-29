@@ -3,8 +3,10 @@
 # controller, and runs node-page.mjs in a browser against them. The agent runs as root, because the one change the test
 # makes is to /etc/hosts (the line it adds is marked and the test removes it again).
 #
-# The Updates page is tried last, against a real K3s (a Docker container, so Docker is needed; PI_SKIP_UPDATES=1 leaves it
-# out) and a small local package archive that gives the agent's machine one pending security update.
+# The Updates page is tried last, against a real K3s and a second agent, both in throw-away Docker containers (so Docker is
+# needed; PI_SKIP_UPDATES=1 leaves it out). That agent's machine is a container whose only package source is a small local
+# archive with one demo package, so the test can only ever change that package, on a container, never on this machine,
+# whatever updates this machine has waiting.
 #
 # Needs: the web UI built into internal/webui/dist (make ui), Go, Node 22, a Chrome or Chromium (PI_BROWSER), curl,
 # openssl, and root or passwordless sudo.
@@ -29,7 +31,8 @@ fi
 K3S_NAME="pictl-browser-k3s"
 K3S_IMAGE="${PI_K3S_IMAGE:-rancher/k3s:v1.34.13-k3s1}" # keep equal to DefaultK3sVersion (internal/services/k3s.go), as the e2e job does
 DEMO_PKG="pictl-browser-demo"
-DEMO_LIST="/etc/apt/sources.list.d/pictl-browser-test.list"
+AGENT_NAME="pictl-browser-agent"
+AGENT_IMAGE="${PI_AGENT_IMAGE:-ubuntu:24.04}"
 
 WORK="$(mktemp -d)"
 mkdir -p "$WORK/c" "$WORK/a/data"
@@ -38,9 +41,7 @@ cleanup() {
 	status=$?
 	[[ -z "${EDIT_FILE:-}" ]] || $SUDO rm -f "$EDIT_FILE" || true
 	if [[ -n "${UPDATES_SET_UP:-}" ]]; then
-		docker rm -f "$K3S_NAME" >/dev/null 2>&1 || true
-		$SUDO dpkg --purge "$DEMO_PKG" >/dev/null 2>&1 || true
-		$SUDO rm -f "$DEMO_LIST" 2>/dev/null || true
+		docker rm -f "$K3S_NAME" "$AGENT_NAME" >/dev/null 2>&1 || true
 		[[ -z "${REPO:-}" ]] || rm -rf "$REPO" || true
 	fi
 	for p in "${PIDS[@]:-}"; do
@@ -139,8 +140,8 @@ if [[ "${PI_SKIP_UPDATES:-}" == 1 ]]; then
 	exit 0
 fi
 
-echo "updates: a small package archive with one security update waiting"
-UPDATES_SET_UP=1 # from here the clean-up also removes the package, the archive's source line and the K3s container
+echo "updates: a throw-away machine whose only package archive holds one security update"
+UPDATES_SET_UP=1 # from here the clean-up also removes the K3s and agent containers
 # apt reads the archive as its own unprivileged user, so the directory must be readable by anyone.
 REPO="$(mktemp -d)"
 chmod 755 "$REPO"
@@ -168,16 +169,28 @@ index_repo() {
 		} > Release
 		chmod 644 Packages Release ./*.deb
 	)
-	# Only this archive is refreshed, so the test does not depend on the runner's mirrors.
-	$SUDO apt-get update -qq -o Dir::Etc::sourcelist="$DEMO_LIST" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" >/dev/null
+	# The test machine has only this archive as a source, so refreshing it reads nothing from the network.
+	if docker inspect "$AGENT_NAME" >/dev/null 2>&1; then
+		docker exec "$AGENT_NAME" apt-get update -qq >/dev/null
+	fi
 }
-echo "deb [trusted=yes] file:$REPO ./" | $SUDO tee "$DEMO_LIST" >/dev/null
 make_deb 1.0
-index_repo
-$SUDO apt-get install -y -qq "$DEMO_PKG=1.0" >/dev/null
 make_deb 2.0
 index_repo
-installed() { dpkg-query -W -f='${Version}' "$DEMO_PKG"; }
+# The agent that the Updates page talks to runs in a container with only this archive as a package source. The host agent
+# (used for the node page above) is stopped first, because the container takes over its port and identity.
+$SUDO kill "${PIDS[1]}" 2>/dev/null || true
+PIDS[1]=""
+sleep 2
+docker rm -f "$AGENT_NAME" >/dev/null 2>&1 || true
+docker run -d --name "$AGENT_NAME" --network host -v "$WORK:$WORK" -v "$REPO:$REPO:ro" "$AGENT_IMAGE" sleep infinity >/dev/null
+in_agent() { docker exec "$AGENT_NAME" "$@"; }
+in_agent sh -c "rm -rf /etc/apt/sources.list /etc/apt/sources.list.d/* && echo 'deb [trusted=yes] file:$REPO ./' > /etc/apt/sources.list.d/demo.list && apt-get update -qq >/dev/null"
+in_agent apt-get install -y -qq "$DEMO_PKG=1.0" >/dev/null
+installed() { in_agent dpkg-query -W -f='${Version}' "$DEMO_PKG"; }
+# Nothing but the demo package may be upgradable there.
+[[ "$(in_agent sh -c "apt list --upgradable 2>/dev/null | grep -c upgradable")" == "1" ]] || { echo "the test machine has updates waiting other than the demo package" >&2; exit 1; }
+docker exec -d "$AGENT_NAME" sh -c "exec $WORK/pi-agent -c $WORK/a/config.yaml --log-format text > $WORK/a/log 2>&1"
 [[ "$(installed)" == "1.0" ]] || { echo "the demo package is at $(installed), not 1.0" >&2; exit 1; }
 
 echo "updates: a real K3s with the agent's node in it"

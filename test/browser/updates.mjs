@@ -25,6 +25,22 @@ async function noErrorBox(where) {
   if (await page.getByText("This page hit a problem").count()) problem(at(`${where} shows the error box`));
 }
 
+// Starting an update changes the machine the agent runs on, so it is only started when the plan names the one demo package and
+// nothing else. It throws (and so ends the test) rather than start something bigger than the test made.
+async function planNamesOnlyTheDemoPackage() {
+  const plan = page.getByLabel("The plan", { exact: true });
+  await plan.waitFor();
+  const said = (await plan.innerText()).replace(/\n/g, " ");
+  const counts = [...said.matchAll(/upgrade (\d+) (?:security )?packages?/g)].map((m) => Number(m[1]));
+  if (counts.length !== 1 || counts[0] !== 1) throw new Error(`the plan does not name exactly one package to upgrade, so Start is not pressed: "${said}"`);
+  const row = plan.locator("ol > li", { hasText: nodeName }).first();
+  const toggle = row.getByText(/Show the 1 package/);
+  if (await toggle.count()) await toggle.click();
+  const names = (await row.innerText()).replace(/\n/g, " ");
+  if (!names.includes(pkg)) throw new Error(`the plan does not name ${pkg}, so Start is not pressed: "${names}"`);
+  if (/K3s to v?\d/.test(said)) throw new Error(`the plan upgrades K3s, so Start is not pressed: "${said}"`);
+}
+
 try {
   step("sign in and open Updates from the sidebar");
   await signIn(page);
@@ -68,6 +84,7 @@ try {
     const serves = page.getByLabel(/One node serves this page/);
     if (await serves.count()) await serves.check();
     else problem(at("the plan does not ask about the node that serves the page, although the controller runs on it"));
+    await planNamesOnlyTheDemoPackage();
     const start = page.getByRole("button", { name: "Start the rolling update" });
     if (await start.isDisabled()) problem(at(`Start is disabled: ${await page.getByText(/The plan still asks|Confirm /).first().innerText().catch(() => "no reason shown")}`));
     await start.click();
@@ -92,6 +109,7 @@ try {
     await page.getByLabel("The plan", { exact: true }).locator("ol > li", { hasText: nodeName }).first().waitFor();
     const serves = page.getByLabel(/One node serves this page/);
     if (await serves.count()) await serves.check();
+    await planNamesOnlyTheDemoPackage();
     await page.getByRole("button", { name: "Start the rolling update" }).click();
     await page.getByText(`Update of ${cluster}`).waitFor();
     // The package is upgraded within seconds; the update then waits out its soak time, which is when it is stopped.
@@ -106,6 +124,7 @@ try {
     await noErrorBox("the rolled back update");
     await noSidewaysScroll(page, at, "the Updates page after the rollback");
   }
+
 } catch (e) {
   await failed(page, at, e);
 } finally {
