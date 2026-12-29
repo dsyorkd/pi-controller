@@ -1977,15 +1977,16 @@ func TestAHeldRestorePointIsUnpinnedOrDeletedOnlyWhenNoActiveRolloutNeedsItOrThe
 	assert.Contains(t, act.Detail, "confirmed over")
 	assert.Contains(t, agent.restoreCalls(), "delete rp-1-2")
 
-	// With a way to ask: an active rollout still needs a confirmation, a finished or unknown one does not.
+	// With a way to ask: an active rollout or one that cannot be read needs a confirmation, a finished one does not.
 	rollouts := fakeRollouts{"7": true}
 	srv2, db2 := systemServerWith(t, agent, WithRolloutStates(rollouts))
 	addNode(t, db2)
 	assert.Equal(t, http.StatusConflict, rawCall(srv2, "POST", base+"rp-1-2/unpin", "", "").Code)
 	rollouts["7"] = false
 	assert.Equal(t, http.StatusNoContent, rawCall(srv2, "POST", base+"rp-1-2/unpin", "", "").Code)
-	delete(rollouts, "7") // the rollout is gone from the record
-	assert.Equal(t, http.StatusNoContent, rawCall(srv2, "DELETE", base+"rp-1-2", "", "").Code)
+	delete(rollouts, "7") // no record of the rollout, or it cannot be read: it may still be needed
+	assert.Equal(t, http.StatusConflict, rawCall(srv2, "DELETE", base+"rp-1-2", "", "").Code)
+	assert.Equal(t, http.StatusNoContent, rawCall(srv2, "DELETE", base+"rp-1-2?confirm=true", "", "").Code)
 	// A restore point nobody holds needs no confirmation; one held by something this page cannot check does.
 	assert.Equal(t, http.StatusNoContent, rawCall(srv2, "DELETE", base+"rp-5-6", "", "").Code)
 	assert.Equal(t, http.StatusConflict, rawCall(srv2, "DELETE", base+"rp-7-8", "", "").Code)
