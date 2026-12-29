@@ -144,6 +144,19 @@ func TestAbortedRolloutKeepsAChangedNodeUntilItIsRolledBackOrReleased(t *testing
 	_, err = m.Create("home", planOf("n1"), rollout.Settings{})
 	require.NoError(t, err)
 	assert.Error(t, st.ReleaseNode("unknown", "n1"))
+
+	// the record says it was released, so the rollout no longer looks active
+	got, err := st.Load(r.ID)
+	require.NoError(t, err)
+	assert.True(t, got.Nodes[0].Released)
+	active, _ = m.RolloutActive(ctx, r.ID)
+	assert.False(t, active, "nothing is held any more")
+	_, err = m.Engine(r.ID)
+	assert.Error(t, err)
+	// n3 never changed, n2 was rolled back: nothing to release
+	assert.True(t, errors.Is(st.ReleaseNode(r.ID, "n3"), ErrConflict))
+	assert.True(t, errors.Is(st.ReleaseNode(r.ID, "n9"), ErrNotFound))
+	assert.True(t, errors.Is(st.ReleaseNode(r.ID, "n1"), ErrConflict), "a second release has nothing to release")
 }
 
 func TestRollingBackTheLastChangedNodeOfAnAbortedRolloutFreesIt(t *testing.T) {
