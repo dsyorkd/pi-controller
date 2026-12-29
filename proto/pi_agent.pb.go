@@ -2030,13 +2030,13 @@ type BootFallbackInfo struct {
 	sizeCache     protoimpl.SizeCache
 	unknownFields protoimpl.UnknownFields
 
-	State       string   `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`                                // "yes", "no" or "unknown"; never "yes" unless another bootable disk or card is present
+	State       string   `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`                                // "yes", "no" or "unknown"; never "yes" unless another disk or card with boot files is present
 	Reason      string   `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`                              // one plain sentence saying why
 	Platform    string   `protobuf:"bytes,3,opt,name=platform,proto3" json:"platform,omitempty"`                          // "raspberry-pi" or "other"
 	BootOrder   string   `protobuf:"bytes,4,opt,name=boot_order,json=bootOrder,proto3" json:"boot_order,omitempty"`       // the bootloader's BOOT_ORDER as it prints it, e.g. 0xf41
 	Order       []string `protobuf:"bytes,5,rep,name=order,proto3" json:"order,omitempty"`                                // the ways it tries, first to last: sd, usb, nvme, network, http, rpiboot
 	StartedFrom string   `protobuf:"bytes,6,opt,name=started_from,json=startedFrom,proto3" json:"started_from,omitempty"` // what this start came from: sd, usb, nvme, network, or empty when not known
-	Fallbacks   []string `protobuf:"bytes,7,rep,name=fallbacks,proto3" json:"fallbacks,omitempty"`                        // the other disks that were found bootable, e.g. "usb sda"
+	Fallbacks   []string `protobuf:"bytes,7,rep,name=fallbacks,proto3" json:"fallbacks,omitempty"`                        // the other disks found with boot files, e.g. "usb sda"
 }
 
 func (x *BootFallbackInfo) Reset() {

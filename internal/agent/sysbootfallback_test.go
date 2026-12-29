@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/stretchr/testify/assert"
@@ -360,4 +362,29 @@ func TestBootFallbackNeverYesWithoutBootFiles(t *testing.T) {
 		}
 		assert.NotEmpty(t, got.Reason, order)
 	}
+}
+
+func TestBootFallbackGivesUpOnADiskThatNeverAnswersAndDoesNotPileUpReaders(t *testing.T) {
+	r := newPiRig(t, "0xf41")
+	r.mountBoot(r.disk("mmcblk0", false, piBootFiles))
+	r.disk("sda", true, piBootFiles)
+	r.env.statWait = 50 * time.Millisecond
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	var reads atomic.Int32
+	r.env.readBoot = func(sysEnv, string) (bool, error) {
+		reads.Add(1)
+		<-release // a stalled USB stick: the read never returns
+		return true, nil
+	}
+	start := time.Now()
+	got := r.result()
+	assert.Less(t, time.Since(start), 2*time.Second, "the inventory is not held by the stuck disk")
+	assert.Equal(t, "unknown", got.State)
+	assert.Contains(t, got.Reason, "sda (could not be read in time)")
+	assert.Empty(t, got.Fallbacks)
+	for i := 0; i < 5; i++ {
+		assert.Equal(t, "unknown", r.result().State)
+	}
+	assert.Equal(t, int32(1), reads.Load(), "later inventories do not start another read of the stuck disk")
 }

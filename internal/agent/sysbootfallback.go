@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -186,8 +189,10 @@ func judgeFallback(e sysEnv, info *pb.BootFallbackInfo, from, startDisk string) 
 			if d == startDisk {
 				continue
 			}
-			ok, err := diskHasBootFiles(e, d)
+			ok, err := diskHasBootFilesWithin(e, d)
 			switch {
+			case errors.Is(err, errBootReadSlow):
+				unreadable = append(unreadable, d+" (could not be read in time)")
 			case err != nil:
 				unreadable = append(unreadable, d)
 			case ok:
@@ -200,7 +205,7 @@ func judgeFallback(e sysEnv, info *pb.BootFallbackInfo, from, startDisk string) 
 	switch {
 	case len(found) > 0:
 		info.State = bootYes
-		info.Reason = "the boot order also tries " + strings.Join(found, ", ") + ", which holds cmdline.txt and a kernel (what is in them was not checked)"
+		info.Reason = "the boot order also tries " + strings.Join(found, ", ") + ", which holds boot files (cmdline.txt and a kernel; what is in them was not checked)"
 	case len(unreadable) > 0:
 		info.Reason = "the disk " + strings.Join(unreadable, ", ") + " could not be read, so it is not known whether it can start the node"
 	case len(unchecked) > 0:
@@ -231,6 +236,42 @@ func disksOfMode(e sysEnv, mode string) []string {
 		}
 	}
 	return out
+}
+
+// errBootReadSlow says a disk did not answer in time, or an earlier read of it is still stuck.
+var errBootReadSlow = errors.New("the disk did not answer in time")
+
+// bootReadInflight holds the disks with a read that has not returned: a stuck read is never joined by another one,
+// so repeated inventory calls cannot pile up readers on a failing disk.
+var bootReadInflight sync.Map
+
+// diskHasBootFilesWithin reads a disk in a goroutine and gives up after the same time as a mount's size, so a pulled or
+// failing USB stick or SD card cannot hang the inventory that every node page and the update planner read.
+func diskHasBootFilesWithin(e sysEnv, disk string) (bool, error) {
+	key := e.fs.root + "|" + disk
+	if _, busy := bootReadInflight.LoadOrStore(key, true); busy {
+		return false, errBootReadSlow
+	}
+	type result struct {
+		ok  bool
+		err error
+	}
+	read := e.readBoot
+	if read == nil {
+		read = diskHasBootFiles
+	}
+	ch := make(chan result, 1)
+	go func() {
+		defer bootReadInflight.Delete(key)
+		ok, err := read(e, disk)
+		ch <- result{ok, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.ok, r.err
+	case <-time.After(cmp.Or(e.statWait, statTimeout)):
+		return false, errBootReadSlow
+	}
 }
 
 // diskHasBootFiles reads the top folder of each partition of a disk. A partition that is not FAT is not an error;

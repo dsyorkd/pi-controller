@@ -51,6 +51,7 @@ type sysEnv struct {
 	has      func(binary string) bool
 	statfs   statfsFunc
 	statWait time.Duration
+	readBoot func(e sysEnv, disk string) (bool, error) // reads a disk's boot partition; nil means the real read
 	hostname func() (string, error)
 	arch     string
 }

@@ -324,13 +324,13 @@ message PackageUpdateInfo {
 // Whether the node has to restart for what was installed to take effect.
 // Whether the node has another way to start if its normal boot fails. Read only; nothing here changes the boot order.
 message BootFallbackInfo {
-  string state = 1;                // "yes", "no" or "unknown"; never "yes" unless another bootable disk or card is present
+  string state = 1;                // "yes", "no" or "unknown"; never "yes" unless another disk or card with boot files is present
   string reason = 2;               // one plain sentence saying why
   string platform = 3;             // "raspberry-pi" or "other"
   string boot_order = 4;           // the bootloader's BOOT_ORDER as it prints it, e.g. 0xf41
   repeated string order = 5;       // the ways it tries, first to last: sd, usb, nvme, network, http, rpiboot
   string started_from = 6;         // what this start came from: sd, usb, nvme, network, or empty when not known
-  repeated string fallbacks = 7;   // the other disks that were found bootable, e.g. "usb sda"
+  repeated string fallbacks = 7;   // the other disks found with boot files, e.g. "usb sda"
 }
 
 message RestartInfo {
