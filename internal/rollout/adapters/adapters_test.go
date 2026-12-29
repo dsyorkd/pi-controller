@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/dsyorkd/pi-controller/internal/agentclient"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/rollout"
@@ -193,9 +196,15 @@ func allNotReady(n int) []bool {
 }
 
 // fakeEtcd answers per server; a missing server cannot be asked.
-type fakeEtcd struct{ by map[string]*pb.EtcdHealth }
+type fakeEtcd struct {
+	by   map[string]*pb.EtcdHealth
+	errs map[string]error
+}
 
 func (f *fakeEtcd) EtcdHealth(_ context.Context, node string) (*pb.EtcdHealth, error) {
+	if err := f.errs[node]; err != nil {
+		return nil, err
+	}
 	h, ok := f.by[node]
 	if !ok {
 		return nil, errors.New("agent unreachable")
@@ -215,8 +224,15 @@ func healthy(ids ...string) *pb.EtcdHealth {
 	return &pb.EtcdHealth{Applicable: true, Healthy: true, Members: members(ids...)}
 }
 
+// healthyAs is a healthy member with the given id that knows the listed members.
+func healthyAs(self string, ids ...string) *pb.EtcdHealth {
+	h := healthy(ids...)
+	h.MemberId = self
+	return h
+}
+
 func threeMembers() *fakeEtcd {
-	return &fakeEtcd{by: map[string]*pb.EtcdHealth{"s1": healthy("a", "b", "c"), "s2": healthy("a", "b", "c"), "s3": healthy("a", "b", "c")}}
+	return &fakeEtcd{by: map[string]*pb.EtcdHealth{"s1": healthyAs("a", "a", "b", "c"), "s2": healthyAs("b", "a", "b", "c"), "s3": healthyAs("c", "a", "b", "c")}}
 }
 
 func threeReady() []k8s.ServerNode {
@@ -229,8 +245,11 @@ func TestOneEtcdMemberStoppedRefusesTheNextServer(t *testing.T) {
 	bad := map[string]*pb.EtcdHealth{
 		"stopped member": {Applicable: true, Healthy: false, Error: "connection refused"},
 		"unreadable":     nil, // the agent does not answer
-		"disagree":       healthy("a", "b"),
-		"member extra":   healthy("a", "b", "c", "d"),
+		"disagree":       healthyAs("b", "a", "b"),
+		"member extra":   healthyAs("b", "a", "b", "c", "d"),
+		"no own member":  healthy("a", "b", "c"),
+		"own not listed": healthyAs("z", "a", "b", "c"),
+		"same as s1":     healthyAs("a", "a", "b", "c"),
 		"not applicable": {Applicable: false, Reason: "no embedded etcd"},
 	}
 	for name, h := range bad {
@@ -257,10 +276,33 @@ func TestOneEtcdMemberStoppedRefusesTheNextServer(t *testing.T) {
 	// the member list must match the Kubernetes server nodes
 	short := threeMembers()
 	for _, n := range []string{"s1", "s2"} {
-		short.by[n] = healthy("a", "b")
+		short.by[n] = healthyAs(map[string]string{"s1": "a", "s2": "b"}[n], "a", "b")
 	}
 	if err := (&Kube{Ops: &fakeKube{servers: threeReady()}, Etcd: short}).ServersHealthy(context.Background(), "s3"); err == nil {
 		t.Fatal("two members for three server nodes must not count as healthy")
+	}
+	// a leftover member of a removed server hides behind an equal count: s3 is the
+	// node under change, but the list names "old" and no server owns it
+	left := threeMembers()
+	for n, self := range map[string]string{"s1": "a", "s2": "b"} {
+		left.by[n] = healthyAs(self, "a", "old", "b")
+	}
+	if err := (&Kube{Ops: &fakeKube{servers: threeReady()}, Etcd: left}).ServersHealthy(context.Background(), "s3"); err != nil {
+		t.Fatalf("the node under change owns the third member: %v", err)
+	}
+	for _, n := range []string{"s1", "s2"} {
+		left.by[n] = healthyAs(map[string]string{"s1": "a", "s2": "b"}[n], "a", "b", "old")
+	}
+	// the same list is fine when s3's member is "old"; now ask for s1 too
+	if err := (&Kube{Ops: &fakeKube{servers: threeReady()}, Etcd: left}).ServersHealthy(context.Background(), ""); err == nil {
+		t.Fatal("s3 is asked, but its member is not in the list: a leftover member must refuse")
+	}
+	// an agent too old for the call says so
+	old := threeMembers()
+	old.errs = map[string]error{"s2": status.Error(codes.Unimplemented, "unknown method GetEtcdHealth")}
+	err := (&Kube{Ops: &fakeKube{servers: threeReady()}, Etcd: old}).ServersHealthy(context.Background(), "s3")
+	if err == nil || !strings.Contains(err.Error(), "too old") || strings.Contains(err.Error(), "Unimplemented") {
+		t.Fatalf("old agent: %v", err)
 	}
 	// a single server without etcd members is judged by the API check alone
 	one := &fakeEtcd{by: map[string]*pb.EtcdHealth{"s1": {Applicable: false}}}

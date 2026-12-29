@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/dsyorkd/pi-controller/pkg/k8s"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -129,6 +132,7 @@ func (k *Kube) membersHealthy(ctx context.Context, servers []k8s.ServerNode, exc
 		return errors.New("etcd member health is unknown: no way to ask the servers")
 	}
 	var want map[string]bool
+	own := map[string]bool{} // each asked server's own member
 	asked := 0
 	for _, s := range servers {
 		if s.Name == except {
@@ -136,6 +140,9 @@ func (k *Kube) membersHealthy(ctx context.Context, servers []k8s.ServerNode, exc
 		}
 		h, err := k.Etcd.EtcdHealth(ctx, s.Name)
 		if err != nil {
+			if status.Code(err) == codes.Unimplemented {
+				return fmt.Errorf("the agent on %s is too old to report its etcd member: update its agent first", s.Name)
+			}
 			return fmt.Errorf("etcd of %s cannot be read: %w", s.Name, err)
 		}
 		if !h.GetApplicable() {
@@ -151,6 +158,13 @@ func (k *Kube) membersHealthy(ctx context.Context, servers []k8s.ServerNode, exc
 		for _, m := range h.GetMembers() {
 			got[m.GetId()] = true
 		}
+		if h.GetMemberId() == "" || !got[h.GetMemberId()] {
+			return fmt.Errorf("etcd of %s: its own member is not in the member list", s.Name)
+		}
+		if own[h.GetMemberId()] {
+			return fmt.Errorf("etcd of %s: another server reports the same member", s.Name)
+		}
+		own[h.GetMemberId()] = true
 		if want == nil {
 			want = got
 		} else if !sameSet(want, got) {
@@ -163,6 +177,12 @@ func (k *Kube) membersHealthy(ctx context.Context, servers []k8s.ServerNode, exc
 	}
 	if len(want) != len(servers) {
 		return fmt.Errorf("etcd has %d members but Kubernetes has %d server nodes", len(want), len(servers))
+	}
+	// Every member must belong to a server: the asked ones are named above, the
+	// rest can only be the node under change. A leftover member of a removed
+	// server would otherwise hide behind an equal count.
+	if left := len(want) - len(own); left != len(servers)-asked {
+		return fmt.Errorf("etcd lists %d members that no asked server owns, expected %d: a leftover member of a removed server?", left, len(servers)-asked)
 	}
 	return nil
 }
