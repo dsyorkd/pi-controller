@@ -120,6 +120,9 @@ service PiAgentService {
   rpc SaveK3SRestorePoint(SaveK3SRestorePointRequest) returns (K3SRestorePoint);
   rpc UpgradeK3S(UpgradeK3SRequest) returns (UpgradeK3SResponse);
   rpc RollbackK3S(RollbackK3SRequest) returns (RollbackK3SResponse);
+  // Pinned K3s restore points are never removed by the clean-up.
+  rpc PinK3SRestorePoint(PinK3SRestorePointRequest) returns (K3SRestorePoint);
+  rpc UnpinK3SRestorePoint(UnpinK3SRestorePointRequest) returns (K3SRestorePoint);
 }
 
 // GPIO pin configuration request
@@ -2115,3 +2118,12 @@ message RollbackK3SRequest {
 }
 
 message RollbackK3SResponse {}
+
+message PinK3SRestorePointRequest {
+  string restore_id = 1;
+  string holder = 2;   // who keeps it, e.g. rollout:<id>
+}
+
+message UnpinK3SRestorePointRequest {
+  string restore_id = 1;
+}

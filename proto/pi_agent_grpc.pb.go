@@ -95,6 +95,8 @@ const (
 	PiAgentService_SaveK3SRestorePoint_FullMethodName       = "/pi_agent.PiAgentService/SaveK3SRestorePoint"
 	PiAgentService_UpgradeK3S_FullMethodName                = "/pi_agent.PiAgentService/UpgradeK3S"
 	PiAgentService_RollbackK3S_FullMethodName               = "/pi_agent.PiAgentService/RollbackK3S"
+	PiAgentService_PinK3SRestorePoint_FullMethodName        = "/pi_agent.PiAgentService/PinK3SRestorePoint"
+	PiAgentService_UnpinK3SRestorePoint_FullMethodName      = "/pi_agent.PiAgentService/UnpinK3SRestorePoint"
 )
 
 // PiAgentServiceClient is the client API for PiAgentService service.
@@ -204,6 +206,9 @@ type PiAgentServiceClient interface {
 	SaveK3SRestorePoint(ctx context.Context, in *SaveK3SRestorePointRequest, opts ...grpc.CallOption) (*K3SRestorePoint, error)
 	UpgradeK3S(ctx context.Context, in *UpgradeK3SRequest, opts ...grpc.CallOption) (*UpgradeK3SResponse, error)
 	RollbackK3S(ctx context.Context, in *RollbackK3SRequest, opts ...grpc.CallOption) (*RollbackK3SResponse, error)
+	// Pinned K3s restore points are never removed by the clean-up.
+	PinK3SRestorePoint(ctx context.Context, in *PinK3SRestorePointRequest, opts ...grpc.CallOption) (*K3SRestorePoint, error)
+	UnpinK3SRestorePoint(ctx context.Context, in *UnpinK3SRestorePointRequest, opts ...grpc.CallOption) (*K3SRestorePoint, error)
 }
 
 type piAgentServiceClient struct {
@@ -983,6 +988,26 @@ func (c *piAgentServiceClient) RollbackK3S(ctx context.Context, in *RollbackK3SR
 	return out, nil
 }
 
+func (c *piAgentServiceClient) PinK3SRestorePoint(ctx context.Context, in *PinK3SRestorePointRequest, opts ...grpc.CallOption) (*K3SRestorePoint, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(K3SRestorePoint)
+	err := c.cc.Invoke(ctx, PiAgentService_PinK3SRestorePoint_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) UnpinK3SRestorePoint(ctx context.Context, in *UnpinK3SRestorePointRequest, opts ...grpc.CallOption) (*K3SRestorePoint, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(K3SRestorePoint)
+	err := c.cc.Invoke(ctx, PiAgentService_UnpinK3SRestorePoint_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PiAgentServiceServer is the server API for PiAgentService service.
 // All implementations must embed UnimplementedPiAgentServiceServer
 // for forward compatibility.
@@ -1090,6 +1115,9 @@ type PiAgentServiceServer interface {
 	SaveK3SRestorePoint(context.Context, *SaveK3SRestorePointRequest) (*K3SRestorePoint, error)
 	UpgradeK3S(context.Context, *UpgradeK3SRequest) (*UpgradeK3SResponse, error)
 	RollbackK3S(context.Context, *RollbackK3SRequest) (*RollbackK3SResponse, error)
+	// Pinned K3s restore points are never removed by the clean-up.
+	PinK3SRestorePoint(context.Context, *PinK3SRestorePointRequest) (*K3SRestorePoint, error)
+	UnpinK3SRestorePoint(context.Context, *UnpinK3SRestorePointRequest) (*K3SRestorePoint, error)
 	mustEmbedUnimplementedPiAgentServiceServer()
 }
 
@@ -1327,6 +1355,12 @@ func (UnimplementedPiAgentServiceServer) UpgradeK3S(context.Context, *UpgradeK3S
 }
 func (UnimplementedPiAgentServiceServer) RollbackK3S(context.Context, *RollbackK3SRequest) (*RollbackK3SResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RollbackK3S not implemented")
+}
+func (UnimplementedPiAgentServiceServer) PinK3SRestorePoint(context.Context, *PinK3SRestorePointRequest) (*K3SRestorePoint, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PinK3SRestorePoint not implemented")
+}
+func (UnimplementedPiAgentServiceServer) UnpinK3SRestorePoint(context.Context, *UnpinK3SRestorePointRequest) (*K3SRestorePoint, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UnpinK3SRestorePoint not implemented")
 }
 func (UnimplementedPiAgentServiceServer) mustEmbedUnimplementedPiAgentServiceServer() {}
 func (UnimplementedPiAgentServiceServer) testEmbeddedByValue()                        {}
@@ -2710,6 +2744,42 @@ func _PiAgentService_RollbackK3S_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_PinK3SRestorePoint_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PinK3SRestorePointRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).PinK3SRestorePoint(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_PinK3SRestorePoint_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).PinK3SRestorePoint(ctx, req.(*PinK3SRestorePointRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_UnpinK3SRestorePoint_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnpinK3SRestorePointRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).UnpinK3SRestorePoint(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_UnpinK3SRestorePoint_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).UnpinK3SRestorePoint(ctx, req.(*UnpinK3SRestorePointRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PiAgentService_ServiceDesc is the grpc.ServiceDesc for PiAgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -3016,6 +3086,14 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RollbackK3S",
 			Handler:    _PiAgentService_RollbackK3S_Handler,
+		},
+		{
+			MethodName: "PinK3SRestorePoint",
+			Handler:    _PiAgentService_PinK3SRestorePoint_Handler,
+		},
+		{
+			MethodName: "UnpinK3SRestorePoint",
+			Handler:    _PiAgentService_UnpinK3SRestorePoint_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

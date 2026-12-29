@@ -27,6 +27,8 @@ type PackageAgent interface {
 	StartPackageRestore(ctx context.Context, node *models.Node, ref string, names []string) (string, error)
 	PreviewPackageRestore(ctx context.Context, node *models.Node, ref string, names []string) (*pb.PackagePreview, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
+	// PinRestorePoint keeps a restore point from being pruned while a rollout may need it.
+	PinRestorePoint(ctx context.Context, node *models.Node, ref, holder string) (*pb.RestorePoint, error)
 }
 
 // K3sAgent is the part of the agent client the K3s side needs.
@@ -35,7 +37,12 @@ type K3sAgent interface {
 	SaveK3sRestorePoint(ctx context.Context, node *models.Node, restoreID string) (*pb.K3SRestorePoint, error)
 	UpgradeK3s(ctx context.Context, node *models.Node, version string) error
 	RollbackK3s(ctx context.Context, node *models.Node, restoreID string) error
+	PinK3sRestorePoint(ctx context.Context, node *models.Node, restoreID, holder string) error
+	UnpinK3sRestorePoint(ctx context.Context, node *models.Node, restoreID string) error
 }
+
+// pinHolder names a rollout as the keeper of a restore point.
+func pinHolder(rolloutID string) string { return "rollout:" + rolloutID }
 
 var restoreIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -98,6 +105,11 @@ func (p *Packages) SaveRestorePoint(ctx context.Context, node, rolloutID string,
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("the old version could not be kept for %s", strings.Join(missing, ", "))
 	}
+	// Pinned before anything is changed: a later save by another rollout must not prune it.
+	// The node page lets a person release it (after asking RolloutActive).
+	if _, err := p.Agent.PinRestorePoint(ctx, n, out.Ref, pinHolder(rolloutID)); err != nil {
+		return nil, fmt.Errorf("the restore point on %s could not be pinned: %w", node, err)
+	}
 	if st.K3s {
 		if err := p.saveK3s(ctx, n, node, rolloutID, out); err != nil {
 			return nil, err
@@ -127,8 +139,25 @@ func (p *Packages) saveK3s(ctx context.Context, n *models.Node, node, rolloutID 
 	if kp.GetVersion() == p.TargetK3s {
 		return fmt.Errorf("the K3s restore point %q on %s already holds the target version %s: it is from an earlier update, not this one", rolloutID, node, kp.GetVersion())
 	}
+	if err := p.K3s.PinK3sRestorePoint(ctx, n, rolloutID, pinHolder(rolloutID)); err != nil {
+		return fmt.Errorf("the K3s restore point on %s could not be pinned: %w", node, err)
+	}
 	out.K3sBinary, out.K3sRef, out.K3sVersion, out.Snapshot = true, rolloutID, kp.GetVersion(), kp.GetSnapshot()
 	return nil
+}
+
+// ReleaseRestorePoints lets go of the K3s restore point once the rollout has ended:
+// from then on it is cleaned up like any other. The package restore point stays
+// pinned until a person releases it on the node page.
+func (p *Packages) ReleaseRestorePoints(ctx context.Context, node string, rp *rollout.RestorePoint) error {
+	if rp == nil || !rp.K3sBinary || rp.K3sRef == "" || p.K3s == nil {
+		return nil
+	}
+	n, err := p.Resolve(node)
+	if err != nil {
+		return err
+	}
+	return p.K3s.UnpinK3sRestorePoint(ctx, n, rp.K3sRef)
 }
 
 // UpgradeK3s swaps in the target K3s release on the node and restarts it.

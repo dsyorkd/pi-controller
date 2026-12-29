@@ -616,3 +616,58 @@ func TestRolloutActive(t *testing.T) {
 		t.Fatal("a cancelled call must not claim to know")
 	}
 }
+
+// releaser is a Node that also lets go of what it keeps for a rollout.
+type releaser struct {
+	*fake
+	err error
+}
+
+func (r releaser) ReleaseRestorePoints(_ context.Context, n string, rp *RestorePoint) error {
+	if rp == nil {
+		return errors.New("released a node that has no restore point")
+	}
+	if err := r.rec("release", n); err != nil {
+		return err
+	}
+	return r.err
+}
+
+func TestPinsAreReleasedWhenTheRolloutEnds(t *testing.T) {
+	// done
+	e, f, st := setup(t, "w1", "s1")
+	e.Node = releaser{fake: f}
+	if err := e.Run(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if index(f.calls(), "release w1") < 0 || index(f.calls(), "release s1") < 0 {
+		t.Fatalf("calls %v", f.calls())
+	}
+	// a release that fails does not fail the rollout, and is said
+	e2, f2, st2 := setup(t, "w1")
+	e2.Node = releaser{fake: f2, err: errors.New("agent gone")}
+	if err := e2.Run(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	r2, _ := st2.Load("r1")
+	if r2.Status != StatusDone || !strings.Contains(r2.Message, "stay pinned") {
+		t.Fatalf("%s %q", r2.Status, r2.Message)
+	}
+	_ = st
+	// aborted: the nodes that were saved are released, the ones never reached are not
+	e3, f3, _ := setup(t, "w1", "s1")
+	f3.failOn = "pkgs w1"
+	e3.Node = releaser{fake: f3}
+	if err := e3.Run(context.Background(), "r1"); err == nil {
+		t.Fatal("expected a pause")
+	}
+	if index(f3.calls(), "release w1") >= 0 {
+		t.Fatalf("released while paused: %v", f3.calls())
+	}
+	if err := e3.Abort(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if index(f3.calls(), "release w1") < 0 || index(f3.calls(), "release s1") >= 0 {
+		t.Fatalf("calls %v", f3.calls())
+	}
+}

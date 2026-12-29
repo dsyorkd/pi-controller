@@ -169,6 +169,26 @@ func (s *AgentService) RollbackK3S(ctx context.Context, req *pb.RollbackK3SReque
 	return &pb.RollbackK3SResponse{}, nil
 }
 
+// PinK3SRestorePoint keeps a K3s restore point from being cleaned up.
+func (s *AgentService) PinK3SRestorePoint(_ context.Context, req *pb.PinK3SRestorePointRequest) (*pb.K3SRestorePoint, error) {
+	var rp *K3sRestore
+	err := k3sUpgradeStep(func(u *k3sUpgrader) (err error) { rp, err = u.Pin(req.GetRestoreId(), req.GetHolder()); return })
+	if err != nil {
+		return nil, err
+	}
+	return &pb.K3SRestorePoint{Version: rp.Version, Snapshot: rp.Snapshot}, nil
+}
+
+// UnpinK3SRestorePoint lets a K3s restore point be cleaned up again.
+func (s *AgentService) UnpinK3SRestorePoint(_ context.Context, req *pb.UnpinK3SRestorePointRequest) (*pb.K3SRestorePoint, error) {
+	var rp *K3sRestore
+	err := k3sUpgradeStep(func(u *k3sUpgrader) (err error) { rp, err = u.Unpin(req.GetRestoreId()); return })
+	if err != nil {
+		return nil, err
+	}
+	return &pb.K3SRestorePoint{Version: rp.Version, Snapshot: rp.Snapshot}, nil
+}
+
 // Apps - delegate to the app manager
 
 func appError(err error) error {

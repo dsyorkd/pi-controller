@@ -311,7 +311,7 @@ func TestK3sOldRestorePointsAreCleanedUp(t *testing.T) {
 		_, err := u.Save(context.Background(), id)
 		must(t, err)
 		// order them by age: r1 oldest
-		must(t, os.Chtimes(filepath.Join(u.paths.RestoreDir, id), base.Add(time.Duration(i)*time.Minute), base.Add(time.Duration(i)*time.Minute)))
+		must(t, os.Chtimes(filepath.Join(u.paths.RestoreDir, id, "version"), base.Add(time.Duration(i)*time.Minute), base.Add(time.Duration(i)*time.Minute)))
 	}
 	_, err := u.Save(context.Background(), "r4")
 	must(t, err)
@@ -324,4 +324,85 @@ func TestK3sOldRestorePointsAreCleanedUp(t *testing.T) {
 	if strings.Join(names, ",") != "r3,r4" {
 		t.Fatalf("left %v", names)
 	}
+}
+
+// A paused rollout's point is pinned: later saves by other rollouts leave it alone.
+func TestK3sPinnedRestorePointSurvivesLaterSaves(t *testing.T) {
+	u, _ := newUpgradeEnv(t, false, "v1.34.1+k3s1")
+	_, err := u.Save(context.Background(), "A")
+	must(t, err)
+	old := time.Now().Add(-3 * time.Hour)
+	must(t, os.Chtimes(filepath.Join(u.paths.RestoreDir, "A", "version"), old, old))
+	if _, err := u.Pin("A", "rollout:A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.Pin("A", "rollout:A"); err != nil { // safe to repeat
+		t.Fatal(err)
+	}
+	base := time.Now().Add(-time.Hour)
+	for i, id := range []string{"B", "C", "D"} {
+		_, err := u.Save(context.Background(), id)
+		must(t, err)
+		must(t, os.Chtimes(filepath.Join(u.paths.RestoreDir, id, "version"), base.Add(time.Duration(i)*time.Minute), base.Add(time.Duration(i)*time.Minute)))
+	}
+	if _, err := os.Stat(filepath.Join(u.paths.RestoreDir, "A", "k3s")); err != nil {
+		t.Fatalf("the pinned point was removed: %v", err)
+	}
+	names := restoreNames(t, u)
+	if names != "A,C,D" { // pinned A, plus the newest unpinned two (D saved last, C before it)
+		t.Fatalf("left %s", names)
+	}
+	// unpinned, it is cleaned up like the others by the next save
+	if _, err := u.Unpin("A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.Unpin("A"); err != nil { // safe to repeat
+		t.Fatal(err)
+	}
+	if _, err := u.Unpin("nothing"); err != nil {
+		t.Fatalf("unpinning an unknown point: %v", err)
+	}
+	_, err = u.Save(context.Background(), "E")
+	must(t, err)
+	if names := restoreNames(t, u); strings.Contains(names, "A") {
+		t.Fatalf("unpinned A stayed: %s", names)
+	}
+	// refusals
+	if _, err := u.Pin("missing", "rollout:x"); err == nil {
+		t.Fatal("pinned a point that does not exist")
+	}
+	for _, h := range []string{"", "a b", "../x", strings.Repeat("a", 129)} {
+		if _, err := u.Pin("E", h); err == nil {
+			t.Fatalf("holder %q accepted", h)
+		}
+	}
+	if _, err := u.Pin("../x", "rollout:x"); err == nil {
+		t.Fatal("bad id accepted")
+	}
+}
+
+// A folder left half written by a crash is removed first and does not use up one of the two places.
+func TestK3sHalfWrittenRestoreFolderIsRemovedAndNotCounted(t *testing.T) {
+	u, _ := newUpgradeEnv(t, false, "v1.34.1+k3s1")
+	_, err := u.Save(context.Background(), "old")
+	must(t, err)
+	half := filepath.Join(u.paths.RestoreDir, "half")
+	must(t, os.MkdirAll(half, 0o700))
+	must(t, os.WriteFile(filepath.Join(half, "k3s"), []byte("partial"), 0o700))
+	_, err = u.Save(context.Background(), "new")
+	must(t, err)
+	if names := restoreNames(t, u); names != "new,old" {
+		t.Fatalf("left %s", names)
+	}
+}
+
+func restoreNames(t *testing.T, u *k3sUpgrader) string {
+	t.Helper()
+	left, err := os.ReadDir(u.paths.RestoreDir)
+	must(t, err)
+	var names []string
+	for _, e := range left {
+		names = append(names, e.Name())
+	}
+	return strings.Join(names, ",")
 }

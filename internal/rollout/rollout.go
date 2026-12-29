@@ -133,6 +133,12 @@ type Node interface {
 	RollbackK3s(ctx context.Context, node string, rp *RestorePoint) error
 }
 
+// Releaser is optional on a Node: it lets go of what the node keeps for a rollout
+// (a pinned K3s restore point) once the rollout is done or aborted.
+type Releaser interface {
+	ReleaseRestorePoints(ctx context.Context, node string, rp *RestorePoint) error
+}
+
 // Maintenance holds upgrade mode so the agent watcher leaves the node alone.
 type Maintenance interface {
 	Start(node string) error
@@ -257,7 +263,31 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 		}
 	}
 	r.Status = StatusDone
+	e.releasePins(ctx, r)
 	return e.Store.Save(r)
+}
+
+// releasePins lets go of every node's pinned restore point once the rollout has
+// ended. A failure is said in the rollout's message, never fails the rollout.
+func (e *Engine) releasePins(ctx context.Context, r *Rollout) {
+	rel, ok := e.Node.(Releaser)
+	if !ok {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	var failed []string
+	for i := range r.Nodes {
+		ns := &r.Nodes[i]
+		if ns.Restore == nil {
+			continue
+		}
+		if err := rel.ReleaseRestorePoints(ctx, ns.Step.Node, ns.Restore); err != nil {
+			failed = append(failed, fmt.Sprintf("%s (%v)", ns.Step.Node, err))
+		}
+	}
+	if len(failed) > 0 {
+		r.Message = strings.TrimSpace(r.Message + " The restore points on " + strings.Join(failed, ", ") + " could not be released and stay pinned.")
+	}
 }
 
 // rollbackUnfinished: a rollback started on this node and did not finish, so the
@@ -444,6 +474,7 @@ func (e *Engine) Abort(ctx context.Context, id string) error {
 		}
 	}
 	r.Status = StatusAborted
+	e.releasePins(ctx, r)
 	return e.Store.Save(r)
 }
 
