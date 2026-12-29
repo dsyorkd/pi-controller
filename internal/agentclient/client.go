@@ -1253,6 +1253,34 @@ func (c *Client) UpgradeK3s(ctx context.Context, node *models.Node, version stri
 	return nil
 }
 
+// PinK3sRestorePoint keeps a K3s restore point on the node from being cleaned up. It can be repeated safely.
+func (c *Client) PinK3sRestorePoint(ctx context.Context, node *models.Node, restoreID, holder string) error {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return err
+	}
+	if _, err := stub.PinK3SRestorePoint(ctx, &pb.PinK3SRestorePointRequest{RestoreId: restoreID, Holder: holder}); err != nil {
+		return fmt.Errorf("agent %s pin K3s restore point: %w", node.IPAddress, err)
+	}
+	return nil
+}
+
+// UnpinK3sRestorePoint lets a K3s restore point be cleaned up again. It can be repeated safely.
+func (c *Client) UnpinK3sRestorePoint(ctx context.Context, node *models.Node, restoreID string) error {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return err
+	}
+	if _, err := stub.UnpinK3SRestorePoint(ctx, &pb.UnpinK3SRestorePointRequest{RestoreId: restoreID}); err != nil {
+		return fmt.Errorf("agent %s unpin K3s restore point: %w", node.IPAddress, err)
+	}
+	return nil
+}
+
 // RollbackK3s puts the saved K3s binary back on the node.
 func (c *Client) RollbackK3s(ctx context.Context, node *models.Node, restoreID string) error {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 10*c.timeout)

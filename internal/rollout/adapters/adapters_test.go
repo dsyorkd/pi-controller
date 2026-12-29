@@ -27,6 +27,7 @@ type fakeAgent struct {
 	polls     int
 	calls     []string
 	jobErr    string
+	pinErr    error
 }
 
 func (f *fakeAgent) PackageVersions(context.Context, *models.Node, []string) (*pb.PackageVersionsResponse, error) {
@@ -54,6 +55,14 @@ func (f *fakeAgent) PackageJob(context.Context, *models.Node, string, int) (*pb.
 	}
 	f.polls++
 	return &pb.PackageJobStatus{State: st, Error: f.jobErr, ExitCode: 100}, nil
+}
+
+func (f *fakeAgent) PinRestorePoint(_ context.Context, _ *models.Node, ref, holder string) (*pb.RestorePoint, error) {
+	f.calls = append(f.calls, "pin "+ref+" "+holder)
+	if f.pinErr != nil {
+		return nil, f.pinErr
+	}
+	return &pb.RestorePoint{Ref: ref}, nil
 }
 
 func pk(f *fakeAgent) *Packages {
@@ -475,6 +484,7 @@ func TestAlreadyCordonedNodeStaysCordoned(t *testing.T) {
 }
 
 type fakeK3s struct {
+	pinErr  error
 	saved   map[string]*pb.K3SRestorePoint // by restore id: what the agent keeps
 	running string
 	calls   []string
@@ -499,6 +509,16 @@ func (f *fakeK3s) SaveK3sRestorePoint(_ context.Context, _ *models.Node, id stri
 func (f *fakeK3s) UpgradeK3s(_ context.Context, _ *models.Node, v string) error {
 	f.calls = append(f.calls, "upgrade "+v)
 	f.running = v
+	return f.err
+}
+
+func (f *fakeK3s) PinK3sRestorePoint(_ context.Context, _ *models.Node, id, holder string) error {
+	f.calls = append(f.calls, "pin "+id+" "+holder)
+	return f.pinErr
+}
+
+func (f *fakeK3s) UnpinK3sRestorePoint(_ context.Context, _ *models.Node, id string) error {
+	f.calls = append(f.calls, "unpin "+id)
 	return f.err
 }
 
@@ -567,3 +587,39 @@ func TestK3sStepsNeedAnAgentAndAPoint(t *testing.T) {
 }
 
 var _ K3sAgent = (*agentclient.Client)(nil)
+
+// The restore points are pinned before anything is changed, under the rollout's name,
+// and a pin that fails stops the update.
+func TestRestorePointsArePinnedByTheRollout(t *testing.T) {
+	ctx := context.Background()
+	a := &fakeAgent{rp: goodRP()}
+	k := &fakeK3s{running: "v1.34.1+k3s1"}
+	p := pkK3s(a, k)
+	rp, err := p.SaveRestorePoint(ctx, "s1", "r9", updateplan.Step{Packages: true, K3s: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(a.calls, ";"), "pin rp-1-1 rollout:r9") || !strings.Contains(strings.Join(k.calls, ";"), "pin r9 rollout:r9") {
+		t.Fatalf("agent %v k3s %v", a.calls, k.calls)
+	}
+	// ended: the K3s point is released, the package point stays for the node page
+	if err := p.ReleaseRestorePoints(ctx, "s1", rp); err != nil || k.calls[len(k.calls)-1] != "unpin r9" {
+		t.Fatalf("calls %v err %v", k.calls, err)
+	}
+	for _, c := range a.calls {
+		if strings.Contains(c, "unpin") {
+			t.Fatalf("package point released by the rollout: %v", a.calls)
+		}
+	}
+	if err := p.ReleaseRestorePoints(ctx, "s1", &rollout.RestorePoint{}); err != nil {
+		t.Fatalf("nothing to release: %v", err)
+	}
+	// a pin that fails: the update does not go on
+	a2 := &fakeAgent{rp: goodRP(), pinErr: errors.New("no space")}
+	if _, err := pkK3s(a2, &fakeK3s{running: "v1.34.1+k3s1"}).SaveRestorePoint(ctx, "s1", "r9", updateplan.Step{Packages: true}); err == nil {
+		t.Fatal("unpinned package point accepted")
+	}
+	if _, err := pkK3s(&fakeAgent{rp: goodRP()}, &fakeK3s{running: "v1.34.1+k3s1", pinErr: errors.New("x")}).SaveRestorePoint(ctx, "s1", "r9", updateplan.Step{K3s: true}); err == nil {
+		t.Fatal("unpinned K3s point accepted")
+	}
+}

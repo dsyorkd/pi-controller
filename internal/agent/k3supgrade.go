@@ -146,12 +146,15 @@ func (u *k3sUpgrader) Save(ctx context.Context, id string) (*K3sRestore, error) 
 	return rp, nil
 }
 
-// keepK3sRestorePoints is how many restore points stay on a node, this one included.
+// keepK3sRestorePoints is how many unpinned restore points stay on a node, the one
+// just saved included. Pinned points are not counted and never removed.
 const keepK3sRestorePoints = 2
 
-// prune removes the oldest restore points beyond the newest keepK3sRestorePoints.
-// The one just saved is never removed. Errors are ignored: a point left behind
-// costs disk, not safety.
+// prune cleans up after a save. First every half-written folder (no version file
+// means the save never finished; saves run one at a time, so it is not in use) goes,
+// and does not count. Then, of the finished and unpinned points, the newest
+// keepK3sRestorePoints stay, the one just saved among them. Pinned points are never
+// touched. Errors are ignored: a point left behind costs disk, not safety.
 func (u *k3sUpgrader) prune(current string) {
 	entries, err := os.ReadDir(u.paths.RestoreDir)
 	if err != nil {
@@ -166,7 +169,16 @@ func (u *k3sUpgrader) prune(current string) {
 		if !e.IsDir() || !restoreIDRe.MatchString(e.Name()) || e.Name() == current {
 			continue
 		}
-		info, err := e.Info()
+		dir := filepath.Join(u.paths.RestoreDir, e.Name())
+		if _, ok := u.existing(dir); !ok {
+			_ = os.RemoveAll(dir)
+			continue
+		}
+		if u.pinnedBy(dir) != "" {
+			continue
+		}
+		// Age is when the point was finished (its version file), not when the folder last changed.
+		info, err := os.Stat(filepath.Join(dir, "version"))
 		if err != nil {
 			continue
 		}
@@ -176,6 +188,51 @@ func (u *k3sUpgrader) prune(current string) {
 	for i := keepK3sRestorePoints - 1; i < len(pts); i++ {
 		_ = os.RemoveAll(filepath.Join(u.paths.RestoreDir, pts[i].name))
 	}
+}
+
+func (u *k3sUpgrader) pinnedBy(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, "pinned"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+var holderRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$`)
+
+// Pin keeps a finished restore point from being cleaned up. Repeating it is safe.
+func (u *k3sUpgrader) Pin(id, holder string) (*K3sRestore, error) {
+	if !restoreIDRe.MatchString(id) {
+		return nil, fmt.Errorf("restore point name %q is not allowed", id)
+	}
+	if !holderRe.MatchString(holder) {
+		return nil, fmt.Errorf("holder %q is not allowed", holder)
+	}
+	dir := filepath.Join(u.paths.RestoreDir, id)
+	rp, ok := u.existing(dir)
+	if !ok {
+		return nil, fmt.Errorf("no finished K3s restore point %q to pin", id)
+	}
+	if err := writeFileSynced(filepath.Join(dir, "pinned"), []byte(holder+"\n")); err != nil {
+		return nil, fmt.Errorf("pin the restore point: %w", err)
+	}
+	return rp, nil
+}
+
+// Unpin lets a restore point be cleaned up again. A point that is not there or not pinned is fine.
+func (u *k3sUpgrader) Unpin(id string) (*K3sRestore, error) {
+	if !restoreIDRe.MatchString(id) {
+		return nil, fmt.Errorf("restore point name %q is not allowed", id)
+	}
+	dir := filepath.Join(u.paths.RestoreDir, id)
+	if err := os.Remove(filepath.Join(dir, "pinned")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("unpin the restore point: %w", err)
+	}
+	rp, ok := u.existing(dir)
+	if !ok {
+		return &K3sRestore{}, nil
+	}
+	return rp, nil
 }
 
 // existing returns a finished restore point in dir.

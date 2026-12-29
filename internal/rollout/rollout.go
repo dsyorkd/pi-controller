@@ -133,6 +133,12 @@ type Node interface {
 	RollbackK3s(ctx context.Context, node string, rp *RestorePoint) error
 }
 
+// Releaser is optional on a Node: it lets go of what the node keeps for a rollout
+// (a pinned K3s restore point) once the rollout is done or aborted.
+type Releaser interface {
+	ReleaseRestorePoints(ctx context.Context, node string, rp *RestorePoint) error
+}
+
 // Maintenance holds upgrade mode so the agent watcher leaves the node alone.
 type Maintenance interface {
 	Start(node string) error
@@ -257,7 +263,33 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 		}
 	}
 	r.Status = StatusDone
+	e.releasePins(ctx, r, false)
 	return e.Store.Save(r)
+}
+
+// releasePins lets go of the pinned restore points once the rollout has ended.
+// With keepChanged, a node that was changed and not rolled back (or whose rollback
+// is unfinished) keeps its pin: it can still be rolled back, and that rollback needs
+// the point. A failure is said in the rollout's message, never fails the rollout.
+func (e *Engine) releasePins(ctx context.Context, r *Rollout, keepChanged bool) {
+	for i := range r.Nodes {
+		ns := &r.Nodes[i]
+		if keepChanged && (ns.Changed || rollbackUnfinished(ns)) && !ns.RolledBack {
+			continue
+		}
+		e.releaseNode(ctx, r, ns)
+	}
+}
+
+// releaseNode lets go of one node's pinned restore point, best effort.
+func (e *Engine) releaseNode(ctx context.Context, r *Rollout, ns *NodeState) {
+	rel, ok := e.Node.(Releaser)
+	if !ok || ns.Restore == nil {
+		return
+	}
+	if err := rel.ReleaseRestorePoints(context.WithoutCancel(ctx), ns.Step.Node, ns.Restore); err != nil {
+		r.Message = strings.TrimSpace(r.Message + fmt.Sprintf(" The restore point on %s (%v) could not be released and stays pinned.", ns.Step.Node, err))
+	}
 }
 
 // rollbackUnfinished: a rollback started on this node and did not finish, so the
@@ -444,6 +476,9 @@ func (e *Engine) Abort(ctx context.Context, id string) error {
 		}
 	}
 	r.Status = StatusAborted
+	// A rollback is still allowed after an abort: a node that was changed and not
+	// rolled back keeps its pin until its rollback finishes.
+	e.releasePins(ctx, r, true)
 	return e.Store.Save(r)
 }
 
@@ -541,6 +576,7 @@ func (e *Engine) rollbackLocked(ctx context.Context, r *Rollout, ns *NodeState) 
 		return err
 	}
 	ns.RolledBack, ns.Changed, ns.Err, ns.RollbackDone = true, false, "", nil
+	e.releaseNode(ctx, r, ns) // the point has done its job
 	return nil
 }
 
