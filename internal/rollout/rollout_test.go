@@ -46,6 +46,8 @@ type fake struct {
 	log       []string
 	failOn    string // "<call> <node>" that fails once
 	unhealthy bool
+	// unhealthyAsks is how many more asks of ServersHealthy say no, before it says yes.
+	unhealthyAsks int
 	// blockOn is "<call> <node>": that call waits for its context to end.
 	blockOn string
 	entered chan struct{}
@@ -103,6 +105,10 @@ func (f *fake) ServersHealthy(_ context.Context, except string) error {
 	f.log = append(f.log, "healthy? "+except)
 	if f.unhealthy {
 		return errors.New("etcd member down")
+	}
+	if f.unhealthyAsks > 0 {
+		f.unhealthyAsks--
+		return errors.New("etcd member not yet healthy")
 	}
 	return nil
 }

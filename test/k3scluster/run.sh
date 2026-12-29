@@ -19,6 +19,13 @@ cleanup() {
 trap cleanup EXIT
 export K3SC_DIR
 K3SC_DIR="$("$here/up.sh" | tail -n 1)"
-export K3SC_OLD="${K3SC_OLD:-v1.34.12+k3s1}" K3SC_NEW="${K3SC_NEW:-v1.34.13+k3s1}"
+export K3SC_OLD="${K3SC_OLD:-v1.34.12+k3s1}" K3SC_NEW="${K3SC_NEW:-v1.34.13+k3s1}" K3SC_MINOR="${K3SC_MINOR:-v1.35.2+k3s1}"
 cd "$repo"
-go test -tags k3scluster -count=1 -timeout 40m -v ./test/k3scluster/
+# The datastore steps work on folders Docker made as root, so the test runs as root. It is built as the current user.
+go test -c -tags k3scluster -o "$K3SC_DIR/proof.test" ./test/k3scluster/
+run=("$K3SC_DIR/proof.test" -test.count=1 -test.timeout=40m -test.v)
+if [ "$(id -u)" != 0 ]; then
+  sudo env K3SC_DIR="$K3SC_DIR" K3SC_OLD="$K3SC_OLD" K3SC_NEW="$K3SC_NEW" K3SC_MINOR="$K3SC_MINOR" "${run[@]}"
+else
+  "${run[@]}"
+fi

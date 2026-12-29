@@ -3,9 +3,11 @@ package rollout
 import (
 	"context"
 	"errors"
-	"github.com/dsyorkd/pi-controller/internal/updateplan"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/dsyorkd/pi-controller/internal/updateplan"
 )
 
 // dsFake answers the datastore steps, writing each into the shared fake's log so the order across calls is visible.
@@ -266,6 +268,12 @@ func TestMinorBackCancelBringsStoppedNodesBackWhileNoDataMoved(t *testing.T) {
 	if err := m.Cancel(context.Background(), "r1"); err == nil {
 		t.Fatal("cancelled twice")
 	}
+	// the person may change their mind: a cancelled rollback can be run again, from the start
+	f.reset()
+	must(t, m.Run(context.Background(), "r1", c))
+	if r, _ := st.Load("r1"); r.MinorBack.Phase != MinorBackDone || !r.Nodes[0].RolledBack {
+		t.Fatalf("after running again: %+v", r.MinorBack)
+	}
 }
 
 func TestMinorBackCancelFailsLoudlyWhenANodeDoesNotComeBack(t *testing.T) {
@@ -394,5 +402,24 @@ func TestMinorBackRefusesWhenAServerThatMustSetItsDataAsideCannotRejoin(t *testi
 	ds.noJoin = map[string]string{"s3": "cannot tell how this server joined its cluster"}
 	if _, err := m.Plan(context.Background(), "r1"); err == nil || !strings.Contains(err.Error(), "s3") {
 		t.Fatalf("unknown: %v", err)
+	}
+}
+
+func TestMinorBackWaitsForTheServersToSettleBeforeTheFinalCheck(t *testing.T) {
+	m, f, _, st := minorRig(t)
+	m.Poll = time.Millisecond
+	f.unhealthyAsks = 3 // the first three asks say no, as a server that has just rejoined does
+	must(t, m.Run(context.Background(), "r1", confirmed(m, t)))
+	if r, _ := st.Load("r1"); r.MinorBack.Phase != MinorBackDone {
+		t.Fatalf("phase %s", r.MinorBack.Phase)
+	}
+	m2, f2, _, st2 := minorRig(t)
+	m2.Poll, m2.Settle = time.Millisecond, 20*time.Millisecond
+	f2.unhealthy = true // never
+	if err := m2.Run(context.Background(), "r1", confirmed(m2, t)); err == nil || !strings.Contains(err.Error(), "final health check") {
+		t.Fatalf("a cluster that never settles: %v", err)
+	}
+	if r, _ := st2.Load("r1"); r.MinorBack.Phase != MinorBackFailed {
+		t.Fatalf("phase %s", r.MinorBack.Phase)
 	}
 }
