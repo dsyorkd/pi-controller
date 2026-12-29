@@ -101,6 +101,11 @@ func TestClusterRollbackOnlyOneRunsAtATimeAndAUpdateCannotTouchItsNodes(t *testi
 	rec = agentCall(srv, "POST", "/api/v1/updates/rollouts/ro-minor/rollback", "", "", map[string]any{"node": "s1"})
 	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 
+	// and a new update that would include it is refused, with the same answer a node in another update gets
+	rec = agentCall(srv, "POST", "/api/v1/updates/rollouts", "", "", map[string]any{"cluster": "home", "scope": "all", "allow_low_quorum": true, "confirmed_api_host": true})
+	assert.Equal(t, http.StatusConflict, rec.Code, "starting an update while a cluster rollback holds the nodes: "+rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "s1")
+
 	close(agent.dsRelease)
 	require.Eventually(t, func() bool {
 		r, err := services.NewRolloutStore(db).Load("ro-minor")
