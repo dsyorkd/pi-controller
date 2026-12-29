@@ -500,3 +500,44 @@ func TestADownloadIsSizedFirstAndTheDiskIsLookedAtAgainAfterwards(t *testing.T) 
 	assert.Equal(t, "repo", rp.Entries[0].Source)
 	assert.Contains(t, rp.Entries[0].NotSavedReason, "not the size")
 }
+
+const dnfDowngradeBoth = `Dependencies resolved.
+================================================================================
+ Package            Architecture  Version        Repository               Size
+================================================================================
+Downgrading:
+ pictl-demo         noarch        1.0-1          pictl-real              3.0 k
+ pictl-demo-lib     noarch        1.0-1          pictl-real              3.0 k
+
+Transaction Summary
+================================================================================
+Downgrade  2 Packages
+
+Operation aborted.
+`
+
+func TestAPutBackRequestThatWouldChangeAnotherPackageIsRefusedWithTheList(t *testing.T) {
+	// dnf takes the program back with its library: not asked for, so not done.
+	assert.Equal(t, []string{"pictl-demo"}, otherChanges("dnf", []byte(dnfDowngradeBoth), []string{"pictl-demo-lib"}))
+	assert.Empty(t, otherChanges("dnf", []byte(dnfDowngradeBoth), []string{"pictl-demo", "pictl-demo-lib"}))
+	// every kind of change counts, a long name on a line of its own is one package, and "replacing" rows are not extra
+	long := "Installing dependencies:\n a-very-long-package-name-that-wraps\n                noarch 2-1 repo 5 k\nUpgrading:\n up noarch 2-1 repo 1 k\nRemoving:\n gone noarch 1-1 @repo 1 k\nInstalling:\n x noarch 1 repo 1 k\n replacing  y.noarch 1\n\nTransaction Summary\n"
+	assert.Equal(t, []string{"a-very-long-package-name-that-wraps", "gone", "up"}, otherChanges("dnf", []byte(long), []string{"x"}))
+	// apt: installs and removals of other packages
+	apt := "Inst libfoo1 [2.0] (1.9 repo [arm64])\nInst libbar (3 repo [arm64])\nRemv old [1]\nConf libfoo1 (1.9 repo [arm64])\n"
+	assert.Equal(t, []string{"libbar", "old"}, otherChanges("apt", []byte(apt), []string{"libfoo1"}))
+	assert.Empty(t, otherChanges("pacman", []byte(apt), nil))
+
+	// Through the dry run of a job: nothing runs.
+	for mgr, out := range map[string]string{"dnf": dnfDowngradeBoth, "apt": "Inst pictl-demo [2.0] (1.0 repo [all])\nInst pictl-demo-lib [2.0] (1.0 repo [all])\n"} {
+		e := simEnv(t, out, nil)
+		_, err := simulatePlan(context.Background(), e, mgr, []string{"x"}, protectCtx{}, []string{"pictl-demo-lib"})
+		require.Error(t, err, mgr)
+		assert.Equal(t, codes.FailedPrecondition, code(err), mgr)
+		assert.Contains(t, err.Error(), "pictl-demo, which was not asked for", mgr)
+		_, err = simulatePlan(context.Background(), e, mgr, []string{"x"}, protectCtx{}, []string{"pictl-demo", "pictl-demo-lib"})
+		if mgr == "apt" {
+			require.NoError(t, err)
+		}
+	}
+}

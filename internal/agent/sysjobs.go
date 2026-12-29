@@ -480,7 +480,11 @@ func (j *packageJobs) startFrom(ctx context.Context, e sysEnv, action string, pk
 		argv, sim = withDnfProtection(argv, prot), withDnfProtection(sim, prot)
 	}
 	// What the change would do, before it does it.
-	plan, err := simulatePlan(ctx, e, mgr, sim, pc)
+	var only []string
+	if action == "downgrade" {
+		only = pkgs
+	}
+	plan, err := simulatePlan(ctx, e, mgr, sim, pc, only)
 	if err != nil {
 		return "", err
 	}
@@ -779,6 +783,11 @@ func (j *packageJobs) previewFrom(ctx context.Context, e sysEnv, action string, 
 	if !ok {
 		res.Refused = fmt.Sprintf("could not work out what this change would do (%s), so it would not be run", firstLine(string(out), runErr))
 		return res, nil
+	}
+	if action == "downgrade" && res.Refused == "" {
+		if extra := otherChanges(mgr, out, pkgs); len(extra) > 0 {
+			res.Refused = fmt.Sprintf("this change would also change %s, which was not asked for, so nothing would be changed", strings.Join(extra, ", "))
+		}
 	}
 	for _, r := range rems {
 		why := pc.protectedReason(r.name, r.version)

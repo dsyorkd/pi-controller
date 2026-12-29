@@ -638,3 +638,70 @@ func (s *AgentService) GetPackageVersions(ctx context.Context, req *pb.GetPackag
 func (s *AgentService) SaveRestorePoint(ctx context.Context, req *pb.SaveRestorePointRequest) (*pb.RestorePoint, error) {
 	return saveRestorePoint(ctx, realSysEnv(), req.GetPackages())
 }
+
+var aptChange = regexp.MustCompile(`^(?:Inst|Remv) (\S+)`)
+
+// dnfChangeHeads are the section titles of a dnf dry run that name packages the change would touch.
+var dnfChangeHeads = []string{"Installing", "Upgrading", "Downgrading", "Removing", "Replacing", "Reinstalling"}
+
+// otherChanges is the sorted list of packages a dry run would install, upgrade, downgrade or remove that are not in
+// allowed. A change that puts one package back must not move anything else with it, so a request that would is
+// refused, with this list, before anything runs.
+func otherChanges(mgr string, out []byte, allowed []string) []string {
+	ok := map[string]bool{}
+	for _, n := range allowed {
+		ok[n] = true
+	}
+	seen := map[string]bool{}
+	note := func(n string) {
+		if n != "" && !ok[n] {
+			seen[n] = true
+		}
+	}
+	switch mgr {
+	case "apt":
+		for _, l := range strings.Split(string(out), "\n") {
+			if m := aptChange.FindStringSubmatch(l); m != nil {
+				note(m[1])
+			}
+		}
+	case "dnf":
+		section, wrapped := false, false
+		for _, l := range strings.Split(string(out), "\n") {
+			t := strings.TrimSpace(l)
+			if strings.HasSuffix(t, ":") && matchesPrefix(t, dnfChangeHeads) {
+				section, wrapped = true, false
+				continue
+			}
+			if t == "" || strings.HasPrefix(t, "Transaction Summary") || strings.HasSuffix(t, ":") {
+				section, wrapped = false, false
+				continue
+			}
+			if !section || strings.HasPrefix(t, "=") || strings.HasPrefix(t, "Package ") || strings.HasPrefix(t, "Arch") || strings.HasPrefix(t, "replacing") {
+				continue
+			}
+			if wrapped { // the rest of a row whose long name had a line to itself
+				wrapped = false
+				continue
+			}
+			f := strings.Fields(t)
+			note(f[0])
+			wrapped = len(f) == 1
+		}
+	}
+	names := make([]string, 0, len(seen))
+	for n := range seen {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func matchesPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}

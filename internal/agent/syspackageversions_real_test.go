@@ -94,16 +94,18 @@ func realFlow(t *testing.T, ops realPkgOps, oldV, newV string) {
 
 	j := &packageJobs{exec: realJobExec, dir: t.TempDir()}
 
-	// Putting back only the library would leave the program that needs the newer one without it. apt refuses and
-	// nothing changes; dnf may take the program back to the old version too. Either way nothing is removed, and the
-	// versions that go together are left together.
-	id, err := j.startFrom(ctx, e, "downgrade", []string{realLib}, false, rp.Ref)
-	if err == nil && realWait(t, j, e, id) == jobSucceeded {
-		require.NotEmpty(t, ops.installed(t, realDemo), "the program that needs the library is not removed")
-		assert.Equal(t, strings.Split(ops.installed(t, realLib), "-")[0], strings.Split(ops.installed(t, realDemo), "-")[0], "the pair stays at one version")
-		ops.upgrade(t) // back to the newest for the steps below
+	// Putting back only the library would leave the program that needs the newer one without it. Whatever the package
+	// manager would do about that (refuse, or move the program too), a package that was not asked for is never
+	// changed: the request is refused before it runs, and nothing is different afterwards.
+	_, err = j.startFrom(ctx, e, "downgrade", []string{realLib}, false, rp.Ref)
+	require.Error(t, err, "a downgrade that would touch another package is not put through")
+	pvLib, perr := j.previewFrom(ctx, e, "downgrade", []string{realLib}, rp.Ref)
+	if perr == nil {
+		assert.NotEmpty(t, pvLib.Refused, "the dry run says why")
 	}
-	require.Contains(t, ops.installed(t, realLib), newV, "the library is at the newest version again, or never left it")
+	require.Contains(t, ops.installed(t, realLib), newV, "nothing changed")
+	require.Contains(t, ops.installed(t, realDemo), newV, "nothing changed")
+	t.Logf("only the library: %v / %+v", err, pvLib)
 
 	// Both together, with the dry run first. The second run does the same again and changes nothing more.
 	pv, err := j.previewFrom(ctx, e, "downgrade", []string{realDemo, realLib}, rp.Ref)
@@ -112,7 +114,7 @@ func realFlow(t *testing.T, ops realPkgOps, oldV, newV string) {
 	assert.Empty(t, pv.Refused)
 	assert.Empty(t, pv.Removals, "going back removes nothing")
 	for i := 0; i < 2; i++ {
-		id, err = j.startFrom(ctx, e, "downgrade", []string{realDemo, realLib}, false, rp.Ref)
+		id, err := j.startFrom(ctx, e, "downgrade", []string{realDemo, realLib}, false, rp.Ref)
 		require.NoError(t, err)
 		require.Equal(t, jobSucceeded, realWait(t, j, e, id), "run %d", i+1)
 		assert.Equal(t, oldV, strings.Split(ops.installed(t, realDemo), "-")[0])

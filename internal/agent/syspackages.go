@@ -209,13 +209,15 @@ func checkPackageJob(action string, pkgs []string, c protectCtx) error {
 // would remove anything protected. If the dry run cannot be run or read, the
 // job does not run: an unknown effect is not a safe one.
 func simulate(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx) error {
-	_, err := simulatePlan(ctx, e, mgr, sim, c)
+	_, err := simulatePlan(ctx, e, mgr, sim, c, nil)
 	return err
 }
 
 // simulatePlan is simulate, and also returns the plan's fingerprint (see
 // planNames) so the job can check that the plan has not changed when it runs.
-func simulatePlan(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx) (string, error) {
+//
+// only, when it is not nil, are the packages the request names: a plan that would touch any other package is refused.
+func simulatePlan(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx, only []string) (string, error) {
 	if sim == nil {
 		return "", nil
 	}
@@ -227,6 +229,11 @@ func simulatePlan(ctx context.Context, e sysEnv, mgr string, sim []string, c pro
 	for _, r := range rems {
 		if why := c.protectedReason(r.name, r.version); why != "" {
 			return "", status.Errorf(codes.FailedPrecondition, "this change would also remove %s, which is kept installed: %s", r.name, why)
+		}
+	}
+	if only != nil {
+		if extra := otherChanges(mgr, out, only); len(extra) > 0 {
+			return "", status.Errorf(codes.FailedPrecondition, "this change would also change %s, which was not asked for, so nothing was changed", strings.Join(extra, ", "))
 		}
 	}
 	return planNames(mgr, string(out)), nil
