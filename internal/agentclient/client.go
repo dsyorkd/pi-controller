@@ -1224,6 +1224,49 @@ func (c *Client) EtcdHealth(ctx context.Context, node *models.Node) (*pb.EtcdHea
 	return resp, nil
 }
 
+// SaveK3sRestorePoint saves the running K3s binary and datastore on the node.
+func (c *Client) SaveK3sRestorePoint(ctx context.Context, node *models.Node, restoreID string) (*pb.K3SRestorePoint, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 10*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.SaveK3SRestorePoint(ctx, &pb.SaveK3SRestorePointRequest{RestoreId: restoreID})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s save K3s restore point: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// UpgradeK3s swaps in a K3s release on the node and restarts it.
+func (c *Client) UpgradeK3s(ctx context.Context, node *models.Node, version string) error {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 20*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return err
+	}
+	if _, err := stub.UpgradeK3S(ctx, &pb.UpgradeK3SRequest{Version: version}); err != nil {
+		return fmt.Errorf("agent %s upgrade K3s: %w", node.IPAddress, err)
+	}
+	return nil
+}
+
+// RollbackK3s puts the saved K3s binary back on the node.
+func (c *Client) RollbackK3s(ctx context.Context, node *models.Node, restoreID string) error {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 10*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return err
+	}
+	if _, err := stub.RollbackK3S(ctx, &pb.RollbackK3SRequest{RestoreId: restoreID}); err != nil {
+		return fmt.Errorf("agent %s roll back K3s: %w", node.IPAddress, err)
+	}
+	return nil
+}
+
 // PackageJob reads a package job's state and output from a line on.
 func (c *Client) PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)

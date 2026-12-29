@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -121,6 +122,51 @@ func (s *AgentService) GetEtcdHealth(ctx context.Context, _ *pb.GetEtcdHealthReq
 		return s.k3s.Status(ctx, false).GetRole() == pb.K3SRole_K3S_ROLE_SERVER
 	}}
 	return c.Check(ctx), nil
+}
+
+// k3sUpgrade runs one K3s upgrade step at a time on this node.
+var k3sUpgradeMu sync.Mutex
+
+func k3sUpgradeStep(run func(u *k3sUpgrader) error) error {
+	end, err := beginInstaller()
+	if err != nil {
+		return status.Error(codes.Unavailable, err.Error())
+	}
+	defer end()
+	k3sUpgradeMu.Lock()
+	defer k3sUpgradeMu.Unlock()
+	if err := run(newK3sUpgrader()); err != nil {
+		return status.Error(codes.FailedPrecondition, err.Error())
+	}
+	return nil
+}
+
+// SaveK3SRestorePoint saves the running K3s binary and datastore.
+func (s *AgentService) SaveK3SRestorePoint(ctx context.Context, req *pb.SaveK3SRestorePointRequest) (*pb.K3SRestorePoint, error) {
+	var rp *K3sRestore
+	err := k3sUpgradeStep(func(u *k3sUpgrader) (err error) { rp, err = u.Save(ctx, req.GetRestoreId()); return })
+	if err != nil {
+		return nil, err
+	}
+	return &pb.K3SRestorePoint{Version: rp.Version, Snapshot: rp.Snapshot}, nil
+}
+
+// UpgradeK3S swaps in a K3s release and restarts the service.
+func (s *AgentService) UpgradeK3S(ctx context.Context, req *pb.UpgradeK3SRequest) (*pb.UpgradeK3SResponse, error) {
+	err := k3sUpgradeStep(func(u *k3sUpgrader) error { return u.Upgrade(ctx, req.GetVersion()) })
+	if err != nil {
+		return nil, err
+	}
+	return &pb.UpgradeK3SResponse{}, nil
+}
+
+// RollbackK3S puts the saved K3s binary back and restarts the service.
+func (s *AgentService) RollbackK3S(ctx context.Context, req *pb.RollbackK3SRequest) (*pb.RollbackK3SResponse, error) {
+	err := k3sUpgradeStep(func(u *k3sUpgrader) error { return u.Rollback(ctx, req.GetRestoreId()) })
+	if err != nil {
+		return nil, err
+	}
+	return &pb.RollbackK3SResponse{}, nil
 }
 
 // Apps - delegate to the app manager
