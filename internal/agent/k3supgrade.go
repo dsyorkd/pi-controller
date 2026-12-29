@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -104,30 +105,53 @@ func (u *k3sUpgrader) Save(ctx context.Context, id string) (*K3sRestore, error) 
 	if !restoreIDRe.MatchString(id) {
 		return nil, fmt.Errorf("restore point name %q is not allowed", id)
 	}
+	dir := filepath.Join(u.paths.RestoreDir, id)
+	// A restore point that is complete is kept as it is: saving again after the
+	// upgrade must not replace the old binary with the new one.
+	if rp, ok := u.existing(dir); ok {
+		return rp, nil
+	}
 	ver, err := u.runningVersion(ctx)
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(u.paths.RestoreDir, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("make restore dir: %w", err)
 	}
-	if err := copyFileAtomic(u.paths.Binary, filepath.Join(dir, "k3s"), 0o750); err != nil {
-		return nil, fmt.Errorf("save the K3s binary: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "version"), []byte(ver+"\n"), 0o600); err != nil {
-		return nil, fmt.Errorf("save the K3s version: %w", err)
-	}
-	rp := &K3sRestore{Version: ver}
-	if !u.isServer() {
-		return rp, nil
-	}
-	snap, err := u.snapshot(ctx, id, dir)
+	mode, err := fileMode(u.paths.Binary)
 	if err != nil {
 		return nil, err
 	}
-	rp.Snapshot = snap
+	if err := copyFileAtomic(u.paths.Binary, filepath.Join(dir, "k3s"), mode); err != nil {
+		return nil, fmt.Errorf("save the K3s binary: %w", err)
+	}
+	sum, err := k3sFileSum(filepath.Join(dir, "k3s"))
+	if err != nil {
+		return nil, fmt.Errorf("hash the saved K3s binary: %w", err)
+	}
+	rp := &K3sRestore{Version: ver}
+	if u.isServer() {
+		if rp.Snapshot, err = u.snapshot(ctx, id, dir); err != nil {
+			return nil, err
+		}
+	}
+	// The version file comes last: a restore point without it was never finished.
+	for _, f := range []struct{ name, val string }{{"sha256", sum}, {"snapshot", rp.Snapshot}, {"version", ver}} {
+		if err := writeFileSynced(filepath.Join(dir, f.name), []byte(f.val+"\n")); err != nil {
+			return nil, fmt.Errorf("save the restore point: %w", err)
+		}
+	}
 	return rp, nil
+}
+
+// existing returns a finished restore point in dir.
+func (u *k3sUpgrader) existing(dir string) (*K3sRestore, bool) {
+	ver, err := os.ReadFile(filepath.Join(dir, "version"))
+	if err != nil {
+		return nil, false
+	}
+	snap, _ := os.ReadFile(filepath.Join(dir, "snapshot"))
+	return &K3sRestore{Version: strings.TrimSpace(string(ver)), Snapshot: strings.TrimSpace(string(snap))}, true
 }
 
 func (u *k3sUpgrader) snapshot(ctx context.Context, id, dir string) (string, error) {
@@ -179,8 +203,17 @@ func (u *k3sUpgrader) Upgrade(ctx context.Context, version string) error {
 	if err != nil {
 		return err
 	}
-	if cur, err := u.runningVersion(ctx); err == nil && cur == version {
-		return nil // already there
+	if cur, err := u.runningVersion(ctx); err == nil {
+		if cur == version {
+			return nil // already there
+		}
+		if minorLess(version, cur) {
+			return fmt.Errorf("K3s %s is an older minor version than the running %s: K3s does not support going back, and the datastore may already have changed", version, cur)
+		}
+	}
+	mode, err := fileMode(u.paths.Binary)
+	if err != nil {
+		return err
 	}
 	want, err := u.checksum(ctx, version, name)
 	if err != nil {
@@ -199,17 +232,23 @@ func (u *k3sUpgrader) Upgrade(ctx context.Context, version string) error {
 	h := sha256.New()
 	_, cerr := io.Copy(io.MultiWriter(tmp, h), body)
 	body.Close()
+	if cerr == nil {
+		cerr = tmp.Sync()
+	}
 	if err := errors.Join(cerr, tmp.Close()); err != nil {
 		return fmt.Errorf("download K3s: %w", err)
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {
 		return fmt.Errorf("the downloaded K3s does not match its published checksum (%s, expected %s)", got, want)
 	}
-	if err := os.Chmod(tmp.Name(), 0o750); err != nil {
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp.Name(), u.paths.Binary); err != nil {
 		return fmt.Errorf("install the new K3s: %w", err)
+	}
+	if err := syncDir(filepath.Dir(u.paths.Binary)); err != nil {
+		return fmt.Errorf("flush the new K3s to disk: %w", err)
 	}
 	return u.restart(ctx)
 }
@@ -271,13 +310,101 @@ func (u *k3sUpgrader) Rollback(ctx context.Context, id string) error {
 	if minorOf(cur) != minorOf(was) {
 		return fmt.Errorf("going back from %s to %s crosses a minor version: the datastore has to be restored too, and that is not done automatically", cur, was)
 	}
-	if err := copyFileAtomic(filepath.Join(dir, "k3s"), u.paths.Binary, 0o750); err != nil {
+	if err := verifySaved(dir); err != nil {
+		return err
+	}
+	mode, err := fileMode(u.paths.Binary)
+	if err != nil {
+		return err
+	}
+	if err := copyFileAtomic(filepath.Join(dir, "k3s"), u.paths.Binary, mode); err != nil {
 		return fmt.Errorf("put the saved K3s back: %w", err)
 	}
 	return u.restart(ctx)
 }
 
+// minorLess reports whether a is an older major.minor than b.
+func minorLess(a, b string) bool {
+	pa, pb := majorMinor(a), majorMinor(b)
+	return pa[0] < pb[0] || (pa[0] == pb[0] && pa[1] < pb[1])
+}
+
+func majorMinor(v string) [2]int {
+	var out [2]int
+	p := strings.SplitN(strings.TrimPrefix(v, "v"), ".", 3)
+	for i := 0; i < 2 && i < len(p); i++ {
+		n, err := strconv.Atoi(p[i])
+		if err == nil {
+			out[i] = n
+		}
+	}
+	return out
+}
+
+// fileMode is the permission bits of the installed binary, so the new one keeps them
+// (kubectl on a node is the same binary and non-root users run it).
+func fileMode(path string) (os.FileMode, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	return st.Mode().Perm(), nil
+}
+
+func k3sFileSum(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// verifySaved checks the saved binary against the hash taken when it was saved.
+func verifySaved(dir string) error {
+	want, err := os.ReadFile(filepath.Join(dir, "sha256"))
+	if err != nil {
+		return fmt.Errorf("the saved K3s has no checksum: %w", err)
+	}
+	got, err := k3sFileSum(filepath.Join(dir, "k3s"))
+	if err != nil {
+		return fmt.Errorf("read the saved K3s: %w", err)
+	}
+	if got != strings.TrimSpace(string(want)) {
+		return errors.New("the saved K3s binary does not match the checksum taken when it was saved: not putting it back")
+	}
+	return nil
+}
+
+func writeFileSynced(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".w-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := errors.Join(tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
 // copyFileAtomic copies src to dst through a temporary file in dst's directory.
+// The data is flushed before the rename and the directory after it, so a power cut
+// leaves the old file or the whole new one, never an empty one.
 func copyFileAtomic(src, dst string, mode os.FileMode) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -293,11 +420,14 @@ func copyFileAtomic(src, dst string, mode os.FileMode) error {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := errors.Join(tmp.Sync(), tmp.Close()); err != nil {
 		return err
 	}
 	if err := os.Chmod(tmp.Name(), mode); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), dst)
+	if err := os.Rename(tmp.Name(), dst); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(dst))
 }

@@ -210,3 +210,79 @@ func TestK3sWorkerSaveHasNoSnapshotAndNamesAreChecked(t *testing.T) {
 		}
 	}
 }
+
+// Saving again after the upgrade keeps the first restore point: the rollback still
+// goes back to the version that was saved, not to the new one.
+func TestK3sSavingAgainKeepsTheFirstRestorePoint(t *testing.T) {
+	u, f := newUpgradeEnv(t, false, "v1.34.1+k3s1")
+	_, err := u.Save(context.Background(), "r1")
+	must(t, err)
+	release(f, "v1.34.2+k3s1", "v1.34.2+k3s1")
+	must(t, u.Upgrade(context.Background(), "v1.34.2+k3s1"))
+	rp, err := u.Save(context.Background(), "r1")
+	must(t, err)
+	if rp.Version != "v1.34.1+k3s1" {
+		t.Fatalf("second save replaced the point: %+v", rp)
+	}
+	must(t, u.Rollback(context.Background(), "r1"))
+	if v, _ := u.runningVersion(context.Background()); v != "v1.34.1+k3s1" {
+		t.Fatalf("rollback went to %s", v)
+	}
+	// a half-written point (no version file) is made again
+	must(t, os.Remove(filepath.Join(u.paths.RestoreDir, "r1", "version")))
+	rp, err = u.Save(context.Background(), "r1")
+	must(t, err)
+	if rp.Version != "v1.34.1+k3s1" {
+		t.Fatalf("%+v", rp)
+	}
+}
+
+func TestK3sRollbackRefusesAChangedSavedBinary(t *testing.T) {
+	u, f := newUpgradeEnv(t, false, "v1.34.1+k3s1")
+	_, err := u.Save(context.Background(), "r1")
+	must(t, err)
+	release(f, "v1.34.2+k3s1", "v1.34.2+k3s1")
+	must(t, u.Upgrade(context.Background(), "v1.34.2+k3s1"))
+	must(t, os.WriteFile(filepath.Join(u.paths.RestoreDir, "r1", "k3s"), nil, 0o750)) // emptied, as after a power cut
+	if err := u.Rollback(context.Background(), "r1"); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("err %v", err)
+	}
+	if v, _ := u.runningVersion(context.Background()); v != "v1.34.2+k3s1" {
+		t.Fatalf("a damaged binary was put back: %s", v)
+	}
+}
+
+func TestK3sUpgradeToAnOlderMinorIsRefused(t *testing.T) {
+	u, f := newUpgradeEnv(t, true, "v1.35.0+k3s1")
+	release(f, "v1.34.9+k3s1", "v1.34.9+k3s1")
+	if err := u.Upgrade(context.Background(), "v1.34.9+k3s1"); err == nil || !strings.Contains(err.Error(), "older minor") {
+		t.Fatalf("err %v", err)
+	}
+	if f.ran("restart") {
+		t.Fatal("restarted")
+	}
+	// 1.9 is older than 1.10 (numbers, not text)
+	u2, f2 := newUpgradeEnv(t, true, "v1.10.0+k3s1")
+	release(f2, "v1.9.5+k3s1", "v1.9.5+k3s1")
+	if err := u2.Upgrade(context.Background(), "v1.9.5+k3s1"); err == nil {
+		t.Fatal("1.9 counted as newer than 1.10")
+	}
+}
+
+// The binary keeps its permissions through an upgrade and a rollback: other users run kubectl from it.
+func TestK3sBinaryKeepsItsMode(t *testing.T) {
+	u, f := newUpgradeEnv(t, false, "v1.34.1+k3s1")
+	must(t, os.Chmod(u.paths.Binary, 0o755))
+	_, err := u.Save(context.Background(), "r1")
+	must(t, err)
+	release(f, "v1.34.2+k3s1", "v1.34.2+k3s1")
+	must(t, u.Upgrade(context.Background(), "v1.34.2+k3s1"))
+	mode := func() os.FileMode { st, err := os.Stat(u.paths.Binary); must(t, err); return st.Mode().Perm() }
+	if m := mode(); m != 0o755 {
+		t.Fatalf("after upgrade %v", m)
+	}
+	must(t, u.Rollback(context.Background(), "r1"))
+	if m := mode(); m != 0o755 {
+		t.Fatalf("after rollback %v", m)
+	}
+}
