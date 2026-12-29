@@ -662,3 +662,22 @@ func TestK3sStepsWaitForTheNodeToReportTheVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPackagesValidateRequiresNodeVersionForK3s(t *testing.T) {
+	agent := &fakeAgent{}
+	resolve := func(name string) (*models.Node, error) { return &models.Node{Name: name}, nil }
+	if err := (&Packages{Agent: agent, Resolve: resolve}).Validate(); err != nil {
+		t.Fatalf("packages only: %v", err)
+	}
+	err := (&Packages{Agent: agent, Resolve: resolve, K3s: &fakeK3s{}}).Validate()
+	if err == nil || !strings.Contains(err.Error(), "NodeVersion") {
+		t.Fatalf("K3s without NodeVersion must be refused, got %v", err)
+	}
+	ok := &Packages{Agent: agent, Resolve: resolve, K3s: &fakeK3s{}, NodeVersion: func(context.Context, string) (string, error) { return "v1", nil }}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if err := (&Packages{}).Validate(); err == nil {
+		t.Fatal("no agent must be refused")
+	}
+}

@@ -69,6 +69,19 @@ type Packages struct {
 	VersionTimeout time.Duration
 }
 
+// Validate says whether the adapter is complete enough to run a rollout. A K3s
+// agent without NodeVersion would let the K3s steps count as done before the node
+// reports the new version, so that is refused instead of silently skipping the wait.
+func (p *Packages) Validate() error {
+	if p.Agent == nil || p.Resolve == nil {
+		return errors.New("rollout packages: the agent and the node lookup are required")
+	}
+	if p.K3s != nil && p.NodeVersion == nil {
+		return errors.New("rollout packages: K3s steps need NodeVersion, so the update waits for the node to report the new version")
+	}
+	return nil
+}
+
 // waitVersion waits until the node reports the version. Errors reading it are
 // retried until the timeout: the API may be briefly unreachable while the node restarts.
 func (p *Packages) waitVersion(ctx context.Context, node, want string) error {
