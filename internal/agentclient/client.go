@@ -1295,7 +1295,7 @@ func (c *Client) RollbackK3s(ctx context.Context, node *models.Node, restoreID s
 	return nil
 }
 
-// RestoreK3sDatastore runs one step (check, stop, move_aside, restore or start) of putting the datastore saved with a
+// RestoreK3sDatastore runs one step (check, stop, move_aside, restore, start or cancel) of putting the datastore saved with a
 // K3s restore point back.
 func (c *Client) RestoreK3sDatastore(ctx context.Context, node *models.Node, restoreID, step string) (*pb.RestoreK3SDatastoreResponse, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 30*c.timeout)

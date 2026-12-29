@@ -956,6 +956,11 @@ message GetK3sStatusResponse {
   string message = 4;      // Last error or progress note
   string node_token = 5;   // Server only, when include_credentials is set
   string kubeconfig = 6;   // Server only, when include_credentials is set
+  // How a server joined its cluster, read from its service file. join_known is false when it cannot be told.
+  // cluster_init is true for the server that started the cluster (--cluster-init): with its datastore set aside it
+  // would start a new cluster instead of rejoining.
+  bool cluster_init = 7;
+  bool join_known = 8;
 }
 
 enum AppPhase {

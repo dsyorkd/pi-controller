@@ -32,6 +32,9 @@ type UpdateSources interface {
 	KubeNodes(ctx context.Context, cluster string) (map[string]KubeNodeFact, error)
 	// EtcdHealthy asks a server's agent whether its own etcd member is healthy.
 	EtcdHealthy(ctx context.Context, node *models.Node) (bool, error)
+	// ServerJoin asks a server's agent how it joined its cluster: started it (--cluster-init) or joined it. known is
+	// false when it cannot be told.
+	ServerJoin(ctx context.Context, node *models.Node) (clusterInit, known bool, err error)
 	// ServesAPI says the node is the machine serving this API.
 	ServesAPI(node *models.Node) bool
 }
@@ -199,6 +202,10 @@ func gatherNode(ctx context.Context, src UpdateSources, cluster string, n *model
 			return fail("its etcd member could not be read", err)
 		}
 		f.EtcdHealthy = ok
+		// Not being able to tell is not an error: the plan says so (a minor upgrade could then not be rolled back whole).
+		if init, known, err := src.ServerJoin(ctx, n); err == nil {
+			f.ClusterInit, f.JoinKnown = init, known
+		}
 	}
 	return f, warns
 }

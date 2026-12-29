@@ -126,17 +126,37 @@ func syncClaims(tx *gorm.DB, r *rollout.Rollout) error {
 	if err := tx.Model(&rolloutNodeRow{}).Where("rollout_id = ?", r.ID).Update("active", false).Error; err != nil {
 		return err
 	}
-	if r.Status != rollout.StatusAborted {
-		return nil
+	if r.Status == rollout.StatusAborted {
+		for i := range r.Nodes {
+			if r.Nodes[i].HoldsRestorePoint() {
+				if err := claimNode(tx, r.ID, r.Nodes[i].Step.Node); err != nil {
+					return err
+				}
+			}
+		}
 	}
-	for i := range r.Nodes {
-		if r.Nodes[i].HoldsRestorePoint() {
-			if err := tx.Model(&rolloutNodeRow{}).Where("rollout_id = ? AND node = ?", r.ID, r.Nodes[i].Step.Node).Update("active", true).Error; err != nil {
+	// A cluster rollback that has started and not ended holds every node it covers, failed or not, so no update can
+	// start on them (and the rollback cannot start while an update holds one).
+	if r.MinorBack.Holds() {
+		for _, n := range r.MinorBack.Nodes() {
+			if err := claimNode(tx, r.ID, n); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// claimNode makes the rollout hold the node again; ErrNodeInRollout when another rollout holds it.
+func claimNode(tx *gorm.DB, id, node string) error {
+	var other int64
+	if err := tx.Model(&rolloutNodeRow{}).Where("node = ? AND active = ? AND rollout_id <> ?", node, true, id).Count(&other).Error; err != nil {
+		return err
+	}
+	if other > 0 {
+		return fmt.Errorf("%w: %s", ErrNodeInRollout, node)
+	}
+	return tx.Model(&rolloutNodeRow{}).Where("rollout_id = ? AND node = ?", id, node).Update("active", true).Error
 }
 
 // ReleaseNode records that a person let go of one node of an ended rollout without

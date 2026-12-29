@@ -135,3 +135,41 @@ func TestRecoverPausesARunningRolloutAndNeverContinuesIt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, rollout.StatusDone, d.Status)
 }
+
+func TestAClusterRollbackHoldsItsNodesUntilItEnds(t *testing.T) {
+	st := NewRolloutStore(newK3sFixture(t).db)
+	r := newRollout(t, "ro-up", "a", "b")
+	require.NoError(t, st.Create(r))
+	r.Status = rollout.StatusDone
+	require.NoError(t, st.Save(r))
+
+	// started: another update cannot take the nodes, also once the rollback has failed
+	r.MinorBack = &rollout.MinorBack{Phase: rollout.MinorBackRunning, Servers: []string{"a", "b"}}
+	require.NoError(t, st.Save(r))
+	err := st.Create(newRollout(t, "ro-other", "b", "c"))
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrNodeInRollout))
+	r.MinorBack.Phase = rollout.MinorBackFailed
+	require.NoError(t, st.Save(r))
+	assert.True(t, errors.Is(st.Create(newRollout(t, "ro-other2", "a")), ErrNodeInRollout), "a failed rollback still holds")
+
+	// finished: the nodes are free again
+	r.MinorBack.Phase = rollout.MinorBackDone
+	require.NoError(t, st.Save(r))
+	require.NoError(t, st.Create(newRollout(t, "ro-after", "a", "b")))
+}
+
+func TestAClusterRollbackCannotStartOnNodesAnUpdateHolds(t *testing.T) {
+	st := NewRolloutStore(newK3sFixture(t).db)
+	done := newRollout(t, "ro-up", "a", "b")
+	require.NoError(t, st.Create(done))
+	done.Status = rollout.StatusDone
+	require.NoError(t, st.Save(done))
+	require.NoError(t, st.Create(newRollout(t, "ro-running", "b")))
+
+	done.MinorBack = &rollout.MinorBack{Phase: rollout.MinorBackRunning, Servers: []string{"a", "b"}}
+	err := st.Save(done)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrNodeInRollout))
+	assert.Contains(t, err.Error(), "b")
+}

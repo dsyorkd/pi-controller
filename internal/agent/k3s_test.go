@@ -140,6 +140,17 @@ func TestK3sInstallServer(t *testing.T) {
 	assert.Equal(t, "v1.31.4+k3s1", st.Version)
 	assert.Empty(t, st.NodeToken, "credentials only when asked for")
 	assert.Empty(t, st.Kubeconfig)
+	assert.False(t, st.JoinKnown, "the service file here says neither how the server joined")
+
+	touch(t, paths.ServerUnit, "ExecStart=/usr/local/bin/k3s \\\n    server \\\n    '--cluster-init' \\\n")
+	st = m.Status(context.Background(), false)
+	assert.True(t, st.ClusterInit)
+	assert.True(t, st.JoinKnown)
+	touch(t, paths.ServerUnit, "ExecStart=/usr/local/bin/k3s \\\n    server \\\n")
+	touch(t, paths.ServerUnit+".env", "K3S_URL=https://10.0.0.2:6443\nK3S_TOKEN=K10x\n")
+	st = m.Status(context.Background(), false)
+	assert.False(t, st.ClusterInit)
+	assert.True(t, st.JoinKnown)
 
 	st = m.Status(context.Background(), true)
 	assert.Equal(t, "K10token::server:abc", st.NodeToken)

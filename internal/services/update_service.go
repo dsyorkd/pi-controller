@@ -319,6 +319,9 @@ func (s *UpdateService) Rollback(ctx context.Context, actor, id, node string, co
 	if err != nil {
 		return err
 	}
+	if r.MinorBack.Holds() {
+		return fmt.Errorf("%w: %v", ErrConflict, rollout.ErrClusterRollback)
+	}
 	found := false
 	for i := range r.Nodes {
 		if r.Nodes[i].Step.Node == node {
@@ -362,6 +365,9 @@ func (s *UpdateService) ReleaseNode(ctx context.Context, actor, id, node string)
 	}
 	if r.Status != rollout.StatusAborted && r.Status != rollout.StatusDone {
 		return fmt.Errorf("%w: rollout %s has not ended", ErrConflict, id)
+	}
+	if r.MinorBack.Holds() {
+		return fmt.Errorf("%w: %v", ErrConflict, rollout.ErrClusterRollback)
 	}
 	var ns *rollout.NodeState
 	for i := range r.Nodes {

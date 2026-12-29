@@ -116,6 +116,8 @@ type Rollout struct {
 	Message string      `json:"message,omitempty"`
 	// Settings are what the rollout was made with.
 	Settings Settings `json:"settings"`
+	// MinorBack is the saved progress of putting the whole cluster back after a minor K3s upgrade.
+	MinorBack *MinorBack `json:"minor_back,omitempty"`
 }
 
 // ErrNotFound is what a Store's Load returns (possibly wrapped) for a rollout it
@@ -203,6 +205,9 @@ var ErrNeedsAnswers = errors.New("the plan still needs answers")
 
 // ErrBusy means a run is in progress.
 var ErrBusy = errors.New("a rollout run is in progress; abort it first")
+
+// ErrClusterRollback means a rollback of the whole cluster has started on this update and not ended.
+var ErrClusterRollback = errors.New("a rollback of the whole cluster is in progress or unfinished on this update: finish or cancel it first")
 
 // ErrNeedsConfirm means a rollback of something irreversible needs the person's yes.
 var ErrNeedsConfirm = errors.New("part of this update cannot be undone from the restore point; confirm to roll back anyway")
@@ -629,6 +634,9 @@ func (e *Engine) Rollback(ctx context.Context, id, node string, confirmIrreversi
 	r, err := e.Store.Load(id)
 	if err != nil {
 		return err
+	}
+	if r.MinorBack.Holds() {
+		return ErrClusterRollback
 	}
 	for i := range r.Nodes {
 		if r.Nodes[i].Step.Node != node {
