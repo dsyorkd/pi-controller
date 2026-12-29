@@ -960,3 +960,15 @@ func TestUpgradeOnlyTakesUpToTheLimitInOneJob(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("upgrade_only", nil, protectCtx{})))
 	assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("install", many[:maxJobPackages+1], protectCtx{})), "install keeps its own limit")
 }
+
+func TestUpgradeOnlyRefusesANameThatIsNotInstalled(t *testing.T) {
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { return 0, nil })
+	e := aptEnv(t)
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("Skipping typo-pkg, it is not installed and only upgrades are requested.\n"), nil
+	}
+	_, err := j.start(context.Background(), e, "upgrade_only", []string{"typo-pkg"}, false)
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "typo-pkg is not installed")
+}

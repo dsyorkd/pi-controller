@@ -233,6 +233,9 @@ func simulatePlan(ctx context.Context, e sysEnv, mgr string, sim []string, c pro
 	return simulatePlanWith(ctx, e, mgr, sim, c, only, false)
 }
 
+// notInstalledName finds apt's "Skipping x, it is not installed and only upgrades are requested".
+var notInstalledName = regexp.MustCompile(`(?m)^Skipping (\S+), it is not installed and only upgrades are requested`)
+
 // simulatePlanWith is simulatePlan; with upgrade true the named packages may also be absent from the plan (an
 // upgrade of a package that is already current does nothing), while anything else in it is refused, listed by name.
 func simulatePlanWith(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx, only []string, upgrade bool) (string, error) {
@@ -250,6 +253,10 @@ func simulatePlanWith(ctx context.Context, e sysEnv, mgr string, sim []string, c
 		}
 	}
 	if only != nil && upgrade {
+		// apt skips a name that is not installed instead of failing; an upgrade of nothing is a mistake, not a success
+		if m := notInstalledName.FindStringSubmatch(string(out)); m != nil {
+			return "", status.Errorf(codes.FailedPrecondition, "%s is not installed, so it cannot be upgraded, and nothing was changed", m[1])
+		}
 		extra, why := extraChanges(mgr, out, only)
 		if why != "" {
 			return "", status.Errorf(codes.FailedPrecondition, "could not check what else this upgrade would change (%s), so it was not run", why)
