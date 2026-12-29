@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,8 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/encoding/protojson"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -79,41 +82,61 @@ func (p etcdProbe) EtcdHealth(ctx context.Context, node string) (*pb.EtcdHealth,
 	return h, nil
 }
 
-// machine runs the commands the upgrade code asks for on one server container.
+// machine runs the commands the upgrade code asks for on one server container. K3s's server folder is the host's own
+// (a bind mount, as on a node), so the datastore steps work on the real files.
 type machine struct {
-	name    string
-	bin     string // the server's binary, on this host
-	snapDir string // where the upgrade code looks for the snapshots, on this host
+	name     string
+	bin      string // the server's binary, on this host
+	dataDir  string // the K3s data dir on this host: its "server" folder is the container's /var/lib/rancher/k3s/server
+	ip       string
+	image    string // the image the cluster started from
+	token    string
+	hostBase string // where the restore folders live: shown to the container read-only at the same path
 }
+
+const containerServerDir = "/var/lib/rancher/k3s/server"
 
 func (m machine) Run(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
 	switch {
 	case name == m.bin && len(args) == 1 && args[0] == "--version":
 		return exec.CommandContext(ctx, m.bin, "--version").CombinedOutput()
 	case name == m.bin && len(args) > 0 && args[0] == "etcd-snapshot":
-		out, err := docker(ctx, append([]string{"exec", m.name, "k3s"}, args...)...)
-		if err != nil {
-			return out, err
+		return docker(ctx, append([]string{"exec", m.name, "k3s"}, args...)...)
+	case name == m.bin && len(args) > 0 && args[0] == "server":
+		// the datastore restore: K3s runs once, with the binary and folders of this server, and exits
+		in := []string{"run", "--rm", "--privileged", "--network", "pc-k3s-net", "--ip", m.ip, "--hostname", m.name,
+			"-e", "K3S_TOKEN=" + m.token, "-v", m.bin + ":/pc-k3s:ro", "-v", filepath.Join(m.dataDir, "server") + ":" + containerServerDir,
+			"-v", m.hostBase + ":" + m.hostBase + ":ro", "--entrypoint", "/pc-k3s", m.image}
+		for _, a := range args {
+			in = append(in, strings.Replace(a, filepath.Join(m.dataDir, "server"), containerServerDir, 1))
 		}
-		// K3s wrote the snapshot inside the container: bring it where the upgrade code checks it
-		if err := os.MkdirAll(m.snapDir, 0o755); err != nil {
-			return out, err
-		}
-		if cout, err := docker(ctx, "cp", m.name+":/var/lib/rancher/k3s/server/db/snapshots/.", m.snapDir); err != nil {
-			return cout, err
-		}
-		return out, nil
+		return docker(ctx, in...)
 	case name == "systemctl" && len(args) == 2 && args[0] == "restart":
-		// stop, put the binary on this host in place of the one in the container, start
 		if out, err := docker(ctx, "stop", m.name); err != nil {
 			return out, err
 		}
-		if out, err := docker(ctx, "cp", m.bin, m.name+":/bin/k3s"); err != nil {
-			return out, err
+		return m.start(ctx)
+	case name == "systemctl" && len(args) == 2 && args[0] == "stop":
+		return docker(ctx, "stop", m.name)
+	case name == "systemctl" && len(args) == 2 && args[0] == "start":
+		return m.start(ctx)
+	case name == "systemctl" && len(args) == 3 && args[0] == "is-active":
+		out, err := docker(ctx, "inspect", "-f", "{{.State.Running}}", m.name)
+		if err == nil && strings.TrimSpace(string(out)) != "true" {
+			err = errors.New("not active")
 		}
-		return docker(ctx, "start", m.name)
+		return out, err
 	}
 	return nil, fmt.Errorf("the container machine does not run %s %v", name, args)
+}
+
+// start puts the binary on this host in place of the one in the container, then starts it: a service start reads the
+// installed binary.
+func (m machine) start(ctx context.Context) ([]byte, error) {
+	if out, err := docker(ctx, "cp", m.bin, m.name+":/bin/k3s"); err != nil {
+		return out, err
+	}
+	return docker(ctx, "start", m.name)
 }
 
 // k3sAgent is the agent side of the K3s steps, over the real upgrade code.
@@ -227,18 +250,20 @@ func proxy(t *testing.T, backends []string) string {
 }
 
 type rig struct {
-	dir, oldVersion, newVersion string
-	ups                         map[string]*agent.K3sUpgrader
-	kube                        *adapters.Kube
-	cs                          kubernetes.Interface
-	engine                      *rollout.Engine
-	store                       *memStore
+	dir, oldVersion, newVersion, minorVersion string
+	ups                                       map[string]*agent.K3sUpgrader
+	pk                                        *adapters.Packages
+	image                                     string // the image the cluster started from
+	kube                                      *adapters.Kube
+	cs                                        kubernetes.Interface
+	engine                                    *rollout.Engine
+	store                                     *memStore
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	dir := env(t, "K3SC_DIR")
-	r := &rig{dir: dir, oldVersion: env(t, "K3SC_OLD"), newVersion: env(t, "K3SC_NEW"), ups: map[string]*agent.K3sUpgrader{}, store: &memStore{}}
+	r := &rig{dir: dir, oldVersion: env(t, "K3SC_OLD"), newVersion: env(t, "K3SC_NEW"), minorVersion: env(t, "K3SC_MINOR"), ups: map[string]*agent.K3sUpgrader{}, store: &memStore{}}
 
 	kc, err := os.ReadFile(filepath.Join(dir, "kubeconfig.yaml"))
 	if err != nil {
@@ -265,34 +290,46 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 
-	newBin, err := os.ReadFile(filepath.Join(dir, "k3s-new"))
-	if err != nil {
-		t.Fatal(err)
+	// the downloads the upgrade code asks for: the new patch release and the next minor, from the files up.sh took out of their images
+	type release struct {
+		bin  []byte
+		hash string
 	}
-	sum := sha256.Sum256(newBin)
-	hash := hex.EncodeToString(sum[:])
+	releases := map[string]release{}
+	for version, file := range map[string]string{r.newVersion: "k3s-new", r.minorVersion: "k3s-minor"} {
+		bin, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(bin)
+		releases[version] = release{bin, hex.EncodeToString(sum[:])}
+	}
 	fetch := func(_ context.Context, url string) (io.ReadCloser, error) {
-		switch {
-		case strings.HasSuffix(url, "/v"+strings.TrimPrefix(r.newVersion, "v")+"/k3s"), strings.HasSuffix(url, "/"+r.newVersion+"/k3s"):
-			return io.NopCloser(bytes.NewReader(newBin)), nil
-		case strings.Contains(url, "/"+r.newVersion+"/sha256sum-"):
-			return io.NopCloser(strings.NewReader(hash + "  k3s\n" + hash + "  k3s-arm64\n" + hash + "  k3s-armhf\n")), nil
+		for version, rel := range releases {
+			switch {
+			case strings.HasSuffix(url, "/"+version+"/k3s"):
+				return io.NopCloser(bytes.NewReader(rel.bin)), nil
+			case strings.Contains(url, "/"+version+"/sha256sum-"):
+				return io.NopCloser(strings.NewReader(rel.hash + "  k3s\n" + rel.hash + "  k3s-arm64\n" + rel.hash + "  k3s-armhf\n")), nil
+			}
 		}
 		return nil, fmt.Errorf("no such download: %s", url)
 	}
 	for i, name := range nodes {
 		nd := filepath.Join(dir, fmt.Sprintf("n%d", i+1))
 		paths := agent.K3sUpgradePaths{
-			K3sPaths:     agent.K3sPaths{Binary: filepath.Join(nd, "bin", "k3s"), ServerUnit: filepath.Join(nd, "k3s.service")},
+			K3sPaths:     agent.K3sPaths{Binary: filepath.Join(nd, "bin", "k3s"), ServerUnit: filepath.Join(nd, "k3s.service"), ConfigDir: filepath.Join(nd, "config")},
 			RestoreDir:   filepath.Join(nd, "restore"),
 			DataDir:      filepath.Join(nd, "data"),
 			DownloadBase: "https://releases.test",
 		}
-		r.ups[name] = agent.NewK3sUpgrader(paths, machine{name: name, bin: paths.Binary, snapDir: filepath.Join(paths.DataDir, "server", "db", "snapshots")}, fetch, "amd64")
+		m := machine{name: name, bin: paths.Binary, dataDir: paths.DataDir, ip: fmt.Sprintf("172.29.0.1%d", i+1), image: strings.TrimSpace(string(image)), token: "pcproof", hostBase: paths.RestoreDir}
+		r.ups[name] = agent.NewK3sUpgrader(paths, m, fetch, "amd64")
 	}
 
-	r.kube = &adapters.Kube{Ops: ops, Etcd: etcdProbe{dir: dir, image: strings.TrimSpace(string(image))}, Poll: 2 * time.Second, ReadyTimeout: 8 * time.Minute, StableReads: 3}
-	pk := &adapters.Packages{
+	r.image = strings.TrimSpace(string(image))
+	r.kube = &adapters.Kube{Ops: ops, Etcd: etcdProbe{dir: dir, image: r.image}, Poll: 2 * time.Second, ReadyTimeout: 8 * time.Minute, StableReads: 3}
+	r.pk = &adapters.Packages{
 		NodeVersion: func(ctx context.Context, n string) (string, error) {
 			v, err := ops.NodeKubeletVersion(ctx, n)
 			return v, err
@@ -302,7 +339,7 @@ func newRig(t *testing.T) *rig {
 		K3s:       k3sAgent{up: r.ups},
 		TargetK3s: r.newVersion,
 	}
-	r.engine = &rollout.Engine{Cluster: r.kube, Node: node{pk}, Maint: noMaintenance{}, Store: r.store, Soak: 5 * time.Second}
+	r.engine = &rollout.Engine{Cluster: r.kube, Node: node{r.pk}, Maint: noMaintenance{}, Store: r.store, Soak: 5 * time.Second}
 	return r
 }
 
@@ -464,5 +501,262 @@ func TestThreeServerRollout(t *testing.T) {
 			t.Logf("longest time without an answer from the API: %s", gap)
 		}
 		r.waitHealthy(ctx, t)
+	})
+}
+
+// dsAgent is the agent side of the datastore steps, over the real upgrade code.
+type dsAgent struct{ up map[string]*agent.K3sUpgrader }
+
+func (a dsAgent) RestoreK3sDatastore(ctx context.Context, n *models.Node, id, step string) (*pb.RestoreK3SDatastoreResponse, error) {
+	info, err := a.up[n.Name].RestoreDatastore(ctx, id, step)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.RestoreK3SDatastoreResponse{Version: info.Version, Snapshot: info.Snapshot, SnapshotUnix: info.SnapshotUnix}, nil
+}
+
+// failStep makes one datastore step fail where the test says, like a node whose agent stops answering at that point.
+type failStep struct {
+	rollout.Datastore
+	mu         sync.Mutex
+	node, step string
+}
+
+func (f *failStep) failAt(node, step string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.node, f.step = node, step
+}
+
+func (f *failStep) Step(ctx context.Context, node, id, step string) (rollout.DatastoreInfo, error) {
+	f.mu.Lock()
+	hit := f.node == node && f.step == step
+	f.mu.Unlock()
+	if hit {
+		return rollout.DatastoreInfo{}, fmt.Errorf("the test stopped %s here", step)
+	}
+	return f.Datastore.Step(ctx, node, id, step)
+}
+
+// eventually retries a call to the API until it answers: while a server restarts, some calls are refused.
+func eventually(ctx context.Context, t *testing.T, what string, f func() error) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Minute)
+	var err error
+	for time.Now().Before(deadline) {
+		if err = f(); err == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(2 * time.Second):
+		}
+	}
+	t.Fatalf("%s: %v", what, err)
+}
+
+// members asks every server's etcd for the cluster's member list and checks they all see the same three members.
+func (r *rig) members(ctx context.Context, t *testing.T) {
+	t.Helper()
+	probe := etcdProbe{dir: r.dir, image: r.image}
+	var first []string
+	for _, n := range nodes {
+		var h *pb.EtcdHealth
+		eventually(ctx, t, "etcd member list from "+n, func() error {
+			var err error
+			if h, err = probe.EtcdHealth(ctx, n); err != nil {
+				return err
+			}
+			if !h.GetHealthy() || len(h.GetMembers()) != 3 {
+				return fmt.Errorf("healthy=%v, %d members: %v", h.GetHealthy(), len(h.GetMembers()), h.GetError())
+			}
+			return nil
+		})
+		var names []string
+		for _, m := range h.GetMembers() {
+			names = append(names, m.GetName())
+		}
+		sort.Strings(names)
+		if first == nil {
+			first = names
+			t.Logf("etcd members, as %s sees them: %v", n, names)
+		} else if strings.Join(first, ",") != strings.Join(names, ",") {
+			t.Fatalf("%s sees members %v, the first server saw %v", n, names, first)
+		}
+	}
+	for i, n := range nodes {
+		if !strings.HasPrefix(first[i], n+"-") {
+			t.Fatalf("the member list %v is not the three servers", first)
+		}
+	}
+}
+
+func (r *rig) hasConfigMap(ctx context.Context, name string) (bool, error) {
+	_, err := r.cs.CoreV1().ConfigMaps("default").Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (r *rig) putConfigMap(ctx context.Context, t *testing.T, name string) {
+	t.Helper()
+	eventually(ctx, t, "create "+name, func() error {
+		_, err := r.cs.CoreV1().ConfigMaps("default").Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name}, Data: map[string]string{"made": time.Now().UTC().Format(time.RFC3339)}}, metav1.CreateOptions{})
+		if apierrors.IsAlreadyExists(err) {
+			return nil
+		}
+		return err
+	})
+}
+
+func (r *rig) expectConfigMap(ctx context.Context, t *testing.T, name string, want bool) {
+	t.Helper()
+	eventually(ctx, t, "read "+name, func() error {
+		got, err := r.hasConfigMap(ctx, name)
+		if err != nil {
+			return err
+		}
+		if got != want {
+			t.Fatalf("config map %s present=%v, want %v", name, got, want)
+		}
+		return nil
+	})
+}
+
+func (r *rig) allOn(ctx context.Context, t *testing.T, version string) {
+	t.Helper()
+	eventually(ctx, t, "node versions", func() error {
+		v, err := r.nodeVersions(ctx)
+		if err != nil {
+			return err
+		}
+		for _, n := range nodes {
+			if v[n] != version {
+				return fmt.Errorf("%s is on %q, not %s (%v)", n, v[n], version, v)
+			}
+		}
+		return nil
+	})
+}
+
+// TestMinorUpgradeAndBack updates all three servers to the next minor K3s, changes something in the cluster, and then
+// rolls the whole cluster back with the cluster-wide rollback: every server, the old data and the cluster's own
+// (etcd) member list have to be what they were before the update, and the later change has to be gone. Before that, a
+// rollback that stops before any data moved is cancelled, and the servers run what they ran.
+func TestMinorUpgradeAndBack(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
+	defer cancel()
+	r.waitHealthy(ctx, t)
+	v, err := r.nodeVersions(ctx)
+	if err != nil || len(v) != 3 {
+		t.Fatalf("nodes %v err %v", v, err)
+	}
+	from := v[nodes[0]]
+	r.allOn(ctx, t, from)
+
+	// the cluster as it is before the update: this must be there after the rollback
+	r.putConfigMap(ctx, t, "before-upgrade")
+	r.members(ctx, t)
+
+	// The minor update, the first server first: it started the cluster, and only it can restore the datastore.
+	r.pk.TargetK3s = r.minorVersion
+	r.plan(t, "r-minor", nodes...)
+	if err := r.run(ctx, "r-minor"); err != nil {
+		t.Fatal(err)
+	}
+	r.allOn(ctx, t, r.minorVersion)
+	r.waitHealthy(ctx, t)
+	t.Logf("all three servers run %s", r.minorVersion)
+
+	// something done after the update: the rollback must take it away
+	r.putConfigMap(ctx, t, "after-upgrade")
+	r.members(ctx, t)
+
+	data := &failStep{Datastore: &adapters.Datastore{Agent: dsAgent{r.ups}, Resolve: func(n string) (*models.Node, error) { return &models.Node{Name: n}, nil }}}
+	mb := &rollout.MinorBackEngine{Cluster: r.kube, Data: data, Store: r.store, Maint: noMaintenance{},
+		Servers: func(context.Context, string) ([]string, error) { return nodes, nil }}
+
+	plan, err := mb.Plan(ctx, "r-minor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("plan: restore on %s from the snapshot of %s, servers %v, back to %s", plan.Restore, time.Unix(plan.SnapshotUnix, 0).UTC().Format(time.RFC3339), plan.Servers, plan.Version)
+	if plan.Restore != nodes[0] || len(plan.Servers) != 3 || plan.Version != from || plan.SnapshotUnix == 0 || plan.SnapshotUnix > time.Now().Unix() {
+		t.Fatalf("plan %+v", plan)
+	}
+	confirm := rollout.MinorBackConfirm{Cluster: plan.Cluster, SnapshotUnix: plan.SnapshotUnix}
+
+	t.Run("nothing starts without the confirmation", func(t *testing.T) {
+		if err := mb.Run(ctx, "r-minor", rollout.MinorBackConfirm{Cluster: plan.Cluster, SnapshotUnix: plan.SnapshotUnix + 60}); err == nil {
+			t.Fatal("the rollback ran with the wrong snapshot time")
+		}
+		r.allOn(ctx, t, r.minorVersion)
+		r.expectConfigMap(ctx, t, "after-upgrade", true)
+	})
+
+	// A rollback that stops after two servers were stopped and before any data moved: cancel puts them back.
+	t.Run("a cancel before any data moves", func(t *testing.T) {
+		data.failAt(plan.Restore, "stop") // the other two are stopped by then; the restoring server is not
+		err := mb.Run(ctx, "r-minor", confirm)
+		data.failAt("", "")
+		if err == nil {
+			t.Fatal("the rollback did not stop where the test made it")
+		}
+		ro, _ := r.store.Load("r-minor")
+		if ro.MinorBack == nil || ro.MinorBack.Phase != rollout.MinorBackFailed || ro.MinorBack.Moved {
+			t.Fatalf("saved progress %+v", ro.MinorBack)
+		}
+		for _, n := range nodes[1:] {
+			if out, _ := docker(ctx, "inspect", "-f", "{{.State.Running}}", n); strings.TrimSpace(string(out)) != "false" {
+				t.Fatalf("%s should be stopped by now", n)
+			}
+		}
+		if err := mb.Cancel(ctx, "r-minor"); err != nil {
+			t.Fatal(err)
+		}
+		ro, _ = r.store.Load("r-minor")
+		if ro.MinorBack.Phase != rollout.MinorBackCancelled {
+			t.Fatalf("phase %s", ro.MinorBack.Phase)
+		}
+		r.allOn(ctx, t, r.minorVersion) // they run what they ran
+		r.waitHealthy(ctx, t)
+		r.members(ctx, t)
+		r.expectConfigMap(ctx, t, "before-upgrade", true)
+		r.expectConfigMap(ctx, t, "after-upgrade", true) // nothing was rolled back
+		for _, n := range nodes {
+			if _, err := os.Stat(filepath.Join(r.dir, "n"+n[len(n)-1:], "data", "server", "db", "etcd")); err != nil {
+				t.Fatalf("%s lost its datastore: %v", n, err)
+			}
+		}
+	})
+
+	// The rollback itself, on the cancelled one: the person changed their mind again.
+	t.Run("the whole cluster goes back", func(t *testing.T) {
+		if err := mb.Run(ctx, "r-minor", confirm); err != nil {
+			t.Fatal(err)
+		}
+		ro, _ := r.store.Load("r-minor")
+		if ro.MinorBack.Phase != rollout.MinorBackDone {
+			t.Fatalf("phase %s: %s", ro.MinorBack.Phase, ro.MinorBack.Err)
+		}
+		r.allOn(ctx, t, from)
+		r.waitHealthy(ctx, t)
+		r.members(ctx, t)
+		r.expectConfigMap(ctx, t, "before-upgrade", true) // the older data is back
+		r.expectConfigMap(ctx, t, "after-upgrade", false) // the later change is gone
+
+		// what was there is kept, not deleted: the two that rejoined set their datastore aside, the restoring one keeps K3s's own copy
+		for _, n := range nodes[1:] {
+			kept, _ := filepath.Glob(filepath.Join(r.dir, "n"+n[len(n)-1:], "data", "server", "db.pictl-*"))
+			if len(kept) == 0 {
+				t.Fatalf("%s did not keep its datastore", n)
+			}
+		}
+		if kept, _ := filepath.Glob(filepath.Join(r.dir, "n1", "data", "server", "db", "etcd-old*")); len(kept) == 0 {
+			t.Fatal("the restoring server did not keep its old datastore")
+		}
 	})
 }

@@ -83,6 +83,9 @@ type MinorBackEngine struct {
 	// Servers lists every K3s server of the cluster, by node name.
 	Servers func(ctx context.Context, cluster string) ([]string, error)
 	Now     func() time.Time
+	// Settle is how long the servers get, after the last one is Ready, to all answer as healthy: a server that has
+	// just rejoined needs a moment before its etcd member does (default 3 minutes). Poll is the time between asks.
+	Settle, Poll time.Duration
 
 	mu sync.Mutex
 }
@@ -221,8 +224,11 @@ func (m *MinorBackEngine) Run(ctx context.Context, id string, c MinorBackConfirm
 	if err != nil {
 		return err
 	}
-	if mb := r.MinorBack; mb != nil && (mb.Phase == MinorBackDone || mb.Phase == MinorBackCancelled) {
+	if mb := r.MinorBack; mb != nil && mb.Phase == MinorBackDone {
 		return fmt.Errorf("the cluster rollback of %s already ended (%s)", id, mb.Phase)
+	}
+	if mb := r.MinorBack; mb != nil && mb.Phase == MinorBackCancelled {
+		r.MinorBack = nil // given up before any data moved: the nodes are as before, so a new rollback starts from the beginning
 	}
 	var p *MinorBackPlan
 	if mb := r.MinorBack; mb != nil && mb.Moved {
@@ -388,7 +394,7 @@ func (m *MinorBackEngine) steps(ctx context.Context, r *Rollout, mb *MinorBack, 
 			return err
 		}
 	}
-	if err := m.Cluster.ServersHealthy(ctx, ""); err != nil {
+	if err := m.settled(ctx); err != nil {
 		return fmt.Errorf("final health check: %w", err)
 	}
 	var errs []error
@@ -398,6 +404,29 @@ func (m *MinorBackEngine) steps(ctx context.Context, r *Rollout, mb *MinorBack, 
 	}
 	mb.Phase, mb.Err = MinorBackDone, ""
 	return errors.Join(append(errs, m.Store.Save(r))...)
+}
+
+// settled asks until every server is healthy, for as long as Settle allows, and returns the last answer when it never is.
+func (m *MinorBackEngine) settled(ctx context.Context) error {
+	wait, poll := m.Settle, m.Poll
+	if wait == 0 {
+		wait = 3 * time.Minute
+	}
+	if poll == 0 {
+		poll = 5 * time.Second
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		err := m.Cluster.ServersHealthy(ctx, "")
+		if err == nil || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(poll):
+		}
+	}
 }
 
 // Cancel gives up a rollback that stopped before any data was moved: every node that was stopped runs the K3s it ran
