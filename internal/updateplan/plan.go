@@ -365,6 +365,9 @@ func stepFor(n Node, o Options) (*Step, string) {
 		case -1:
 			return nil, "target K3s is older than the installed one: downgrades are a rollback, not an update"
 		case 1:
+			if skipsMinor(n.K3sVersion, o.TargetK3s) {
+				return nil, "K3s upgrades one minor version at a time: update to the next minor first, then this one"
+			}
 			if !o.AllowMinorK3s {
 				return nil, "K3s minor version change needs an explicit yes (it cannot be undone without a datastore restore)"
 			}
@@ -436,6 +439,13 @@ func minorChange(from, to string) int {
 		return -1
 	}
 	return 0
+}
+
+// skipsMinor reports a bump of more than one minor version (or a major bump).
+func skipsMinor(from, to string) bool {
+	a, _ := parse(from)
+	b, _ := parse(to)
+	return b[0] != a[0] || b[1]-a[1] > 1
 }
 
 func cmpVersion(a, b string) int {

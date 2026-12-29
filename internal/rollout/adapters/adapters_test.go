@@ -473,3 +473,97 @@ func TestAlreadyCordonedNodeStaysCordoned(t *testing.T) {
 		t.Fatalf("a rollback uncordoned a node someone else cordoned: %v", sk.unsched)
 	}
 }
+
+type fakeK3s struct {
+	saved   map[string]*pb.K3SRestorePoint // by restore id: what the agent keeps
+	running string
+	calls   []string
+	err     error
+}
+
+func (f *fakeK3s) SaveK3sRestorePoint(_ context.Context, _ *models.Node, id string) (*pb.K3SRestorePoint, error) {
+	f.calls = append(f.calls, "save "+id)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if rp, ok := f.saved[id]; ok { // the agent keeps a point that exists
+		return rp, nil
+	}
+	if f.saved == nil {
+		f.saved = map[string]*pb.K3SRestorePoint{}
+	}
+	f.saved[id] = &pb.K3SRestorePoint{Version: f.running, Snapshot: "pc-" + id}
+	return f.saved[id], nil
+}
+
+func (f *fakeK3s) UpgradeK3s(_ context.Context, _ *models.Node, v string) error {
+	f.calls = append(f.calls, "upgrade "+v)
+	f.running = v
+	return f.err
+}
+
+func (f *fakeK3s) RollbackK3s(_ context.Context, _ *models.Node, id string) error {
+	f.calls = append(f.calls, "rollback "+id)
+	return f.err
+}
+
+func pkK3s(a *fakeAgent, k *fakeK3s) *Packages {
+	p := pk(a)
+	p.K3s, p.TargetK3s = k, "v1.34.2+k3s1"
+	return p
+}
+
+func TestK3sRestorePointIsNamedByTheRolloutAndNeverStale(t *testing.T) {
+	ctx := context.Background()
+	k := &fakeK3s{running: "v1.34.1+k3s1"}
+	p := pkK3s(&fakeAgent{rp: goodRP()}, k)
+	rp, err := p.SaveRestorePoint(ctx, "s1", "rollout-1", updateplan.Step{K3s: true})
+	if err != nil || !rp.K3sBinary || rp.K3sRef != "rollout-1" || rp.K3sVersion != "v1.34.1+k3s1" || rp.Snapshot != "pc-rollout-1" {
+		t.Fatalf("rp %+v err %v", rp, err)
+	}
+	if err := p.UpgradeK3s(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RollbackK3s(ctx, "s1", rp); err != nil || k.calls[len(k.calls)-1] != "rollback rollout-1" {
+		t.Fatalf("calls %v err %v", k.calls, err)
+	}
+	// the same id again after the upgrade: the agent hands back the first point, the
+	// running version is the target, and nothing here is mistaken for a fresh point
+	k.saved["rollout-1"] = &pb.K3SRestorePoint{Version: "v1.34.2+k3s1"}
+	if _, err := p.SaveRestorePoint(ctx, "s1", "rollout-1", updateplan.Step{K3s: true}); err == nil || !strings.Contains(err.Error(), "already holds the target") {
+		t.Fatalf("err %v", err)
+	}
+	// a rollout id that cannot name a directory
+	for _, id := range []string{"", "../x", "a/b"} {
+		if _, err := p.SaveRestorePoint(ctx, "s1", id, updateplan.Step{K3s: true}); err == nil {
+			t.Fatalf("id %q accepted", id)
+		}
+	}
+	// a failed K3s save stops the update before anything is changed
+	k.err = errors.New("disk full")
+	if _, err := p.SaveRestorePoint(ctx, "s1", "rollout-2", updateplan.Step{K3s: true}); err == nil {
+		t.Fatal("a failed K3s save counted as saved")
+	}
+}
+
+func TestK3sStepsNeedAnAgentAndAPoint(t *testing.T) {
+	ctx := context.Background()
+	p := pk(&fakeAgent{rp: goodRP()}) // no K3s side
+	if _, err := p.SaveRestorePoint(ctx, "s1", "r1", updateplan.Step{K3s: true}); err == nil {
+		t.Fatal("K3s step saved with no K3s agent")
+	}
+	if err := p.UpgradeK3s(ctx, "s1"); err == nil {
+		t.Fatal("upgrade with no K3s agent")
+	}
+	p2 := pkK3s(&fakeAgent{rp: goodRP()}, &fakeK3s{running: "v1.34.1+k3s1"})
+	if err := p2.RollbackK3s(ctx, "s1", &rollout.RestorePoint{}); err == nil {
+		t.Fatal("rolled back K3s without a saved point")
+	}
+	// a package-only step saves no K3s point
+	rp, err := p2.SaveRestorePoint(ctx, "s1", "r1", updateplan.Step{Packages: true})
+	if err != nil || rp.K3sBinary {
+		t.Fatalf("%+v %v", rp, err)
+	}
+}
+
+var _ K3sAgent = (*agentclient.Client)(nil)

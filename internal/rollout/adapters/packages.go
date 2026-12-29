@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,6 +29,16 @@ type PackageAgent interface {
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
 }
 
+// K3sAgent is the part of the agent client the K3s side needs.
+// *agentclient.Client satisfies it.
+type K3sAgent interface {
+	SaveK3sRestorePoint(ctx context.Context, node *models.Node, restoreID string) (*pb.K3SRestorePoint, error)
+	UpgradeK3s(ctx context.Context, node *models.Node, version string) error
+	RollbackK3s(ctx context.Context, node *models.Node, restoreID string) error
+}
+
+var restoreIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
 // Packages does the package side of the rollout Node interface.
 type Packages struct {
 	Agent   PackageAgent
@@ -38,6 +49,11 @@ type Packages struct {
 	// AllowNetboot says the person agreed to upgrading a netboot node's packages.
 	AllowNetboot func(node string) bool
 	Poll         time.Duration
+
+	// K3s and TargetK3s make the K3s steps work; without them a K3s step fails
+	// before anything is changed.
+	K3s       K3sAgent
+	TargetK3s string
 }
 
 func (p *Packages) poll() time.Duration {
@@ -49,7 +65,7 @@ func (p *Packages) poll() time.Duration {
 
 // SaveRestorePoint saves the old versions on the node. It fails, so that
 // nothing is changed, when the node cannot keep them.
-func (p *Packages) SaveRestorePoint(ctx context.Context, node, _ string, _ updateplan.Step) (*rollout.RestorePoint, error) {
+func (p *Packages) SaveRestorePoint(ctx context.Context, node, rolloutID string, st updateplan.Step) (*rollout.RestorePoint, error) {
 	n, err := p.Resolve(node)
 	if err != nil {
 		return nil, err
@@ -82,7 +98,64 @@ func (p *Packages) SaveRestorePoint(ctx context.Context, node, _ string, _ updat
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("the old version could not be kept for %s", strings.Join(missing, ", "))
 	}
+	if st.K3s {
+		if err := p.saveK3s(ctx, n, node, rolloutID, out); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
+}
+
+// saveK3s keeps the running K3s binary (and the datastore on a server) under the
+// rollout's own id. The agent keeps an existing point under the same name, so a
+// point that already holds the target version means the id was used before: the
+// update stops before anything is changed.
+func (p *Packages) saveK3s(ctx context.Context, n *models.Node, node, rolloutID string, out *rollout.RestorePoint) error {
+	if p.K3s == nil || p.TargetK3s == "" {
+		return fmt.Errorf("K3s on %s cannot be updated: no way to reach its agent or no target version", node)
+	}
+	if !restoreIDRe.MatchString(rolloutID) {
+		return fmt.Errorf("rollout id %q cannot name a K3s restore point", rolloutID)
+	}
+	kp, err := p.K3s.SaveK3sRestorePoint(ctx, n, rolloutID)
+	if err != nil {
+		return fmt.Errorf("the K3s restore point on %s was not saved: %w", node, err)
+	}
+	if kp.GetVersion() == "" {
+		return fmt.Errorf("the K3s restore point on %s has no version", node)
+	}
+	if kp.GetVersion() == p.TargetK3s {
+		return fmt.Errorf("the K3s restore point %q on %s already holds the target version %s: it is from an earlier update, not this one", rolloutID, node, kp.GetVersion())
+	}
+	out.K3sBinary, out.K3sRef, out.K3sVersion, out.Snapshot = true, rolloutID, kp.GetVersion(), kp.GetSnapshot()
+	return nil
+}
+
+// UpgradeK3s swaps in the target K3s release on the node and restarts it.
+func (p *Packages) UpgradeK3s(ctx context.Context, node string) error {
+	if p.K3s == nil || p.TargetK3s == "" {
+		return fmt.Errorf("K3s on %s cannot be updated: no way to reach its agent or no target version", node)
+	}
+	n, err := p.Resolve(node)
+	if err != nil {
+		return err
+	}
+	return p.K3s.UpgradeK3s(ctx, n, p.TargetK3s)
+}
+
+// RollbackK3s puts the saved K3s binary back. A restore point without one is an error.
+func (p *Packages) RollbackK3s(ctx context.Context, node string, rp *rollout.RestorePoint) error {
+	if p.K3s == nil {
+		return fmt.Errorf("K3s on %s cannot be rolled back: no way to reach its agent", node)
+	}
+	if rp == nil || !rp.K3sBinary || rp.K3sRef == "" {
+		return fmt.Errorf("no K3s restore point was saved for %s", node)
+	}
+	n, err := p.Resolve(node)
+	if err != nil {
+		return err
+	}
+	return p.K3s.RollbackK3s(ctx, n, rp.K3sRef)
 }
 
 // UpgradePackages runs the upgrade and waits for the job to end.

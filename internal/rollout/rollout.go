@@ -62,11 +62,15 @@ const (
 
 // RestorePoint says what was saved on the node so a rollback is possible.
 type RestorePoint struct {
-	Ref       string    `json:"ref"`      // node-side location
-	Packages  []string  `json:"packages"` // "name old->new"
-	K3sBinary bool      `json:"k3s_binary"`
-	Snapshot  string    `json:"snapshot,omitempty"` // datastore snapshot
-	SavedAt   time.Time `json:"saved_at"`
+	Ref       string   `json:"ref"`      // node-side location
+	Packages  []string `json:"packages"` // "name old->new"
+	K3sBinary bool     `json:"k3s_binary"`
+	// K3sRef is the node-side name of the K3s restore point: the rollout's own id,
+	// never reused, so a later rollout cannot find an old point under it.
+	K3sRef     string    `json:"k3s_ref,omitempty"`
+	K3sVersion string    `json:"k3s_version,omitempty"` // version that was running when it was saved
+	Snapshot   string    `json:"snapshot,omitempty"`    // datastore snapshot
+	SavedAt    time.Time `json:"saved_at"`
 }
 
 // NodeState is the saved progress of one node.
