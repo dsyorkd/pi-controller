@@ -318,6 +318,14 @@ message PackageUpdateInfo {
   string name = 1;
   string current_version = 2;
   string new_version = 3;
+  string security = 4;             // security, other or unknown. "unknown" means this node cannot say; it is never reported as "other"
+}
+
+// Whether the node has to restart for what was installed to take effect.
+message RestartInfo {
+  string state = 1;                // yes, no or unknown ("no" only when the node has a way to tell)
+  repeated string reasons = 2;     // why: "kernel", "glibc", package names, or a sentence about a newer kernel
+  string unknown_reason = 3;       // why the node cannot tell, when state is unknown
 }
 
 message TimeInfo {
@@ -351,6 +359,7 @@ message GetSystemInventoryResponse {
   repeated string warnings = 14;
   google.protobuf.Timestamp timestamp = 15;
   WatchdogInfo watchdog = 16;
+  RestartInfo restart = 17;
 }
 
 // The node's hardware watchdog: a timer that restarts the node by itself when the system stops answering it.
@@ -500,6 +509,7 @@ message PackageVersionInfo {
   bool kernel_or_firmware = 5;     // a kernel, firmware or boot loader package
   bool migrates_data = 6;          // a database or container runtime whose data may not go back with the package
   string protected_reason = 7;     // set when the package is kept as it is and cannot be downgraded from here
+  string security = 8;             // security, other or unknown, as in PackageUpdateInfo
 }
 
 message PackageVersionsResponse {
@@ -508,6 +518,7 @@ message PackageVersionsResponse {
   string unsupported_reason = 3;
   repeated PackageVersionInfo packages = 4;
   bool truncated = 5;              // more packages were asked for than are answered
+  RestartInfo restart = 6;
 }
 
 message SaveRestorePointRequest {

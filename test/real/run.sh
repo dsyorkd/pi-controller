@@ -66,14 +66,16 @@ for s in "$@"; do
   fi
   # Putting a package back to its old version was proven with the node's own package manager, or it was not tested at all
   case "$s" in
-    packages|packages-debian) t=TestRealPackageRestoreWithApt ;;
-    packages-rocky) t=TestRealPackageRestoreWithDnf ;;
-    *) t= ;;
+    packages|packages-debian) tt="TestRealPackageRestoreWithApt TestRealUpdateKindsWithApt" ;;
+    packages-rocky) tt="TestRealPackageRestoreWithDnf TestRealUpdateKindsWithDnf" ;;
+    *) tt= ;;
   esac
-  if [ -n "$t" ] && ! grep -q -- "--- PASS: $t" "$out/$s.log"; then
-    echo "FAIL: $t did not pass in $s" >&2
-    status=1
-  fi
+  for t in $tt; do
+    if ! grep -q -- "--- PASS: $t" "$out/$s.log"; then
+      echo "FAIL: $t did not pass in $s" >&2
+      status=1
+    fi
+  done
   if [ "$s" = lvm ] && ! grep -q -- "--- PASS: TestRealLvmOnALoopDevice" "$out/$s.log"; then
     echo "FAIL: TestRealLvmOnALoopDevice did not pass in $s" >&2
     status=1
