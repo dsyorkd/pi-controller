@@ -70,11 +70,22 @@ try {
     await sections.locator("button", { hasText: name }).first().click();
     await page.waitForLoadState("networkidle");
     // The spinner is gone and no error box is showing. Warnings also use role=alert, so only the red ones count.
-    await page.locator('[aria-label="Loading"]').waitFor({ state: "detached" }).catch(() => problem(`${name}: still loading`));
+    // A section can show several spinners at once (the Updates section has three cards), so wait for none to be left.
+    await page.waitForFunction(() => !document.querySelector('[aria-label="Loading"]'), null, { timeout: 30000 }).catch(() => problem(`${name}: still loading`));
     const boxes = await page.locator('[role=alert][class*="text-rose-"]').allInnerTexts();
     for (const b of boxes) problem(`${name}: shows an error: ${b.trim()}`);
     console.log(`  ${name}: ok`);
   }
+
+  // The package versions and restore points card is read only here: saving a restore point would run the runner's package
+  // manager against the network, which is proven with real apt and dnf in the real-tools job instead.
+  step("open the package restore points card");
+  await sections.locator("button", { hasText: "Updates" }).first().click();
+  await page.getByText("Versions and restore points").first().waitFor({ timeout: 15000 }).catch(() => problem("Updates: the restore points card is missing"));
+  await page.getByText("Restore points", { exact: true }).first().waitFor({ timeout: 15000 }).catch(() => problem("Updates: the restore points list is missing"));
+  const saved = await page.getByRole("button", { name: "Save a restore point" }).count();
+  const notAvailable = await page.getByText(/not available with|agent is too old|No supported package manager/).count();
+  if (saved === 0 && notAvailable === 0) problem("Updates: the card offers neither saving a restore point nor says why it cannot");
 
   const line = "192.0.2.77 browser-test.invalid";
   const onNode = () => readFileSync(hostsFile, "utf8").split("\n").some((l) => l.startsWith(line) && l.includes("# pi-controller"));
