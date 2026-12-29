@@ -7,8 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sirupsen/logrus"
-
+	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/rollout"
 	"github.com/dsyorkd/pi-controller/internal/rollout/adapters"
@@ -29,7 +28,7 @@ type UpdateService struct {
 	mgr     *RolloutManager
 	store   *RolloutStore
 	agent   adapters.K3sAgent
-	log     *logrus.Logger
+	log     logger.Interface
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -37,7 +36,7 @@ type UpdateService struct {
 }
 
 // NewUpdateService creates the service. Runs it starts live until Close.
-func NewUpdateService(db *storage.Database, planner *UpdatePlanner, mgr *RolloutManager, store *RolloutStore, agent adapters.K3sAgent, log *logrus.Logger) *UpdateService {
+func NewUpdateService(db *storage.Database, planner *UpdatePlanner, mgr *RolloutManager, store *RolloutStore, agent adapters.K3sAgent, log logger.Interface) *UpdateService {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &UpdateService{db: db, planner: planner, mgr: mgr, store: store, agent: agent, log: log, ctx: ctx, cancel: cancel}
 }

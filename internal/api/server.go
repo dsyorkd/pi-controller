@@ -44,6 +44,10 @@ type Server struct {
 	updateAgent     services.UpdateAgent
 	kubeState       services.KubeStateFactory
 	updatePlanner   *services.UpdatePlanner
+	rolloutAgent    services.RolloutAgent
+	rolloutKube     services.KubeOpsFactory
+	updates         *services.UpdateService
+	stopUpdates     context.CancelFunc
 	unifiService    *services.UnifiService
 	dnssdService    *services.DNSSDService
 	caService       *services.CAService
@@ -394,6 +398,7 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.agentWatcher.Start()
 	}
 
+	s.setupUpdates()
 	s.setupRoutes()
 	return s
 }
@@ -652,6 +657,16 @@ func (s *Server) setupRoutes() {
 		// The update plan: read-only, built by the server from what the agents and
 		// Kubernetes report. It lists packages and versions, like the node system view.
 		v1.POST("/updates/plan", s.requireRole("operator"), handlers.NewUpdatePlanHandler(s.updatePlanner, s.logger).Plan)
+		// Rollouts change nodes: starting and steering them is for admins; reading them is for operators.
+		ur := handlers.NewUpdateRolloutHandler(s.updates, s.logger)
+		v1.GET("/updates/rollouts", s.requireRole("operator"), ur.List)
+		v1.GET("/updates/rollouts/:id", s.requireRole("operator"), ur.Get)
+		v1.POST("/updates/rollouts", s.requireRole("admin"), ur.Start)
+		v1.POST("/updates/rollouts/:id/resume", s.requireRole("admin"), ur.Resume)
+		v1.POST("/updates/rollouts/:id/skip", s.requireRole("admin"), ur.Skip)
+		v1.POST("/updates/rollouts/:id/abort", s.requireRole("admin"), ur.Abort)
+		v1.POST("/updates/rollouts/:id/rollback", s.requireRole("admin"), ur.Rollback)
+		v1.POST("/updates/rollouts/:id/release", s.requireRole("admin"), ur.Release)
 
 		nodes := v1.Group("/nodes")
 		{
@@ -907,6 +922,12 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.logger.Info("Shutting down API server")
 	if s.stopAudit != nil {
 		s.stopAudit()
+	}
+	if s.stopUpdates != nil {
+		s.stopUpdates()
+	}
+	if s.updates != nil {
+		s.updates.Close()
 	}
 	s.rateLimiter.Stop()
 	s.hub.Close()

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dsyorkd/pi-controller/internal/logger"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/rollout"
 	"github.com/dsyorkd/pi-controller/internal/updateplan"
@@ -119,7 +119,7 @@ func newUpdateFx(t *testing.T) *updateFx {
 	}
 	mgr := NewRolloutManager(st, build)
 	agent := &fakeUnpin{}
-	svc := NewUpdateService(fx.db, &UpdatePlanner{src: src}, mgr, st, agent, logrus.New())
+	svc := NewUpdateService(fx.db, &UpdatePlanner{src: src}, mgr, st, agent, logger.Default())
 	t.Cleanup(svc.Close)
 	return &updateFx{svc: svc, src: src, store: st, node: node, agent: agent, db: fx}
 }
