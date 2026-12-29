@@ -57,6 +57,8 @@ type K3sUpgrader struct {
 	runner CommandRunner
 	fetch  K3sFetch
 	arch   string
+	// free reports the bytes a normal user can still write under a path; nil means ask the file system.
+	free func(path string) (uint64, error)
 }
 
 // K3sFetch downloads a URL for the upgrade.
@@ -146,8 +148,18 @@ func (u *K3sUpgrader) Save(ctx context.Context, id string) (*K3sRestore, error) 
 			return nil, err
 		}
 	}
+	files := []struct{ name, val string }{{"sha256", sum}, {"snapshot", rp.Snapshot}}
+	if rp.Snapshot != "" {
+		// What the snapshot looked like when it was taken: a restore checks it before it moves anything.
+		ssum, err := u.snapshotSum(dir, id, rp.Snapshot)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, struct{ name, val string }{snapshotSumFile, ssum})
+	}
 	// The version file comes last: a restore point without it was never finished.
-	for _, f := range []struct{ name, val string }{{"sha256", sum}, {"snapshot", rp.Snapshot}, {"version", ver}} {
+	files = append(files, struct{ name, val string }{"version", ver})
+	for _, f := range files {
 		if err := writeFileSynced(filepath.Join(dir, f.name), []byte(f.val+"\n")); err != nil {
 			return nil, fmt.Errorf("save the restore point: %w", err)
 		}

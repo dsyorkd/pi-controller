@@ -2,10 +2,15 @@ package agent
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	_ "github.com/glebarez/go-sqlite"
 )
 
 // minorUpgraded is a server saved on v1.34 with an etcd snapshot, then upgraded to v1.35.
@@ -34,15 +39,22 @@ func TestDatastoreStepsRestoreAnEtcdSnapshotInOrder(t *testing.T) {
 		t.Fatalf("info %+v", info)
 	}
 
-	// the snapshot cannot be restored into the newer K3s, and not while K3s runs
+	// nothing runs before the stop step
+	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreRestore); err == nil || !strings.Contains(err.Error(), "run stop first") {
+		t.Fatalf("restore before stop: %v", err)
+	}
+	_, err = u.RestoreDatastore(ctx, "r1", DatastoreStop)
+	must(t, err)
+	// not while K3s runs
 	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreRestore); err == nil || !strings.Contains(err.Error(), "still running") {
 		t.Fatalf("restore while running: %v", err)
 	}
-	f.failOn = "is-active" // from here the service counts as stopped
+	// the snapshot cannot be restored into the newer K3s
+	must(t, os.WriteFile(u.paths.Binary, []byte("v1.35.0+k3s1\n"), 0o755))
+	f.failOn = "is-active"
 	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreRestore); err == nil || !strings.Contains(err.Error(), "put the saved K3s back first") {
 		t.Fatalf("restore with the new binary: %v", err)
 	}
-
 	f.failOn = ""
 	_, err = u.RestoreDatastore(ctx, "r1", DatastoreStop)
 	must(t, err)
@@ -66,11 +78,13 @@ func TestDatastoreStepsRestoreAnEtcdSnapshotInOrder(t *testing.T) {
 func TestDatastoreMoveAsideKeepsTheDatastoreAndOnlyWhenStopped(t *testing.T) {
 	u, f, _ := minorUpgraded(t)
 	ctx := context.Background()
+	_, err := u.RestoreDatastore(ctx, "r1", DatastoreStop)
+	must(t, err)
 	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreMoveAside); err == nil || !strings.Contains(err.Error(), "still running") {
 		t.Fatalf("move while running: %v", err)
 	}
 	f.failOn = "is-active"
-	_, err := u.RestoreDatastore(ctx, "r1", DatastoreMoveAside)
+	_, err = u.RestoreDatastore(ctx, "r1", DatastoreMoveAside)
 	must(t, err)
 	server := filepath.Join(u.paths.DataDir, "server")
 	if _, err := os.Stat(filepath.Join(server, "db")); !os.IsNotExist(err) {
@@ -94,6 +108,8 @@ func TestDatastoreRestoreOfASQLiteServerKeepsTheCurrentFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	must(t, os.WriteFile(filepath.Join(db, "state.db"), []byte("newer cluster state"), 0o600))
+	_, err := u.RestoreDatastore(ctx, "r2", DatastoreStop)
+	must(t, err)
 	f.failOn = "is-active"
 	info, err := u.RestoreDatastore(ctx, "r2", DatastoreRestore)
 	must(t, err)
@@ -160,4 +176,302 @@ func TestDatastoreOnAWorkerStopsAndSwapsBackButNeverRestores(t *testing.T) {
 	if _, err := u.RestoreDatastore(ctx, "w1", DatastoreMoveAside); err != nil {
 		t.Fatalf("a worker has nothing to move: %v", err)
 	}
+}
+
+// sqliteWithRows makes a database of n rows; keepLog leaves the write-ahead log unmerged, as after a crash.
+func sqliteWithRows(t *testing.T, path string, n int, keepLog bool) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	must(t, err)
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{"PRAGMA journal_mode=WAL", "PRAGMA wal_autocheckpoint=0", "CREATE TABLE t (n INTEGER)"} {
+		_, err := db.Exec(q)
+		must(t, err)
+	}
+	for i := 0; i < n; i++ {
+		_, err := db.Exec("INSERT INTO t VALUES (?)", i)
+		must(t, err)
+	}
+	if !keepLog {
+		_, err := db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+		must(t, err)
+	}
+	if !keepLog {
+		must(t, db.Close())
+		return nil
+	}
+	return db
+}
+
+func countRows(t *testing.T, path string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	must(t, err)
+	defer db.Close()
+	var n int
+	must(t, db.QueryRow("SELECT count(*) FROM t").Scan(&n))
+	return n
+}
+
+// copyCrashState copies a database with its log and shared memory file while it is still open, as a crash leaves it.
+func copyCrashState(t *testing.T, from, to string) {
+	t.Helper()
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		b, err := os.ReadFile(from + suffix)
+		if os.IsNotExist(err) {
+			continue
+		}
+		must(t, err)
+		must(t, os.WriteFile(to+suffix, b, 0o600))
+	}
+}
+
+func TestDatastoreRestoreIgnoresALeftoverSQLiteLog(t *testing.T) {
+	u, f := newUpgradeEnv(t, true, "v1.34.1+k3s1")
+	ctx := context.Background()
+	db := filepath.Join(u.paths.DataDir, "server", "db")
+	must(t, os.MkdirAll(db, 0o755))
+	live := filepath.Join(db, "state.db")
+	_ = sqliteWithRows(t, live, 100, false)
+	if _, err := u.Save(ctx, "r3"); err != nil {
+		t.Fatal(err)
+	}
+	// 500 newer rows that only exist in the log of a database that was never closed
+	scratch := filepath.Join(t.TempDir(), "state.db")
+	open := sqliteWithRows(t, scratch, 600, true)
+	must(t, os.Remove(live))
+	copyCrashState(t, scratch, live)
+	must(t, open.Close())
+	if _, err := os.Stat(live + "-wal"); err != nil {
+		t.Fatalf("the test needs a leftover log: %v", err)
+	}
+	_, err := u.RestoreDatastore(ctx, "r3", DatastoreStop)
+	must(t, err)
+	f.failOn = "is-active"
+	_, err = u.RestoreDatastore(ctx, "r3", DatastoreRestore)
+	must(t, err)
+	if n := countRows(t, live); n != 100 {
+		t.Fatalf("restored database has %d rows, want the saved 100", n)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(live + suffix); err == nil {
+			t.Fatalf("the old %s is still beside the restored database", suffix)
+		}
+	}
+	kept, _ := filepath.Glob(live + ".pictl-*")
+	if len(kept) != 3 {
+		t.Fatalf("the current database, its log and its memory file should all be kept under one name: %v", kept)
+	}
+}
+
+func TestDatastoreRestoreNeedsFreeSpaceAndKeepsTheLiveFileOnFailure(t *testing.T) {
+	u, f := newUpgradeEnv(t, true, "v1.34.1+k3s1")
+	ctx := context.Background()
+	db := filepath.Join(u.paths.DataDir, "server", "db")
+	must(t, os.MkdirAll(db, 0o755))
+	live := filepath.Join(db, "state.db")
+	must(t, os.WriteFile(live, []byte("old"), 0o600))
+	if _, err := u.Save(ctx, "r4"); err != nil {
+		t.Fatal(err)
+	}
+	must(t, os.WriteFile(live, []byte("current"), 0o600))
+	_, err := u.RestoreDatastore(ctx, "r4", DatastoreStop)
+	must(t, err)
+	f.failOn = "is-active"
+	u.free = func(string) (uint64, error) { return 10, nil }
+	if _, err := u.RestoreDatastore(ctx, "r4", DatastoreRestore); err == nil || !strings.Contains(err.Error(), "not enough disk space") {
+		t.Fatalf("a full disk: %v", err)
+	}
+	if b, _ := os.ReadFile(live); string(b) != "current" {
+		t.Fatalf("the live file changed: %q", b)
+	}
+	if _, err := u.RestoreDatastore(ctx, "r4", DatastoreStart); err == nil || !strings.Contains(err.Error(), "aside or restore it first") {
+		t.Fatalf("start after a refused restore: %v", err)
+	}
+	u.free = func(string) (uint64, error) { return 0, fmt.Errorf("no statfs") }
+	if _, err := u.RestoreDatastore(ctx, "r4", DatastoreRestore); err == nil || !strings.Contains(err.Error(), "cannot tell") {
+		t.Fatalf("unknown space: %v", err)
+	}
+	// with room it can be run again after the failure
+	u.free = func(string) (uint64, error) { return 1 << 40, nil }
+	_, err = u.RestoreDatastore(ctx, "r4", DatastoreRestore)
+	must(t, err)
+	if b, _ := os.ReadFile(live); string(b) != "old" {
+		t.Fatalf("restored %q", b)
+	}
+	// the etcd restore needs room as well
+	e, ef, _ := minorUpgraded(t)
+	_, err = e.RestoreDatastore(ctx, "r1", DatastoreStop)
+	must(t, err)
+	ef.failOn = "is-active"
+	e.free = func(string) (uint64, error) { return 1, nil }
+	if _, err := e.RestoreDatastore(ctx, "r1", DatastoreRestore); err == nil || !strings.Contains(err.Error(), "not enough disk space") {
+		t.Fatalf("etcd on a full disk: %v", err)
+	}
+	if ef.ran("--cluster-reset") {
+		t.Fatalf("the reset ran: %v", ef.cmds)
+	}
+}
+
+func TestDatastoreARestoreThatFailsHalfWayCanOnlyBeRunAgain(t *testing.T) {
+	u, f, _ := minorUpgraded(t)
+	ctx := context.Background()
+	step := func(s string) error { _, err := u.RestoreDatastore(ctx, "r1", s); return err }
+	must(t, step(DatastoreStop))
+	f.failOn = "cluster-reset"
+	u.runner = &stoppedRunner{upgradeFake: f} // the service counts as stopped
+	if err := step(DatastoreRestore); err == nil || !strings.Contains(err.Error(), "did not finish") {
+		t.Fatalf("failed reset: %v", err)
+	}
+	if err := step(DatastoreStart); err == nil || !strings.Contains(err.Error(), "did not finish") {
+		t.Fatalf("start after a half-done restore: %v", err)
+	}
+	if err := step(DatastoreMoveAside); err == nil || !strings.Contains(err.Error(), "already got as far as") {
+		t.Fatalf("move_aside after a half-done restore: %v", err)
+	}
+	f.failOn = ""
+	must(t, step(DatastoreRestore))
+	must(t, step(DatastoreStart))
+}
+
+// stoppedRunner answers is-active as "not running" and passes everything else to the fake.
+type stoppedRunner struct{ *upgradeFake }
+
+func (r *stoppedRunner) Run(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+	if name == "systemctl" && len(args) > 0 && args[0] == "is-active" {
+		return nil, errors.New("inactive")
+	}
+	return r.upgradeFake.Run(ctx, env, name, args...)
+}
+
+func TestDatastoreSnapshotIsCheckedBeforeAnythingMoves(t *testing.T) {
+	ctx := context.Background()
+	// changed after it was saved
+	u, f, snap := minorUpgraded(t)
+	must(t, os.WriteFile(snap, []byte("snapshot but different"), 0o600))
+	_, err := u.RestoreDatastore(ctx, "r1", DatastoreStop)
+	must(t, err)
+	f.failOn = "is-active"
+	for _, step := range []string{DatastoreCheck, DatastoreMoveAside, DatastoreRestore} {
+		if _, err := u.RestoreDatastore(ctx, "r1", step); err == nil || !strings.Contains(err.Error(), "bytes") {
+			t.Fatalf("%s with a changed snapshot: %v", step, err)
+		}
+	}
+	// same size, other content
+	must(t, os.WriteFile(snap, []byte("SNAPSHOT"), 0o600))
+	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreMoveAside); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("move_aside with other content: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(u.paths.DataDir, "server", "db", "etcd")); err != nil {
+		t.Fatalf("the datastore moved: %v", err)
+	}
+	// gone: move_aside must not carry on either
+	must(t, os.Remove(snap))
+	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreMoveAside); err == nil || !strings.Contains(err.Error(), "not on this server any more") {
+		t.Fatalf("move_aside without a snapshot: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(u.paths.DataDir, "server", "db", "etcd")); err != nil {
+		t.Fatalf("the datastore moved: %v", err)
+	}
+}
+
+func TestDatastoreRestorePointWithoutASnapshotChecksumIsNotTrusted(t *testing.T) {
+	ctx := context.Background()
+	u, f, _ := minorUpgraded(t)
+	must(t, os.Remove(filepath.Join(u.paths.RestoreDir, "r1", snapshotSumFile)))
+	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreCheck); err == nil || !strings.Contains(err.Error(), "no checksum for its datastore snapshot") {
+		t.Fatalf("check: %v", err)
+	}
+	// the binary can still be put back
+	_, err := u.RestoreDatastore(ctx, "r1", DatastoreStop)
+	must(t, err)
+	f.failOn = "is-active"
+	for _, step := range []string{DatastoreMoveAside, DatastoreRestore} {
+		if _, err := u.RestoreDatastore(ctx, "r1", step); err == nil || !strings.Contains(err.Error(), "older version") {
+			t.Fatalf("%s: %v", step, err)
+		}
+	}
+}
+
+func TestDatastoreSnapshotNameFromTheRestorePointIsChecked(t *testing.T) {
+	u, _, _ := minorUpgraded(t)
+	must(t, os.WriteFile(filepath.Join(u.paths.RestoreDir, "r1", "snapshot"), []byte("../*\n"), 0o600))
+	if _, err := u.RestoreDatastore(context.Background(), "r1", DatastoreCheck); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("odd name: %v", err)
+	}
+}
+
+func TestDatastoreStepsRunInOrderAndRepeatsAreHarmless(t *testing.T) {
+	u, f, snap := minorUpgraded(t)
+	ctx := context.Background()
+	step := func(s string) error { _, err := u.RestoreDatastore(ctx, "r1", s); return err }
+	for _, s := range []string{DatastoreMoveAside, DatastoreRestore, DatastoreStart} {
+		if err := step(s); err == nil || !strings.Contains(err.Error(), "stop") {
+			t.Fatalf("%s before stop: %v", s, err)
+		}
+	}
+	must(t, step(DatastoreStop))
+	must(t, step(DatastoreStop)) // the same step again
+	if err := step(DatastoreStart); err == nil || !strings.Contains(err.Error(), "aside or restore it first") {
+		t.Fatalf("start right after stop on a server: %v", err)
+	}
+	f.failOn = "is-active"
+	must(t, step(DatastoreRestore))
+	resets := func() int {
+		n := 0
+		for _, c := range f.cmds {
+			if strings.Contains(c, "--cluster-reset-restore-path="+snap) {
+				n++
+			}
+		}
+		return n
+	}
+	if resets() != 1 {
+		t.Fatalf("resets: %d", resets())
+	}
+	must(t, step(DatastoreRestore)) // already done: nothing runs
+	if resets() != 1 {
+		t.Fatalf("a second restore ran the reset again")
+	}
+	// a restored datastore must not be moved away, nor the stop run again
+	for _, s := range []string{DatastoreMoveAside, DatastoreStop} {
+		if err := step(s); err == nil || !strings.Contains(err.Error(), "already got as far as") {
+			t.Fatalf("%s after restore: %v", s, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(u.paths.DataDir, "server", "db.pictl-r1")); err == nil {
+		t.Fatal("the restored datastore was set aside")
+	}
+	f.failOn = ""
+	must(t, step(DatastoreStart))
+	starts := len(f.cmds)
+	must(t, step(DatastoreStart))
+	if len(f.cmds) != starts {
+		t.Fatalf("a second start ran something: %v", f.cmds[starts:])
+	}
+	for _, s := range []string{DatastoreRestore, DatastoreMoveAside, DatastoreStop} {
+		if err := step(s); err == nil {
+			t.Fatalf("%s after start was accepted", s)
+		}
+	}
+	// the order survives a restart of the agent: it is on disk, not in memory
+	if b, _ := os.ReadFile(filepath.Join(u.paths.RestoreDir, "r1", stepFile)); strings.TrimSpace(string(b)) != DatastoreStart {
+		t.Fatalf("marker %q", b)
+	}
+}
+
+func TestDatastoreAServerThatRejoinsMovesAsideThenStarts(t *testing.T) {
+	u, f, _ := minorUpgraded(t)
+	ctx := context.Background()
+	for _, s := range []string{DatastoreStop, DatastoreMoveAside} {
+		_, err := u.RestoreDatastore(ctx, "r1", s)
+		f.failOn = "is-active"
+		must(t, err)
+	}
+	if _, err := u.RestoreDatastore(ctx, "r1", DatastoreRestore); err == nil || !strings.Contains(err.Error(), "already got as far as") {
+		t.Fatalf("restore after move_aside: %v", err)
+	}
+	f.failOn = ""
+	_, err := u.RestoreDatastore(ctx, "r1", DatastoreStart)
+	must(t, err)
 }

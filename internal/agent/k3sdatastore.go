@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -26,9 +28,21 @@ type K3sDatastoreInfo struct {
 	SnapshotUnix int64  // when the snapshot was taken, seconds
 }
 
-// RestoreDatastore runs one step of restoring the datastore saved with restore point id. restore and move_aside refuse
-// while K3s is running, and restore refuses unless the saved binary is the one installed, so a half-done sequence
-// cannot restore a snapshot into a newer K3s. Every step can be repeated.
+const (
+	snapshotSumFile = "snapshot.sum"    // "<sha256> <size>" of the snapshot, written when the restore point is saved
+	stepFile        = "datastore-step"  // the last datastore step that finished on this node, for this restore point
+	stepRestoring   = "restore_started" // the restore began and has not finished: only restore may run again
+	// datastoreMargin is kept free beyond the size of what is written.
+	datastoreMargin = 64 << 20
+)
+
+// RestoreDatastore runs one step of restoring the datastore saved with restore point id. The steps run in one order,
+// which is kept on disk beside the restore point: stop, then either move_aside (a server that will rejoin) or restore
+// (the one server that restores the snapshot), then start. Repeating the step that just finished does nothing; any
+// other order is refused with what has to happen first. move_aside and restore refuse while K3s runs, refuse a snapshot
+// that does not match the checksum taken when it was saved (and a restore point that has none, such as one saved before
+// checksums existed: it can still be stopped and swapped back, but its datastore is not trusted), and restore refuses
+// unless the saved binary is the one installed.
 func (u *K3sUpgrader) RestoreDatastore(ctx context.Context, id, step string) (*K3sDatastoreInfo, error) {
 	if !restoreIDRe.MatchString(id) {
 		return nil, fmt.Errorf("restore point name %q is not allowed", id)
@@ -39,41 +53,212 @@ func (u *K3sUpgrader) RestoreDatastore(ctx context.Context, id, step string) (*K
 		return nil, fmt.Errorf("no saved K3s for %q: %w", id, err)
 	}
 	info := &K3sDatastoreInfo{Version: strings.TrimSpace(string(ver))}
-	if u.isServer() {
-		snap, serr := u.findSnapshot(dir, id)
-		if serr != nil && step != DatastoreStart && step != DatastoreStop && step != DatastoreMoveAside {
-			return nil, serr
-		}
-		if snap != "" {
-			info.Snapshot = snap
-			at := snap
-			if snap == "state.db" {
-				at = filepath.Join(dir, "state.db")
-			}
-			if st, err := os.Stat(at); err == nil {
-				info.SnapshotUnix = st.ModTime().Unix()
-			}
-		}
-	}
 	if err := verifySaved(dir); err != nil {
 		return nil, err
 	}
-	switch step {
-	case DatastoreCheck:
+	last := lastStep(dir)
+	run, err := u.stepAllowed(step, last)
+	if err != nil {
+		return nil, err
+	}
+	if u.isServer() && (step == DatastoreCheck || (run && (step == DatastoreMoveAside || step == DatastoreRestore))) {
+		if err := u.checkSnapshot(dir, id, info); err != nil {
+			return nil, err
+		}
+	}
+	if !run {
 		return info, nil
+	}
+	switch step {
 	case DatastoreStop:
-		return info, u.stopAndSwapBack(ctx, dir)
+		if err := u.stopAndSwapBack(ctx, dir); err != nil {
+			return nil, err
+		}
 	case DatastoreMoveAside:
-		return info, u.moveDatastoreAside(ctx, id)
+		if err := u.moveDatastoreAside(ctx, id); err != nil {
+			return nil, err
+		}
 	case DatastoreRestore:
-		return info, u.restoreSnapshot(ctx, dir, info)
+		if err := u.restoreSnapshot(ctx, dir, info); err != nil {
+			return nil, fmt.Errorf("%w (the restore did not finish: run restore again, and do not start K3s until it has)", err)
+		}
 	case DatastoreStart:
 		if out, err := u.runner.Run(ctx, nil, "systemctl", "start", u.service()); err != nil {
 			return nil, fmt.Errorf("start %s: %w: %s", u.service(), err, tail(string(out)))
 		}
+	default: // check
 		return info, nil
 	}
-	return nil, fmt.Errorf("unknown datastore step %q", step)
+	if err := writeFileSynced(filepath.Join(dir, stepFile), []byte(step+"\n")); err != nil {
+		return nil, fmt.Errorf("remember that %s finished: %w", step, err)
+	}
+	return info, nil
+}
+
+func lastStep(dir string) string {
+	b, _ := os.ReadFile(filepath.Join(dir, stepFile))
+	return strings.TrimSpace(string(b))
+}
+
+// stepAllowed says whether step may run after the last finished step. run=false and no error means the step already
+// finished (or has nothing to do here) and is a no-op.
+func (u *K3sUpgrader) stepAllowed(step, last string) (run bool, err error) {
+	past := func() error {
+		return fmt.Errorf("%s is not possible now: this restore point already got as far as %q", step, last)
+	}
+	needStop := fmt.Errorf("%s is not possible yet: run stop first", step)
+	switch step {
+	case DatastoreCheck:
+		return false, nil
+	case DatastoreStop:
+		if last == "" || last == DatastoreStop {
+			return true, nil
+		}
+		return false, past()
+	case DatastoreMoveAside:
+		if !u.isServer() {
+			return false, nil // a worker has no datastore
+		}
+		switch last {
+		case DatastoreStop:
+			return true, nil
+		case DatastoreMoveAside:
+			return false, nil
+		case "":
+			return false, needStop
+		}
+		return false, past()
+	case DatastoreRestore:
+		if !u.isServer() {
+			return false, fmt.Errorf("only a server restores a datastore")
+		}
+		switch last {
+		case DatastoreStop, stepRestoring:
+			return true, nil
+		case DatastoreRestore:
+			return false, nil
+		case "":
+			return false, needStop
+		}
+		return false, past()
+	case DatastoreStart:
+		switch last {
+		case DatastoreMoveAside, DatastoreRestore:
+			return true, nil
+		case DatastoreStop:
+			if u.isServer() {
+				return false, fmt.Errorf("start is not possible yet: set this server's datastore aside or restore it first")
+			}
+			return true, nil
+		case DatastoreStart:
+			return false, nil
+		case stepRestoring:
+			return false, fmt.Errorf("start is not possible: the restore did not finish. Run restore again; the datastore that was there is kept beside it")
+		}
+		return false, needStop
+	}
+	return false, fmt.Errorf("unknown datastore step %q", step)
+}
+
+// checkSnapshot finds the saved datastore, fills in info and verifies it against the checksum taken when it was saved.
+func (u *K3sUpgrader) checkSnapshot(dir, id string, info *K3sDatastoreInfo) error {
+	snap, err := u.findSnapshot(dir, id)
+	if err != nil {
+		return err
+	}
+	at := u.snapshotPath(dir, snap)
+	if err := verifySnapshot(dir, at); err != nil {
+		return err
+	}
+	info.Snapshot = snap
+	if st, err := os.Stat(at); err == nil {
+		info.SnapshotUnix = st.ModTime().Unix()
+	}
+	return nil
+}
+
+// snapshotPath is where a snapshot name from findSnapshot lives.
+func (u *K3sUpgrader) snapshotPath(dir, snap string) string {
+	if snap == "state.db" {
+		return filepath.Join(dir, "state.db")
+	}
+	return snap
+}
+
+// snapshotSum is the "<sha256> <size>" line saved with a restore point for its snapshot.
+func (u *K3sUpgrader) snapshotSum(dir, id, snapName string) (string, error) {
+	at := filepath.Join(dir, "state.db")
+	if snapName != "state.db" {
+		found, err := u.findSnapshot(dir, id, snapName)
+		if err != nil {
+			return "", fmt.Errorf("find the snapshot just taken: %w", err)
+		}
+		at = found
+	}
+	st, err := os.Stat(at)
+	if err != nil {
+		return "", err
+	}
+	sum, err := k3sFileSum(at)
+	if err != nil {
+		return "", fmt.Errorf("hash the snapshot: %w", err)
+	}
+	return fmt.Sprintf("%s %d", sum, st.Size()), nil
+}
+
+// verifySnapshot checks the snapshot file against the checksum and size saved with the restore point.
+func verifySnapshot(dir, at string) error {
+	b, err := os.ReadFile(filepath.Join(dir, snapshotSumFile))
+	if err != nil {
+		return fmt.Errorf("this restore point has no checksum for its datastore snapshot (it was saved by an older version), so the datastore is not trusted and is not restored: %w", err)
+	}
+	var want string
+	var size int64
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(b)), "%s %d", &want, &size); err != nil {
+		return fmt.Errorf("the snapshot checksum of this restore point cannot be read: %w", err)
+	}
+	st, err := os.Stat(at)
+	if err != nil {
+		return fmt.Errorf("read the saved snapshot: %w", err)
+	}
+	if st.Size() != size {
+		return fmt.Errorf("the saved snapshot is %d bytes but was %d when it was taken: not using it", st.Size(), size)
+	}
+	got, err := k3sFileSum(at)
+	if err != nil {
+		return fmt.Errorf("read the saved snapshot: %w", err)
+	}
+	if got != want {
+		return errors.New("the saved snapshot does not match the checksum taken when it was saved: not using it")
+	}
+	return nil
+}
+
+// freeUnder is the space a normal user can still write under path.
+func (u *K3sUpgrader) freeUnder(path string) (uint64, error) {
+	if u.free != nil {
+		return u.free(path)
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, err
+	}
+	return st.Bavail * uint64(st.Bsize), nil
+}
+
+// requireSpace refuses unless need bytes (plus a margin) are free where path is.
+func (u *K3sUpgrader) requireSpace(path string, need int64) error {
+	free, err := u.freeUnder(path)
+	if err != nil {
+		return fmt.Errorf("cannot tell how much disk space is free for the restore: %w", err)
+	}
+	if need < 0 {
+		need = 0
+	}
+	if want := uint64(need) + datastoreMargin; free < want {
+		return fmt.Errorf("not enough disk space for the restore: %d bytes free, about %d needed", free, want)
+	}
+	return nil
 }
 
 func (u *K3sUpgrader) stopAndSwapBack(ctx context.Context, dir string) error {
@@ -99,9 +284,6 @@ func (u *K3sUpgrader) requireStopped(ctx context.Context) error {
 }
 
 func (u *K3sUpgrader) moveDatastoreAside(ctx context.Context, id string) error {
-	if !u.isServer() {
-		return nil // a worker has no datastore
-	}
 	if err := u.requireStopped(ctx); err != nil {
 		return err
 	}
@@ -122,9 +304,6 @@ func (u *K3sUpgrader) moveDatastoreAside(ctx context.Context, id string) error {
 }
 
 func (u *K3sUpgrader) restoreSnapshot(ctx context.Context, dir string, info *K3sDatastoreInfo) error {
-	if !u.isServer() {
-		return fmt.Errorf("only a server restores a datastore")
-	}
 	if err := u.requireStopped(ctx); err != nil {
 		return err
 	}
@@ -135,18 +314,24 @@ func (u *K3sUpgrader) restoreSnapshot(ctx context.Context, dir string, info *K3s
 	if cur != info.Version {
 		return fmt.Errorf("K3s %s is installed but the snapshot belongs to %s: put the saved K3s back first (the stop step)", cur, info.Version)
 	}
+	server := filepath.Join(u.paths.DataDir, "server")
+	st, err := os.Stat(u.snapshotPath(dir, info.Snapshot))
+	if err != nil {
+		return err
+	}
+	// From here the datastore may change: until this step finishes, nothing but restore may run.
+	begin := func(path string, need int64) error {
+		if err := u.requireSpace(path, need); err != nil {
+			return err
+		}
+		return writeFileSynced(filepath.Join(dir, stepFile), []byte(stepRestoring+"\n"))
+	}
 	if info.Snapshot == "state.db" {
-		// SQLite: the saved copy replaces the live file; the one it replaces is kept beside it.
-		live := filepath.Join(u.paths.DataDir, "server", "db", "state.db")
-		if _, err := os.Stat(live); err == nil {
-			if err := os.Rename(live, live+".pictl-"+time.Now().UTC().Format("20060102T150405")); err != nil {
-				return fmt.Errorf("keep the current datastore: %w", err)
-			}
-		}
-		if err := copyFileAtomic(filepath.Join(dir, "state.db"), live, 0o600); err != nil {
-			return fmt.Errorf("put the saved datastore back: %w", err)
-		}
-		return nil
+		return u.restoreSQLite(dir, filepath.Join(server, "db"), st.Size(), begin)
+	}
+	// K3s unpacks the snapshot into a new datastore and keeps the old one beside it.
+	if err := begin(server, 2*st.Size()); err != nil {
+		return err
 	}
 	if out, err := u.runner.Run(ctx, nil, u.paths.Binary, "server", "--cluster-reset", "--cluster-reset-restore-path="+info.Snapshot); err != nil {
 		return fmt.Errorf("restore the snapshot: %w: %s", err, tail(string(out)))
@@ -154,16 +339,55 @@ func (u *K3sUpgrader) restoreSnapshot(ctx context.Context, dir string, info *K3s
 	return nil
 }
 
+// restoreSQLite puts the saved state.db in place. The copy is written and synced beside the live file first, so a full
+// disk leaves the live file alone; then the live file, with its write-ahead log and shared memory file (a leftover log
+// would be replayed into the restored database), is kept under one timestamped name and the copy renamed into place.
+func (u *K3sUpgrader) restoreSQLite(dir, dbDir string, size int64, begin func(string, int64) error) error {
+	if err := os.MkdirAll(dbDir, 0o700); err != nil {
+		return err
+	}
+	if err := begin(dbDir, size); err != nil {
+		return err
+	}
+	live := filepath.Join(dbDir, "state.db")
+	fresh := live + ".restoring"
+	if err := copyFileAtomic(filepath.Join(dir, "state.db"), fresh, 0o600); err != nil {
+		_ = os.Remove(fresh)
+		return fmt.Errorf("copy the saved datastore: %w", err)
+	}
+	keep := live + ".pictl-" + time.Now().UTC().Format("20060102T150405")
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if _, err := os.Stat(live + suffix); err != nil {
+			continue
+		}
+		if err := os.Rename(live+suffix, keep+suffix); err != nil {
+			return fmt.Errorf("keep the current datastore: %w", err)
+		}
+	}
+	if err := os.Rename(fresh, live); err != nil {
+		return fmt.Errorf("put the saved datastore back: %w", err)
+	}
+	return syncDir(dbDir)
+}
+
 // findSnapshot returns the saved datastore of the restore point: the SQLite copy, or the newest etcd snapshot K3s wrote
-// under the name the restore point asked for. "" and no error when this server saved none.
-func (u *K3sUpgrader) findSnapshot(dir, id string) (string, error) {
+// under the name the restore point asked for. It is an error when none was saved or it is gone.
+func (u *K3sUpgrader) findSnapshot(dir, id string, names ...string) (string, error) {
 	if st, err := os.Stat(filepath.Join(dir, "state.db")); err == nil && !st.IsDir() {
 		return "state.db", nil
 	}
-	snap, _ := os.ReadFile(filepath.Join(dir, "snapshot"))
-	name := strings.TrimSpace(string(snap))
+	name := ""
+	if len(names) > 0 {
+		name = names[0]
+	} else {
+		snap, _ := os.ReadFile(filepath.Join(dir, "snapshot"))
+		name = strings.TrimSpace(string(snap))
+	}
 	if name == "" {
 		return "", fmt.Errorf("no datastore was saved with this restore point (it was taken on a worker, or K3s had none)")
+	}
+	if !restoreIDRe.MatchString(name) {
+		return "", fmt.Errorf("the saved snapshot name %q is not allowed", name)
 	}
 	matches, _ := filepath.Glob(filepath.Join(u.paths.DataDir, "server", "db", "snapshots", name+"-*"))
 	if len(matches) == 0 {
