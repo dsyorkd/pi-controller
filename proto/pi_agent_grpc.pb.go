@@ -65,6 +65,9 @@ const (
 	PiAgentService_PreviewPackageJob_FullMethodName         = "/pi_agent.PiAgentService/PreviewPackageJob"
 	PiAgentService_GetPackageVersions_FullMethodName        = "/pi_agent.PiAgentService/GetPackageVersions"
 	PiAgentService_SaveRestorePoint_FullMethodName          = "/pi_agent.PiAgentService/SaveRestorePoint"
+	PiAgentService_ListRestorePoints_FullMethodName         = "/pi_agent.PiAgentService/ListRestorePoints"
+	PiAgentService_PinRestorePoint_FullMethodName           = "/pi_agent.PiAgentService/PinRestorePoint"
+	PiAgentService_UnpinRestorePoint_FullMethodName         = "/pi_agent.PiAgentService/UnpinRestorePoint"
 	PiAgentService_PlanPower_FullMethodName                 = "/pi_agent.PiAgentService/PlanPower"
 	PiAgentService_ApplyPower_FullMethodName                = "/pi_agent.PiAgentService/ApplyPower"
 	PiAgentService_GetBootLine_FullMethodName               = "/pi_agent.PiAgentService/GetBootLine"
@@ -151,6 +154,11 @@ type PiAgentServiceClient interface {
 	GetPackageVersions(ctx context.Context, in *GetPackageVersionsRequest, opts ...grpc.CallOption) (*PackageVersionsResponse, error)
 	// Records the installed versions of packages, with a copy of each old package where one can be had, to go back to.
 	SaveRestorePoint(ctx context.Context, in *SaveRestorePointRequest, opts ...grpc.CallOption) (*RestorePoint, error)
+	// The restore points kept on the node (newest first), read only.
+	ListRestorePoints(ctx context.Context, in *ListRestorePointsRequest, opts ...grpc.CallOption) (*ListRestorePointsResponse, error)
+	// Pin a restore point so pruning keeps it, and unpin it again. Both can be repeated safely and survive an agent restart.
+	PinRestorePoint(ctx context.Context, in *RestorePointRef, opts ...grpc.CallOption) (*RestorePoint, error)
+	UnpinRestorePoint(ctx context.Context, in *RestorePointRef, opts ...grpc.CallOption) (*RestorePoint, error)
 	PlanPower(ctx context.Context, in *PowerRequest, opts ...grpc.CallOption) (*PowerPlan, error)
 	ApplyPower(ctx context.Context, in *PowerRequest, opts ...grpc.CallOption) (*PowerStatus, error)
 	GetBootLine(ctx context.Context, in *GetBootLineRequest, opts ...grpc.CallOption) (*BootLineView, error)
@@ -651,6 +659,36 @@ func (c *piAgentServiceClient) SaveRestorePoint(ctx context.Context, in *SaveRes
 	return out, nil
 }
 
+func (c *piAgentServiceClient) ListRestorePoints(ctx context.Context, in *ListRestorePointsRequest, opts ...grpc.CallOption) (*ListRestorePointsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListRestorePointsResponse)
+	err := c.cc.Invoke(ctx, PiAgentService_ListRestorePoints_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) PinRestorePoint(ctx context.Context, in *RestorePointRef, opts ...grpc.CallOption) (*RestorePoint, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RestorePoint)
+	err := c.cc.Invoke(ctx, PiAgentService_PinRestorePoint_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *piAgentServiceClient) UnpinRestorePoint(ctx context.Context, in *RestorePointRef, opts ...grpc.CallOption) (*RestorePoint, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RestorePoint)
+	err := c.cc.Invoke(ctx, PiAgentService_UnpinRestorePoint_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *piAgentServiceClient) PlanPower(ctx context.Context, in *PowerRequest, opts ...grpc.CallOption) (*PowerPlan, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PowerPlan)
@@ -942,6 +980,11 @@ type PiAgentServiceServer interface {
 	GetPackageVersions(context.Context, *GetPackageVersionsRequest) (*PackageVersionsResponse, error)
 	// Records the installed versions of packages, with a copy of each old package where one can be had, to go back to.
 	SaveRestorePoint(context.Context, *SaveRestorePointRequest) (*RestorePoint, error)
+	// The restore points kept on the node (newest first), read only.
+	ListRestorePoints(context.Context, *ListRestorePointsRequest) (*ListRestorePointsResponse, error)
+	// Pin a restore point so pruning keeps it, and unpin it again. Both can be repeated safely and survive an agent restart.
+	PinRestorePoint(context.Context, *RestorePointRef) (*RestorePoint, error)
+	UnpinRestorePoint(context.Context, *RestorePointRef) (*RestorePoint, error)
 	PlanPower(context.Context, *PowerRequest) (*PowerPlan, error)
 	ApplyPower(context.Context, *PowerRequest) (*PowerStatus, error)
 	GetBootLine(context.Context, *GetBootLineRequest) (*BootLineView, error)
@@ -1119,6 +1162,15 @@ func (UnimplementedPiAgentServiceServer) GetPackageVersions(context.Context, *Ge
 }
 func (UnimplementedPiAgentServiceServer) SaveRestorePoint(context.Context, *SaveRestorePointRequest) (*RestorePoint, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SaveRestorePoint not implemented")
+}
+func (UnimplementedPiAgentServiceServer) ListRestorePoints(context.Context, *ListRestorePointsRequest) (*ListRestorePointsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListRestorePoints not implemented")
+}
+func (UnimplementedPiAgentServiceServer) PinRestorePoint(context.Context, *RestorePointRef) (*RestorePoint, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PinRestorePoint not implemented")
+}
+func (UnimplementedPiAgentServiceServer) UnpinRestorePoint(context.Context, *RestorePointRef) (*RestorePoint, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UnpinRestorePoint not implemented")
 }
 func (UnimplementedPiAgentServiceServer) PlanPower(context.Context, *PowerRequest) (*PowerPlan, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method PlanPower not implemented")
@@ -2035,6 +2087,60 @@ func _PiAgentService_SaveRestorePoint_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_ListRestorePoints_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListRestorePointsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).ListRestorePoints(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_ListRestorePoints_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).ListRestorePoints(ctx, req.(*ListRestorePointsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_PinRestorePoint_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RestorePointRef)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).PinRestorePoint(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_PinRestorePoint_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).PinRestorePoint(ctx, req.(*RestorePointRef))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PiAgentService_UnpinRestorePoint_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RestorePointRef)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).UnpinRestorePoint(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_UnpinRestorePoint_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).UnpinRestorePoint(ctx, req.(*RestorePointRef))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PiAgentService_PlanPower_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PowerRequest)
 	if err := dec(in); err != nil {
@@ -2614,6 +2720,18 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SaveRestorePoint",
 			Handler:    _PiAgentService_SaveRestorePoint_Handler,
+		},
+		{
+			MethodName: "ListRestorePoints",
+			Handler:    _PiAgentService_ListRestorePoints_Handler,
+		},
+		{
+			MethodName: "PinRestorePoint",
+			Handler:    _PiAgentService_PinRestorePoint_Handler,
+		},
+		{
+			MethodName: "UnpinRestorePoint",
+			Handler:    _PiAgentService_UnpinRestorePoint_Handler,
 		},
 		{
 			MethodName: "PlanPower",

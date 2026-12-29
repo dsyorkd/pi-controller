@@ -249,6 +249,7 @@ func TestARestorePointStaysUnderItsSizeLimitAndRefusesToFillTheDisk(t *testing.T
 	}
 	assert.Equal(t, 1, saved, "the second copy would not fit")
 
+	maxRestoreBytes = old // the disk, not the limit, is what is checked now
 	n.free = 1 << 20
 	rp, err = saveRestorePoint(context.Background(), n.sysEnv, []string{"libfoo1"})
 	require.NoError(t, err)
@@ -646,4 +647,68 @@ func TestAPutBackOfPackagesThatAreAlreadyBackDoesNothingAndIsSaid(t *testing.T) 
 	pv, err := j.previewFrom(context.Background(), n.sysEnv, "downgrade", []string{"libfoo1"}, rp.Ref)
 	require.NoError(t, err)
 	assert.Contains(t, pv.Refused, "already at the version")
+}
+
+func TestAPinnedRestorePointIsNeverPrunedAndPinningCanBeRepeated(t *testing.T) {
+	n := aptPkgNode(t)
+	var refs []string
+	for i := 0; i < 5; i++ {
+		rp, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"libfoo1"})
+		require.NoError(t, err)
+		manifestAge(t, n, rp.Ref, i)
+		refs = append(refs, rp.Ref)
+		if i == 0 { // the first is pinned by a rollout
+			for j := 0; j < 2; j++ { // twice: the same answer
+				p, err := setPinned(n.sysEnv, rp.Ref, true)
+				require.NoError(t, err)
+				assert.True(t, p.Pinned)
+			}
+		}
+		// A later save prunes: the pinned one stays, and so do the newest two unpinned ones.
+		pruneRestorePoints(n.sysEnv, restoreKeep)
+	}
+	list := listRestorePoints(n.sysEnv)
+	var got []string
+	for _, p := range list.Points {
+		got = append(got, p.Ref)
+		assert.Equal(t, p.Ref == refs[0], p.Pinned, p.Ref)
+	}
+	assert.ElementsMatch(t, []string{refs[0], refs[3], refs[4]}, got)
+
+	// Unpinned, it is pruned like the others (it is the oldest).
+	p, err := setPinned(n.sysEnv, refs[0], false)
+	require.NoError(t, err)
+	assert.False(t, p.Pinned)
+	_, err = setPinned(n.sysEnv, refs[0], false)
+	require.NoError(t, err, "unpinning again is fine")
+	pruneRestorePoints(n.sysEnv, restoreKeep)
+	assert.Len(t, listRestorePoints(n.sysEnv).Points, 2)
+
+	_, err = setPinned(n.sysEnv, "rp-1-1", true)
+	assert.Equal(t, codes.NotFound, code(err))
+	_, err = setPinned(n.sysEnv, "../x", true)
+	assert.Equal(t, codes.InvalidArgument, code(err))
+}
+
+func TestPinnedRestorePointsCountAgainstTheSizeLimit(t *testing.T) {
+	n := aptPkgNode(t)
+	n.cache(t, "bigone", "1.0", strings.Repeat("x", 100))
+	n.answ["dpkg-query"] = "bigone\t1.0\tarm64\tii \n"
+	old := maxRestoreBytes
+	maxRestoreBytes = 150
+	defer func() { maxRestoreBytes = old }()
+	first, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"bigone"})
+	require.NoError(t, err)
+	require.True(t, first.Entries[0].Saved)
+	_, err = setPinned(n.sysEnv, first.Ref, true)
+	require.NoError(t, err)
+	// Another copy of 100 bytes would be 200 bytes of restore points: not kept, and the reason says so.
+	second, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"bigone"})
+	require.NoError(t, err)
+	assert.NotEqual(t, "file", second.Entries[0].Source)
+	assert.Contains(t, second.Entries[0].NotSavedReason, "size limit")
+	got := listRestorePoints(n.sysEnv)
+	assert.True(t, got.Supported)
+	assert.Equal(t, "apt", got.PackageManager)
+	require.Len(t, got.Points, 2)
 }

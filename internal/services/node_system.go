@@ -56,6 +56,11 @@ type SystemAgent interface {
 	StartPackageJob(ctx context.Context, node *models.Node, action string, packages []string, allowNetboot bool) (string, error)
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
 	PreviewPackageJob(ctx context.Context, node *models.Node, action string, packages []string) (*pb.PackagePreview, error)
+	PackageVersions(ctx context.Context, node *models.Node, names []string) (*pb.PackageVersionsResponse, error)
+	ListRestorePoints(ctx context.Context, node *models.Node) (*pb.ListRestorePointsResponse, error)
+	SaveRestorePoint(ctx context.Context, node *models.Node, names []string) (*pb.RestorePoint, error)
+	StartPackageRestore(ctx context.Context, node *models.Node, ref string, names []string) (string, error)
+	PreviewPackageRestore(ctx context.Context, node *models.Node, ref string, names []string) (*pb.PackagePreview, error)
 	PlanPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerPlan, error)
 	ApplyPower(ctx context.Context, node *models.Node, req *pb.PowerRequest) (*pb.PowerStatus, error)
 	PlanSystemChange(ctx context.Context, node *models.Node, ch *pb.SystemChange) (*pb.SystemChangePlan, error)
@@ -89,6 +94,7 @@ type NodeSystemService struct {
 	agent  SystemAgent
 	shared auditShared
 	gate   LeaderGate
+	saves  restoreSaves
 }
 
 // NewNodeSystemService creates the service. Actions left "started" by a
@@ -627,11 +633,18 @@ func (s *NodeSystemService) StartPackageJob(ctx context.Context, nodeID uint, ac
 	if err != nil {
 		return "", err
 	}
-	rec := &models.NodeAction{Actor: actor, NodeID: node.ID, NodeName: node.Name, Area: "packages", Action: action, Target: strings.Join(pkgs, " "), Result: models.NodeActionStarted}
+	return s.startAuditedJob(ctx, node, actor, action, strings.Join(pkgs, " "), func() (string, error) {
+		return s.agent.StartPackageJob(ctx, node, action, pkgs, allowNetboot)
+	})
+}
+
+// startAuditedJob records a package action as started, runs start, and settles the record if it did not start.
+func (s *NodeSystemService) startAuditedJob(ctx context.Context, node *models.Node, actor, action, target string, start func() (string, error)) (string, error) {
+	rec := &models.NodeAction{Actor: actor, NodeID: node.ID, NodeName: node.Name, Area: "packages", Action: action, Target: target, Result: models.NodeActionStarted}
 	if err := s.db.DB().Create(rec).Error; err != nil {
 		return "", fmt.Errorf("record the action: %w", err)
 	}
-	id, err := s.agent.StartPackageJob(ctx, node, action, pkgs, allowNetboot)
+	id, err := start()
 	if err != nil {
 		result, detail := models.NodeActionFailed, ""
 		if timedOut(err) {
@@ -678,6 +691,11 @@ func (s *NodeSystemService) PreviewPackageJob(ctx context.Context, nodeID uint, 
 	if err != nil {
 		return nil, systemAgentError(err)
 	}
+	return packagePreviewView(p), nil
+}
+
+// packagePreviewView is an agent's dry run as the API shows it.
+func packagePreviewView(p *pb.PackagePreview) *PackagePreviewView {
 	v := &PackagePreviewView{Simulated: p.Simulated, Removals: []PackageRemovalView{}, Output: p.Output, Refused: p.Refused}
 	if v.Output == nil {
 		v.Output = []string{}
@@ -685,7 +703,7 @@ func (s *NodeSystemService) PreviewPackageJob(ctx context.Context, nodeID uint, 
 	for _, r := range p.Removals {
 		v.Removals = append(v.Removals, PackageRemovalView{Name: r.Name, Version: r.Version, KeptReason: r.KeptReason})
 	}
-	return v, nil
+	return v
 }
 
 // PackageJob reports a job's state and output from a line on. When it sees

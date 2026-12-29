@@ -1373,3 +1373,46 @@ func explainMissingToken(ctx context.Context, method string, req, reply any, cc 
 	}
 	return fmt.Errorf("%s: %w", errNoAgentToken, err)
 }
+
+// ListRestorePoints lists the package restore points kept on the node.
+func (c *Client) ListRestorePoints(ctx context.Context, node *models.Node) (*pb.ListRestorePointsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ListRestorePoints(ctx, &pb.ListRestorePointsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s restore points: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// PinRestorePoint keeps a restore point on the node from being pruned. It can be repeated safely.
+func (c *Client) PinRestorePoint(ctx context.Context, node *models.Node, ref string) (*pb.RestorePoint, error) {
+	return c.restorePointRef(ctx, node, ref, true)
+}
+
+// UnpinRestorePoint lets a restore point be pruned again. It can be repeated safely.
+func (c *Client) UnpinRestorePoint(ctx context.Context, node *models.Node, ref string) (*pb.RestorePoint, error) {
+	return c.restorePointRef(ctx, node, ref, false)
+}
+
+func (c *Client) restorePointRef(ctx context.Context, node *models.Node, ref string, pin bool) (*pb.RestorePoint, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	call := stub.UnpinRestorePoint
+	if pin {
+		call = stub.PinRestorePoint
+	}
+	resp, err := call(ctx, &pb.RestorePointRef{Ref: ref})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s restore point pin: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}

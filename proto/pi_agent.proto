@@ -69,6 +69,11 @@ service PiAgentService {
   rpc GetPackageVersions(GetPackageVersionsRequest) returns (PackageVersionsResponse);
   // Records the installed versions of packages, with a copy of each old package where one can be had, to go back to.
   rpc SaveRestorePoint(SaveRestorePointRequest) returns (RestorePoint);
+  // The restore points kept on the node (newest first), read only.
+  rpc ListRestorePoints(ListRestorePointsRequest) returns (ListRestorePointsResponse);
+  // Pin a restore point so pruning keeps it, and unpin it again. Both can be repeated safely and survive an agent restart.
+  rpc PinRestorePoint(RestorePointRef) returns (RestorePoint);
+  rpc UnpinRestorePoint(RestorePointRef) returns (RestorePoint);
   rpc PlanPower(PowerRequest) returns (PowerPlan);
   rpc ApplyPower(PowerRequest) returns (PowerStatus);
   rpc GetBootLine(GetBootLineRequest) returns (BootLineView);
@@ -513,6 +518,20 @@ message RestorePoint {
   repeated RestorePointEntry entries = 5;
   int64 bytes = 6;                 // kept on the node
   google.protobuf.Timestamp created_at = 7;
+  bool pinned = 8;                 // kept until unpinned: pruning never deletes it, and it does not count among the newest kept
+}
+
+message RestorePointRef {
+  string ref = 1;
+}
+
+message ListRestorePointsRequest {}
+
+message ListRestorePointsResponse {
+  string package_manager = 1;
+  bool supported = 2;              // restore points can be made with this package manager
+  string unsupported_reason = 3;
+  repeated RestorePoint points = 4;
 }
 
 message StartPackageJobResponse {

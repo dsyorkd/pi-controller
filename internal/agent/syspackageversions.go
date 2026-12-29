@@ -61,6 +61,7 @@ type restoreManifest struct {
 	Ref       string         `json:"ref"`
 	Manager   string         `json:"manager"`
 	Created   time.Time      `json:"created"`
+	Pinned    bool           `json:"pinned,omitempty"`     // pruning never deletes a pinned restore point
 	HistoryID string         `json:"history_id,omitempty"` // dnf: the newest transaction when this was saved
 	Entries   []restoreEntry `json:"entries"`
 }
@@ -355,7 +356,7 @@ func printedSize(out []byte, wantName string) int64 {
 // roomFor checks that size more bytes fit under the restore point's limit and leave the margin free on the disk.
 func roomFor(e sysEnv, dir string, used, size int64) string {
 	if used+size > maxRestoreBytes {
-		return "the restore point would grow past its size limit"
+		return "the restore points kept on this node would grow past their size limit"
 	}
 	if free, err := freeBytes(e, dir); err != nil || free < size+restoreMargin {
 		return "there is not enough free disk space to keep a copy"
@@ -422,7 +423,7 @@ func keepOldPackage(ctx context.Context, e sysEnv, dir, name string, f pkgFact, 
 	}
 	if used+size > maxRestoreBytes {
 		_ = os.Remove(dst)
-		return "", 0, "", "the restore point would grow past its size limit"
+		return "", 0, "", "the restore points kept on this node would grow past their size limit"
 	}
 	return file, size, sum, ""
 }
@@ -526,6 +527,9 @@ func saveRestorePoint(ctx context.Context, e sysEnv, names []string) (*pb.Restor
 	if mgr == "dnf" {
 		m.HistoryID = dnfHistoryID(ctx, e)
 	}
+	// The restore points that stay (pinned ones, and the newest unpinned one when this makes another) count together
+	// against the size limit and the free space.
+	base := survivingBytes(e, restoreKeep-1)
 	var used int64
 	for _, n := range list {
 		f, installed := have[n]
@@ -534,7 +538,7 @@ func saveRestorePoint(ctx context.Context, e sysEnv, names []string) (*pb.Restor
 		}
 		en := restoreEntry{Name: n, Old: f.version, New: newer[n], Arch: f.arch, Repo: repo[n+"="+f.version]}
 		if mgr == "apt" {
-			file, size, sum, reason := keepOldPackage(ctx, e, dir, n, f, used, en.Repo)
+			file, size, sum, reason := keepOldPackage(ctx, e, dir, n, f, base+used, en.Repo)
 			en.File, en.Bytes, en.Sum, en.Reason = file, size, sum, reason
 			used += size
 		} else if !en.Repo {
@@ -542,17 +546,20 @@ func saveRestorePoint(ctx context.Context, e sysEnv, names []string) (*pb.Restor
 		}
 		m.Entries = append(m.Entries, en)
 	}
-	b, err := json.MarshalIndent(m, "", " ")
-	if err == nil {
-		err = atomicWrite(filepath.Join(dir, "manifest.json"), b, 0o600)
-	}
-	if err != nil {
+	if err := writeManifest(dir, m); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, status.Errorf(codes.Internal, "the restore point could not be written: %v", err)
 	}
 	pruneRestorePoints(e, restoreKeep)
 	res.Ref, res.Bytes, res.CreatedAt = ref, used, timestamppb.New(m.Created)
-	for _, en := range m.Entries {
+	res.Entries = restoreEntriesPB(m.Entries)
+	return res, nil
+}
+
+// restoreEntriesPB is a restore point's entries as the API shows them.
+func restoreEntriesPB(entries []restoreEntry) []*pb.RestorePointEntry {
+	var out []*pb.RestorePointEntry
+	for _, en := range entries {
 		re := &pb.RestorePointEntry{Name: en.Name, OldVersion: en.Old, NewVersion: en.New, Bytes: en.Bytes, NotSavedReason: en.Reason}
 		switch {
 		case en.File != "":
@@ -561,18 +568,94 @@ func saveRestorePoint(ctx context.Context, e sysEnv, names []string) (*pb.Restor
 			// No copy was kept (the reason is given), but the repository still has the old version.
 			re.Saved, re.Source = true, "repo"
 		}
-		res.Entries = append(res.Entries, re)
+		out = append(out, re)
 	}
-	return res, nil
+	return out
 }
 
-// pruneRestorePoints deletes all but the newest keep restore points.
+// listRestorePoints is the restore points kept on the node, newest first. It only reads.
+func listRestorePoints(e sysEnv) *pb.ListRestorePointsResponse {
+	mgr := detectPackageManager(e.has)
+	ok, why := restoreSupport(mgr)
+	res := &pb.ListRestorePointsResponse{PackageManager: mgr, Supported: ok, UnsupportedReason: why}
+	for _, m := range manifests(e) {
+		if m.Manager != mgr {
+			continue // made with another package manager: it cannot be used here
+		}
+		p := restorePointPB(m, ok, "")
+		res.Points = append(res.Points, p)
+	}
+	return res
+}
+
+// ListRestorePoints lists the restore points kept on the node.
+func (s *AgentService) ListRestorePoints(_ context.Context, _ *pb.ListRestorePointsRequest) (*pb.ListRestorePointsResponse, error) {
+	return listRestorePoints(realSysEnv()), nil
+}
+
+// pruneRestorePoints deletes all but the newest keep restore points that are not pinned. A pinned one is never
+// deleted, and does not count among the newest.
 func pruneRestorePoints(e sysEnv, keep int) {
-	for i, m := range manifests(e) {
-		if i >= keep {
+	kept := 0
+	for _, m := range manifests(e) {
+		if m.Pinned {
+			continue
+		}
+		if kept++; kept > keep {
 			_ = os.RemoveAll(filepath.Join(restoreDir(e), m.Ref))
 		}
 	}
+}
+
+// writeManifest writes a restore point's manifest to disk, replacing the old one all at once.
+func writeManifest(dir string, m restoreManifest) error {
+	b, err := json.MarshalIndent(m, "", " ")
+	if err != nil {
+		return err
+	}
+	return atomicWrite(filepath.Join(dir, "manifest.json"), b, 0o600)
+}
+
+// setPinned pins or unpins a restore point. Doing it again changes nothing.
+func setPinned(e sysEnv, ref string, pinned bool) (*pb.RestorePoint, error) {
+	if !restoreRefPattern.MatchString(ref) {
+		return nil, status.Error(codes.InvalidArgument, "give the restore point")
+	}
+	restoreMu.Lock()
+	defer restoreMu.Unlock()
+	for _, m := range manifests(e) {
+		if m.Ref != ref {
+			continue
+		}
+		if m.Pinned != pinned {
+			m.Pinned = pinned
+			if err := writeManifest(filepath.Join(restoreDir(e), ref), m); err != nil {
+				return nil, status.Errorf(codes.Internal, "the restore point could not be updated: %v", err)
+			}
+		}
+		return restorePointPB(m, true, ""), nil
+	}
+	return nil, status.Errorf(codes.NotFound, "the restore point %s is not on this node", ref)
+}
+
+// restorePointPB is a stored restore point as the API shows it.
+func restorePointPB(m restoreManifest, supported bool, why string) *pb.RestorePoint {
+	p := &pb.RestorePoint{Ref: m.Ref, PackageManager: m.Manager, Supported: supported, UnsupportedReason: why,
+		Entries: restoreEntriesPB(m.Entries), CreatedAt: timestamppb.New(m.Created), Pinned: m.Pinned}
+	for _, en := range m.Entries {
+		p.Bytes += en.Bytes
+	}
+	return p
+}
+
+// PinRestorePoint keeps a restore point from being pruned.
+func (s *AgentService) PinRestorePoint(_ context.Context, req *pb.RestorePointRef) (*pb.RestorePoint, error) {
+	return setPinned(realSysEnv(), req.GetRef(), true)
+}
+
+// UnpinRestorePoint lets a restore point be pruned again.
+func (s *AgentService) UnpinRestorePoint(_ context.Context, req *pb.RestorePointRef) (*pb.RestorePoint, error) {
+	return setPinned(realSysEnv(), req.GetRef(), false)
 }
 
 // restoreTokens turns the names to put back into what the package manager is given: a saved package file where one
@@ -808,3 +891,20 @@ func stillToPutBack(ctx context.Context, e sysEnv, mgr, ref string, names []stri
 }
 
 const alreadyBackMessage = "these packages are already at the version in this restore point, so there is nothing to put back"
+
+// survivingBytes is the size of the restore points pruning would keep if keep unpinned ones are kept besides the pinned ones.
+func survivingBytes(e sysEnv, keep int) int64 {
+	var total int64
+	kept := 0
+	for _, m := range manifests(e) {
+		if !m.Pinned {
+			if kept++; kept > keep {
+				continue
+			}
+		}
+		for _, en := range m.Entries {
+			total += en.Bytes
+		}
+	}
+	return total
+}
