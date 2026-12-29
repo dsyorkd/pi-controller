@@ -544,3 +544,34 @@ func TestAbortCancelsARunningRollout(t *testing.T) {
 		t.Fatalf("status %s calls %v", r.Status, f.calls())
 	}
 }
+
+// Run must not carry on with a node whose rollback failed or was interrupted.
+func TestRunRefusesNodeWithUnfinishedRollback(t *testing.T) {
+	e, f, st := setupSteps(t, updateplan.Step{Node: "w1", Packages: true, K3s: true})
+	f.failOn = "ready w1"
+	_ = e.Run(context.Background(), "r1")
+	f.failOn = "undo-pkgs w1"
+	_ = e.Rollback(context.Background(), "r1", "w1", false) // fails half way
+	f.reset()
+	err := e.Run(context.Background(), "r1")
+	if err == nil || !strings.Contains(err.Error(), "rollback") {
+		t.Fatalf("err %v", err)
+	}
+	if len(f.calls()) != 0 {
+		t.Fatalf("a node with a failed rollback was touched: %v", f.calls())
+	}
+	// interrupted rollback: the saved mark alone is enough
+	r, _ := st.Load("r1")
+	r.Nodes[0].RollbackErr, r.Nodes[0].RollbackDone, r.Nodes[0].RollbackActive = "", nil, true
+	_ = st.Save(r)
+	if err := e.Run(context.Background(), "r1"); err == nil || len(f.calls()) != 0 {
+		t.Fatalf("err %v calls %v", err, f.calls())
+	}
+	// the person can still skip it
+	if err := e.Skip(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(context.Background(), "r1"); err != nil {
+		t.Fatalf("after the skip the rollout finishes: %v", err)
+	}
+}

@@ -232,6 +232,12 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 			r.Cursor++
 			continue
 		}
+		if rollbackUnfinished(ns) {
+			err := fmt.Errorf("the rollback of %s failed or was interrupted half way: retry the rollback, skip the node or abort", ns.Step.Node)
+			ns.Err = err.Error()
+			r.Status, r.Message = StatusPaused, err.Error()
+			return errors.Join(err, e.Store.Save(r))
+		}
 		if err := e.runNode(ctx, r, ns); err != nil {
 			return e.pause(ctx, r, ns, err)
 		}
@@ -243,6 +249,12 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 	}
 	r.Status = StatusDone
 	return e.Store.Save(r)
+}
+
+// rollbackUnfinished: a rollback started on this node and did not finish, so the
+// node is in an unknown state and must not be updated further.
+func rollbackUnfinished(ns *NodeState) bool {
+	return ns.RollbackActive || ns.RollbackErr != "" || (len(ns.RollbackDone) > 0 && !ns.RolledBack)
 }
 
 func (e *Engine) markInterrupted(r *Rollout) error {
@@ -464,6 +476,9 @@ func (e *Engine) rollbackLocked(ctx context.Context, r *Rollout, ns *NodeState) 
 	}
 	node := ns.Step.Node
 	ns.RollbackActive = true
+	if err := e.Store.Save(r); err != nil { // a crash now leaves the mark
+		return err
+	}
 	defer func() {
 		ns.RollbackErr = ""
 		if err != nil {
