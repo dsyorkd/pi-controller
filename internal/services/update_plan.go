@@ -88,6 +88,21 @@ func (s *liveUpdateSources) EtcdHealthy(ctx context.Context, n *models.Node) (bo
 	return h.Applicable && h.Healthy && h.Error == "", nil
 }
 
+// ServerJoin reads how the server joined its cluster from its agent's K3s status.
+func (s *liveUpdateSources) ServerJoin(ctx context.Context, n *models.Node) (bool, bool, error) {
+	r, ok := s.agent.(interface {
+		K3sStatus(ctx context.Context, node *models.Node, includeCredentials bool) (*pb.GetK3SStatusResponse, error)
+	})
+	if !ok {
+		return false, false, nil
+	}
+	st, err := r.K3sStatus(ctx, n, false)
+	if err != nil {
+		return false, false, err
+	}
+	return st.GetClusterInit(), st.GetJoinKnown(), nil
+}
+
 func (s *liveUpdateSources) ServesAPI(n *models.Node) bool { return isLocalNode(n) }
 
 // KubeNodes tries the stored kubeconfig and then the cluster's other servers, the

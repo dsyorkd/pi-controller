@@ -13,12 +13,19 @@ type dsFake struct {
 	f       *fake
 	version string
 	snap    map[string]int64
-	checkOn string // node whose check fails
+	checkOn string            // node whose check fails
+	noJoin  map[string]string // node -> why it cannot rejoin its cluster
 }
 
 func (d *dsFake) Step(ctx context.Context, node, _, step string) (DatastoreInfo, error) {
 	if step == dsCheck && d.checkOn == node {
 		return DatastoreInfo{}, errors.New("the saved snapshot does not match its checksum")
+	}
+	if step == dsCanRejoin {
+		if why := d.noJoin[node]; why != "" {
+			return DatastoreInfo{}, errors.New(why)
+		}
+		return DatastoreInfo{}, nil
 	}
 	if step != dsCheck {
 		if err := d.f.recCtx(ctx, "ds-"+step, node); err != nil {
@@ -357,5 +364,35 @@ func TestMinorBackKeepsTheNodesInUpgradeModeAndRefusesPerNodeRollbacks(t *testin
 	r, _ = st.Load("r1")
 	if r.MinorBack.Holds() || r.Nodes[0].NeedsUpgradeMode() {
 		t.Fatalf("a cancelled rollback still holds: %+v", r.MinorBack)
+	}
+}
+
+func TestMinorBackRefusesWhenAServerThatMustSetItsDataAsideCannotRejoin(t *testing.T) {
+	m, f, ds, _ := minorRig(t)
+	c := confirmed(m, t)
+	// s1 started the cluster but its snapshot is not the oldest: it would start a new cluster
+	ds.noJoin = map[string]string{"s1": "this server started its cluster (--cluster-init)"}
+	_, err := m.Plan(context.Background(), "r1")
+	if err == nil || !strings.Contains(err.Error(), "s1 cannot be rolled back with the others") || !strings.Contains(err.Error(), "restores is s2") {
+		t.Fatalf("plan: %v", err)
+	}
+	if err := m.Run(context.Background(), "r1", c); err == nil {
+		t.Fatal("ran")
+	}
+	for _, call := range f.calls() {
+		if strings.HasPrefix(call, "ds-") {
+			t.Fatalf("a step ran: %v", f.calls())
+		}
+	}
+	// when it is the one with the oldest snapshot it is the restorer and needs no rejoin
+	ds.snap["s1"] = 10
+	p, err := m.Plan(context.Background(), "r1")
+	if err != nil || p.Restore != "s1" {
+		t.Fatalf("plan %+v %v", p, err)
+	}
+	// and a server that cannot tell is refused too
+	ds.noJoin = map[string]string{"s3": "cannot tell how this server joined its cluster"}
+	if _, err := m.Plan(context.Background(), "r1"); err == nil || !strings.Contains(err.Error(), "s3") {
+		t.Fatalf("unknown: %v", err)
 	}
 }

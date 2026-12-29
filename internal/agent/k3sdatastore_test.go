@@ -543,3 +543,57 @@ func TestDatastoreAServerThatRejoinsMovesAsideThenStarts(t *testing.T) {
 	_, err := u.RestoreDatastore(ctx, "r1", DatastoreStart)
 	must(t, err)
 }
+
+func TestServerJoinModeReadsTheServiceFile(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		name, unit      string
+		init, wantKnown bool
+	}{
+		{"first server", "ExecStart=/usr/local/bin/k3s \\\n    server \\\n    --cluster-init\n", true, true},
+		{"joined", "ExecStart=/usr/local/bin/k3s \\\n    server \\\n    --server https://10.0.0.2:6443 \\\n", false, true},
+		{"joined with =", "ExecStart=/usr/local/bin/k3s server --server=https://10.0.0.2:6443\n", false, true},
+		{"neither", "ExecStart=/usr/local/bin/k3s server\n", false, false},
+		{"both is a joiner", "ExecStart=/usr/local/bin/k3s server --cluster-init --server https://x\n", false, true},
+	}
+	for _, c := range cases {
+		p := filepath.Join(dir, strings.ReplaceAll(c.name, " ", "_"))
+		must(t, os.WriteFile(p, []byte(c.unit), 0o644))
+		if init, known := serverJoinMode(p); init != c.init || known != c.wantKnown {
+			t.Errorf("%s: init %v known %v", c.name, init, known)
+		}
+	}
+	if _, known := serverJoinMode(filepath.Join(dir, "missing")); known {
+		t.Error("a missing file was understood")
+	}
+}
+
+func TestDatastoreCanRejoinRefusesTheServerThatStartedTheCluster(t *testing.T) {
+	u, _, _ := minorUpgraded(t)
+	ctx := context.Background()
+	check := func(unit string) error {
+		must(t, os.WriteFile(u.paths.ServerUnit, []byte(unit), 0o644))
+		_, err := u.RestoreDatastore(ctx, "r1", DatastoreCanRejoin)
+		return err
+	}
+	if err := check("ExecStart=/k3s server --server https://a:6443\n"); err != nil {
+		t.Fatalf("a joined server: %v", err)
+	}
+	if err := check("ExecStart=/k3s server --cluster-init\n"); err == nil || !strings.Contains(err.Error(), "updated first") {
+		t.Fatalf("the first server: %v", err)
+	}
+	if err := check("ExecStart=/k3s server\n"); err == nil || !strings.Contains(err.Error(), "cannot tell") {
+		t.Fatalf("unknown: %v", err)
+	}
+	// it is read-only: no step is recorded and nothing ran
+	if lastStep(filepath.Join(u.paths.RestoreDir, "r1")) != "" {
+		t.Fatal("can_rejoin recorded a step")
+	}
+	// a worker has no datastore
+	w, _ := newUpgradeEnv(t, false, "v1.34.1+k3s1")
+	_, err := w.Save(ctx, "w1")
+	must(t, err)
+	if _, err := w.RestoreDatastore(ctx, "w1", DatastoreCanRejoin); err != nil {
+		t.Fatalf("worker: %v", err)
+	}
+}

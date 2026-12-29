@@ -69,6 +69,12 @@ type Node struct {
 	KernelUpdate   bool     `json:"kernel_update"`    // a kernel or firmware package is among the updates
 	DataMigrating  []string `json:"data_migrating"`   // packages whose upgrade migrates data (databases...)
 	RestorePointOK bool     `json:"restore_point_ok"` // old versions can be saved or fetched, disk space is enough
+	// ClusterInit: this server started its cluster (--cluster-init). JoinKnown: its agent could tell how it joined.
+	// After a minor K3s upgrade the whole cluster is rolled back by restoring one server's snapshot while the others
+	// set their datastore aside and rejoin; a server that started the cluster cannot rejoin, so it has to be the one
+	// that restores, which is the one updated first.
+	ClusterInit bool `json:"cluster_init"`
+	JoinKnown   bool `json:"join_known"`
 }
 
 // Options are the rollout settings. Every field is a setting; the defaults come
@@ -233,6 +239,9 @@ func planCluster(p *Plan, cluster string, ns []Node, o Options) (stay []string) 
 	byName(workers)
 	byName(servers)
 	byName(loose)
+	if cluster != "" && len(servers) > 1 && minorOnServers(servers, o) {
+		servers = initServerFirst(p, cluster, servers)
+	}
 
 	if cluster != "" && len(servers) > 0 {
 		for _, w := range append(append([]Node{}, workers...), servers...) {
@@ -614,4 +623,44 @@ func plural(n int) string {
 		return ""
 	}
 	return "s"
+}
+
+// minorOnServers says the plan upgrades at least one server of the cluster by a K3s minor version.
+func minorOnServers(servers []Node, o Options) bool {
+	if o.TargetK3s == "" || !o.AllowMinorK3s {
+		return false
+	}
+	for _, s := range servers {
+		if wantK3s(s, o) && minorChange(s.K3sVersion, o.TargetK3s) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// initServerFirst puts the server that started the cluster ahead of the other servers. A minor K3s upgrade is undone
+// by restoring the oldest snapshot, the one taken before the first server was upgraded; the others then rejoin, which
+// the server that started the cluster cannot do. So it goes first, and its snapshot is the one that restores. A
+// server whose agent cannot say how it joined is named: the upgrade could then not be rolled back as a whole.
+func initServerFirst(p *Plan, cluster string, servers []Node) []Node {
+	var first, rest []Node
+	for _, s := range servers {
+		if s.ClusterInit {
+			first = append(first, s)
+		} else {
+			rest = append(rest, s)
+		}
+	}
+	for _, s := range servers {
+		if !s.JoinKnown {
+			p.Warnings = append(p.Warnings, fmt.Sprintf("cluster %q: the agent of server %s could not say how it joined the cluster, so after this minor K3s upgrade the cluster may not be possible to roll back as a whole", cluster, s.Name))
+		}
+	}
+	if len(first) > 1 {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("cluster %q: %d servers say they started the cluster (--cluster-init); only one can restore, so the cluster cannot be rolled back as a whole after a minor K3s upgrade", cluster, len(first)))
+	}
+	if len(first) == 1 && servers[0].Name != first[0].Name {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("cluster %q: server %s started the cluster, so it is updated first in this minor K3s upgrade; that keeps a rollback of the whole cluster possible", cluster, first[0].Name))
+	}
+	return append(first, rest...)
 }

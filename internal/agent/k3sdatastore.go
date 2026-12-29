@@ -19,6 +19,7 @@ const (
 	DatastoreMoveAside = "move_aside" // a server that will rejoin: set its own datastore aside (never deleted)
 	DatastoreRestore   = "restore"    // the one server that restores the snapshot
 	DatastoreStart     = "start"      // start K3s again
+	DatastoreCanRejoin = "can_rejoin" // read-only: is this server set up to rejoin its cluster once its datastore is set aside
 	DatastoreCancel    = "cancel"     // after stop, before any data moved: put the K3s that was running back and start it
 )
 
@@ -62,6 +63,9 @@ func (u *K3sUpgrader) RestoreDatastore(ctx context.Context, id, step string) (*K
 	run, err := u.stepAllowed(ctx, step, last)
 	if err != nil {
 		return nil, err
+	}
+	if step == DatastoreCanRejoin {
+		return info, u.canRejoin()
 	}
 	// Everything that can be found out is found out before K3s is stopped: a node must never be down with no way on.
 	if u.isServer() && (step == DatastoreCheck || (run && (step == DatastoreStop || step == DatastoreMoveAside || step == DatastoreRestore))) {
@@ -120,7 +124,7 @@ func (u *K3sUpgrader) stepAllowed(ctx context.Context, step, last string) (run b
 	}
 	needStop := fmt.Errorf("%s is not possible yet: run stop first", step)
 	switch step {
-	case DatastoreCheck:
+	case DatastoreCheck, DatastoreCanRejoin:
 		return false, nil
 	case DatastoreStop:
 		if last == "" || last == DatastoreStop || last == DatastoreCancel {
@@ -185,6 +189,22 @@ func (u *K3sUpgrader) stepAllowed(ctx context.Context, step, last string) (run b
 		return false, needStop
 	}
 	return false, fmt.Errorf("unknown datastore step %q", step)
+}
+
+// canRejoin says whether a server can set its datastore aside and come back into its cluster. The server that started
+// the cluster (--cluster-init) cannot: it would start a new, empty one. A worker has no datastore, so it can.
+func (u *K3sUpgrader) canRejoin() error {
+	if !u.isServer() {
+		return nil
+	}
+	init, known := serverJoinMode(u.paths.ServerUnit)
+	switch {
+	case !known:
+		return errors.New("cannot tell how this server joined its cluster (its service file has neither --server nor --cluster-init), so it cannot be trusted to rejoin after its datastore is set aside")
+	case init:
+		return errors.New("this server started its cluster (--cluster-init): with its datastore set aside it would start a new cluster instead of rejoining. It has to be the server that restores, so it must be updated first")
+	}
+	return nil
 }
 
 // checkSnapshot finds the saved datastore, fills in info and verifies it against the checksum taken when it was saved.

@@ -424,6 +424,9 @@ func (m *K3sManager) Status(ctx context.Context, includeCredentials bool) *pb.Ge
 	if out, err := m.runner.Run(ctx, nil, m.paths.Binary, "--version"); err == nil {
 		resp.Version = parseK3sVersion(string(out))
 	}
+	if role == pb.K3SRole_K3S_ROLE_SERVER {
+		resp.ClusterInit, resp.JoinKnown = serverJoinMode(m.paths.ServerUnit)
+	}
 	if includeCredentials && role == pb.K3SRole_K3S_ROLE_SERVER {
 		if b, err := os.ReadFile(m.paths.NodeToken); err == nil {
 			resp.NodeToken = strings.TrimSpace(string(b))
@@ -433,6 +436,28 @@ func (m *K3sManager) Status(ctx context.Context, includeCredentials bool) *pb.Ge
 		}
 	}
 	return resp
+}
+
+// serverJoinMode reads how a server was set up from its service file: it started the cluster (--cluster-init), or
+// it joined one (--server <url>). known is false when the file says neither, or cannot be read.
+func serverJoinMode(unit string) (clusterInit, known bool) {
+	b, err := os.ReadFile(unit)
+	if err != nil {
+		return false, false
+	}
+	var init, join bool
+	for _, f := range strings.FieldsFunc(string(b), func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\\' }) {
+		switch {
+		case f == "--cluster-init":
+			init = true
+		case f == "--server" || f == "-s" || strings.HasPrefix(f, "--server="):
+			join = true
+		}
+	}
+	if join {
+		return false, true // a server that joins may rejoin
+	}
+	return init, init
 }
 
 // parseK3sVersion pulls "v1.31.4+k3s1" out of `k3s --version` output.

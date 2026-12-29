@@ -25,6 +25,7 @@ const (
 	dsRestore   = "restore"
 	dsStart     = "start"
 	dsCancel    = "cancel"
+	dsCanRejoin = "can_rejoin" // read-only: is the server set up to rejoin its cluster after its datastore is set aside
 )
 
 // Phases of a MinorBack.
@@ -192,6 +193,13 @@ func (m *MinorBackEngine) plan(ctx context.Context, r *Rollout) (*MinorBackPlan,
 		}
 	}
 	sort.SliceStable(servers, func(i, j int) bool { return servers[i].snap < servers[j].snap })
+	// Every server but the one that restores sets its datastore aside and must come back by joining. The server that
+	// started the cluster cannot: it has to be the one that restores, which it is only if it was updated first.
+	for _, n := range servers[1:] {
+		if _, err := m.Data.Step(ctx, n.name, n.restore, dsCanRejoin); err != nil {
+			return nil, fmt.Errorf("%s cannot be rolled back with the others: %w (the server that restores is %s, the one with the oldest snapshot)", n.name, err, servers[0].name)
+		}
+	}
 	p := &MinorBackPlan{Cluster: r.Cluster, Restore: servers[0].name, SnapshotUnix: servers[0].snap, Version: servers[0].ns.Restore.K3sVersion}
 	for _, n := range servers {
 		p.Servers = append(p.Servers, n.name)

@@ -17,6 +17,11 @@ import (
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
+type joinFact struct {
+	init, known bool
+	err         error
+}
+
 type fakeSources struct {
 	nodes    []models.Node
 	inv      map[string]*pb.GetSystemInventoryResponse
@@ -27,6 +32,7 @@ type fakeSources struct {
 	etcd     map[string]bool
 	etcdErr  map[string]error
 	api      string
+	join     map[string]joinFact
 	// preview answers what upgrading the named packages would also change, per node; a node with no entry changes nothing else.
 	preview    map[string]func(names []string) *pb.PackagePreview
 	previewErr map[string]error
@@ -72,6 +78,10 @@ func (f *fakeSources) KubeNodes(context.Context, string) (map[string]KubeNodeFac
 func (f *fakeSources) EtcdHealthy(_ context.Context, n *models.Node) (bool, error) {
 	return f.etcd[n.Name], f.etcdErr[n.Name]
 }
+func (f *fakeSources) ServerJoin(_ context.Context, n *models.Node) (bool, bool, error) {
+	j := f.join[n.Name]
+	return j.init, j.known, j.err
+}
 func (f *fakeSources) ServesAPI(n *models.Node) bool { return n.Name == f.api }
 
 func upd(names ...string) []*pb.PackageUpdateInfo {
@@ -111,11 +121,14 @@ func TestGatherUpdateFacts(t *testing.T) {
 			"w2": {Ready: false, KubeletVersion: "v1.34.12+k3s1"},
 		},
 		etcd: map[string]bool{"s1": true},
+		join: map[string]joinFact{"s1": {init: true, known: true}},
 		api:  "s1",
 	}
 	got, warns, err := GatherUpdateFacts(context.Background(), src, "home")
 	require.NoError(t, err)
 	require.Len(t, got, 3)
+	assert.True(t, got[0].ClusterInit && got[0].JoinKnown, "how a server joined is read from its agent")
+	assert.False(t, got[1].ClusterInit || got[1].JoinKnown, "a worker has nothing to say")
 
 	s1, w1, w2 := got[0], got[1], got[2]
 	assert.Equal(t, updateplan.RoleServer, s1.Role)
