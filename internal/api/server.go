@@ -650,6 +650,8 @@ func (s *Server) setupRoutes() {
 			nodes.GET("/:id/system/hosts", s.requireRole("admin"), sysHandler.Hosts)
 			nodes.GET("/:id/system/swap", s.requireRole("admin"), sysHandler.Swap)
 			nodes.GET("/:id/system/network", s.requireRole("admin"), sysHandler.Network)
+			nodes.GET("/:id/system/files", s.requireRole("admin"), sysHandler.Files)
+			nodes.GET("/:id/system/files/content", s.requireRole("admin"), sysHandler.FileContent)
 			nodes.GET("/:id/system/locale", s.requireRole("admin"), sysHandler.Locale)
 			nodes.GET("/:id/system/modules", s.requireRole("admin"), sysHandler.Modules)
 			nodes.GET("/:id/system/processes", s.requireRole("admin"), sysHandler.Processes)

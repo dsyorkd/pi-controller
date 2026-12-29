@@ -46,6 +46,8 @@ type SystemAgent interface {
 	Certificates(ctx context.Context, node *models.Node) (*pb.GetCertificatesResponse, error)
 	Devices(ctx context.Context, node *models.Node) (*pb.GetDevicesResponse, error)
 	Firmware(ctx context.Context, node *models.Node) (*pb.GetFirmwareResponse, error)
+	ListFiles(ctx context.Context, node *models.Node, dir string) (*pb.ListFilesResponse, error)
+	ReadFile(ctx context.Context, node *models.Node, file string) (*pb.ReadFileResponse, error)
 	StorageLayout(ctx context.Context, node *models.Node) (*pb.GetStorageLayoutResponse, error)
 	AccessControl(ctx context.Context, node *models.Node) (*pb.GetAccessControlResponse, error)
 	Jobs(ctx context.Context, node *models.Node) (*pb.GetJobsResponse, error)
@@ -278,6 +280,67 @@ func (s *NodeSystemService) Swap(ctx context.Context, nodeID uint) (*pb.GetSwapR
 // Network reads a node's interfaces and routes, for the page that sets an MTU or a static route. It only reads.
 func (s *NodeSystemService) Network(ctx context.Context, nodeID uint) (*pb.GetNetworkInfoResponse, error) {
 	return readNode(s, nodeID, func(n *models.Node) (*pb.GetNetworkInfoResponse, error) { return s.agent.NetworkInfo(ctx, n) })
+}
+
+// recordedRead runs one read of a node's files and records it, so a look at a file is as visible as a change: who, which
+// node, which path and whether the node refused, never the content. The record is written first; no audit trail, no read.
+func (s *NodeSystemService) recordedRead(nodeID uint, actor, action, target string, read func(*models.Node) (refused string, err error)) error {
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return err
+	}
+	target = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return '?'
+		}
+		return r
+	}, target)
+	if len(target) > 512 {
+		target = target[:512]
+	}
+	rec := &models.NodeAction{Actor: actor, NodeID: node.ID, NodeName: node.Name, Area: "files", Action: action, Target: target, Result: models.NodeActionStarted}
+	if err := s.db.DB().Create(rec).Error; err != nil {
+		return fmt.Errorf("record the read: %w", err)
+	}
+	refused, rerr := read(node)
+	result, detail := models.NodeActionOK, ""
+	switch {
+	case rerr != nil:
+		result, detail = models.NodeActionFailed, rerr.Error()
+		rerr = systemAgentError(rerr)
+	case refused != "":
+		result, detail = models.NodeActionRefused, refused
+	}
+	if uerr := s.db.DB().Model(rec).Updates(map[string]any{"result": result, "detail": detail}).Error; uerr != nil && rerr == nil {
+		return fmt.Errorf("the read happened but its record could not be updated: %w", uerr)
+	}
+	return rerr
+}
+
+// Files lists one folder on a node, for the file browser. It only reads; every listing is recorded.
+func (s *NodeSystemService) Files(ctx context.Context, nodeID uint, dir, actor string) (*pb.ListFilesResponse, error) {
+	var out *pb.ListFilesResponse
+	err := s.recordedRead(nodeID, actor, "list", dir, func(n *models.Node) (string, error) {
+		var err error
+		if out, err = s.agent.ListFiles(ctx, n, dir); err != nil {
+			return "", err
+		}
+		return out.GetRefused(), nil
+	})
+	return out, err
+}
+
+// FileContent reads one text file on a node. It only reads; every read is recorded (the path and the outcome, never the text).
+func (s *NodeSystemService) FileContent(ctx context.Context, nodeID uint, file, actor string) (*pb.ReadFileResponse, error) {
+	var out *pb.ReadFileResponse
+	err := s.recordedRead(nodeID, actor, "read", file, func(n *models.Node) (string, error) {
+		var err error
+		if out, err = s.agent.ReadFile(ctx, n, file); err != nil {
+			return "", err
+		}
+		return out.GetUnreadable(), nil
+	})
+	return out, err
 }
 
 // readNode loads the node, asks its agent and turns a failure into the error the API shows.

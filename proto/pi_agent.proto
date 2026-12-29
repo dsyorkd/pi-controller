@@ -56,6 +56,8 @@ service PiAgentService {
   rpc PlanRaid(RaidRequest) returns (RaidPlan);
   rpc ApplyRaid(RaidRequest) returns (RaidResult);
   rpc GetFirmware(GetFirmwareRequest) returns (GetFirmwareResponse);
+  rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
+  rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
   rpc GetStorageLayout(GetStorageLayoutRequest) returns (GetStorageLayoutResponse);
 
   // Package management with the node's own package manager, as one job at a
@@ -1942,4 +1944,49 @@ message CIRunnerStatus {
   repeated string problems = 9;
   // Things that work but that a person should know, such as a Git server reached over plain http.
   repeated string warnings = 10;
+}
+
+// The node's file browser: a directory listing and one text file. Read only; secrets are listed as hidden and never read.
+message ListFilesRequest {
+  string path = 1;                // absolute and clean
+}
+
+message FileEntry {
+  string name = 1;
+  string kind = 2;                // file, dir, link or other
+  int64 size = 3;
+  uint32 mode = 4;                // the permission bits
+  string owner = 5;
+  string group = 6;
+  int64 mtime_unix = 7;
+  string link_target = 8;
+  bool hidden = 9;                // holds secrets: listed, never read
+}
+
+message ListFilesResponse {
+  string path = 1;
+  repeated FileEntry entries = 2;
+  bool truncated = 3;             // more entries than the list holds
+  string refused = 4;             // why the folder is not listed
+}
+
+message ReadFileRequest {
+  string path = 1;
+}
+
+message ReadFileResponse {
+  string path = 1;
+  string kind = 2;
+  int64 size = 3;
+  uint32 mode = 4;
+  string owner = 5;
+  string group = 6;
+  int64 mtime_unix = 7;
+  string link_target = 8;
+  string content = 9;             // the text, when it can be shown
+  string sha256 = 10;             // of the text shown: what an edit must still match
+  string unreadable = 11;         // why the content is not shown
+  bool can_edit = 12;
+  string edit_refusal = 13;       // why it cannot be edited
+  bool critical = 14;             // a file that can stop the node or lock the person out
 }

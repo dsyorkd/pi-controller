@@ -32,6 +32,7 @@ import (
 type fakeSystemAgent struct {
 	inv         *pb.GetSystemInventoryResponse // when set, what the node reports
 	err         error
+	unreadable  string // when set, a file read is refused with this reason
 	calls       []string
 	jobState    string
 	jobErr      string
@@ -236,6 +237,23 @@ func (f *fakeSystemAgent) StorageLayout(context.Context, *models.Node) (*pb.GetS
 		return nil, f.err
 	}
 	return &pb.GetStorageLayoutResponse{Disks: []*pb.StorageDisk{{Path: "/dev/sda", SizeBytes: 1 << 30, Table: "gpt", TableKnown: true}}, RaidKnown: true}, nil
+}
+
+func (f *fakeSystemAgent) ListFiles(_ context.Context, _ *models.Node, dir string) (*pb.ListFilesResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.ListFilesResponse{Path: dir, Entries: []*pb.FileEntry{{Name: "hostname", Kind: "file", Size: 5}}}, nil
+}
+
+func (f *fakeSystemAgent) ReadFile(_ context.Context, _ *models.Node, file string) (*pb.ReadFileResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.unreadable != "" {
+		return &pb.ReadFileResponse{Path: file, Kind: "file", Unreadable: f.unreadable}, nil
+	}
+	return &pb.ReadFileResponse{Path: file, Kind: "file", Content: "pi-04\n", Sha256: "abc"}, nil
 }
 
 func (f *fakeSystemAgent) Firmware(context.Context, *models.Node) (*pb.GetFirmwareResponse, error) {
@@ -596,7 +614,7 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 	} {
 		assert.Equal(t, c.want, post(srv, c.method, c.path, tokens[c.role], "").Code, c.method+" "+c.path+" as "+c.role)
 	}
-	for _, read := range []string{"network"} {
+	for _, read := range []string{"network", "files?path=/etc", "files/content?path=/etc/hostname"} {
 		for role, want := range map[string]int{"viewer": http.StatusForbidden, "operator": http.StatusForbidden, "admin": http.StatusOK} {
 			assert.Equal(t, want, post(srv, "GET", "/api/v1/nodes/1/system/"+read, tokens[role], "").Code, read+" as "+role)
 		}
@@ -1250,6 +1268,46 @@ func TestTheNetworkViewListsInterfacesAndRoutes(t *testing.T) {
 	addNode(t, db)
 	body := rawCall(srv, "GET", "/api/v1/nodes/1/system/network", "", "").Body.String()
 	assert.Contains(t, body, "10.20.0.0/16")
+}
+
+func TestTheFileViewsPassThePathAndTheAnswerBack(t *testing.T) {
+	srv, db := systemServer(t, &fakeSystemAgent{})
+	addNode(t, db)
+	list := rawCall(srv, "GET", "/api/v1/nodes/1/system/files?path=/etc", "", "").Body.String()
+	assert.Contains(t, list, `"path":"/etc"`)
+	assert.Contains(t, list, "hostname")
+	assert.Contains(t, rawCall(srv, "GET", "/api/v1/nodes/1/system/files", "", "").Body.String(), `"path":"/"`, "no path means the root")
+	file := rawCall(srv, "GET", "/api/v1/nodes/1/system/files/content?path=/etc/hostname", "", "").Body.String()
+	assert.Contains(t, file, "pi-04")
+	assert.Contains(t, file, `"sha256":"abc"`)
+
+	var rows []models.NodeAction
+	require.NoError(t, db.DB().Where("area = ?", "files").Order("id").Find(&rows).Error)
+	require.Len(t, rows, 3, "every listing and every read is on record")
+	assert.Equal(t, []string{"list", "list", "read"}, []string{rows[0].Action, rows[1].Action, rows[2].Action})
+	assert.Equal(t, "/etc", rows[0].Target)
+	assert.Equal(t, "/etc/hostname", rows[2].Target)
+	for _, r := range rows {
+		assert.Equal(t, models.NodeActionOK, r.Result)
+		assert.NotContains(t, r.Detail, "pi-04", "the text of a file is never recorded")
+	}
+}
+
+func TestAReadTheNodeRefusesIsRecordedAsRefusedAndAFailedOneAsFailed(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	agent.unreadable = "hidden: this file holds secrets"
+	require.Equal(t, http.StatusOK, rawCall(srv, "GET", "/api/v1/nodes/1/system/files/content?path=/etc/shadow", "", "").Code)
+	agent.err = status.Error(codes.Unavailable, "gone")
+	rawCall(srv, "GET", "/api/v1/nodes/1/system/files?path=/etc", "", "")
+	var rows []models.NodeAction
+	require.NoError(t, db.DB().Where("area = ?", "files").Order("id").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	assert.Equal(t, models.NodeActionRefused, rows[0].Result)
+	assert.Equal(t, "/etc/shadow", rows[0].Target)
+	assert.Contains(t, rows[0].Detail, "holds secrets")
+	assert.Equal(t, models.NodeActionFailed, rows[1].Result)
 }
 
 func TestASelfTestChangeCarriesItsFields(t *testing.T) {
