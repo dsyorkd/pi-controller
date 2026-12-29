@@ -1295,6 +1295,22 @@ func (c *Client) RollbackK3s(ctx context.Context, node *models.Node, restoreID s
 	return nil
 }
 
+// RestoreK3sDatastore runs one step (check, stop, move_aside, restore or start) of putting the datastore saved with a
+// K3s restore point back.
+func (c *Client) RestoreK3sDatastore(ctx context.Context, node *models.Node, restoreID, step string) (*pb.RestoreK3SDatastoreResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 30*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.RestoreK3SDatastore(ctx, &pb.RestoreK3SDatastoreRequest{RestoreId: restoreID, Step: step})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s datastore step %s: %w", node.IPAddress, step, err)
+	}
+	return resp, nil
+}
+
 // PackageJob reads a package job's state and output from a line on.
 func (c *Client) PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
