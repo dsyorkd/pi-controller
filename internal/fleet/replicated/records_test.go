@@ -83,7 +83,7 @@ func TestClustersAndMembershipSurviveDifferentLocalIDs(t *testing.T) {
 		require.Eventually(t, func() bool {
 			n, ok := m.nodeByMAC(mac4)
 			return ok && n.ClusterID != nil && n.Role == models.NodeRoleMaster && n.KubeVersion == "v1.31"
-		}, 5*time.Second, 50*time.Millisecond, m.id)
+		}, settle, 50*time.Millisecond, m.id)
 
 		cl, ok := m.cluster("lab")
 		require.True(t, ok, m.id)
@@ -104,7 +104,7 @@ func TestClustersAndMembershipSurviveDifferentLocalIDs(t *testing.T) {
 			_, has := m.cluster("lab")
 			n, _ := m.nodeByMAC(mac4)
 			return !has && n.ClusterID == nil
-		}, 5*time.Second, 50*time.Millisecond, m.id)
+		}, settle, 50*time.Millisecond, m.id)
 	}
 	// Deleting it again is harmless.
 	mustApply(t, a, Command{Type: CmdClusterDelete, Key: "lab"})
@@ -138,7 +138,7 @@ func TestAJoinTokenCanBeUsedOnlyOnce(t *testing.T) {
 		require.Eventually(t, func() bool {
 			var tok models.JoinToken
 			return m.db.DB().Where("token_hash = ?", "h1").First(&tok).Error == nil && tok.UsedAt != nil && tok.NodeID != nil
-		}, 5*time.Second, 50*time.Millisecond, m.id)
+		}, settle, 50*time.Millisecond, m.id)
 	}
 }
 
@@ -167,7 +167,7 @@ func TestJoinRequestsGoThroughApprovalOnEveryNode(t *testing.T) {
 		var n int64
 		b.db.DB().Model(&models.JoinRequest{}).Count(&n)
 		return n == 1
-	}, 5*time.Second, 50*time.Millisecond)
+	}, settle, 50*time.Millisecond)
 
 	mustApply(t, a, Command{Type: CmdRequestApprove, Request: &RequestRecord{PollHash: "p2", AgentToken: "agent-secret"}})
 	// It cannot be approved or denied twice.
@@ -177,14 +177,14 @@ func TestJoinRequestsGoThroughApprovalOnEveryNode(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var jr models.JoinRequest
 		return b.db.DB().Where("poll_hash = ?", "p2").First(&jr).Error == nil && jr.Status == models.JoinRequestApproved && jr.AgentToken == "agent-secret"
-	}, 5*time.Second, 50*time.Millisecond)
+	}, settle, 50*time.Millisecond)
 
 	// Collecting the token clears it everywhere.
 	mustApply(t, a, Command{Type: CmdRequestDeliver, Key: "p2"})
 	require.Eventually(t, func() bool {
 		var jr models.JoinRequest
 		return b.db.DB().Where("poll_hash = ?", "p2").First(&jr).Error == nil && jr.Delivered && jr.AgentToken == ""
-	}, 5*time.Second, 50*time.Millisecond)
+	}, settle, 50*time.Millisecond)
 
 	// Old requests are purged against the proposer's clock.
 	mustApply(t, a, Command{Type: CmdRequestPurge, Now: now.Add(48 * time.Hour)})
@@ -192,7 +192,7 @@ func TestJoinRequestsGoThroughApprovalOnEveryNode(t *testing.T) {
 		var n int64
 		b.db.DB().Model(&models.JoinRequest{}).Count(&n)
 		return n == 0
-	}, 5*time.Second, 50*time.Millisecond)
+	}, settle, 50*time.Millisecond)
 }
 
 func TestDenyingARequest(t *testing.T) {
@@ -215,7 +215,7 @@ func TestAccountsWorkOnEveryNode(t *testing.T) {
 		require.Eventually(t, func() bool {
 			var u models.User
 			return m.db.DB().Where("username = ?", "spencer").First(&u).Error == nil && u.Role == "admin" && u.PasswordHash == "$2a$hash"
-		}, 5*time.Second, 50*time.Millisecond, m.id)
+		}, settle, 50*time.Millisecond, m.id)
 	}
 
 	// The only admin cannot be disabled; with a second admin it can.
@@ -225,7 +225,7 @@ func TestAccountsWorkOnEveryNode(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var u models.User
 		return c.db.DB().Where("username = ?", "spencer").First(&u).Error == nil && u.Disabled && u.PasswordHash == "$2a$new"
-	}, 5*time.Second, 50*time.Millisecond)
+	}, settle, 50*time.Millisecond)
 
 	mustApply(t, a, Command{Type: CmdUserDelete, Key: "spencer"})
 	// And the account can be created again afterwards.
@@ -317,7 +317,7 @@ func TestTheCanvasReachesEveryNodeWithLocalNodeLinks(t *testing.T) {
 			}
 			n, ok := m.nodeByMAC(mac4)
 			return ok && len(objs[1].Links) == 2 && objs[1].Links[0] == "node:"+strconv.Itoa(int(n.ID)) && objs[1].Links[1] == "obj:1"
-		}, 5*time.Second, 50*time.Millisecond, m.id)
+		}, settle, 50*time.Millisecond, m.id)
 	}
 
 	// A later canvas replaces the earlier one.
@@ -326,7 +326,7 @@ func TestTheCanvasReachesEveryNodeWithLocalNodeLinks(t *testing.T) {
 		var n int64
 		c.db.DB().Model(&models.NetworkObject{}).Count(&n)
 		return n == 0
-	}, 5*time.Second, 50*time.Millisecond)
+	}, settle, 50*time.Millisecond)
 }
 
 func ptrUint(v uint) *uint { return &v }

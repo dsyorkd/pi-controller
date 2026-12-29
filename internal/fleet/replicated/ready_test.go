@@ -148,7 +148,7 @@ func restartedFollower(t *testing.T, compactEvery, base int) {
 func TestAFollowerThatCannotAskTheLeaderIsNotCaughtUp(t *testing.T) {
 	a, b, _ := threeNodes(t, 18940) // no forwarding port in this group
 	waitLeader(t, a)
-	require.Eventually(t, func() bool { return b.node.Leader() == a.addr }, 5*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return b.node.Leader() == a.addr }, settle, 20*time.Millisecond)
 	time.Sleep(3 * readyEvery)
 	assert.True(t, a.node.CaughtUp(), "the leader needs no one to ask")
 	assert.False(t, b.node.CaughtUp(), "a follower that cannot ask is held back")
