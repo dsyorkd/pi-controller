@@ -41,6 +41,9 @@ type Server struct {
 	systemAgent     services.SystemAgent
 	rolloutStates   services.RolloutStates
 	nodeSystem      *services.NodeSystemService
+	updateAgent     services.UpdateAgent
+	kubeState       services.KubeStateFactory
+	updatePlanner   *services.UpdatePlanner
 	unifiService    *services.UnifiService
 	dnssdService    *services.DNSSDService
 	caService       *services.CAService
@@ -98,6 +101,13 @@ func WithAppAgent(agent services.AppAgent) Option {
 // WithRolloutStates tells the node page how to ask whether a rollout that holds a restore point is still active.
 func WithRolloutStates(r services.RolloutStates) Option {
 	return func(s *Server) { s.rolloutStates = r }
+}
+
+// WithUpdateAgent lets the controller build cluster update plans from what the nodes'
+// agents report. Without it the plan endpoint answers 501. kube reads the nodes from
+// the cluster's Kubernetes API; nil uses the real one.
+func WithUpdateAgent(agent services.UpdateAgent, kube services.KubeStateFactory) Option {
+	return func(s *Server) { s.updateAgent, s.kubeState = agent, kube }
 }
 
 // WithSystemAgent lets the controller read each node's disks, services,
@@ -328,6 +338,12 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.nodeSystem.SetGate(s.leaderGate())
 		s.nodeSystem.SetRolloutStates(s.rolloutStates)
 		s.nodeSystem.ShareActions(auditCtx)
+	}
+	if s.updateAgent != nil {
+		if s.kubeState == nil {
+			s.kubeState = services.DefaultKubeStateFactory
+		}
+		s.updatePlanner = services.NewUpdatePlanner(db, s.updateAgent, s.kubeState)
 	}
 	if s.networkAgent != nil {
 		s.networkService = services.NewNetworkService(db, s.networkAgent)
@@ -633,6 +649,10 @@ func (s *Server) setupRoutes() {
 		v1.PUT("/network/integrations/unifi", s.requireRole("admin"), unifi.Save)
 		v1.DELETE("/network/integrations/unifi", s.requireRole("admin"), unifi.Forget)
 		v1.POST("/network/integrations/unifi/test", s.requireRole("admin"), unifi.Test)
+		// The update plan: read-only, built by the server from what the agents and
+		// Kubernetes report. It lists packages and versions, like the node system view.
+		v1.POST("/updates/plan", s.requireRole("operator"), handlers.NewUpdatePlanHandler(s.updatePlanner, s.logger).Plan)
+
 		nodes := v1.Group("/nodes")
 		{
 			// Read operations - require viewer role

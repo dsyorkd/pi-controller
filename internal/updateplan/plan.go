@@ -31,39 +31,39 @@ const (
 
 // Node is what one node reports before a rollout.
 type Node struct {
-	Name            string
-	Arch            string
-	Cluster         string // empty when the node is in no cluster
-	Role            Role
-	Ready           bool // kubelet Ready (cluster nodes) or agent reachable
-	EtcdHealthy     bool // embedded etcd member healthy (servers only)
-	PkgManager      string
-	SecurityUpdates int
-	OtherUpdates    int
-	RebootRequired  bool
-	K3sVersion      string // e.g. v1.34.1+k3s1, empty when not installed
-	Netboot         bool
-	ServesAPI       bool     // the node serving this UI/API
-	KernelUpdate    bool     // a kernel or firmware package is among the updates
-	DataMigrating   []string // packages whose upgrade migrates data (databases...)
-	RestorePointOK  bool     // old versions can be saved or fetched, disk space is enough
+	Name            string   `json:"name"`
+	Arch            string   `json:"arch"`
+	Cluster         string   `json:"cluster"` // empty when the node is in no cluster
+	Role            Role     `json:"role"`
+	Ready           bool     `json:"ready"`        // kubelet Ready (cluster nodes) or agent reachable
+	EtcdHealthy     bool     `json:"etcd_healthy"` // embedded etcd member healthy (servers only)
+	PkgManager      string   `json:"pkg_manager"`
+	SecurityUpdates int      `json:"security_updates"`
+	OtherUpdates    int      `json:"other_updates"`
+	RebootRequired  bool     `json:"reboot_required"`
+	K3sVersion      string   `json:"k3s_version"` // e.g. v1.34.1+k3s1, empty when not installed
+	Netboot         bool     `json:"netboot"`
+	ServesAPI       bool     `json:"serves_api"`       // the node serving this UI/API
+	KernelUpdate    bool     `json:"kernel_update"`    // a kernel or firmware package is among the updates
+	DataMigrating   []string `json:"data_migrating"`   // packages whose upgrade migrates data (databases...)
+	RestorePointOK  bool     `json:"restore_point_ok"` // old versions can be saved or fetched, disk space is enough
 }
 
 // Options are the rollout settings. Every field is a setting; the defaults come
 // from DefaultOptions.
 type Options struct {
-	Scope               Scope
-	TargetK3s           string // wanted K3s version, empty = leave K3s alone
-	AllowMinorK3s       bool   // minor bumps need an explicit yes
-	MaxUnavailable      int    // workers taken down at once
-	AutoReboot          bool   // reboot by itself when an update needs it
-	AllowLowQuorum      bool   // a cluster with fewer than 3 servers may lose its API or quorum while a server updates
-	ConfirmedAPIHost    bool   // the person agreed to updating the UI node
-	ConfirmedNetboot    map[string]bool
-	ConfirmedMigrations map[string]bool
-	AcceptNoRollback    map[string]bool // node name -> proceed without a restore point
-	AutoRollbackFailing bool
-	SoakSeconds         int
+	Scope               Scope           `json:"scope"`
+	TargetK3s           string          `json:"target_k3s"`         // wanted K3s version, empty = leave K3s alone
+	AllowMinorK3s       bool            `json:"allow_minor_k3s"`    // minor bumps need an explicit yes
+	MaxUnavailable      int             `json:"max_unavailable"`    // workers taken down at once
+	AutoReboot          bool            `json:"auto_reboot"`        // reboot by itself when an update needs it
+	AllowLowQuorum      bool            `json:"allow_low_quorum"`   // a cluster with fewer than 3 servers may lose its API or quorum while a server updates
+	ConfirmedAPIHost    bool            `json:"confirmed_api_host"` // the person agreed to updating the UI node
+	ConfirmedNetboot    map[string]bool `json:"confirmed_netboot"`
+	ConfirmedMigrations map[string]bool `json:"confirmed_migrations"`
+	AcceptNoRollback    map[string]bool `json:"accept_no_rollback"` // node name -> proceed without a restore point
+	AutoRollbackFailing bool            `json:"auto_rollback_failing"`
+	SoakSeconds         int             `json:"soak_seconds"`
 }
 
 // DefaultOptions returns the recommended defaults.
@@ -73,38 +73,38 @@ func DefaultOptions() Options {
 
 // Step is one node's work in a plan.
 type Step struct {
-	Node       string
-	Packages   bool // upgrade packages
-	K3s        bool // upgrade K3s
-	Reboot     bool
-	SkipKernel bool // upgrade userland only: kernel and firmware packages are left alone
+	Node       string `json:"node"`
+	Packages   bool   `json:"packages"` // upgrade packages
+	K3s        bool   `json:"k3s"`      // upgrade K3s
+	Reboot     bool   `json:"reboot"`
+	SkipKernel bool   `json:"skip_kernel"` // upgrade userland only: kernel and firmware packages are left alone
 	// Irreversible: part of this step cannot be undone from a restore point (K3s minor
 	// upgrade, data-migrating packages). Never rolled back automatically.
-	Irreversible bool
+	Irreversible bool `json:"irreversible"`
 	// NoRestorePoint: the person accepted updating this node with no way back.
-	NoRestorePoint bool
-	NeedsAsk       []string // confirmations still missing (the node is held until given)
-	NoRollback     []string // what cannot be undone for this node
-	Reason         string
+	NoRestorePoint bool     `json:"no_restore_point"`
+	NeedsAsk       []string `json:"needs_ask"`   // confirmations still missing (the node is held until given)
+	NoRollback     []string `json:"no_rollback"` // what cannot be undone for this node
+	Reason         string   `json:"reason"`
 }
 
 // Batch is a set of nodes updated at the same time. Servers are always alone.
 type Batch struct {
-	Cluster string
-	Steps   []Step
+	Cluster string `json:"cluster"`
+	Steps   []Step `json:"steps"`
 }
 
 // Refusal is a node (or cluster) the plan will not touch, and why.
 type Refusal struct {
-	Node   string
-	Reason string
+	Node   string `json:"node"`
+	Reason string `json:"reason"`
 }
 
 // Plan is the read-only result.
 type Plan struct {
-	Batches  []Batch
-	Refusals []Refusal
-	Warnings []string
+	Batches  []Batch   `json:"batches"`
+	Refusals []Refusal `json:"refusals"`
+	Warnings []string  `json:"warnings"`
 }
 
 // Build orders the nodes. It never changes its inputs.

@@ -1,0 +1,172 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dsyorkd/pi-controller/internal/models"
+	"github.com/dsyorkd/pi-controller/internal/updateplan"
+	pb "github.com/dsyorkd/pi-controller/proto"
+)
+
+type fakeSources struct {
+	nodes    []models.Node
+	inv      map[string]*pb.GetSystemInventoryResponse
+	invErr   map[string]error
+	versions map[string]*pb.PackageVersionsResponse
+	kube     map[string]KubeNodeFact
+	kubeErr  error
+	etcd     map[string]bool
+	etcdErr  map[string]error
+	api      string
+	queries  map[string][][]string
+}
+
+func (f *fakeSources) ClusterNodes(string) ([]models.Node, error) { return f.nodes, nil }
+func (f *fakeSources) Inventory(_ context.Context, n *models.Node) (*pb.GetSystemInventoryResponse, error) {
+	if err := f.invErr[n.Name]; err != nil {
+		return nil, err
+	}
+	return f.inv[n.Name], nil
+}
+func (f *fakeSources) PackageVersions(_ context.Context, n *models.Node, names []string) (*pb.PackageVersionsResponse, error) {
+	if f.queries == nil {
+		f.queries = map[string][][]string{}
+	}
+	f.queries[n.Name] = append(f.queries[n.Name], names)
+	return f.versions[n.Name], nil
+}
+func (f *fakeSources) KubeNodes(context.Context, string) (map[string]KubeNodeFact, error) {
+	return f.kube, f.kubeErr
+}
+func (f *fakeSources) EtcdHealthy(_ context.Context, n *models.Node) (bool, error) {
+	return f.etcd[n.Name], f.etcdErr[n.Name]
+}
+func (f *fakeSources) ServesAPI(n *models.Node) bool { return n.Name == f.api }
+
+func upd(names ...string) []*pb.PackageUpdateInfo {
+	var out []*pb.PackageUpdateInfo
+	for _, n := range names {
+		out = append(out, &pb.PackageUpdateInfo{Name: n, CurrentVersion: "1", NewVersion: "2"})
+	}
+	return out
+}
+
+func TestGatherUpdateFacts(t *testing.T) {
+	src := &fakeSources{
+		nodes: []models.Node{
+			{Name: "s1", Role: models.NodeRoleMaster, Architecture: "arm64"},
+			{Name: "w1", Role: models.NodeRoleWorker},
+			{Name: "w2", Role: models.NodeRoleWorker},
+		},
+		inv: map[string]*pb.GetSystemInventoryResponse{
+			"s1": {PackageManager: "apt", Updates: upd("linux-image-6", "curl")},
+			"w1": {PackageManager: "apt", Architecture: "amd64", Netboot: true, Updates: upd("postgresql-16")},
+			"w2": {PackageManager: "apt", Updates: nil},
+		},
+		versions: map[string]*pb.PackageVersionsResponse{
+			"s1": {RestoreSupported: true, Packages: []*pb.PackageVersionInfo{
+				{Name: "linux-image-6", InstalledVersion: "1", CandidateVersion: "2", KernelOrFirmware: true},
+				{Name: "curl", InstalledVersion: "1", CandidateVersion: "2"},
+				{Name: "linux-firmware", InstalledVersion: "5", CandidateVersion: "5", KernelOrFirmware: true}, // nothing waits
+			}},
+			"w1": {RestoreSupported: false, UnsupportedReason: "no cache", Packages: []*pb.PackageVersionInfo{
+				{Name: "postgresql-16", InstalledVersion: "1", CandidateVersion: "2", MigratesData: true},
+			}},
+			"w2": {RestoreSupported: true},
+		},
+		kube: map[string]KubeNodeFact{
+			"s1": {Ready: true, KubeletVersion: "v1.34.12+k3s1"},
+			"w1": {Ready: true, KubeletVersion: "v1.34.12+k3s1"},
+			"w2": {Ready: false, KubeletVersion: "v1.34.12+k3s1"},
+		},
+		etcd: map[string]bool{"s1": true},
+		api:  "s1",
+	}
+	got, warns, err := GatherUpdateFacts(context.Background(), src, "home")
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+
+	s1, w1, w2 := got[0], got[1], got[2]
+	assert.Equal(t, updateplan.RoleServer, s1.Role)
+	assert.True(t, s1.Ready && s1.EtcdHealthy && s1.ServesAPI && s1.RestorePointOK)
+	assert.True(t, s1.KernelUpdate, "a kernel update waits")
+	assert.Equal(t, 2, s1.OtherUpdates)
+	assert.Equal(t, "v1.34.12+k3s1", s1.K3sVersion)
+	assert.Equal(t, "arm64", s1.Arch)
+	assert.Equal(t, "home", s1.Cluster)
+
+	assert.Equal(t, updateplan.RoleWorker, w1.Role)
+	assert.True(t, w1.Netboot)
+	assert.False(t, w1.RestorePointOK)
+	assert.Equal(t, []string{"postgresql-16"}, w1.DataMigrating)
+	assert.Equal(t, "amd64", w1.Arch, "the agent's architecture fills a gap")
+
+	assert.False(t, w2.Ready, "Kubernetes says not ready")
+	assert.True(t, w2.RestorePointOK)
+	assert.Empty(t, src.queries["w2"][0], "with nothing waiting the question is still asked once, for the restore support")
+
+	joined := ""
+	for _, w := range warns {
+		joined += w + "\n"
+	}
+	assert.Contains(t, joined, "no restore point is possible (no cache)")
+	assert.Contains(t, joined, "security updates is not reported")
+}
+
+func TestGatherHoldsNodesItCannotRead(t *testing.T) {
+	src := &fakeSources{
+		nodes: []models.Node{{Name: "s1", Role: models.NodeRoleMaster}, {Name: "w1"}, {Name: "w2"}},
+		inv: map[string]*pb.GetSystemInventoryResponse{
+			"s1": {PackageManager: "apt"}, "w2": {PackageManager: "apt"},
+		},
+		invErr:   map[string]error{"w1": errors.New("connection refused")},
+		versions: map[string]*pb.PackageVersionsResponse{"s1": {RestoreSupported: true}, "w2": {RestoreSupported: true}},
+		kube:     map[string]KubeNodeFact{"s1": {Ready: true}, "w1": {Ready: true}},
+		etcdErr:  map[string]error{"s1": errors.New("timeout")},
+	}
+	got, warns, err := GatherUpdateFacts(context.Background(), src, "home")
+	require.NoError(t, err)
+	assert.False(t, got[0].Ready, "etcd unreadable")
+	assert.False(t, got[1].Ready, "agent did not answer, though Kubernetes says Ready")
+	assert.False(t, got[2].Ready, "Kubernetes does not list it")
+	assert.GreaterOrEqual(t, len(warns), 3)
+
+	// nothing counts as ready when Kubernetes cannot be read
+	src2 := &fakeSources{nodes: []models.Node{{Name: "w1"}}, kubeErr: errors.New("no route"),
+		inv: map[string]*pb.GetSystemInventoryResponse{"w1": {}}}
+	got, warns, err = GatherUpdateFacts(context.Background(), src2, "home")
+	require.NoError(t, err)
+	assert.False(t, got[0].Ready)
+	assert.Contains(t, warns[0], "Kubernetes could not be read")
+}
+
+func TestGatherAsksAboutPackagesInChunks(t *testing.T) {
+	var names []string
+	for i := 0; i < 120; i++ {
+		names = append(names, "pkg"+string(rune('a'+i%26))+string(rune('a'+i/26)))
+	}
+	src := &fakeSources{
+		nodes:    []models.Node{{Name: "w1"}},
+		inv:      map[string]*pb.GetSystemInventoryResponse{"w1": {PackageManager: "apt", Updates: upd(names...)}},
+		versions: map[string]*pb.PackageVersionsResponse{"w1": {RestoreSupported: true}},
+		kube:     map[string]KubeNodeFact{"w1": {Ready: true}},
+	}
+	got, _, err := GatherUpdateFacts(context.Background(), src, "home")
+	require.NoError(t, err)
+	assert.Equal(t, 120, got[0].OtherUpdates)
+	q := src.queries["w1"]
+	require.Len(t, q, 3)
+	assert.Len(t, q[0], 50)
+	assert.Len(t, q[2], 20)
+}
+
+func TestGatherRefusesAnUnknownCluster(t *testing.T) {
+	_, _, err := GatherUpdateFacts(context.Background(), &fakeSources{}, "ghost")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrNotFound))
+}
