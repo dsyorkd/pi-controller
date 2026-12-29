@@ -470,3 +470,31 @@ func TestRestartUnknownWarningIsTrueForANodeThatGetsAKernel(t *testing.T) {
 		t.Fatalf("warnings: %q", w)
 	}
 }
+
+func TestSecurityStepNamesWhatItPullsInAndSaysSo(t *testing.T) {
+	w := n("w1", RoleWorker)
+	w.SecurityUpdates = 1
+	w.SecurityPackages = []string{"openssl", "libssl3"}
+	w.PulledIn = []string{"libssl3"}
+	p := Build([]Node{w}, Options{Scope: ScopeSecurity, MaxUnavailable: 1, AutoReboot: true})
+	if len(p.Batches) != 1 || len(p.Batches[0].Steps) != 1 || strings.Join(p.Batches[0].Steps[0].PackageNames, ",") != "openssl,libssl3" {
+		t.Fatalf("the step takes the pulled-in package too: %+v", p.Batches)
+	}
+	if !strings.Contains(strings.Join(p.Warnings, "\n"), "w1: upgrading its security packages also upgrades 1 package they need (libssl3). They are in the plan and in the restore point.") {
+		t.Fatalf("warnings: %q", p.Warnings)
+	}
+	if got := Build([]Node{w}, Options{Scope: ScopeAll, MaxUnavailable: 1, AutoReboot: true}); strings.Contains(strings.Join(got.Warnings, "\n"), "pulled") || strings.Contains(strings.Join(got.Warnings, "\n"), "they need") {
+		t.Fatalf("all updates takes everything, so there is nothing to say: %q", got.Warnings)
+	}
+}
+
+func TestSecurityStepThatWouldInstallNewPackagesIsRefusedWithTheirNames(t *testing.T) {
+	w := n("w1", RoleWorker)
+	w.SecurityUpdates = 1
+	w.SecurityPackages = []string{"openssl"}
+	w.PulledInInstalls = []string{"libnew1", "libnew2"}
+	p := Build([]Node{w}, Options{Scope: ScopeSecurity, MaxUnavailable: 1, AutoReboot: true})
+	if len(p.Refusals) != 1 || !strings.Contains(p.Refusals[0].Reason, "libnew1, libnew2") || !strings.Contains(p.Refusals[0].Reason, "choose all updates") {
+		t.Fatalf("refusals %+v batches %+v", p.Refusals, p.Batches)
+	}
+}

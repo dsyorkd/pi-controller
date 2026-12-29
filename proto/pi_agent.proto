@@ -602,6 +602,11 @@ message PackagePreview {
   repeated PackageRemoval removals = 2;      // everything the change would remove, including dependants
   repeated string output = 3;                // the dry run's own output, capped
   string refused = 4;                        // why the request would be refused, empty when it can run
+  // For action "upgrade_only": what the upgrade would change besides the named packages. Packages that are installed
+  // and would be upgraded (or removed) are in also_changes; packages that are not installed and would be installed are
+  // in also_installs. A restore point can put back the first kind, not remove the second.
+  repeated string also_changes = 5;
+  repeated string also_installs = 6;
 }
 
 message PackageRemoval {

@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,8 +27,12 @@ type fakeSources struct {
 	etcd     map[string]bool
 	etcdErr  map[string]error
 	api      string
-	queries  map[string][][]string
-	mu       sync.Mutex
+	// preview answers what upgrading the named packages would also change, per node; a node with no entry changes nothing else.
+	preview    map[string]func(names []string) *pb.PackagePreview
+	previewErr map[string]error
+	previews   map[string][][]string
+	queries    map[string][][]string
+	mu         sync.Mutex
 }
 
 func (f *fakeSources) ClusterNodes(string) ([]models.Node, error) { return f.nodes, nil }
@@ -44,6 +50,21 @@ func (f *fakeSources) PackageVersions(_ context.Context, n *models.Node, names [
 	}
 	f.queries[n.Name] = append(f.queries[n.Name], names)
 	return f.versions[n.Name], nil
+}
+func (f *fakeSources) PreviewUpgrade(_ context.Context, n *models.Node, names []string) (*pb.PackagePreview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.previews == nil {
+		f.previews = map[string][][]string{}
+	}
+	f.previews[n.Name] = append(f.previews[n.Name], append([]string(nil), names...))
+	if err := f.previewErr[n.Name]; err != nil {
+		return nil, err
+	}
+	if fn := f.preview[n.Name]; fn != nil {
+		return fn(names), nil
+	}
+	return &pb.PackagePreview{Simulated: true}, nil
 }
 func (f *fakeSources) KubeNodes(context.Context, string) (map[string]KubeNodeFact, error) {
 	return f.kube, f.kubeErr
@@ -248,4 +269,93 @@ func TestGatherBoundsTheKubernetesRead(t *testing.T) {
 	assert.Less(t, time.Since(start), 2*time.Second)
 	assert.False(t, got[0].Ready)
 	assert.Contains(t, warns[0], "Kubernetes could not be read")
+}
+
+func pullInSources() *fakeSources {
+	return &fakeSources{
+		nodes: []models.Node{{Name: "n1", Role: models.NodeRoleWorker}},
+		inv: map[string]*pb.GetSystemInventoryResponse{
+			"n1": {PackageManager: "apt", Restart: &pb.RestartInfo{State: "no"}, Updates: []*pb.PackageUpdateInfo{
+				{Name: "openssl", Security: "security"}, {Name: "libssl3", Security: "other"}, {Name: "libdb", Security: "other"},
+			}},
+		},
+		versions: map[string]*pb.PackageVersionsResponse{"n1": {RestoreSupported: true, Packages: []*pb.PackageVersionInfo{
+			{Name: "openssl", InstalledVersion: "1", CandidateVersion: "2"},
+			{Name: "libssl3", InstalledVersion: "1", CandidateVersion: "2", MigratesData: true},
+			{Name: "libdb", InstalledVersion: "1", CandidateVersion: "2"},
+		}}},
+		kube: map[string]KubeNodeFact{"n1": {Ready: true}},
+	}
+}
+
+func TestSecurityPackagesPullInWhatTheyNeedAndKeepAskingUntilNothingNewComes(t *testing.T) {
+	src := pullInSources()
+	src.preview = map[string]func([]string) *pb.PackagePreview{"n1": func(names []string) *pb.PackagePreview {
+		has := map[string]bool{}
+		for _, n := range names {
+			has[n] = true
+		}
+		p := &pb.PackagePreview{Simulated: true}
+		if !has["libssl3"] {
+			p.AlsoChanges = append(p.AlsoChanges, "libssl3")
+		} else if !has["libdb"] { // libssl3 needs libdb: found only on the second look
+			p.AlsoChanges = append(p.AlsoChanges, "libdb")
+		}
+		return p
+	}}
+	got, warns, err := GatherUpdateFacts(context.Background(), src, "home")
+	require.NoError(t, err)
+	for _, w := range warns {
+		assert.NotContains(t, w, "n1:", "nothing is wrong with the node")
+	}
+	n := got[0]
+	assert.Equal(t, []string{"openssl", "libssl3", "libdb"}, n.SecurityPackages)
+	assert.Equal(t, []string{"libssl3", "libdb"}, n.PulledIn)
+	assert.Empty(t, n.PulledInInstalls)
+	assert.Equal(t, 1, n.SecurityUpdates, "the count is still what the node called security")
+	assert.Equal(t, []string{"libssl3"}, n.SecurityDataMigrating, "a pulled-in package that migrates data counts as part of the security step")
+	assert.True(t, n.Ready)
+	assert.Len(t, src.previews["n1"], 3, "asked again after each addition, and once more to see nothing new")
+}
+
+func TestSecurityPackagesThatWouldInstallNewPackagesAreNoted(t *testing.T) {
+	src := pullInSources()
+	src.preview = map[string]func([]string) *pb.PackagePreview{"n1": func([]string) *pb.PackagePreview {
+		return &pb.PackagePreview{Simulated: true, AlsoInstalls: []string{"libnew1"}}
+	}}
+	got, _, err := GatherUpdateFacts(context.Background(), src, "home")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"libnew1"}, got[0].PulledInInstalls)
+	assert.Equal(t, []string{"openssl"}, got[0].SecurityPackages)
+}
+
+func TestANodeWhoseUpgradeCannotBeReadOrWouldBeRefusedIsHeld(t *testing.T) {
+	src := pullInSources()
+	src.previewErr = map[string]error{"n1": errors.New("agent too old")}
+	got, warns, err := GatherUpdateFacts(context.Background(), src, "home")
+	require.NoError(t, err)
+	assert.False(t, got[0].Ready)
+	assert.Contains(t, strings.Join(warns, "\n"), "n1: what upgrading its security packages would also change could not be read")
+
+	src = pullInSources()
+	src.preview = map[string]func([]string) *pb.PackagePreview{"n1": func([]string) *pb.PackagePreview {
+		return &pb.PackagePreview{Simulated: true, Refused: "this upgrade would remove libfoo"}
+	}}
+	got, warns, err = GatherUpdateFacts(context.Background(), src, "home")
+	require.NoError(t, err)
+	assert.False(t, got[0].Ready)
+	assert.Contains(t, strings.Join(warns, "\n"), "would be refused: this upgrade would remove libfoo")
+}
+
+func TestAnUpgradeThatKeepsPullingInMoreHoldsTheNode(t *testing.T) {
+	src := pullInSources()
+	i := 0
+	src.preview = map[string]func([]string) *pb.PackagePreview{"n1": func([]string) *pb.PackagePreview {
+		i++
+		return &pb.PackagePreview{Simulated: true, AlsoChanges: []string{fmt.Sprintf("dep%d", i)}}
+	}}
+	got, warns, err := GatherUpdateFacts(context.Background(), src, "home")
+	require.NoError(t, err)
+	assert.False(t, got[0].Ready)
+	assert.Contains(t, strings.Join(warns, "\n"), "keeps pulling in more packages")
 }

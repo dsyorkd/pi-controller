@@ -972,3 +972,46 @@ func TestUpgradeOnlyRefusesANameThatIsNotInstalled(t *testing.T) {
 	assert.Equal(t, codes.FailedPrecondition, code(err))
 	assert.Contains(t, err.Error(), "typo-pkg is not installed")
 }
+
+func TestPreviewOfAnUpgradeSplitsWhatElseChangesIntoInstalledAndNew(t *testing.T) {
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { return 0, nil })
+	e := aptEnv(t)
+	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "dpkg-query" {
+			return []byte("openssl\t3.0\tarm64\tii \nlibssl3\t3.0\tarm64\tii \n"), nil
+		}
+		return []byte("Inst openssl [3.1] (3.0 repo [arm64])\nInst libssl3 [3.1] (3.0 repo [arm64])\nInst libnew1 (1.0 repo [arm64])\nConf openssl (3.0 repo [arm64])\n"), nil
+	}
+	res, err := j.preview(context.Background(), e, "upgrade_only", []string{"openssl"})
+	require.NoError(t, err)
+	assert.Empty(t, res.Refused)
+	assert.Equal(t, []string{"libssl3"}, res.AlsoChanges, "installed: a restore point can put it back")
+	assert.Equal(t, []string{"libnew1"}, res.AlsoInstalls, "new: a restore point cannot take it away")
+
+	// naming the pulled-in package too leaves only the new one
+	res, err = j.preview(context.Background(), e, "upgrade_only", []string{"openssl", "libssl3"})
+	require.NoError(t, err)
+	assert.Empty(t, res.AlsoChanges)
+	assert.Equal(t, []string{"libnew1"}, res.AlsoInstalls)
+}
+
+func TestPreviewOfAnUpgradeRefusesWhatItCannotPutBackOrRead(t *testing.T) {
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { return 0, nil })
+	e := aptEnv(t)
+	e.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "dpkg-query" {
+			return []byte("openssl\t3.0\tarm64\tii \n"), nil
+		}
+		return []byte("Inst openssl [3.1] (3.0 repo [arm64])\nRemv libold [1.0]\n"), nil
+	}
+	res, err := j.preview(context.Background(), e, "upgrade_only", []string{"openssl"})
+	require.NoError(t, err)
+	assert.Contains(t, res.Refused, "would remove libold")
+
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("Skipping typo, it is not installed and only upgrades are requested.\n"), nil
+	}
+	res, err = j.preview(context.Background(), e, "upgrade_only", []string{"typo"})
+	require.NoError(t, err)
+	assert.Contains(t, res.Refused, "typo is not installed")
+}
