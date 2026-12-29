@@ -308,7 +308,12 @@ func (s *NodeSystemService) holdNeedsConfirm(ctx context.Context, p *pb.RestoreP
 	case s.rollouts == nil:
 		return fmt.Sprintf("%s is held by rollout %s, and whether that rollout is still running could not be checked", p.Ref, id)
 	}
-	if active, _ := s.rollouts.RolloutActive(ctx, id); active {
+	active, known := s.rollouts.RolloutActive(ctx, id)
+	switch {
+	case !known:
+		// No record, or one that could not be read: it may still be needed, so the person decides.
+		return fmt.Sprintf("%s is held by rollout %s, and whether that rollout is still running could not be checked", p.Ref, id)
+	case active:
 		return fmt.Sprintf("%s is held by rollout %s, which is still running or paused and may need it to go back", p.Ref, id)
 	}
 	return ""
