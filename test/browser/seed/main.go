@@ -41,18 +41,23 @@ func run() error {
 	}
 	defer func() { _ = db.Close() }()
 
-	cluster := &models.Cluster{Name: *name, Status: models.ClusterStatusActive, KubeConfig: base64.StdEncoding.EncodeToString(raw), MasterEndpoint: *endpoint}
+	return seedCluster(db, *name, *endpoint, *node, raw)
+}
+
+// seedCluster writes the cluster row and puts the joined node in it as its server.
+func seedCluster(db *storage.Database, clusterName, endpoint, node string, kubeconfig []byte) error {
+	cluster := &models.Cluster{Name: clusterName, Status: models.ClusterStatusActive, KubeConfig: base64.StdEncoding.EncodeToString(kubeconfig), MasterEndpoint: endpoint}
 	if err := db.DB().Create(cluster).Error; err != nil {
 		return fmt.Errorf("create cluster: %w", err)
 	}
-	res := db.DB().Model(&models.Node{}).Where("name = ?", *node).Updates(map[string]any{
-		"cluster_id": cluster.ID, "role": models.NodeRoleMaster, "status": models.NodeStatusReady, "node_name": *node,
+	res := db.DB().Model(&models.Node{}).Where("name = ?", node).Updates(map[string]any{
+		"cluster_id": cluster.ID, "role": models.NodeRoleMaster, "status": models.NodeStatusReady, "node_name": node,
 	})
 	if res.Error != nil {
 		return fmt.Errorf("put the node in the cluster: %w", res.Error)
 	}
 	if res.RowsAffected != 1 {
-		return fmt.Errorf("node %q not found (rows changed: %d)", *node, res.RowsAffected)
+		return fmt.Errorf("node %q not found (rows changed: %d)", node, res.RowsAffected)
 	}
 	return nil
 }
