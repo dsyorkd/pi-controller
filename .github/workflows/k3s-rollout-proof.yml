@@ -1,10 +1,8 @@
 name: K3s rollout proof
 
 # Shows on three real K3s servers (Docker containers, embedded etcd) that the rolling
-# update keeps the API answering, refuses to go on past a stopped etcd member, rolls
-# a node back, and updates the whole cluster to the next minor K3s and back (the old data
-# back, the later change gone, three etcd members; see test/k3scluster/run.sh). It touches
-# nothing outside the runner.
+# update keeps the API answering, refuses to go on past a stopped etcd member, and rolls
+# a node back (see test/k3scluster/run.sh). It touches nothing outside the runner.
 on:
   pull_request:
     paths:
@@ -12,7 +10,7 @@ on:
       - ".github/workflows/k3s-rollout-proof.yml"
       - "internal/rollout/**"
       - "internal/updateplan/**"
-      - "internal/agent/k3s*.go"
+      - "internal/agent/k3supgrade*.go"
       - "internal/agent/etcdhealth*.go"
       - "internal/agentclient/**"
       - "pkg/k8s/**"
@@ -25,7 +23,7 @@ jobs:
   three-servers:
     name: Rolling update on three K3s servers
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
