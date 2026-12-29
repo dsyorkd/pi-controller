@@ -13,8 +13,12 @@ import (
 // KubeOps is the part of the Kubernetes client the rollout needs.
 // *k8s.Client satisfies it.
 type KubeOps interface {
-	CordonNode(ctx context.Context, nodeName string) error
-	UncordonNode(ctx context.Context, nodeName string) error
+	// CordonForRollout leaves an already cordoned node alone and marks one it
+	// cordons itself; UncordonForRollout only undoes its own mark.
+	CordonForRollout(ctx context.Context, nodeName, owner string) error
+	UncordonForRollout(ctx context.Context, nodeName, owner string) error
+	// EtcdHealthy errors unless etcd answers (unknown counts as not healthy).
+	EtcdHealthy(ctx context.Context) error
 	DrainNode(ctx context.Context, nodeName string) error
 	NodeNotReady(ctx context.Context, nodeName string) (bool, error)
 	ListServerNodes(ctx context.Context) ([]k8s.ServerNode, error)
@@ -23,7 +27,9 @@ type KubeOps interface {
 // Kube does the Kubernetes side of the rollout Cluster interface. The Kubernetes
 // node name is the node's name.
 type Kube struct {
-	Ops          KubeOps
+	Ops KubeOps
+	// Owner is the rollout's id; it marks the nodes this rollout cordoned.
+	Owner        string
 	Poll         time.Duration
 	ReadyTimeout time.Duration
 	// StableReads is how many reads in a row must show Ready (default 2), so a
@@ -31,12 +37,14 @@ type Kube struct {
 	StableReads int
 }
 
-// Cordon marks the node unschedulable.
-func (k *Kube) Cordon(ctx context.Context, node string) error { return k.Ops.CordonNode(ctx, node) }
+// Cordon marks the node unschedulable. A node someone else cordoned is left as it is.
+func (k *Kube) Cordon(ctx context.Context, node string) error {
+	return k.Ops.CordonForRollout(ctx, node, k.Owner)
+}
 
-// Uncordon makes the node schedulable again.
+// Uncordon makes the node schedulable again, but only if this rollout cordoned it.
 func (k *Kube) Uncordon(ctx context.Context, node string) error {
-	return k.Ops.UncordonNode(ctx, node)
+	return k.Ops.UncordonForRollout(ctx, node, k.Owner)
 }
 
 // Drain evicts what should go, respecting disruption budgets.
@@ -76,8 +84,12 @@ func (k *Kube) WaitReady(ctx context.Context, node string) error {
 	}
 }
 
-// ServersHealthy errors unless every server other than except is Ready.
+// ServersHealthy errors unless etcd answers and every server other than except is
+// Ready. Anything unknown counts as not healthy.
 func (k *Kube) ServersHealthy(ctx context.Context, except string) error {
+	if err := k.Ops.EtcdHealthy(ctx); err != nil {
+		return err
+	}
 	servers, err := k.Ops.ListServerNodes(ctx)
 	if err != nil {
 		return fmt.Errorf("cannot read the servers: %w", err)

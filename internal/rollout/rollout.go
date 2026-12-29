@@ -277,7 +277,7 @@ func (e *Engine) pause(ctx context.Context, r *Rollout, ns *NodeState, err error
 	save := context.WithoutCancel(ctx)
 	ns.Err = err.Error()
 	r.Status = StatusPaused
-	r.Message = fmt.Sprintf("%s: %v", ns.Step.Node, err)
+	r.Message = fmt.Sprintf("%s: %v. The node stays cordoned and in upgrade mode until you resume, skip, roll back or abort.", ns.Step.Node, err)
 	var ge gateError
 	if ctx.Err() == nil && errors.As(err, &ge) && e.AutoRollbackFailing &&
 		ns.Changed && ns.Restore != nil && !ns.Step.Irreversible {

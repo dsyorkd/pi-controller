@@ -154,11 +154,13 @@ type fakeKube struct {
 	n        atomic.Int32
 	servers  []k8s.ServerNode
 	listErr  error
+	etcdErr  error
 }
 
-func (k *fakeKube) CordonNode(context.Context, string) error   { return nil }
-func (k *fakeKube) UncordonNode(context.Context, string) error { return nil }
-func (k *fakeKube) DrainNode(context.Context, string) error    { return nil }
+func (k *fakeKube) CordonForRollout(context.Context, string, string) error   { return nil }
+func (k *fakeKube) UncordonForRollout(context.Context, string, string) error { return nil }
+func (k *fakeKube) EtcdHealthy(context.Context) error                        { return k.etcdErr }
+func (k *fakeKube) DrainNode(context.Context, string) error                  { return nil }
 func (k *fakeKube) NodeNotReady(context.Context, string) (bool, error) {
 	i := int(k.n.Add(1)) - 1
 	if i < len(k.notReady) {
@@ -199,6 +201,9 @@ func TestServersHealthy(t *testing.T) {
 	if err := k.ServersHealthy(context.Background(), "s2"); err != nil {
 		t.Fatalf("the node under change is excluded: %v", err)
 	}
+	if err := (&Kube{Ops: &fakeKube{servers: servers[:1], etcdErr: errors.New("etcd unknown")}}).ServersHealthy(context.Background(), ""); err == nil {
+		t.Fatal("a Ready server with an unhealthy or unknown etcd must not count as healthy")
+	}
 	if err := (&Kube{Ops: &fakeKube{}}).ServersHealthy(context.Background(), ""); err == nil {
 		t.Fatal("no servers must not count as healthy")
 	}
@@ -212,3 +217,140 @@ var (
 	_ KubeOps      = (*k8s.Client)(nil)
 	_ PackageAgent = (*agentclient.Client)(nil)
 )
+
+// The adapter passes the rollout id, so a node cordoned by someone else is not ours.
+type ownerKube struct {
+	fakeKube
+	cordoned, uncordoned []string
+}
+
+func (k *ownerKube) CordonForRollout(_ context.Context, n, o string) error {
+	k.cordoned = append(k.cordoned, n+"/"+o)
+	return nil
+}
+func (k *ownerKube) UncordonForRollout(_ context.Context, n, o string) error {
+	k.uncordoned = append(k.uncordoned, n+"/"+o)
+	return nil
+}
+
+func TestCordonAndUncordonCarryTheRolloutID(t *testing.T) {
+	o := &ownerKube{}
+	k := &Kube{Ops: o, Owner: "r7"}
+	if err := k.Cordon(context.Background(), "w1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Uncordon(context.Background(), "w1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(o.cordoned) != 1 || o.cordoned[0] != "w1/r7" || len(o.uncordoned) != 1 || o.uncordoned[0] != "w1/r7" {
+		t.Fatalf("%v %v", o.cordoned, o.uncordoned)
+	}
+}
+
+// stateKube models the Kubernetes node state with the semantics of
+// k8s.Client.CordonForRollout / UncordonForRollout (tested in pkg/k8s).
+type stateKube struct {
+	fakeKube
+	unsched map[string]bool
+	mark    map[string]string
+}
+
+func (k *stateKube) CordonForRollout(_ context.Context, n, o string) error {
+	if k.unsched[n] {
+		return nil
+	}
+	k.unsched[n], k.mark[n] = true, o
+	return nil
+}
+func (k *stateKube) UncordonForRollout(_ context.Context, n, o string) error {
+	if k.mark[n] == o {
+		k.unsched[n] = false
+		delete(k.mark, n)
+	}
+	return nil
+}
+
+// nopNode and nopMaint satisfy the rest of the engine's interfaces.
+type nopNode struct{ failPkgs bool }
+
+func (nopNode) SaveRestorePoint(context.Context, string, string, updateplan.Step) (*rollout.RestorePoint, error) {
+	return &rollout.RestorePoint{Ref: "rp"}, nil
+}
+func (n nopNode) UpgradePackages(context.Context, string) error {
+	if n.failPkgs {
+		return errors.New("boom")
+	}
+	return nil
+}
+func (nopNode) UpgradeK3s(context.Context, string) error                              { return nil }
+func (nopNode) Reboot(context.Context, string) error                                  { return nil }
+func (nopNode) WaitAgent(context.Context, string) error                               { return nil }
+func (nopNode) RollbackPackages(context.Context, string, *rollout.RestorePoint) error { return nil }
+func (nopNode) RollbackK3s(context.Context, string, *rollout.RestorePoint) error      { return nil }
+
+type nopMaint struct{}
+
+func (nopMaint) Start(string) error { return nil }
+func (nopMaint) End(string) error   { return nil }
+
+type memRollouts struct{ r *rollout.Rollout }
+
+func (m *memRollouts) Save(r *rollout.Rollout) error {
+	c := *r
+	c.Nodes = append([]rollout.NodeState(nil), r.Nodes...)
+	m.r = &c
+	return nil
+}
+func (m *memRollouts) Load(string) (*rollout.Rollout, error) {
+	c := *m.r
+	c.Nodes = append([]rollout.NodeState(nil), m.r.Nodes...)
+	return &c, nil
+}
+
+// A node someone cordoned on purpose stays cordoned after a run, a skip and a
+// rollback; a node the rollout cordoned is schedulable again, with the mark gone.
+func TestAlreadyCordonedNodeStaysCordoned(t *testing.T) {
+	servers := []k8s.ServerNode{{Name: "s1", Ready: true}}
+	build := func(failPkgs bool) (*rollout.Engine, *stateKube, *memRollouts) {
+		sk := &stateKube{fakeKube: fakeKube{servers: servers}, unsched: map[string]bool{"held": true}, mark: map[string]string{}}
+		store := &memRollouts{}
+		plan := updateplan.Plan{Batches: []updateplan.Batch{
+			{Steps: []updateplan.Step{{Node: "held", Packages: true}}},
+			{Steps: []updateplan.Step{{Node: "free", Packages: true}}},
+		}}
+		r, err := rollout.New("r1", "lab", plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = store.Save(r)
+		e := &rollout.Engine{Cluster: &Kube{Ops: sk, Owner: "r1", Poll: time.Millisecond}, Node: nopNode{failPkgs: failPkgs}, Maint: nopMaint{}, Store: store,
+			Sleep: func(context.Context, time.Duration) {}}
+		return e, sk, store
+	}
+	// a full run
+	e, sk, _ := build(false)
+	if err := e.Run(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if !sk.unsched["held"] || sk.unsched["free"] || len(sk.mark) != 0 {
+		t.Fatalf("after a run: %v %v", sk.unsched, sk.mark)
+	}
+	// a failure on the cordoned node, then a skip
+	e, sk, _ = build(true)
+	_ = e.Run(context.Background(), "r1")
+	if err := e.Skip(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if !sk.unsched["held"] {
+		t.Fatalf("a skip uncordoned a node someone else cordoned: %v", sk.unsched)
+	}
+	// a failure, then a rollback of the cordoned node
+	e, sk, _ = build(true)
+	_ = e.Run(context.Background(), "r1")
+	if err := e.Rollback(context.Background(), "r1", "held", false); err != nil {
+		t.Fatal(err)
+	}
+	if !sk.unsched["held"] {
+		t.Fatalf("a rollback uncordoned a node someone else cordoned: %v", sk.unsched)
+	}
+}
