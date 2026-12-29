@@ -575,3 +575,13 @@ func TestRunRefusesNodeWithUnfinishedRollback(t *testing.T) {
 		t.Fatalf("after the skip the rollout finishes: %v", err)
 	}
 }
+
+func TestPausedMessageSaysTheNodeStaysCordoned(t *testing.T) {
+	e, f, st := setupSteps(t, updateplan.Step{Node: "w1", Packages: true})
+	f.failOn = "pkgs w1"
+	_ = e.Run(context.Background(), "r1")
+	r, _ := st.Load("r1")
+	if !strings.Contains(r.Message, "stays cordoned") {
+		t.Fatalf("message %q", r.Message)
+	}
+}
