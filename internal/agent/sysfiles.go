@@ -442,8 +442,8 @@ func readFile(ctx context.Context, e sysEnv, req *pb.ReadFileRequest) (*pb.ReadF
 
 // fileHarmlessPlaces are folders whose files no part of the system runs as root or reads at start-up: a mistake there
 // costs only that file. Everything else on the node is treated as critical, because a list of dangerous places always
-// misses one (cron.d, ld.so.preload, profile.d, rc.local, polkit, udev, modprobe.d, apt hooks, dispatcher scripts ...).
-var fileHarmlessPlaces = []string{"/home/", "/srv/", "/opt/", "/mnt/", "/media/", "/tmp/", "/var/tmp/"}
+// misses one (/opt, where root services often run programs from; cron.d, ld.so.preload, profile.d, rc.local, polkit, udev, modprobe.d, apt hooks, dispatcher scripts ...).
+var fileHarmlessPlaces = []string{"/home/", "/srv/", "/mnt/", "/media/", "/tmp/", "/var/tmp/"}
 
 // fileShellStartup are the files in a home folder that the person's shell runs at login; they are not harmless.
 var fileShellStartup = map[string]bool{".bashrc": true, ".profile": true, ".bash_profile": true, ".bash_login": true, ".bash_logout": true, ".zshrc": true, ".zprofile": true, ".zshenv": true, ".zlogin": true, ".pam_environment": true, ".xprofile": true, ".xinitrc": true}

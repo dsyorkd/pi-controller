@@ -256,8 +256,9 @@ func (fileChange) apply(ctx context.Context, e sysEnv, c *pb.SystemChange, s *st
 	if err := s.writeFileOwned(st.resolved, []byte(w.text), st.mode, st.exists, st.uid, st.gid); err != nil {
 		return err
 	}
-	if e.has("restorecon") {
-		// Best effort: a node without SELinux labels, or a label the tool cannot set, does not undo a saved file.
+	if !st.exists && e.has("restorecon") {
+		// A new file gets the label its place expects. Best effort: a node without SELinux labels does not undo a
+		// saved file. An existing file got its old label back inside writeFileOwned.
 		_, _ = e.run(ctx, "restorecon", "-F", e.fs.path(st.resolved))
 	}
 	return nil
@@ -299,10 +300,49 @@ func (s *stepper) writeFileOwned(p string, data []byte, mode os.FileMode, existe
 			return err
 		}
 		step.Content, step.Mode, step.Uid, step.Gid, step.Chown = old, uint32(mode), uid, gid, true
+		step.Label = readLabel(full)
 	}
 	s.rec.Undo = append(s.rec.Undo, step)
 	s.save()
-	return atomicWriteOwned(full, data, mode, existed, int(uid), int(gid))
+	if err := atomicWriteOwned(full, data, mode, existed, int(uid), int(gid)); err != nil {
+		return err
+	}
+	if step.Label != "" {
+		// The new file is a new inode with the default label: put the old one back, so a label set on purpose stays.
+		if err := syscall.Setxattr(full, selinuxAttr, []byte(step.Label), 0); err != nil {
+			return fmt.Errorf("the SELinux label of %s could not be kept: %w", p, err)
+		}
+	}
+	return nil
+}
+
+const selinuxAttr = "security.selinux"
+
+// readLabel is the SELinux label of a file, or "" when it has none or the file system has no labels.
+func readLabel(full string) string {
+	buf := make([]byte, 256)
+	n, err := syscall.Getxattr(full, selinuxAttr, buf)
+	if err != nil || n <= 0 {
+		return ""
+	}
+	return strings.TrimRight(string(buf[:n]), "\x00")
+}
+
+// putBackLabel gives a file put back by a roll back the label it had. Only when none was saved is restorecon
+// used, because it would reset a label someone set on purpose. It returns a note when it could not.
+func putBackLabel(ctx context.Context, e sysEnv, full string, u undoStep) string {
+	if u.Label != "" {
+		if err := syscall.Setxattr(full, selinuxAttr, []byte(u.Label), 0); err != nil {
+			return fmt.Sprintf("%s was put back, but its SELinux label could not be set: %v", u.Path, err)
+		}
+		return ""
+	}
+	if e.has("restorecon") {
+		if out, err := e.run(ctx, "restorecon", "-F", full); err != nil {
+			return fmt.Sprintf("%s was put back, but restorecon could not set its SELinux label: %s", u.Path, firstLine(string(out), err))
+		}
+	}
+	return ""
 }
 
 // fileExtraAttr is the name of an extended attribute (an ACL, a capability, a user attribute) that a save would lose,

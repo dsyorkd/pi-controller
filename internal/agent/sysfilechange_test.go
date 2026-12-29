@@ -248,10 +248,10 @@ func TestABadSaveRequestIsRejectedBeforeAnythingIsLooked(t *testing.T) {
 }
 
 func TestEverySystemFileNeedsTheWarningExceptThoseInHarmlessPlaces(t *testing.T) {
-	for _, p := range []string{"/etc/cron.d/job", "/etc/crontab", "/etc/ld.so.preload", "/etc/profile.d/x.sh", "/etc/bash.bashrc", "/etc/rc.local", "/etc/init.d/x", "/usr/lib/systemd/system/x.service", "/etc/polkit-1/rules.d/x.rules", "/etc/udev/rules.d/x.rules", "/etc/modprobe.d/x.conf", "/etc/apt/apt.conf.d/x", "/etc/NetworkManager/dispatcher.d/x", "/usr/local/bin/x", "/etc/hostname", "/root/.bashrc", "/home/pi/.bashrc", "/home/pi/.profile", "/home/pi/.ssh/authorized_keys"} {
+	for _, p := range []string{"/etc/cron.d/job", "/etc/crontab", "/etc/ld.so.preload", "/etc/profile.d/x.sh", "/etc/bash.bashrc", "/etc/rc.local", "/etc/init.d/x", "/usr/lib/systemd/system/x.service", "/etc/polkit-1/rules.d/x.rules", "/etc/udev/rules.d/x.rules", "/etc/modprobe.d/x.conf", "/etc/apt/apt.conf.d/x", "/etc/NetworkManager/dispatcher.d/x", "/usr/local/bin/x", "/etc/hostname", "/opt/x/run.sh", "/opt/app/config.yaml", "/root/.bashrc", "/home/pi/.bashrc", "/home/pi/.profile", "/home/pi/.ssh/authorized_keys"} {
 		assert.True(t, fileCritical(p), p)
 	}
-	for _, p := range []string{"/srv/notes.txt", "/home/pi/notes.txt", "/opt/app/config.yaml", "/mnt/data/x.txt", "/tmp/x", "/var/tmp/x"} {
+	for _, p := range []string{"/srv/notes.txt", "/home/pi/notes.txt", "/mnt/data/x.txt", "/tmp/x", "/var/tmp/x"} {
 		assert.False(t, fileCritical(p), p)
 	}
 }
@@ -286,11 +286,27 @@ func TestAFileWithAnAccessListOrExtendedAttributeIsNotEditedBecauseSavingWouldDr
 	assert.Contains(t, st.refused, "extended attribute")
 }
 
-func TestARolledBackFileGetsItsSELinuxLabelBack(t *testing.T) {
+func TestARolledBackFileGetsItsOwnOldLabelBackAndRestoreconOnlyWhenNoneWasSaved(t *testing.T) {
 	ce := newChangeEnv(t, "restorecon")
 	writeFile(t, ce.fs.root, "srv/notes.txt", "a\n")
-	rec := &changeRecord{ID: "x", Undo: []undoStep{{Op: "file", Path: "/srv/notes.txt", Content: []byte("a\n"), Mode: 0o644, Chown: true, Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}}}
-	_, err := revert(context.Background(), ce.sysEnv, rec)
+	full := filepath.Join(ce.fs.root, "srv/notes.txt")
+	step := func(label string) *changeRecord {
+		return &changeRecord{ID: "x", Undo: []undoStep{{Op: "file", Path: "/srv/notes.txt", Content: []byte("a\n"), Mode: 0o644, Chown: true, Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid()), Label: label}}}
+	}
+	// no label was saved: restorecon is the fallback
+	_, err := revert(context.Background(), ce.sysEnv, step(""))
 	require.NoError(t, err)
-	assert.Contains(t, ce.commands(), "restorecon -F "+filepath.Join(ce.fs.root, "srv/notes.txt"))
+	assert.Contains(t, ce.commands(), "restorecon -F "+full)
+	// a label was saved: it is set, and restorecon is not run
+	ce.mu.Lock()
+	ce.cmds = nil
+	ce.mu.Unlock()
+	notes, err := revert(context.Background(), ce.sysEnv, step("system_u:object_r:etc_t:s0"))
+	require.NoError(t, err)
+	assert.NotContains(t, strings.Join(ce.commands(), "\n"), "restorecon")
+	if got := readLabel(full); got != "" {
+		assert.Equal(t, "system_u:object_r:etc_t:s0", got)
+	} else {
+		assert.Contains(t, strings.Join(notes, " "), "SELinux label could not be set", "a file system without labels says so")
+	}
 }

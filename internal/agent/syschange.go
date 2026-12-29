@@ -91,6 +91,7 @@ type undoStep struct {
 	Gid       uint32   `json:"gid,omitempty"`        // keyfile
 	Made      bool     `json:"made,omitempty"`       // keyfile: this change made the .ssh folder
 	Home      string   `json:"home,omitempty"`       // keyfile: the account's home, from which the file is reached without following links
+	Label     string   `json:"label,omitempty"`      // file: the SELinux label the file had, put back as it was (restorecon only when none was saved)
 	Chown     bool     `json:"chown,omitempty"`      // file: put the owner in Uid and Gid back as well (a file written from the editor keeps its owner)
 }
 
@@ -489,11 +490,9 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 				}
 			} else if err := atomicWriteOwned(full, u.Content, os.FileMode(u.Mode), u.Chown, int(u.Uid), int(u.Gid)); err != nil {
 				errs = append(errs, err)
-			} else if u.Chown && e.has("restorecon") {
-				// The put-back file is a new one to the kernel: give it the label its place expects, so SELinux
-				// can stay on. A failure is reported, not hidden.
-				if out, err := e.run(sctx, "restorecon", "-F", full); err != nil {
-					notes = append(notes, fmt.Sprintf("%s was put back, but restorecon could not set its SELinux label: %s", u.Path, firstLine(string(out), err)))
+			} else if u.Chown {
+				if note := putBackLabel(sctx, e, full, u); note != "" {
+					notes = append(notes, note)
 				}
 			}
 		case "sysfs":
