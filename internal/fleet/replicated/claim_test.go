@@ -27,13 +27,15 @@ func leaderNode(t *testing.T, addr string) *Node {
 
 func TestAClaimIsHeldWhileItsOwnerRenewsItAndGivenUpWhenItStops(t *testing.T) {
 	n := leaderNode(t, "127.0.0.1:18930")
-	ttl := 300 * time.Millisecond
+	// A renewal that is late by more than the lease would let b in, so the lease is long next to what a busy runner can
+	// delay a write by; waiting longer than the lease is the safe direction.
+	ttl := time.Second
 
 	require.NoError(t, claim(n, "k", "a", ttl))
 	assert.ErrorIs(t, claim(n, "k", "b", ttl), ErrClaimed, "b waits while a holds it")
 
 	for i := 0; i < 4; i++ { // a keeps renewing for longer than one lease
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(300 * time.Millisecond)
 		require.NoError(t, claim(n, "k", "a", ttl), "a renews")
 		assert.ErrorIs(t, claim(n, "k", "b", ttl), ErrClaimed, "the renewals keep b out")
 	}

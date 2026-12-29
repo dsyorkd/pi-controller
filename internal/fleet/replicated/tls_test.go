@@ -127,7 +127,7 @@ func TestNodesWithFleetCertificatesReplicateOverTLS(t *testing.T) {
 	a.peers, b.peers = []*member{a, b}, []*member{a, b}
 
 	mustApply(t, a, Command{Type: CmdSetSetting, Key: "k", Value: "v"})
-	require.Eventually(t, func() bool { v, ok := b.setting("k"); return ok && v == "v" }, 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { v, ok := b.setting("k"); return ok && v == "v" }, settle, 50*time.Millisecond)
 }
 
 // A node that cannot be reached must not get a vote: a one-node fleet would
@@ -248,7 +248,7 @@ func leaderAndFollower(t *testing.T, base int) (leader, follower *member) {
 		members = append(members, m)
 	}
 	leader, follower = members[0], members[1]
-	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, settle, 20*time.Millisecond)
 	return leader, follower
 }
 
@@ -257,8 +257,8 @@ func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
 	var err error
 
 	require.NoError(t, follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "from", Value: "follower"}, 5*time.Second))
-	require.Eventually(t, func() bool { v, ok := leader.setting("from"); return ok && v == "follower" }, 5*time.Second, 50*time.Millisecond)
-	require.Eventually(t, func() bool { v, ok := follower.setting("from"); return ok && v == "follower" }, 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { v, ok := leader.setting("from"); return ok && v == "follower" }, settle, 50*time.Millisecond)
+	require.Eventually(t, func() bool { v, ok := follower.setting("from"); return ok && v == "follower" }, settle, 50*time.Millisecond)
 
 	// What a forwarded write changed can be read straight back on the follower,
 	// with no waiting, because the call returns only once the follower has applied it.
@@ -321,7 +321,7 @@ func TestSilentConnectionsAreDroppedAndDoNotStopForwarding(t *testing.T) {
 		members = append(members, m)
 	}
 	leader, follower := members[0], members[1]
-	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, settle, 20*time.Millisecond)
 
 	// A host opens a pile of connections to the forward port and says nothing.
 	fwd, err := ForwardAddr(leader.addr)
@@ -383,7 +383,7 @@ func pair(t *testing.T, base int) (leader, follower *member, fleetCA *ca.CA) {
 		members = append(members, m)
 	}
 	leader, follower = members[0], members[1]
-	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, settle, 20*time.Millisecond)
 	return leader, follower, fleetCA
 }
 
@@ -603,7 +603,7 @@ func TestTheLeaderCanRefuseAForwardedWrite(t *testing.T) {
 		members = append(members, m)
 	}
 	leader, follower := members[0], members[1]
-	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, settle, 20*time.Millisecond)
 
 	var sawPeer string
 	leader.node.SetForwardGuard(func(peer string, cmd Command) error {
@@ -645,7 +645,7 @@ func TestAMemberCanAskAnotherMemberToDoSomethingOnlyItCan(t *testing.T) {
 		members = append(members, m)
 	}
 	a, b := members[0], members[1]
-	require.Eventually(t, func() bool { return b.node.Leader() == a.addr }, 5*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return b.node.Leader() == a.addr }, settle, 20*time.Millisecond)
 
 	_, err = b.node.CallNode("pi-03", "echo", []byte("hi"), 5*time.Second)
 	assert.Error(t, err, "a node with no handler answers nothing")

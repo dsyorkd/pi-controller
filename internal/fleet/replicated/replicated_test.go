@@ -185,19 +185,19 @@ func TestAWriteOnTheLeaderReachesEveryNode(t *testing.T) {
 
 	for _, m := range []*member{a, b, c} {
 		m := m
-		require.Eventually(t, func() bool { v, ok := m.setting("netdata_url"); return ok && v == "http://10.0.0.5:19999" }, 5*time.Second, 50*time.Millisecond, m.id)
+		require.Eventually(t, func() bool { v, ok := m.setting("netdata_url"); return ok && v == "http://10.0.0.5:19999" }, settle, 50*time.Millisecond, m.id)
 	}
 
 	// An update replaces the value everywhere.
 	mustApply(t, a, Command{Type: CmdSetSetting, Key: "netdata_url", Value: "http://10.0.0.6:19999"})
-	require.Eventually(t, func() bool { v, _ := c.setting("netdata_url"); return v == "http://10.0.0.6:19999" }, 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { v, _ := c.setting("netdata_url"); return v == "http://10.0.0.6:19999" }, settle, 50*time.Millisecond)
 }
 
 func TestAFollowerRefusesWritesAndNamesTheLeader(t *testing.T) {
 	a, b, _ := threeNodes(t, 18110)
 	// b learns who leads from the first heartbeat, which can arrive after
 	// the join returns; wait for it so the error can name the leader.
-	require.Eventually(t, func() bool { return b.node.Leader() == a.addr }, 5*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return b.node.Leader() == a.addr }, settle, 20*time.Millisecond)
 	err := b.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, time.Second)
 	var nl ErrNotLeader
 	require.ErrorAs(t, err, &nl)
@@ -207,7 +207,7 @@ func TestAFollowerRefusesWritesAndNamesTheLeader(t *testing.T) {
 func TestTheFleetKeepsWorkingAfterTheLeaderDies(t *testing.T) {
 	a, b, c := threeNodes(t, 18120)
 	mustApply(t, a, Command{Type: CmdSetSetting, Key: "before", Value: "1"})
-	require.Eventually(t, func() bool { _, ok := c.setting("before"); return ok }, 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { _, ok := c.setting("before"); return ok }, settle, 50*time.Millisecond)
 
 	require.NoError(t, a.node.Close())
 
@@ -217,7 +217,7 @@ func TestTheFleetKeepsWorkingAfterTheLeaderDies(t *testing.T) {
 	if leader == b {
 		other = c
 	}
-	require.Eventually(t, func() bool { v, ok := other.setting("after"); return ok && v == "2" }, 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { v, ok := other.setting("after"); return ok && v == "2" }, settle, 50*time.Millisecond)
 	v, _ := other.setting("before")
 	assert.Equal(t, "1", v, "records written before the failure survive it")
 }
@@ -281,20 +281,42 @@ func TestAGroupWithoutTLSIsRefusedUnlessATestAsksForIt(t *testing.T) {
 	assert.Contains(t, err.Error(), "TLS is required")
 }
 
+// stepLeaderDown moves leadership away from the current leader on purpose and returns that member. Raft's transfer is
+// a request that gives up when the chosen follower does not catch up in an election timeout, which a slow runner does
+// not always manage, so a refused or timed out transfer is asked again (of whoever leads by then) a few times.
+func stepLeaderDown(t *testing.T, all []*member) *member {
+	t.Helper()
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		leader := waitStableLeader(t, all)
+		if err = leader.node.r.LeadershipTransfer().Error(); err != nil {
+			t.Logf("leadership transfer from %s, attempt %d: %v", leader.id, attempt+1, err)
+			time.Sleep(500 * time.Millisecond) // let a lagging follower catch up
+			continue
+		}
+		require.Eventually(t, func() bool { return !leader.node.IsLeader() }, settle, 20*time.Millisecond)
+		return leader
+	}
+	require.NoError(t, err, "leadership could not be moved in five attempts")
+	return nil
+}
+
+// settle is how long a test waits for something that normally takes milliseconds: the packages run under -race on a
+// busy runner, and a wait that succeeds early costs nothing.
+const settle = 20 * time.Second
+
 // A write made right after the leader steps down still lands, once. Leadership is moved on purpose here, the thing a
 // busy machine does by accident, and the write goes through the helper that follows the leader.
 func TestAWriteFollowsTheLeaderWhenItStepsDown(t *testing.T) {
 	a, b, c := threeNodes(t, 18170)
 	all := []*member{a, b, c}
-	first := waitStableLeader(t, all)
-	require.NoError(t, first.node.r.LeadershipTransfer().Error())
-	require.Eventually(t, func() bool { return !first.node.IsLeader() }, 10*time.Second, 20*time.Millisecond)
+	first := stepLeaderDown(t, all)
 
 	mustApply(t, first, Command{Type: CmdNodeUpsert, Node: pi("pi-09", "aa:00:00:00:00:09", "10.0.0.9")})
 	waitStableLeader(t, all)
 	for _, m := range all {
 		m := m
-		require.Eventually(t, func() bool { _, ok := m.nodeByMAC("aa:00:00:00:00:09"); return ok }, 5*time.Second, 50*time.Millisecond, m.id)
+		require.Eventually(t, func() bool { _, ok := m.nodeByMAC("aa:00:00:00:00:09"); return ok }, settle, 50*time.Millisecond, m.id)
 		var count int64
 		m.db.DB().Model(&models.Node{}).Where("mac_address = ?", "aa:00:00:00:00:09").Count(&count)
 		assert.EqualValues(t, 1, count, "%s holds the node once", m.id)

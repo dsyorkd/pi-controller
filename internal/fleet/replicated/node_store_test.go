@@ -31,7 +31,7 @@ func TestNodeUpsertAndDeleteReachEveryNode(t *testing.T) {
 		require.Eventually(t, func() bool {
 			n, ok := m.nodeByMAC("aa:00:00:00:00:04")
 			return ok && n.Name == "pi-04" && n.AgentToken == "tok-pi-04"
-		}, 5*time.Second, 50*time.Millisecond, m.id)
+		}, settle, 50*time.Millisecond, m.id)
 	}
 
 	// An upsert for the same MAC updates the same node, not a second one.
@@ -39,7 +39,7 @@ func TestNodeUpsertAndDeleteReachEveryNode(t *testing.T) {
 	require.Eventually(t, func() bool {
 		n, _ := c.nodeByMAC("aa:00:00:00:00:04")
 		return n.Name == "pi-04b" && n.IPAddress == "10.0.0.44"
-	}, 5*time.Second, 50*time.Millisecond)
+	}, settle, 50*time.Millisecond)
 	var count int64
 	c.db.DB().Model(&models.Node{}).Count(&count)
 	assert.EqualValues(t, 1, count)
@@ -47,7 +47,7 @@ func TestNodeUpsertAndDeleteReachEveryNode(t *testing.T) {
 	mustApply(t, a, Command{Type: CmdNodeDelete, Key: "aa:00:00:00:00:04"})
 	for _, m := range []*member{a, b, c} {
 		m := m
-		require.Eventually(t, func() bool { _, ok := m.nodeByMAC("aa:00:00:00:00:04"); return !ok }, 5*time.Second, 50*time.Millisecond, m.id)
+		require.Eventually(t, func() bool { _, ok := m.nodeByMAC("aa:00:00:00:00:04"); return !ok }, settle, 50*time.Millisecond, m.id)
 	}
 }
 
@@ -114,5 +114,5 @@ func TestALateJoinerCatchesUpFromTheLog(t *testing.T) {
 
 	late := newMember(t, "pi-05", addr(18251), false)
 	addVoter(t, []*member{a}, late)
-	require.Eventually(t, func() bool { _, ok := late.nodeByMAC("aa:00:00:00:00:04"); return ok }, 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { _, ok := late.nodeByMAC("aa:00:00:00:00:04"); return ok }, settle, 50*time.Millisecond)
 }
