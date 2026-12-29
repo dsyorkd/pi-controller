@@ -87,6 +87,7 @@ const (
 	PiAgentService_GetCIRunner_FullMethodName               = "/pi_agent.PiAgentService/GetCIRunner"
 	PiAgentService_EnableCIRunner_FullMethodName            = "/pi_agent.PiAgentService/EnableCIRunner"
 	PiAgentService_DisableCIRunner_FullMethodName           = "/pi_agent.PiAgentService/DisableCIRunner"
+	PiAgentService_GetEtcdHealth_FullMethodName             = "/pi_agent.PiAgentService/GetEtcdHealth"
 )
 
 // PiAgentServiceClient is the client API for PiAgentService service.
@@ -181,6 +182,9 @@ type PiAgentServiceClient interface {
 	GetCIRunner(ctx context.Context, in *GetCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error)
 	EnableCIRunner(ctx context.Context, in *EnableCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error)
 	DisableCIRunner(ctx context.Context, in *DisableCIRunnerRequest, opts ...grpc.CallOption) (*CIRunnerStatus, error)
+	// Ask this server's own etcd member whether it is healthy and which members it knows. Used before a
+	// rolling update takes the next server down. An answer that cannot be had says so and counts as not healthy.
+	GetEtcdHealth(ctx context.Context, in *GetEtcdHealthRequest, opts ...grpc.CallOption) (*EtcdHealth, error)
 }
 
 type piAgentServiceClient struct {
@@ -880,6 +884,16 @@ func (c *piAgentServiceClient) DisableCIRunner(ctx context.Context, in *DisableC
 	return out, nil
 }
 
+func (c *piAgentServiceClient) GetEtcdHealth(ctx context.Context, in *GetEtcdHealthRequest, opts ...grpc.CallOption) (*EtcdHealth, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EtcdHealth)
+	err := c.cc.Invoke(ctx, PiAgentService_GetEtcdHealth_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PiAgentServiceServer is the server API for PiAgentService service.
 // All implementations must embed UnimplementedPiAgentServiceServer
 // for forward compatibility.
@@ -972,6 +986,9 @@ type PiAgentServiceServer interface {
 	GetCIRunner(context.Context, *GetCIRunnerRequest) (*CIRunnerStatus, error)
 	EnableCIRunner(context.Context, *EnableCIRunnerRequest) (*CIRunnerStatus, error)
 	DisableCIRunner(context.Context, *DisableCIRunnerRequest) (*CIRunnerStatus, error)
+	// Ask this server's own etcd member whether it is healthy and which members it knows. Used before a
+	// rolling update takes the next server down. An answer that cannot be had says so and counts as not healthy.
+	GetEtcdHealth(context.Context, *GetEtcdHealthRequest) (*EtcdHealth, error)
 	mustEmbedUnimplementedPiAgentServiceServer()
 }
 
@@ -1185,6 +1202,9 @@ func (UnimplementedPiAgentServiceServer) EnableCIRunner(context.Context, *Enable
 }
 func (UnimplementedPiAgentServiceServer) DisableCIRunner(context.Context, *DisableCIRunnerRequest) (*CIRunnerStatus, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DisableCIRunner not implemented")
+}
+func (UnimplementedPiAgentServiceServer) GetEtcdHealth(context.Context, *GetEtcdHealthRequest) (*EtcdHealth, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetEtcdHealth not implemented")
 }
 func (UnimplementedPiAgentServiceServer) mustEmbedUnimplementedPiAgentServiceServer() {}
 func (UnimplementedPiAgentServiceServer) testEmbeddedByValue()                        {}
@@ -2424,6 +2444,24 @@ func _PiAgentService_DisableCIRunner_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PiAgentService_GetEtcdHealth_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetEtcdHealthRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PiAgentServiceServer).GetEtcdHealth(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PiAgentService_GetEtcdHealth_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PiAgentServiceServer).GetEtcdHealth(ctx, req.(*GetEtcdHealthRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PiAgentService_ServiceDesc is the grpc.ServiceDesc for PiAgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -2698,6 +2736,10 @@ var PiAgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DisableCIRunner",
 			Handler:    _PiAgentService_DisableCIRunner_Handler,
+		},
+		{
+			MethodName: "GetEtcdHealth",
+			Handler:    _PiAgentService_GetEtcdHealth_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
