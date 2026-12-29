@@ -159,6 +159,34 @@ func TestMinorK3sNeedsYesAndIsMarkedNotUndoable(t *testing.T) {
 	}
 }
 
+func TestK3sSkippingAMinorIsRefusedEvenWithYes(t *testing.T) {
+	o := DefaultOptions()
+	o.AllowMinorK3s = true
+	o.TargetK3s = "v1.36.0+k3s1" // the nodes run 1.34: 1.35 is skipped
+	w := n("w1", RoleWorker)
+	w.SecurityUpdates = 0
+	nodes := []Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}
+	p := Build(nodes, o)
+	if !strings.Contains(refusalFor(p, "s1"), "one minor version at a time") {
+		t.Fatalf("refusals %v", p.Refusals)
+	}
+	for _, b := range p.Batches {
+		for _, st := range b.Steps {
+			if st.K3s {
+				t.Fatalf("K3s planned that skips a minor: %+v", st)
+			}
+		}
+	}
+	o.TargetK3s = "v2.0.0+k3s1"
+	if p := Build(nodes, o); !strings.Contains(refusalFor(p, "s1"), "one minor version at a time") {
+		t.Fatalf("major bump: %v", p.Refusals)
+	}
+	o.TargetK3s = "v1.35.0+k3s1" // the next minor is fine
+	if p := Build(nodes, o); refusalFor(p, "s1") != "" {
+		t.Fatalf("next minor refused: %v", p.Refusals)
+	}
+}
+
 func TestK3sPatchAndDowngrade(t *testing.T) {
 	o := DefaultOptions()
 	o.TargetK3s = "v1.34.3+k3s1"

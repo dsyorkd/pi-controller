@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -141,7 +142,40 @@ func (u *k3sUpgrader) Save(ctx context.Context, id string) (*K3sRestore, error) 
 			return nil, fmt.Errorf("save the restore point: %w", err)
 		}
 	}
+	u.prune(id)
 	return rp, nil
+}
+
+// keepK3sRestorePoints is how many restore points stay on a node, this one included.
+const keepK3sRestorePoints = 2
+
+// prune removes the oldest restore points beyond the newest keepK3sRestorePoints.
+// The one just saved is never removed. Errors are ignored: a point left behind
+// costs disk, not safety.
+func (u *k3sUpgrader) prune(current string) {
+	entries, err := os.ReadDir(u.paths.RestoreDir)
+	if err != nil {
+		return
+	}
+	type pt struct {
+		name string
+		mod  time.Time
+	}
+	var pts []pt
+	for _, e := range entries {
+		if !e.IsDir() || !restoreIDRe.MatchString(e.Name()) || e.Name() == current {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		pts = append(pts, pt{e.Name(), info.ModTime()})
+	}
+	sort.Slice(pts, func(i, j int) bool { return pts[i].mod.After(pts[j].mod) })
+	for i := keepK3sRestorePoints - 1; i < len(pts); i++ {
+		_ = os.RemoveAll(filepath.Join(u.paths.RestoreDir, pts[i].name))
+	}
 }
 
 // existing returns a finished restore point in dir.
@@ -206,6 +240,9 @@ func (u *k3sUpgrader) Upgrade(ctx context.Context, version string) error {
 	if cur, err := u.runningVersion(ctx); err == nil {
 		if cur == version {
 			return nil // already there
+		}
+		if skipsMinorVersion(cur, version) {
+			return fmt.Errorf("K3s %s skips a minor version after the running %s: K3s upgrades one minor at a time", version, cur)
 		}
 		if minorLess(version, cur) {
 			return fmt.Errorf("K3s %s is an older minor version than the running %s: K3s does not support going back, and the datastore may already have changed", version, cur)
@@ -321,6 +358,12 @@ func (u *k3sUpgrader) Rollback(ctx context.Context, id string) error {
 		return fmt.Errorf("put the saved K3s back: %w", err)
 	}
 	return u.restart(ctx)
+}
+
+// skipsMinorVersion is true for a jump of more than one minor, or a new major.
+func skipsMinorVersion(from, to string) bool {
+	a, b := majorMinor(from), majorMinor(to)
+	return b[0] != a[0] && b[0] > a[0] || (b[0] == a[0] && b[1]-a[1] > 1)
 }
 
 // minorLess reports whether a is an older major.minor than b.

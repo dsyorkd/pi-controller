@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // upgradeFake stands in for the machine: a runner that records commands and answers
@@ -284,5 +285,43 @@ func TestK3sBinaryKeepsItsMode(t *testing.T) {
 	must(t, u.Rollback(context.Background(), "r1"))
 	if m := mode(); m != 0o755 {
 		t.Fatalf("after rollback %v", m)
+	}
+}
+
+func TestK3sUpgradeThatSkipsAMinorIsRefused(t *testing.T) {
+	u, f := newUpgradeEnv(t, true, "v1.34.1+k3s1")
+	release(f, "v1.36.0+k3s1", "v1.36.0+k3s1")
+	release(f, "v2.0.0+k3s1", "v2.0.0+k3s1")
+	for _, v := range []string{"v1.36.0+k3s1", "v2.0.0+k3s1"} {
+		if err := u.Upgrade(context.Background(), v); err == nil || !strings.Contains(err.Error(), "minor") {
+			t.Fatalf("%s: %v", v, err)
+		}
+	}
+	if f.ran("restart") {
+		t.Fatal("restarted")
+	}
+	release(f, "v1.35.0+k3s1", "v1.35.0+k3s1")
+	must(t, u.Upgrade(context.Background(), "v1.35.0+k3s1"))
+}
+
+func TestK3sOldRestorePointsAreCleanedUp(t *testing.T) {
+	u, _ := newUpgradeEnv(t, false, "v1.34.1+k3s1")
+	base := time.Now().Add(-time.Hour)
+	for i, id := range []string{"r1", "r2", "r3"} {
+		_, err := u.Save(context.Background(), id)
+		must(t, err)
+		// order them by age: r1 oldest
+		must(t, os.Chtimes(filepath.Join(u.paths.RestoreDir, id), base.Add(time.Duration(i)*time.Minute), base.Add(time.Duration(i)*time.Minute)))
+	}
+	_, err := u.Save(context.Background(), "r4")
+	must(t, err)
+	left, _ := os.ReadDir(u.paths.RestoreDir)
+	var names []string
+	for _, e := range left {
+		names = append(names, e.Name())
+	}
+	// the new point and the newest older one stay
+	if strings.Join(names, ",") != "r3,r4" {
+		t.Fatalf("left %v", names)
 	}
 }
