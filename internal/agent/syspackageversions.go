@@ -62,6 +62,7 @@ type restoreManifest struct {
 	Manager   string         `json:"manager"`
 	Created   time.Time      `json:"created"`
 	Pinned    bool           `json:"pinned,omitempty"`     // pruning never deletes a pinned restore point
+	PinnedBy  string         `json:"pinned_by,omitempty"`  // who holds it, as given when it was pinned
 	HistoryID string         `json:"history_id,omitempty"` // dnf: the newest transaction when this was saved
 	Entries   []restoreEntry `json:"entries"`
 }
@@ -539,6 +540,9 @@ func saveRestorePoint(ctx context.Context, e sysEnv, names []string) (*pb.Restor
 		en := restoreEntry{Name: n, Old: f.version, New: newer[n], Arch: f.arch, Repo: repo[n+"="+f.version]}
 		if mgr == "apt" {
 			file, size, sum, reason := keepOldPackage(ctx, e, dir, n, f, base+used, en.Repo)
+			if reason != "" && (strings.Contains(reason, "size limit") || strings.Contains(reason, "free disk space") || strings.Contains(reason, "too full")) {
+				reason += spaceUsers(e)
+			}
 			en.File, en.Bytes, en.Sum, en.Reason = file, size, sum, reason
 			used += size
 		} else if !en.Repo {
@@ -617,7 +621,10 @@ func writeManifest(dir string, m restoreManifest) error {
 }
 
 // setPinned pins or unpins a restore point. Doing it again changes nothing.
-func setPinned(e sysEnv, ref string, pinned bool) (*pb.RestorePoint, error) {
+func setPinned(e sysEnv, ref string, pinned bool, holder string) (*pb.RestorePoint, error) {
+	if len(holder) > 100 || strings.ContainsAny(holder, "\r\n\x00") {
+		return nil, status.Error(codes.InvalidArgument, "the holder is not a short single line")
+	}
 	if !restoreRefPattern.MatchString(ref) {
 		return nil, status.Error(codes.InvalidArgument, "give the restore point")
 	}
@@ -627,8 +634,12 @@ func setPinned(e sysEnv, ref string, pinned bool) (*pb.RestorePoint, error) {
 		if m.Ref != ref {
 			continue
 		}
-		if m.Pinned != pinned {
+		if holder = strings.TrimSpace(holder); m.Pinned != pinned || (pinned && m.PinnedBy != holder) {
 			m.Pinned = pinned
+			m.PinnedBy = ""
+			if pinned {
+				m.PinnedBy = holder
+			}
 			if err := writeManifest(filepath.Join(restoreDir(e), ref), m); err != nil {
 				return nil, status.Errorf(codes.Internal, "the restore point could not be updated: %v", err)
 			}
@@ -641,7 +652,7 @@ func setPinned(e sysEnv, ref string, pinned bool) (*pb.RestorePoint, error) {
 // restorePointPB is a stored restore point as the API shows it.
 func restorePointPB(m restoreManifest, supported bool, why string) *pb.RestorePoint {
 	p := &pb.RestorePoint{Ref: m.Ref, PackageManager: m.Manager, Supported: supported, UnsupportedReason: why,
-		Entries: restoreEntriesPB(m.Entries), CreatedAt: timestamppb.New(m.Created), Pinned: m.Pinned}
+		Entries: restoreEntriesPB(m.Entries), CreatedAt: timestamppb.New(m.Created), Pinned: m.Pinned, PinnedBy: m.PinnedBy}
 	for _, en := range m.Entries {
 		p.Bytes += en.Bytes
 	}
@@ -650,12 +661,86 @@ func restorePointPB(m restoreManifest, supported bool, why string) *pb.RestorePo
 
 // PinRestorePoint keeps a restore point from being pruned.
 func (s *AgentService) PinRestorePoint(_ context.Context, req *pb.RestorePointRef) (*pb.RestorePoint, error) {
-	return setPinned(realSysEnv(), req.GetRef(), true)
+	return setPinned(realSysEnv(), req.GetRef(), true, req.GetHolder())
 }
 
 // UnpinRestorePoint lets a restore point be pruned again.
 func (s *AgentService) UnpinRestorePoint(_ context.Context, req *pb.RestorePointRef) (*pb.RestorePoint, error) {
-	return setPinned(realSysEnv(), req.GetRef(), false)
+	return setPinned(realSysEnv(), req.GetRef(), false, "")
+}
+
+// DeleteRestorePoint deletes a restore point, pinned or not.
+func (s *AgentService) DeleteRestorePoint(_ context.Context, req *pb.RestorePointRef) (*pb.RestorePoint, error) {
+	return deleteRestorePoint(realSysEnv(), req.GetRef(), packageJobRunning)
+}
+
+// packageJobRunning says whether a package job is running here: it may be reading a saved package file.
+func packageJobRunning() bool {
+	agentJobs.mu.Lock()
+	defer agentJobs.mu.Unlock()
+	return agentJobs.runningMessage() != ""
+}
+
+// deleteRestorePoint removes a restore point and its saved files. A person asked for it, so a pinned one goes too; it
+// is refused only while a package job runs, which may be going back to it.
+func deleteRestorePoint(e sysEnv, ref string, jobRunning func() bool) (*pb.RestorePoint, error) {
+	if !restoreRefPattern.MatchString(ref) {
+		return nil, status.Error(codes.InvalidArgument, "give the restore point")
+	}
+	restoreMu.Lock()
+	defer restoreMu.Unlock()
+	for _, m := range manifests(e) {
+		if m.Ref != ref {
+			continue
+		}
+		if jobRunning() {
+			return nil, status.Error(codes.FailedPrecondition, "a package job is running on this node and may be using this restore point; wait for it to finish")
+		}
+		if err := os.RemoveAll(filepath.Join(restoreDir(e), ref)); err != nil {
+			return nil, status.Errorf(codes.Internal, "the restore point could not be deleted: %v", err)
+		}
+		return restorePointPB(m, true, ""), nil
+	}
+	return nil, status.Errorf(codes.NotFound, "the restore point %s is not on this node", ref)
+}
+
+// spaceUsers names the restore points on the node with their sizes and who holds them, for the reason a copy could
+// not be kept: a person can then see what to delete.
+func spaceUsers(e sysEnv) string {
+	var parts []string
+	for _, m := range manifests(e) {
+		var n int64
+		for _, en := range m.Entries {
+			n += en.Bytes
+		}
+		p := fmt.Sprintf("%s (%s", m.Ref, restoreSize(n))
+		if m.Pinned {
+			p += ", held"
+			if m.PinnedBy != "" {
+				p += " by " + m.PinnedBy
+			}
+		}
+		parts = append(parts, p+")")
+		if len(parts) == 5 {
+			parts = append(parts, "…")
+			break
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "; the restore points on this node are " + strings.Join(parts, ", ")
+}
+
+func restoreSize(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	default:
+		return fmt.Sprintf("%d KiB", (n+1023)/1024)
+	}
 }
 
 // restoreTokens turns the names to put back into what the package manager is given: a saved package file where one

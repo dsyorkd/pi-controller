@@ -1390,29 +1390,38 @@ func (c *Client) ListRestorePoints(ctx context.Context, node *models.Node) (*pb.
 }
 
 // PinRestorePoint keeps a restore point on the node from being pruned. It can be repeated safely.
-func (c *Client) PinRestorePoint(ctx context.Context, node *models.Node, ref string) (*pb.RestorePoint, error) {
-	return c.restorePointRef(ctx, node, ref, true)
+func (c *Client) PinRestorePoint(ctx context.Context, node *models.Node, ref, holder string) (*pb.RestorePoint, error) {
+	return c.restorePointRef(ctx, node, &pb.RestorePointRef{Ref: ref, Holder: holder}, "PinRestorePoint")
 }
 
 // UnpinRestorePoint lets a restore point be pruned again. It can be repeated safely.
 func (c *Client) UnpinRestorePoint(ctx context.Context, node *models.Node, ref string) (*pb.RestorePoint, error) {
-	return c.restorePointRef(ctx, node, ref, false)
+	return c.restorePointRef(ctx, node, &pb.RestorePointRef{Ref: ref}, "UnpinRestorePoint")
 }
 
-func (c *Client) restorePointRef(ctx context.Context, node *models.Node, ref string, pin bool) (*pb.RestorePoint, error) {
+// DeleteRestorePoint deletes a restore point, pinned or not; the node refuses while a package job runs.
+func (c *Client) DeleteRestorePoint(ctx context.Context, node *models.Node, ref string) (*pb.RestorePoint, error) {
+	return c.restorePointRef(ctx, node, &pb.RestorePointRef{Ref: ref}, "DeleteRestorePoint")
+}
+
+func (c *Client) restorePointRef(ctx context.Context, node *models.Node, req *pb.RestorePointRef, call string) (*pb.RestorePoint, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
 	defer cancel()
 	_, stub, err := c.agent(node, node.IPAddress)
 	if err != nil {
 		return nil, err
 	}
-	call := stub.UnpinRestorePoint
-	if pin {
-		call = stub.PinRestorePoint
+	var resp *pb.RestorePoint
+	switch call {
+	case "PinRestorePoint":
+		resp, err = stub.PinRestorePoint(ctx, req)
+	case "DeleteRestorePoint":
+		resp, err = stub.DeleteRestorePoint(ctx, req)
+	default:
+		resp, err = stub.UnpinRestorePoint(ctx, req)
 	}
-	resp, err := call(ctx, &pb.RestorePointRef{Ref: ref})
 	if err != nil {
-		return nil, fmt.Errorf("agent %s restore point pin: %w", node.IPAddress, err)
+		return nil, fmt.Errorf("agent %s %s: %w", node.IPAddress, call, err)
 	}
 	return resp, nil
 }

@@ -1,12 +1,14 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
+	"github.com/dsyorkd/pi-controller/internal/services"
 )
 
 // restoreRequest is the body of a request about restore points: the restore point to go back to and the packages.
@@ -116,4 +118,48 @@ func (h *NodeSystemHandler) StartRestore(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusAccepted, gin.H{"job_id": job})
+}
+
+// restoreChangeFail answers 409 with needs_confirm, so the page can ask the person and send the request again.
+func (h *NodeSystemHandler) restoreChangeFail(c *gin.Context, err error, message string) bool {
+	var need *services.ConfirmRequiredError
+	if errors.As(err, &need) {
+		c.JSON(http.StatusConflict, gin.H{"error": "conflict", "message": need.Message, "needs_confirm": true})
+		return true
+	}
+	return h.fail(c, err, message)
+}
+
+// UnpinRestorePoint lets a held restore point be pruned again. A rollout that may still need it asks for a confirmation
+// (?confirm=true). Admin only, audited.
+func (h *NodeSystemHandler) UnpinRestorePoint(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	err := h.service.UnpinRestorePoint(c.Request.Context(), id, c.Param("ref"), c.Query("confirm") == "true", middleware.GetUsername(c))
+	if h.restoreChangeFail(c, err, "Failed to unpin the restore point") {
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// DeleteRestorePoint deletes a restore point and its saved files. A rollout that may still need it asks for a
+// confirmation (?confirm=true). Admin only, audited.
+func (h *NodeSystemHandler) DeleteRestorePoint(c *gin.Context) {
+	if h.unavailable(c) {
+		return
+	}
+	id, ok := parseID(c, "node")
+	if !ok {
+		return
+	}
+	err := h.service.DeleteRestorePoint(c.Request.Context(), id, c.Param("ref"), c.Query("confirm") == "true", middleware.GetUsername(c))
+	if h.restoreChangeFail(c, err, "Failed to delete the restore point") {
+		return
+	}
+	c.Status(http.StatusNoContent)
 }

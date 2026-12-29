@@ -57,6 +57,8 @@ type SystemAgent interface {
 	PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error)
 	PreviewPackageJob(ctx context.Context, node *models.Node, action string, packages []string) (*pb.PackagePreview, error)
 	PackageVersions(ctx context.Context, node *models.Node, names []string) (*pb.PackageVersionsResponse, error)
+	UnpinRestorePoint(ctx context.Context, node *models.Node, ref string) (*pb.RestorePoint, error)
+	DeleteRestorePoint(ctx context.Context, node *models.Node, ref string) (*pb.RestorePoint, error)
 	ListRestorePoints(ctx context.Context, node *models.Node) (*pb.ListRestorePointsResponse, error)
 	SaveRestorePoint(ctx context.Context, node *models.Node, names []string) (*pb.RestorePoint, error)
 	StartPackageRestore(ctx context.Context, node *models.Node, ref string, names []string) (string, error)
@@ -95,6 +97,8 @@ type NodeSystemService struct {
 	shared auditShared
 	gate   LeaderGate
 	saves  restoreSaves
+	// rollouts says whether a rollout is still active; nil when nothing can tell (then a held restore point needs a confirmation).
+	rollouts RolloutStates
 }
 
 // NewNodeSystemService creates the service. Actions left "started" by a

@@ -148,9 +148,29 @@ func (f *fakeSystemAgent) ListRestorePoints(context.Context, *models.Node) (*pb.
 		return nil, f.err
 	}
 	return &pb.ListRestorePointsResponse{PackageManager: "apt", Supported: !f.unsupposed, Points: []*pb.RestorePoint{
-		{Ref: "rp-1-2", PackageManager: "apt", Supported: true, Pinned: true, CreatedAt: timestamppb.Now(), Bytes: 12,
+		{Ref: "rp-1-2", PackageManager: "apt", Supported: true, Pinned: true, PinnedBy: "rollout:7", CreatedAt: timestamppb.Now(), Bytes: 12,
 			Entries: []*pb.RestorePointEntry{{Name: "curl", OldVersion: "7.88.1", NewVersion: "7.88.2", Saved: true, Source: "file", Bytes: 12}}},
+		{Ref: "rp-5-6", PackageManager: "apt", Supported: true, CreatedAt: timestamppb.Now()},
+		{Ref: "rp-7-8", PackageManager: "apt", Supported: true, Pinned: true, PinnedBy: "someone else", CreatedAt: timestamppb.Now()},
 	}}, nil
+}
+
+func (f *fakeSystemAgent) UnpinRestorePoint(_ context.Context, _ *models.Node, ref string) (*pb.RestorePoint, error) {
+	f.restoreCall("unpin " + ref)
+	return &pb.RestorePoint{Ref: ref}, f.err
+}
+
+func (f *fakeSystemAgent) DeleteRestorePoint(_ context.Context, _ *models.Node, ref string) (*pb.RestorePoint, error) {
+	f.restoreCall("delete " + ref)
+	return &pb.RestorePoint{Ref: ref}, f.err
+}
+
+// fakeRollouts says which rollouts are active.
+type fakeRollouts map[string]bool
+
+func (f fakeRollouts) RolloutActive(_ context.Context, id string) (bool, bool) {
+	active, known := f[id]
+	return active, known
 }
 
 func (f *fakeSystemAgent) SaveRestorePoint(_ context.Context, _ *models.Node, names []string) (*pb.RestorePoint, error) {
@@ -494,12 +514,17 @@ func (f *fakeSystemAgent) SystemInventory(_ context.Context, n *models.Node) (*p
 
 func systemServer(t *testing.T, agent *fakeSystemAgent) (*Server, *storage.Database) {
 	t.Helper()
+	return systemServerWith(t, agent)
+}
+
+func systemServerWith(t *testing.T, agent *fakeSystemAgent, more ...Option) (*Server, *storage.Database) {
+	t.Helper()
 	t.Setenv("PI_CONTROLLER_ENVIRONMENT", "development")
 	log := logger.Default()
 	db, err := storage.New(&storage.Config{Path: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error"}, log)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
-	var opts []Option
+	opts := more
 	if agent != nil {
 		opts = append(opts, WithSystemAgent(agent))
 	}
@@ -681,6 +706,10 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"POST", "/api/v1/nodes/1/system/packages/restore-points", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/packages/restore/preview", "viewer", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/packages/restore/preview", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/restore-points/rp-1-2/unpin", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/restore-points/rp-1-2/unpin", "operator", http.StatusForbidden},
+		{"DELETE", "/api/v1/nodes/1/system/packages/restore-points/rp-1-2", "viewer", http.StatusForbidden},
+		{"DELETE", "/api/v1/nodes/1/system/packages/restore-points/rp-1-2", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/packages/restore", "viewer", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/packages/restore", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "viewer", http.StatusForbidden},
@@ -1827,14 +1856,17 @@ func TestPackageVersionsAndRestorePointsAreListedForAdminsOnly(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var l struct {
 		Points []struct {
-			Ref    string
-			Pinned bool
+			Ref      string
+			Pinned   bool
+			PinnedBy string `json:"pinned_by"`
 		}
 		Save *struct{ State string }
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &l))
-	require.Len(t, l.Points, 1)
+	require.Len(t, l.Points, 3)
 	assert.True(t, l.Points[0].Pinned, "a point a rollout holds is shown as held")
+	assert.Equal(t, "rollout:7", l.Points[0].PinnedBy, "and by which rollout")
+	assert.False(t, l.Points[1].Pinned)
 	assert.Nil(t, l.Save)
 }
 
@@ -1916,4 +1948,48 @@ func TestGoingBackToARestorePointIsPreviewedThenStartedAndAudited(t *testing.T) 
 	var last models.NodeAction
 	require.NoError(t, db.DB().Order("id DESC").First(&last).Error)
 	assert.Equal(t, models.NodeActionFailed, last.Result)
+}
+
+func TestAHeldRestorePointIsUnpinnedOrDeletedOnlyWhenNoActiveRolloutNeedsItOrTheyConfirm(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	base := "/api/v1/nodes/1/system/packages/restore-points/"
+	for _, c := range []struct{ method, path string }{{"POST", base + "rp-1-2/unpin"}, {"DELETE", base + "rp-1-2"}} {
+		// Nothing can say whether rollout 7 is still active: the person must confirm.
+		rec := rawCall(srv, c.method, c.path, "", "")
+		require.Equal(t, http.StatusConflict, rec.Code, c.method+" "+rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"needs_confirm":true`)
+		assert.Contains(t, rec.Body.String(), "rollout 7")
+	}
+	assert.Equal(t, []string{"list", "list"}, agent.restoreCalls(), "nothing was changed on the node")
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "a refused request is not an action")
+
+	// Confirmed: it goes ahead and the audit record says what was overridden.
+	require.Equal(t, http.StatusNoContent, rawCall(srv, "DELETE", base+"rp-1-2?confirm=true", "", "").Code)
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "delete_restore_point", act.Action)
+	assert.Equal(t, "rp-1-2 rollout:7", act.Target)
+	assert.Equal(t, models.NodeActionOK, act.Result)
+	assert.Contains(t, act.Detail, "confirmed over")
+	assert.Contains(t, agent.restoreCalls(), "delete rp-1-2")
+
+	// With a way to ask: an active rollout still needs a confirmation, a finished or unknown one does not.
+	rollouts := fakeRollouts{"7": true}
+	srv2, db2 := systemServerWith(t, agent, WithRolloutStates(rollouts))
+	addNode(t, db2)
+	assert.Equal(t, http.StatusConflict, rawCall(srv2, "POST", base+"rp-1-2/unpin", "", "").Code)
+	rollouts["7"] = false
+	assert.Equal(t, http.StatusNoContent, rawCall(srv2, "POST", base+"rp-1-2/unpin", "", "").Code)
+	delete(rollouts, "7") // the rollout is gone from the record
+	assert.Equal(t, http.StatusNoContent, rawCall(srv2, "DELETE", base+"rp-1-2", "", "").Code)
+	// A restore point nobody holds needs no confirmation; one held by something this page cannot check does.
+	assert.Equal(t, http.StatusNoContent, rawCall(srv2, "DELETE", base+"rp-5-6", "", "").Code)
+	assert.Equal(t, http.StatusConflict, rawCall(srv2, "DELETE", base+"rp-7-8", "", "").Code)
+	assert.Equal(t, http.StatusNotFound, rawCall(srv2, "DELETE", base+"rp-9-9", "", "").Code)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv2, "DELETE", base+"x", "", "").Code)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv2, "POST", base+"..%2Fx/unpin", "", "").Code)
 }

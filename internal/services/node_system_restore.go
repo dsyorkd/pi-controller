@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -63,7 +64,8 @@ type RestorePointView struct {
 	Entries           []RestoreEntryView `json:"entries"`
 	Bytes             int64              `json:"bytes"`
 	CreatedAt         *time.Time         `json:"created_at,omitempty"`
-	Pinned            bool               `json:"pinned"` // held by a rollout: pruning keeps it
+	Pinned            bool               `json:"pinned"`              // held by a rollout: pruning keeps it
+	PinnedBy          string             `json:"pinned_by,omitempty"` // who holds it, for example rollout:7
 }
 
 // RestoreSaveView is the state of the latest save started from here: saving can take minutes, so it runs on its own.
@@ -127,7 +129,7 @@ func (r *restoreSaves) get(node uint) *RestoreSaveView {
 
 func restorePointView(p *pb.RestorePoint) RestorePointView {
 	v := RestorePointView{Ref: p.Ref, PackageManager: p.PackageManager, Supported: p.Supported, UnsupportedReason: p.UnsupportedReason,
-		Entries: []RestoreEntryView{}, Bytes: p.Bytes, Pinned: p.Pinned}
+		Entries: []RestoreEntryView{}, Bytes: p.Bytes, Pinned: p.Pinned, PinnedBy: p.PinnedBy}
 	if p.CreatedAt != nil {
 		t := p.CreatedAt.AsTime()
 		v.CreatedAt = &t
@@ -271,4 +273,101 @@ func (s *NodeSystemService) StartRestore(ctx context.Context, nodeID uint, ref s
 	return s.startAuditedJob(ctx, node, actor, "downgrade", ref+" "+strings.Join(names, " "), func() (string, error) {
 		return s.agent.StartPackageRestore(ctx, node, ref, names)
 	})
+}
+
+// RolloutStates says whether a rollout is still running or paused. known is false when the rollout is not on record.
+type RolloutStates interface {
+	RolloutActive(ctx context.Context, rolloutID string) (active bool, known bool)
+}
+
+// SetRolloutStates tells the service where to ask whether a rollout that holds a restore point is still active.
+func (s *NodeSystemService) SetRolloutStates(r RolloutStates) { s.rollouts = r }
+
+// ConfirmRequiredError is returned when a restore point is held by a rollout that may still need it, or when nothing
+// can say. The request is sent again with the person's confirmation to go ahead.
+type ConfirmRequiredError struct{ Message string }
+
+func (e *ConfirmRequiredError) Error() string { return e.Message }
+func (e *ConfirmRequiredError) Unwrap() error { return ErrConflict }
+
+// IsConfirmRequired reports whether err asks for a confirmation.
+func IsConfirmRequired(err error) bool {
+	var c *ConfirmRequiredError
+	return errors.As(err, &c)
+}
+
+// holdNeedsConfirm says why a held restore point must not be unpinned or deleted without the person's say, or "".
+func (s *NodeSystemService) holdNeedsConfirm(ctx context.Context, p *pb.RestorePoint) string {
+	if !p.Pinned {
+		return ""
+	}
+	id, isRollout := strings.CutPrefix(p.PinnedBy, "rollout:")
+	switch {
+	case !isRollout || id == "":
+		return fmt.Sprintf("%s is held by %q, which this page cannot check", p.Ref, p.PinnedBy)
+	case s.rollouts == nil:
+		return fmt.Sprintf("%s is held by rollout %s, and whether that rollout is still running could not be checked", p.Ref, id)
+	}
+	if active, _ := s.rollouts.RolloutActive(ctx, id); active {
+		return fmt.Sprintf("%s is held by rollout %s, which is still running or paused and may need it to go back", p.Ref, id)
+	}
+	return ""
+}
+
+// changeRestorePoint unpins or deletes a restore point and records it. A held one is changed only when no active
+// rollout holds it, or the person confirmed.
+func (s *NodeSystemService) changeRestorePoint(ctx context.Context, nodeID uint, ref string, confirm bool, actor, action string) error {
+	if !restoreRefPattern.MatchString(ref) {
+		return fmt.Errorf("%w: give the restore point", ErrInvalidInput)
+	}
+	node, err := s.loadNode(nodeID)
+	if err != nil {
+		return err
+	}
+	list, err := s.agent.ListRestorePoints(ctx, node)
+	if err != nil {
+		return systemAgentError(err)
+	}
+	var point *pb.RestorePoint
+	for _, p := range list.Points {
+		if p.Ref == ref {
+			point = p
+		}
+	}
+	if point == nil {
+		return fmt.Errorf("%w: the restore point %s is not on this node", ErrNotFound, ref)
+	}
+	detail := ""
+	if why := s.holdNeedsConfirm(ctx, point); why != "" {
+		if !confirm {
+			return &ConfirmRequiredError{Message: why + "; confirm to go ahead anyway"}
+		}
+		detail = "confirmed over: " + why
+	}
+	rec := &models.NodeAction{Actor: actor, NodeID: node.ID, NodeName: node.Name, Area: "packages", Action: action, Target: ref + " " + point.PinnedBy, Result: models.NodeActionStarted, Detail: detail}
+	if err := s.db.DB().Create(rec).Error; err != nil {
+		return fmt.Errorf("record the action: %w", err)
+	}
+	if action == "delete_restore_point" {
+		_, err = s.agent.DeleteRestorePoint(ctx, node, ref)
+	} else {
+		_, err = s.agent.UnpinRestorePoint(ctx, node, ref)
+	}
+	if err != nil {
+		err = systemAgentError(err)
+		_ = s.db.DB().Model(rec).Updates(map[string]any{"result": models.NodeActionFailed, "detail": strings.TrimSpace(detail + " " + err.Error())}).Error
+		return err
+	}
+	_ = s.db.DB().Model(rec).Update("result", models.NodeActionOK).Error
+	return nil
+}
+
+// UnpinRestorePoint lets a restore point be pruned again.
+func (s *NodeSystemService) UnpinRestorePoint(ctx context.Context, nodeID uint, ref string, confirm bool, actor string) error {
+	return s.changeRestorePoint(ctx, nodeID, ref, confirm, actor, "unpin_restore_point")
+}
+
+// DeleteRestorePoint deletes a restore point and its saved files.
+func (s *NodeSystemService) DeleteRestorePoint(ctx context.Context, nodeID uint, ref string, confirm bool, actor string) error {
+	return s.changeRestorePoint(ctx, nodeID, ref, confirm, actor, "delete_restore_point")
 }

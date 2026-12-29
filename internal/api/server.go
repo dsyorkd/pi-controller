@@ -39,6 +39,7 @@ type Server struct {
 	networkAgent    services.NetworkAgent
 	networkService  *services.NetworkService
 	systemAgent     services.SystemAgent
+	rolloutStates   services.RolloutStates
 	nodeSystem      *services.NodeSystemService
 	unifiService    *services.UnifiService
 	dnssdService    *services.DNSSDService
@@ -92,6 +93,11 @@ func WithAgentGPIO(agent services.AgentGPIO) Option {
 // asking their agents. Without it the app endpoints answer 501.
 func WithAppAgent(agent services.AppAgent) Option {
 	return func(s *Server) { s.appAgent = agent }
+}
+
+// WithRolloutStates tells the node page how to ask whether a rollout that holds a restore point is still active.
+func WithRolloutStates(r services.RolloutStates) Option {
+	return func(s *Server) { s.rolloutStates = r }
 }
 
 // WithSystemAgent lets the controller read each node's disks, services,
@@ -320,6 +326,7 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		var auditCtx context.Context
 		auditCtx, s.stopAudit = context.WithCancel(context.Background())
 		s.nodeSystem.SetGate(s.leaderGate())
+		s.nodeSystem.SetRolloutStates(s.rolloutStates)
 		s.nodeSystem.ShareActions(auditCtx)
 	}
 	if s.networkAgent != nil {
@@ -668,6 +675,8 @@ func (s *Server) setupRoutes() {
 			nodes.GET("/:id/system/packages/versions", s.requireRole("admin"), sysHandler.PackageVersions)
 			nodes.GET("/:id/system/packages/restore-points", s.requireRole("admin"), sysHandler.RestorePoints)
 			nodes.POST("/:id/system/packages/restore-points", s.requireRole("admin"), sysHandler.SaveRestorePoint)
+			nodes.POST("/:id/system/packages/restore-points/:ref/unpin", s.requireRole("admin"), sysHandler.UnpinRestorePoint)
+			nodes.DELETE("/:id/system/packages/restore-points/:ref", s.requireRole("admin"), sysHandler.DeleteRestorePoint)
 			nodes.POST("/:id/system/packages/restore/preview", s.requireRole("admin"), sysHandler.PreviewRestore)
 			nodes.POST("/:id/system/packages/restore", s.requireRole("admin"), sysHandler.StartRestore)
 			nodes.GET("/:id/system/wifi", s.requireRole("admin"), sysHandler.Wifi)
