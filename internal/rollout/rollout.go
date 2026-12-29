@@ -274,7 +274,7 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 func (e *Engine) releasePins(ctx context.Context, r *Rollout, keepChanged bool) {
 	for i := range r.Nodes {
 		ns := &r.Nodes[i]
-		if keepChanged && (ns.Changed || rollbackUnfinished(ns)) && !ns.RolledBack {
+		if keepChanged && ns.HoldsRestorePoint() {
 			continue
 		}
 		e.releaseNode(ctx, r, ns)
@@ -290,6 +290,22 @@ func (e *Engine) releaseNode(ctx context.Context, r *Rollout, ns *NodeState) {
 	if err := rel.ReleaseRestorePoints(context.WithoutCancel(ctx), ns.Step.Node, ns.Restore); err != nil {
 		r.Message = strings.TrimSpace(r.Message + fmt.Sprintf(" The restore point on %s (%v) could not be released and stays pinned.", ns.Step.Node, err))
 	}
+}
+
+// HoldsRestorePoint says the node was changed (or a rollback on it is unfinished)
+// and not rolled back: its restore point is still needed, also after an abort.
+func (ns *NodeState) HoldsRestorePoint() bool {
+	return (ns.Changed || rollbackUnfinished(ns)) && !ns.RolledBack
+}
+
+// HoldsNodes says whether any node of an ended rollout still needs its restore point.
+func (r *Rollout) HoldsNodes() bool {
+	for i := range r.Nodes {
+		if r.Nodes[i].HoldsRestorePoint() {
+			return true
+		}
+	}
+	return false
 }
 
 // rollbackUnfinished: a rollback started on this node and did not finish, so the
@@ -596,7 +612,9 @@ func (e *Engine) RolloutActive(ctx context.Context, rolloutID string) (active, k
 	if err != nil || r == nil {
 		return false, false
 	}
-	return r.Status == StatusRunning || r.Status == StatusPaused, true
+	// An aborted rollout still holds the restore points of nodes that were changed
+	// and not rolled back, so it is active for as long as it does.
+	return r.Status == StatusRunning || r.Status == StatusPaused || (r.Status == StatusAborted && r.HoldsNodes()), true
 }
 
 func (e *Engine) paused(id string) (*Rollout, *NodeState, error) {

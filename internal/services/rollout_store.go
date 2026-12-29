@@ -111,11 +111,45 @@ func (s *RolloutStore) Save(r *rollout.Rollout) error {
 		if res.RowsAffected == 0 {
 			return fmt.Errorf("%w: %s", rollout.ErrNotFound, r.ID)
 		}
-		if !activeStatus(r.Status) {
-			return tx.Model(&rolloutNodeRow{}).Where("rollout_id = ?", r.ID).Update("active", false).Error
-		}
-		return nil
+		return syncClaims(tx, r)
 	})
+}
+
+// syncClaims makes the node locks follow the rollout: all of them while it has not
+// ended, none once it is done, and after an abort only those of nodes that were
+// changed and not rolled back (their restore point is still needed). A node that
+// is rolled back, or released by a person, is free to be updated again.
+func syncClaims(tx *gorm.DB, r *rollout.Rollout) error {
+	if activeStatus(r.Status) {
+		return nil
+	}
+	if err := tx.Model(&rolloutNodeRow{}).Where("rollout_id = ?", r.ID).Update("active", false).Error; err != nil {
+		return err
+	}
+	if r.Status != rollout.StatusAborted {
+		return nil
+	}
+	for i := range r.Nodes {
+		if r.Nodes[i].HoldsRestorePoint() {
+			if err := tx.Model(&rolloutNodeRow{}).Where("rollout_id = ? AND node = ?", r.ID, r.Nodes[i].Step.Node).Update("active", true).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ReleaseNode lets a person free one node of an ended rollout without rolling it
+// back: the node can then be in a new rollout. It refuses a rollout that has not ended.
+func (s *RolloutStore) ReleaseNode(id, node string) error {
+	r, err := s.Load(id)
+	if err != nil {
+		return err
+	}
+	if activeStatus(r.Status) {
+		return fmt.Errorf("%w: rollout %s has not ended", ErrConflict, id)
+	}
+	return s.db.DB().Model(&rolloutNodeRow{}).Where("rollout_id = ? AND node = ?", id, node).Update("active", false).Error
 }
 
 // Load reads one rollout; an unknown id gives rollout.ErrNotFound.

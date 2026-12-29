@@ -113,3 +113,69 @@ func TestManagerEndedRolloutHasNoEngineAndReleasesItsNodes(t *testing.T) {
 	_, err = m.Create("home", planOf("n1"))
 	require.NoError(t, err, "n1 is free again")
 }
+
+func TestAbortedRolloutKeepsAChangedNodeUntilItIsRolledBackOrReleased(t *testing.T) {
+	ctx := context.Background()
+	m, st := newManager(t, nil)
+	r, err := m.Create("home", planOf("n1", "n2", "n3"))
+	require.NoError(t, err)
+	// n1 was changed, n2 was changed and rolled back, n3 was never touched
+	r.Status = rollout.StatusPaused
+	r.Nodes[0].Changed = true
+	r.Nodes[1].RolledBack = true
+	require.NoError(t, st.Save(r))
+	require.NoError(t, m.Abort(ctx, r.ID))
+
+	// the rollback of n1 is still possible: the manager hands out an engine
+	_, err = m.Engine(r.ID)
+	require.NoError(t, err, "rollback must work on an aborted rollout")
+	active, known := m.RolloutActive(ctx, r.ID)
+	assert.True(t, active && known, "the node page must keep the pin")
+
+	// n1 stays locked; n2 and n3 are free
+	_, err = m.Create("home", planOf("n1"))
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrConflict))
+	_, err = m.Create("home", planOf("n2", "n3"))
+	require.NoError(t, err)
+
+	// a person releases n1 without rolling back: the rollout no longer holds anything of it
+	require.NoError(t, st.ReleaseNode(r.ID, "n1"))
+	_, err = m.Create("home", planOf("n1"))
+	require.NoError(t, err)
+	assert.Error(t, st.ReleaseNode("unknown", "n1"))
+}
+
+func TestRollingBackTheLastChangedNodeOfAnAbortedRolloutFreesIt(t *testing.T) {
+	ctx := context.Background()
+	m, st := newManager(t, nil)
+	r, err := m.Create("home", planOf("n1"))
+	require.NoError(t, err)
+	r.Status = rollout.StatusPaused
+	r.Nodes[0].Changed = true
+	require.NoError(t, st.Save(r))
+	require.NoError(t, m.Abort(ctx, r.ID))
+	_, err = m.Create("home", planOf("n1"))
+	require.Error(t, err)
+
+	got, err := st.Load(r.ID)
+	require.NoError(t, err)
+	got.Nodes[0].RolledBack, got.Nodes[0].Changed = true, false // what a finished rollback records
+	require.NoError(t, st.Save(got))
+
+	active, _ := m.RolloutActive(ctx, r.ID)
+	assert.False(t, active)
+	_, err = m.Engine(r.ID)
+	require.Error(t, err, "nothing left to roll back")
+	_, err = m.Create("home", planOf("n1"))
+	require.NoError(t, err)
+}
+
+func TestReleaseNodeRefusesARolloutThatHasNotEnded(t *testing.T) {
+	m, st := newManager(t, nil)
+	r, err := m.Create("home", planOf("n1"))
+	require.NoError(t, err)
+	err = st.ReleaseNode(r.ID, "n1")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrConflict))
+}

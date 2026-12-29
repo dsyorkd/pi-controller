@@ -61,17 +61,21 @@ func (m *RolloutManager) Create(cluster string, p updateplan.Plan) (*rollout.Rol
 // Engine returns the engine for the rollout: the one already in use, or a new one
 // for a rollout that is saved and has not ended.
 func (m *RolloutManager) Engine(id string) (*rollout.Engine, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if e, ok := m.engines[id]; ok {
-		return e, nil
-	}
 	r, err := m.store.Load(id)
 	if err != nil {
 		return nil, err
 	}
-	if !activeStatus(r.Status) {
+	// An aborted rollout can still be rolled back while a changed node holds its restore point.
+	if !activeStatus(r.Status) && !(r.Status == rollout.StatusAborted && r.HoldsNodes()) {
+		m.mu.Lock()
+		delete(m.engines, id)
+		m.mu.Unlock()
 		return nil, fmt.Errorf("%w: rollout %s is %s", ErrConflict, id, r.Status)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e, ok := m.engines[id]; ok {
+		return e, nil
 	}
 	e, err := m.build(id, r.Cluster)
 	if err != nil {
@@ -131,12 +135,14 @@ func (m *RolloutManager) RolloutActive(ctx context.Context, id string) (active, 
 	if err != nil || r == nil {
 		return false, false
 	}
-	return activeStatus(r.Status) && r.Status != rollout.StatusReady, true
+	// Aborted but still holding a changed node's restore point counts as active: the
+	// node page must not let go of a pin a rollback will need.
+	return r.Status == rollout.StatusRunning || r.Status == rollout.StatusPaused || (r.Status == rollout.StatusAborted && r.HoldsNodes()), true
 }
 
 func (m *RolloutManager) forgetIfEnded(id string) {
 	r, err := m.store.Load(id)
-	if err != nil || activeStatus(r.Status) {
+	if err != nil || activeStatus(r.Status) || (r.Status == rollout.StatusAborted && r.HoldsNodes()) {
 		return
 	}
 	m.mu.Lock()
