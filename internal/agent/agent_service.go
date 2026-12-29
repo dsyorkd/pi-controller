@@ -115,6 +115,14 @@ func (s *AgentService) GetK3SStatus(ctx context.Context, req *pb.GetK3SStatusReq
 	return s.k3s.Status(ctx, req.IncludeCredentials), nil
 }
 
+// GetEtcdHealth asks this server's own etcd member how it is.
+func (s *AgentService) GetEtcdHealth(ctx context.Context, _ *pb.GetEtcdHealthRequest) (*pb.EtcdHealth, error) {
+	c := &etcdChecker{paths: DefaultEtcdPaths(), isServer: func() bool {
+		return s.k3s.Status(ctx, false).GetRole() == pb.K3SRole_K3S_ROLE_SERVER
+	}}
+	return c.Check(ctx), nil
+}
+
 // Apps - delegate to the app manager
 
 func appError(err error) error {

@@ -111,6 +111,10 @@ service PiAgentService {
   rpc GetCIRunner(GetCIRunnerRequest) returns (CIRunnerStatus);
   rpc EnableCIRunner(EnableCIRunnerRequest) returns (CIRunnerStatus);
   rpc DisableCIRunner(DisableCIRunnerRequest) returns (CIRunnerStatus);
+
+  // Ask this server's own etcd member whether it is healthy and which members it knows. Used before a
+  // rolling update takes the next server down. An answer that cannot be had says so and counts as not healthy.
+  rpc GetEtcdHealth(GetEtcdHealthRequest) returns (EtcdHealth);
 }
 
 // GPIO pin configuration request
@@ -2067,4 +2071,21 @@ message ReadFileResponse {
   bool can_edit = 12;
   string edit_refusal = 13;       // why it cannot be edited
   bool critical = 14;             // a file that can stop the node or lock the person out
+}
+
+message GetEtcdHealthRequest {}
+
+message EtcdMember {
+  string id = 1;
+  string name = 2;
+  bool is_leader = 3;
+}
+
+message EtcdHealth {
+  bool applicable = 1;             // false: this node is not a K3s server with embedded etcd (see reason)
+  string reason = 2;
+  bool healthy = 3;                // the member answers /health, a quorum read: false when quorum is lost
+  string member_id = 4;            // this member's id
+  repeated EtcdMember members = 5; // the members this member knows
+  string error = 6;                // why the member could not be read; empty when it was
 }

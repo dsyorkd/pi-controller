@@ -1209,6 +1209,21 @@ func clampInt32(n int) int32 {
 	return int32(n)
 }
 
+// EtcdHealth asks a server node's agent how its own etcd member is and which members it knows.
+func (c *Client) EtcdHealth(ctx context.Context, node *models.Node) (*pb.EtcdHealth, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), 3*c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetEtcdHealth(ctx, &pb.GetEtcdHealthRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s etcd health: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
 // PackageJob reads a package job's state and output from a line on.
 func (c *Client) PackageJob(ctx context.Context, node *models.Node, jobID string, fromLine int) (*pb.PackageJobStatus, error) {
 	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)

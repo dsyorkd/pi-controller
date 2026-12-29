@@ -7,8 +7,18 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/dsyorkd/pi-controller/pkg/k8s"
+	pb "github.com/dsyorkd/pi-controller/proto"
 )
+
+// EtcdProber asks one server node's agent about its own etcd member. The node is
+// given by its Kubernetes (and pi-controller) name.
+type EtcdProber interface {
+	EtcdHealth(ctx context.Context, node string) (*pb.EtcdHealth, error)
+}
 
 // KubeOps is the part of the Kubernetes client the rollout needs.
 // *k8s.Client satisfies it.
@@ -28,6 +38,9 @@ type KubeOps interface {
 // node name is the node's name.
 type Kube struct {
 	Ops KubeOps
+	// Etcd asks each server's agent about its own member. Without it the health of
+	// the members is unknown, and unknown counts as not healthy.
+	Etcd EtcdProber
 	// Owner is the rollout's id; it marks the nodes this rollout cordoned.
 	Owner        string
 	Poll         time.Duration
@@ -106,5 +119,82 @@ func (k *Kube) ServersHealthy(ctx context.Context, except string) error {
 	if len(bad) > 0 {
 		return fmt.Errorf("servers not Ready: %s", strings.Join(bad, ", "))
 	}
+	return k.membersHealthy(ctx, servers, except)
+}
+
+// membersHealthy asks every server's own etcd member (except the one under
+// change): each must be healthy, all must agree on the same member list, and that
+// list must be exactly as long as the number of server nodes. A server that
+// cannot be asked, or answers "unknown", is not healthy: with three servers one
+// broken member leaves no room for taking a second one down.
+func (k *Kube) membersHealthy(ctx context.Context, servers []k8s.ServerNode, except string) error {
+	if k.Etcd == nil {
+		return errors.New("etcd member health is unknown: no way to ask the servers")
+	}
+	var want map[string]bool
+	own := map[string]bool{} // each asked server's own member
+	asked := 0
+	for _, s := range servers {
+		if s.Name == except {
+			continue
+		}
+		h, err := k.Etcd.EtcdHealth(ctx, s.Name)
+		if err != nil {
+			if status.Code(err) == codes.Unimplemented {
+				return fmt.Errorf("the agent on %s is too old to report its etcd member: update its agent first", s.Name)
+			}
+			return fmt.Errorf("etcd of %s cannot be read: %w", s.Name, err)
+		}
+		if !h.GetApplicable() {
+			if len(servers) == 1 {
+				return nil // a single server with no etcd members: the API check is all there is
+			}
+			return fmt.Errorf("etcd of %s: %s", s.Name, h.GetReason())
+		}
+		if !h.GetHealthy() {
+			return fmt.Errorf("etcd member of %s is not healthy: %s", s.Name, h.GetError())
+		}
+		got := map[string]bool{}
+		for _, m := range h.GetMembers() {
+			got[m.GetId()] = true
+		}
+		if h.GetMemberId() == "" || !got[h.GetMemberId()] {
+			return fmt.Errorf("etcd of %s: its own member is not in the member list", s.Name)
+		}
+		if own[h.GetMemberId()] {
+			return fmt.Errorf("etcd of %s: another server reports the same member", s.Name)
+		}
+		own[h.GetMemberId()] = true
+		if want == nil {
+			want = got
+		} else if !sameSet(want, got) {
+			return fmt.Errorf("the etcd members disagree about who is in the cluster (%s)", s.Name)
+		}
+		asked++
+	}
+	if asked == 0 {
+		return nil // only the node under change is a server
+	}
+	if len(want) != len(servers) {
+		return fmt.Errorf("etcd has %d members but Kubernetes has %d server nodes", len(want), len(servers))
+	}
+	// Every member must belong to a server: the asked ones are named above, the
+	// rest can only be the node under change. A leftover member of a removed
+	// server would otherwise hide behind an equal count.
+	if left := len(want) - len(own); left != len(servers)-asked {
+		return fmt.Errorf("etcd lists %d members that no asked server owns, expected %d: a leftover member of a removed server?", left, len(servers)-asked)
+	}
 	return nil
+}
+
+func sameSet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
 }

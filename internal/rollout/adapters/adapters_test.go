@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/dsyorkd/pi-controller/internal/agentclient"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/rollout"
@@ -192,9 +195,125 @@ func allNotReady(n int) []bool {
 	return out
 }
 
+// fakeEtcd answers per server; a missing server cannot be asked.
+type fakeEtcd struct {
+	by   map[string]*pb.EtcdHealth
+	errs map[string]error
+}
+
+func (f *fakeEtcd) EtcdHealth(_ context.Context, node string) (*pb.EtcdHealth, error) {
+	if err := f.errs[node]; err != nil {
+		return nil, err
+	}
+	h, ok := f.by[node]
+	if !ok {
+		return nil, errors.New("agent unreachable")
+	}
+	return h, nil
+}
+
+func members(ids ...string) []*pb.EtcdMember {
+	var out []*pb.EtcdMember
+	for _, id := range ids {
+		out = append(out, &pb.EtcdMember{Id: id})
+	}
+	return out
+}
+
+func healthy(ids ...string) *pb.EtcdHealth {
+	return &pb.EtcdHealth{Applicable: true, Healthy: true, Members: members(ids...)}
+}
+
+// healthyAs is a healthy member with the given id that knows the listed members.
+func healthyAs(self string, ids ...string) *pb.EtcdHealth {
+	h := healthy(ids...)
+	h.MemberId = self
+	return h
+}
+
+func threeMembers() *fakeEtcd {
+	return &fakeEtcd{by: map[string]*pb.EtcdHealth{"s1": healthyAs("a", "a", "b", "c"), "s2": healthyAs("b", "a", "b", "c"), "s3": healthyAs("c", "a", "b", "c")}}
+}
+
+func threeReady() []k8s.ServerNode {
+	return []k8s.ServerNode{{Name: "s1", Ready: true}, {Name: "s2", Ready: true}, {Name: "s3", Ready: true}}
+}
+
+// With three servers and one etcd member stopped, taking a second one down would
+// lose quorum: every way of not knowing that member is healthy must refuse.
+func TestOneEtcdMemberStoppedRefusesTheNextServer(t *testing.T) {
+	bad := map[string]*pb.EtcdHealth{
+		"stopped member": {Applicable: true, Healthy: false, Error: "connection refused"},
+		"unreadable":     nil, // the agent does not answer
+		"disagree":       healthyAs("b", "a", "b"),
+		"member extra":   healthyAs("b", "a", "b", "c", "d"),
+		"no own member":  healthy("a", "b", "c"),
+		"own not listed": healthyAs("z", "a", "b", "c"),
+		"same as s1":     healthyAs("a", "a", "b", "c"),
+		"not applicable": {Applicable: false, Reason: "no embedded etcd"},
+	}
+	for name, h := range bad {
+		e := threeMembers()
+		if h == nil {
+			delete(e.by, "s2")
+		} else {
+			e.by["s2"] = h
+		}
+		// s3 is the next server: s2's member is the one that is broken
+		err := (&Kube{Ops: &fakeKube{servers: threeReady()}, Etcd: e}).ServersHealthy(context.Background(), "s3")
+		if err == nil {
+			t.Fatalf("%s: the next server would be taken down", name)
+		}
+	}
+	// all healthy: the next server may go
+	if err := (&Kube{Ops: &fakeKube{servers: threeReady()}, Etcd: threeMembers()}).ServersHealthy(context.Background(), "s3"); err != nil {
+		t.Fatal(err)
+	}
+	// no way to ask at all: unknown is not healthy
+	if err := (&Kube{Ops: &fakeKube{servers: threeReady()}}).ServersHealthy(context.Background(), "s3"); err == nil {
+		t.Fatal("unknown etcd health counted as healthy")
+	}
+	// the member list must match the Kubernetes server nodes
+	short := threeMembers()
+	for _, n := range []string{"s1", "s2"} {
+		short.by[n] = healthyAs(map[string]string{"s1": "a", "s2": "b"}[n], "a", "b")
+	}
+	if err := (&Kube{Ops: &fakeKube{servers: threeReady()}, Etcd: short}).ServersHealthy(context.Background(), "s3"); err == nil {
+		t.Fatal("two members for three server nodes must not count as healthy")
+	}
+	// a leftover member of a removed server hides behind an equal count: s3 is the
+	// node under change, but the list names "old" and no server owns it
+	left := threeMembers()
+	for n, self := range map[string]string{"s1": "a", "s2": "b"} {
+		left.by[n] = healthyAs(self, "a", "old", "b")
+	}
+	if err := (&Kube{Ops: &fakeKube{servers: threeReady()}, Etcd: left}).ServersHealthy(context.Background(), "s3"); err != nil {
+		t.Fatalf("the node under change owns the third member: %v", err)
+	}
+	for _, n := range []string{"s1", "s2"} {
+		left.by[n] = healthyAs(map[string]string{"s1": "a", "s2": "b"}[n], "a", "b", "old")
+	}
+	// the same list is fine when s3's member is "old"; now ask for s1 too
+	if err := (&Kube{Ops: &fakeKube{servers: threeReady()}, Etcd: left}).ServersHealthy(context.Background(), ""); err == nil {
+		t.Fatal("s3 is asked, but its member is not in the list: a leftover member must refuse")
+	}
+	// an agent too old for the call says so
+	old := threeMembers()
+	old.errs = map[string]error{"s2": status.Error(codes.Unimplemented, "unknown method GetEtcdHealth")}
+	err := (&Kube{Ops: &fakeKube{servers: threeReady()}, Etcd: old}).ServersHealthy(context.Background(), "s3")
+	if err == nil || !strings.Contains(err.Error(), "too old") || strings.Contains(err.Error(), "Unimplemented") {
+		t.Fatalf("old agent: %v", err)
+	}
+	// a single server without etcd members is judged by the API check alone
+	one := &fakeEtcd{by: map[string]*pb.EtcdHealth{"s1": {Applicable: false}}}
+	if err := (&Kube{Ops: &fakeKube{servers: threeReady()[:1]}, Etcd: one}).ServersHealthy(context.Background(), ""); err != nil {
+		t.Fatalf("single server: %v", err)
+	}
+}
+
 func TestServersHealthy(t *testing.T) {
 	servers := []k8s.ServerNode{{Name: "s1", Ready: true}, {Name: "s2", Ready: false}, {Name: "s3", Ready: true}}
-	k := &Kube{Ops: &fakeKube{servers: servers}}
+	k := &Kube{Ops: &fakeKube{servers: servers}, Etcd: threeMembers()}
 	if err := k.ServersHealthy(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "s2") {
 		t.Fatalf("err %v", err)
 	}
@@ -323,7 +442,7 @@ func TestAlreadyCordonedNodeStaysCordoned(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = store.Save(r)
-		e := &rollout.Engine{Cluster: &Kube{Ops: sk, Owner: "r1", Poll: time.Millisecond}, Node: nopNode{failPkgs: failPkgs}, Maint: nopMaint{}, Store: store,
+		e := &rollout.Engine{Cluster: &Kube{Ops: sk, Owner: "r1", Poll: time.Millisecond, Etcd: &fakeEtcd{by: map[string]*pb.EtcdHealth{"s1": {Applicable: false}}}}, Node: nopNode{failPkgs: failPkgs}, Maint: nopMaint{}, Store: store,
 			Sleep: func(context.Context, time.Duration) {}}
 		return e, sk, store
 	}
