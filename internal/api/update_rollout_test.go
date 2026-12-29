@@ -153,7 +153,8 @@ func TestRolloutRoutesRefusals(t *testing.T) {
 		want               int
 	}{
 		{"no body", "POST", "/api/v1/updates/rollouts", "x", http.StatusBadRequest},
-		{"security-only is not offered yet", "POST", "/api/v1/updates/rollouts", map[string]any{"cluster": "home"}, http.StatusBadRequest},
+		{"an unknown scope", "POST", "/api/v1/updates/rollouts", map[string]any{"cluster": "home", "scope": "weekly"}, http.StatusBadRequest},
+		{"pause unknown", "POST", "/api/v1/updates/rollouts/ro-nope/pause", nil, http.StatusNotFound},
 		{"unknown cluster", "POST", "/api/v1/updates/rollouts", map[string]any{"cluster": "ghost", "scope": "all"}, http.StatusNotFound},
 		{"unknown rollout", "GET", "/api/v1/updates/rollouts/ro-nope", nil, http.StatusNotFound},
 		{"abort unknown", "POST", "/api/v1/updates/rollouts/ro-nope/abort", nil, http.StatusNotFound},
@@ -266,7 +267,7 @@ func TestUpdateRoutesNeedTheRightRole(t *testing.T) {
 		assert.NotEqual(t, http.StatusForbidden, call(method, path, "operator"), p+" as operator")
 	}
 	for _, p := range []string{"POST /api/v1/updates/rollouts", "POST /api/v1/updates/rollouts/ro-x/resume", "POST /api/v1/updates/rollouts/ro-x/skip",
-		"POST /api/v1/updates/rollouts/ro-x/abort", "POST /api/v1/updates/rollouts/ro-x/rollback", "POST /api/v1/updates/rollouts/ro-x/release"} {
+		"POST /api/v1/updates/rollouts/ro-x/abort", "POST /api/v1/updates/rollouts/ro-x/pause", "POST /api/v1/updates/rollouts/ro-x/rollback", "POST /api/v1/updates/rollouts/ro-x/release"} {
 		method, path, _ := splitOnce(p)
 		assert.Equal(t, http.StatusForbidden, call(method, path, "viewer"), p+" as viewer")
 		assert.Equal(t, http.StatusForbidden, call(method, path, "operator"), p+" as operator")

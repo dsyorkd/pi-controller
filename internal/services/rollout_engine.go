@@ -91,6 +91,7 @@ func NewRolloutEngineBuilder(d RolloutEngineDeps) func(*rollout.Rollout) (*rollo
 			Agent:        d.Agent,
 			Resolve:      func(name string) (*models.Node, error) { return nodeByName(d.DB, name) },
 			AllowNetboot: func(node string) bool { return netboot[node] },
+			Names:        stepPackageNames(r),
 			Poll:         d.Poll,
 			K3s:          d.Agent,
 			TargetK3s:    r.Settings.TargetK3s,
@@ -110,4 +111,16 @@ func NewRolloutEngineBuilder(d RolloutEngineDeps) func(*rollout.Rollout) (*rollo
 			Soak:                time.Duration(r.Settings.SoakSeconds) * time.Second,
 		}, nil
 	}
+}
+
+// stepPackageNames gives the packages each node's step is limited to (a security-only
+// step); a node without any is upgraded as a whole.
+func stepPackageNames(r *rollout.Rollout) func(node string) []string {
+	names := map[string][]string{}
+	for i := range r.Nodes {
+		if len(r.Nodes[i].Step.PackageNames) > 0 {
+			names[r.Nodes[i].Step.Node] = r.Nodes[i].Step.PackageNames
+		}
+	}
+	return func(node string) []string { return names[node] }
 }

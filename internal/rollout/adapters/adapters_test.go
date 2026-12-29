@@ -811,3 +811,24 @@ func TestPowerFailsClosedWhenTheBootTypeCannotBeRead(t *testing.T) {
 		t.Fatalf("nothing may reach the node, calls %v", f.calls)
 	}
 }
+
+func TestPowerCurrentBootAndExpectNewBootSurviveAControllerRestart(t *testing.T) {
+	ctx := context.Background()
+	f := &fakePower{plans: []*pb.PowerPlan{{BootId: "b2"}}}
+	p := powerFor(f)
+	got, err := p.CurrentBoot(ctx, "n1")
+	if err != nil || got != "b2" {
+		t.Fatalf("boot %q err %v", got, err)
+	}
+	// a fresh adapter (the controller restarted) knows nothing of the restart it waits for
+	if err := p.WaitAgent(ctx, "n1"); err == nil {
+		t.Fatal("nothing is known about a restart yet")
+	}
+	p.ExpectNewBoot("n1", "b1") // the saved boot from before the restart
+	if err := p.WaitAgent(ctx, "n1"); err != nil {
+		t.Fatalf("the node is on b2, not b1, so it has restarted: %v", err)
+	}
+	if _, err := powerFor(&fakePower{plans: []*pb.PowerPlan{{}}}).CurrentBoot(ctx, "n1"); err == nil {
+		t.Fatal("a node that does not report its boot cannot be told apart from one that did not restart")
+	}
+}

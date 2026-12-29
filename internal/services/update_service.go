@@ -18,7 +18,7 @@ import (
 
 // securityOnlyReady says the agents report which updates are security updates, so a
 // rollout can be limited to them. Until then only scope "all" can be started.
-const securityOnlyReady = false
+const securityOnlyReady = true
 
 // UpdateService starts and steers rollouts for a person: every call names the actor,
 // leaves an audit record on each node it touches, and never takes a plan from the
@@ -92,6 +92,9 @@ func nodeNames(r *rollout.Rollout) []string {
 // Start reads the cluster again, builds the plan, saves the rollout and begins it.
 // It refuses an empty plan; a node that is in another rollout refuses it too.
 func (s *UpdateService) Start(ctx context.Context, actor string, req UpdatePlanRequest) (*rollout.Rollout, error) {
+	if req.Scope != string(updateplan.ScopeAll) && req.Scope != string(updateplan.ScopeSecurity) && req.Scope != "" {
+		return nil, fmt.Errorf("%w: scope must be \"security\" or \"all\"", ErrInvalidInput)
+	}
 	if req.Scope != string(updateplan.ScopeAll) && !securityOnlyReady {
 		return nil, fmt.Errorf("%w: updates limited to security updates are not available yet, because the nodes do not report which updates are security ones; choose scope \"all\"", ErrInvalidInput)
 	}
@@ -107,6 +110,7 @@ func (s *UpdateService) Start(ctx context.Context, actor string, req UpdatePlanR
 		return nil, fmt.Errorf("%w: nothing to update: %s", ErrConflict, planWhy(view))
 	}
 	settings := rollout.Settings{
+		Scope:               string(view.Options.Scope),
 		TargetK3s:           view.Options.TargetK3s,
 		AllowNetboot:        trueKeys(view.Options.ConfirmedNetboot),
 		ConfirmedMigrations: trueKeys(view.Options.ConfirmedMigrations),
@@ -195,6 +199,10 @@ func (s *UpdateService) recheck(ctx context.Context, r *rollout.Rollout) error {
 	for _, n := range r.Settings.ConfirmedMigrations {
 		confirmed[n] = true
 	}
+	scope := updateplan.Scope(r.Settings.Scope)
+	if scope == "" {
+		scope = updateplan.ScopeAll // saved before scopes were recorded
+	}
 	var holds []string
 	for i := range r.Nodes {
 		ns := &r.Nodes[i]
@@ -214,8 +222,8 @@ func (s *UpdateService) recheck(ctx context.Context, r *rollout.Rollout) error {
 			holds = append(holds, name+": no restore point is possible any more")
 		case ns.Step.Packages && f.Netboot && !allowNetboot[name]:
 			holds = append(holds, name+": a netboot node needs its own confirmation")
-		case ns.Step.Packages && len(f.DataMigrating) > 0 && !confirmed[name]:
-			holds = append(holds, name+": data-migrating packages ("+strings.Join(f.DataMigrating, ", ")+") are not confirmed")
+		case ns.Step.Packages && len(f.MigratingFor(scope)) > 0 && !confirmed[name]:
+			holds = append(holds, name+": data-migrating packages ("+strings.Join(f.MigratingFor(scope), ", ")+") are not confirmed")
 		}
 	}
 	if len(holds) > 0 {

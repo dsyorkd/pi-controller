@@ -128,6 +128,7 @@ func TestRebootAsksWhenAutoRebootOff(t *testing.T) {
 func TestNetbootKernelAndMigratingPackagesAsk(t *testing.T) {
 	w := n("w1", RoleWorker)
 	w.Netboot, w.KernelUpdate, w.DataMigrating = true, true, []string{"postgresql-16"}
+	w.SecurityKernel, w.SecurityDataMigrating = true, []string{"postgresql-16"}
 	p := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, DefaultOptions())
 	st := p.Batches[0].Steps[0]
 	if len(st.NeedsAsk) != 1 || !st.SkipKernel {
@@ -361,5 +362,58 @@ func TestAPIServerStaysAheadOfWorkersInK3sUpdate(t *testing.T) {
 	// packages only: the API server can still be the last step of the plan
 	if got := strings.Join(order(Build([]Node{n("w1", RoleWorker), api, n("s2", RoleServer), n("s3", RoleServer)}, DefaultOptions())), ","); got != "w1,s2,s3,s1" {
 		t.Fatalf("packages only: got %s", got)
+	}
+}
+
+func TestSecurityScopeLeavesUnclassedUpdatesOutAndSaysSo(t *testing.T) {
+	n := func(name string, sec, other, unknown int) Node {
+		return Node{Name: name, Role: RoleWorker, Ready: true, RestorePointOK: true, SecurityUpdates: sec, OtherUpdates: other, UnknownUpdates: unknown,
+			SecurityPackages: []string{"sec-" + name}}
+	}
+	nodes := []Node{n("a", 1, 3, 0), n("b", 0, 2, 0), n("c", 0, 0, 4), n("d", 2, 0, 1)}
+	p := Build(nodes, Options{Scope: ScopeSecurity, MaxUnavailable: 1, AutoReboot: true})
+	got := map[string][]string{}
+	for _, b := range p.Batches {
+		for _, s := range b.Steps {
+			got[s.Node] = s.PackageNames
+		}
+	}
+	if len(got) != 2 || got["a"][0] != "sec-a" || got["d"][0] != "sec-d" {
+		t.Fatalf("only nodes with a security update, limited to those packages: %v", got)
+	}
+	w := strings.Join(p.Warnings, "\n")
+	if !strings.Contains(w, "5 updates could not be classed") || !strings.Contains(w, "c (4)") || !strings.Contains(w, "d (1)") || !strings.Contains(w, "not fully patched") {
+		t.Fatalf("warnings: %q", w)
+	}
+	all := Build(nodes, Options{Scope: ScopeAll, MaxUnavailable: 1, AutoReboot: true})
+	count := 0
+	for _, b := range all.Batches {
+		for _, s := range b.Steps {
+			count++
+			if len(s.PackageNames) != 0 {
+				t.Fatalf("scope all upgrades everything: %v", s)
+			}
+		}
+	}
+	if count != 4 {
+		t.Fatalf("every node with any update is in a scope-all plan, got %d", count)
+	}
+	if strings.Contains(strings.Join(all.Warnings, "\n"), "could not be classed") {
+		t.Fatal("nothing is left out of a scope-all plan")
+	}
+}
+
+func TestSecurityScopeLooksOnlyAtTheSecurityKernelAndMigrations(t *testing.T) {
+	base := Node{Name: "w", Role: RoleWorker, Ready: true, RestorePointOK: true, SecurityUpdates: 1, SecurityPackages: []string{"openssl"},
+		KernelUpdate: true, DataMigrating: []string{"postgresql-16"}}
+	p := Build([]Node{base}, Options{Scope: ScopeSecurity, MaxUnavailable: 1, AutoReboot: true})
+	s := p.Batches[0].Steps[0]
+	if s.Reboot || len(s.NeedsAsk) != 0 {
+		t.Fatalf("the kernel and database updates are not security updates here: %+v", s)
+	}
+	base.SecurityKernel, base.SecurityDataMigrating = true, []string{"postgresql-16"}
+	s = Build([]Node{base}, Options{Scope: ScopeSecurity, MaxUnavailable: 1, AutoReboot: true}).Batches[0].Steps[0]
+	if !s.Reboot || len(s.NeedsAsk) == 0 {
+		t.Fatalf("a security kernel restarts the node and a migrating package asks: %+v", s)
 	}
 }

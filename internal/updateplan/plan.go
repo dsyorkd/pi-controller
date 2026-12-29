@@ -31,22 +31,33 @@ const (
 
 // Node is what one node reports before a rollout.
 type Node struct {
-	Name            string   `json:"name"`
-	Arch            string   `json:"arch"`
-	Cluster         string   `json:"cluster"` // empty when the node is in no cluster
-	Role            Role     `json:"role"`
-	Ready           bool     `json:"ready"`        // kubelet Ready (cluster nodes) or agent reachable
-	EtcdHealthy     bool     `json:"etcd_healthy"` // embedded etcd member healthy (servers only)
-	PkgManager      string   `json:"pkg_manager"`
-	SecurityUpdates int      `json:"security_updates"`
-	OtherUpdates    int      `json:"other_updates"`
-	RebootRequired  bool     `json:"reboot_required"`
-	K3sVersion      string   `json:"k3s_version"` // e.g. v1.34.1+k3s1, empty when not installed
-	Netboot         bool     `json:"netboot"`
-	ServesAPI       bool     `json:"serves_api"`       // the node serving this UI/API
-	KernelUpdate    bool     `json:"kernel_update"`    // a kernel or firmware package is among the updates
-	DataMigrating   []string `json:"data_migrating"`   // packages whose upgrade migrates data (databases...)
-	RestorePointOK  bool     `json:"restore_point_ok"` // old versions can be saved or fetched, disk space is enough
+	Name            string `json:"name"`
+	Arch            string `json:"arch"`
+	Cluster         string `json:"cluster"` // empty when the node is in no cluster
+	Role            Role   `json:"role"`
+	Ready           bool   `json:"ready"`        // kubelet Ready (cluster nodes) or agent reachable
+	EtcdHealthy     bool   `json:"etcd_healthy"` // embedded etcd member healthy (servers only)
+	PkgManager      string `json:"pkg_manager"`
+	SecurityUpdates int    `json:"security_updates"`
+	OtherUpdates    int    `json:"other_updates"`
+	// UnknownUpdates are updates the node cannot class as security or other. They are never
+	// counted as "other": a security-only plan leaves them out and says so.
+	UnknownUpdates int `json:"unknown_updates"`
+	// SecurityPackages are the packages a security-only step upgrades, and nothing else.
+	SecurityPackages []string `json:"security_packages"`
+	// SecurityKernel and SecurityDataMigrating are KernelUpdate and DataMigrating for the
+	// security updates alone.
+	SecurityKernel        bool     `json:"security_kernel_update"`
+	SecurityDataMigrating []string `json:"security_data_migrating"`
+	RebootRequired        bool     `json:"reboot_required"`
+	// RestartUnknown: the node cannot tell whether it must restart. It is not restarted.
+	RestartUnknown bool     `json:"restart_unknown"`
+	K3sVersion     string   `json:"k3s_version"` // e.g. v1.34.1+k3s1, empty when not installed
+	Netboot        bool     `json:"netboot"`
+	ServesAPI      bool     `json:"serves_api"`       // the node serving this UI/API
+	KernelUpdate   bool     `json:"kernel_update"`    // a kernel or firmware package is among the updates
+	DataMigrating  []string `json:"data_migrating"`   // packages whose upgrade migrates data (databases...)
+	RestorePointOK bool     `json:"restore_point_ok"` // old versions can be saved or fetched, disk space is enough
 }
 
 // Options are the rollout settings. Every field is a setting; the defaults come
@@ -73,11 +84,14 @@ func DefaultOptions() Options {
 
 // Step is one node's work in a plan.
 type Step struct {
-	Node       string `json:"node"`
-	Packages   bool   `json:"packages"` // upgrade packages
-	K3s        bool   `json:"k3s"`      // upgrade K3s
-	Reboot     bool   `json:"reboot"`
-	SkipKernel bool   `json:"skip_kernel"` // upgrade userland only: kernel and firmware packages are left alone
+	Node     string `json:"node"`
+	Packages bool   `json:"packages"` // upgrade packages
+	K3s      bool   `json:"k3s"`      // upgrade K3s
+	Reboot   bool   `json:"reboot"`
+	// PackageNames limits the package upgrade to these packages (a security-only step).
+	// Empty means everything that is upgradable.
+	PackageNames []string `json:"package_names,omitempty"`
+	SkipKernel   bool     `json:"skip_kernel"` // upgrade userland only: kernel and firmware packages are left alone
 	// Irreversible: part of this step cannot be undone from a restore point (K3s minor
 	// upgrade, data-migrating packages). Never rolled back automatically.
 	Irreversible bool `json:"irreversible"`
@@ -141,6 +155,7 @@ func Build(nodes []Node, o Options) Plan {
 	if !keep[apiHost] {
 		moveToEnd(&p, apiHost)
 	}
+	p.Warnings = append(p.Warnings, unclassifiedWarnings(nodes, o)...)
 	return p
 }
 
@@ -316,7 +331,23 @@ func wantPackages(n Node, o Options) bool {
 	if n.SecurityUpdates > 0 {
 		return true
 	}
-	return o.Scope == ScopeAll && n.OtherUpdates > 0
+	return o.Scope == ScopeAll && (n.OtherUpdates > 0 || n.UnknownUpdates > 0)
+}
+
+// kernelFor says whether a kernel or firmware package is among what this scope upgrades.
+func kernelFor(n Node, o Options) bool {
+	if o.Scope == ScopeAll {
+		return n.KernelUpdate
+	}
+	return n.SecurityKernel
+}
+
+// MigratingFor lists the data-migrating packages this scope would upgrade.
+func (n Node) MigratingFor(scope Scope) []string {
+	if scope == ScopeAll {
+		return n.DataMigrating
+	}
+	return n.SecurityDataMigrating
 }
 
 func wantK3s(n Node, o Options) bool {
@@ -355,6 +386,9 @@ func stepFor(n Node, o Options) (*Step, string) {
 		return nil, ""
 	}
 	st := &Step{Node: n.Name, Packages: wantPackages(n, o), K3s: wantK3s(n, o)}
+	if st.Packages && o.Scope != ScopeAll {
+		st.PackageNames = append([]string(nil), n.SecurityPackages...)
+	}
 	if n.Role != RoleNone && !n.Ready {
 		return nil, "node is not Ready"
 	}
@@ -375,7 +409,8 @@ func stepFor(n Node, o Options) (*Step, string) {
 			st.NoRollback = append(st.NoRollback, "K3s minor upgrade: Kubernetes cannot downgrade a minor; undo means restoring the datastore snapshot and loses newer cluster changes")
 		}
 	}
-	reboot := n.RebootRequired || (st.Packages && n.KernelUpdate)
+	migrating := n.MigratingFor(o.Scope)
+	reboot := n.RebootRequired || (st.Packages && kernelFor(n, o))
 	st.Reboot = reboot
 	if reboot && !o.AutoReboot {
 		st.NeedsAsk = append(st.NeedsAsk, "reboot")
@@ -383,17 +418,17 @@ func stepFor(n Node, o Options) (*Step, string) {
 	if n.ServesAPI && !o.ConfirmedAPIHost {
 		st.NeedsAsk = append(st.NeedsAsk, "this node serves the UI and API; it goes last and the UI disconnects")
 	}
-	if n.Netboot && st.Packages && n.KernelUpdate && !o.ConfirmedNetboot[n.Name] {
+	if n.Netboot && st.Packages && kernelFor(n, o) && !o.ConfirmedNetboot[n.Name] {
 		// userland only: the boot server may not know the new kernel
 		st.SkipKernel = true
 		st.Reboot = n.RebootRequired
 	}
-	if len(n.DataMigrating) > 0 && st.Packages && !o.ConfirmedMigrations[n.Name] {
-		st.NeedsAsk = append(st.NeedsAsk, "packages that migrate data are skipped unless confirmed: "+strings.Join(n.DataMigrating, ", "))
+	if len(migrating) > 0 && st.Packages && !o.ConfirmedMigrations[n.Name] {
+		st.NeedsAsk = append(st.NeedsAsk, "packages that migrate data are skipped unless confirmed: "+strings.Join(migrating, ", "))
 	}
-	if len(n.DataMigrating) > 0 && o.ConfirmedMigrations[n.Name] {
+	if len(migrating) > 0 && o.ConfirmedMigrations[n.Name] {
 		st.Irreversible = true
-		st.NoRollback = append(st.NoRollback, "data migrating packages cannot be undone: "+strings.Join(n.DataMigrating, ", "))
+		st.NoRollback = append(st.NoRollback, "data migrating packages cannot be undone: "+strings.Join(migrating, ", "))
 	}
 	if !n.RestorePointOK && !o.AcceptNoRollback[n.Name] {
 		return nil, "cannot save a restore point (old versions or disk space); confirm to proceed with no rollback"
@@ -485,4 +520,31 @@ func parse(v string) ([4]int, bool) {
 		out[i] = n
 	}
 	return out, true
+}
+
+// unclassifiedWarnings says what a plan leaves out or cannot tell, so nobody reads a
+// security-only plan as "fully patched".
+func unclassifiedWarnings(nodes []Node, o Options) []string {
+	var out []string
+	var parts []string
+	total := 0
+	for _, n := range nodes {
+		if o.Scope != ScopeAll && n.UnknownUpdates > 0 {
+			parts = append(parts, fmt.Sprintf("%s (%d)", n.Name, n.UnknownUpdates))
+			total += n.UnknownUpdates
+		}
+	}
+	if total > 0 {
+		out = append(out, fmt.Sprintf("%d updates could not be classed as security or other updates and are left out of this security-only plan: %s. The nodes are not fully patched after it.", total, strings.Join(parts, ", ")))
+	}
+	var rs []string
+	for _, n := range nodes {
+		if n.RestartUnknown && wantPackages(n, o) {
+			rs = append(rs, n.Name)
+		}
+	}
+	if len(rs) > 0 {
+		out = append(out, "these nodes cannot tell whether they need a restart, so they are not restarted by this plan: "+strings.Join(rs, ", "))
+	}
+	return out
 }

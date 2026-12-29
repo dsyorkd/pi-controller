@@ -126,10 +126,29 @@ func gatherNode(ctx context.Context, src UpdateSources, cluster string, n *model
 		f.Arch = inv.Architecture
 	}
 	names := make([]string, 0, len(inv.Updates))
+	securityName := map[string]bool{}
 	for _, u := range inv.Updates {
 		names = append(names, u.Name)
+		// Only an explicit "other" counts as other: an old agent, or a node that cannot
+		// say, reports nothing or "unknown", and that is never taken for "other".
+		switch u.Security {
+		case "security":
+			f.SecurityUpdates++
+			f.SecurityPackages = append(f.SecurityPackages, u.Name)
+			securityName[u.Name] = true
+		case "other":
+			f.OtherUpdates++
+		default:
+			f.UnknownUpdates++
+		}
 	}
-	f.OtherUpdates = len(names)
+	switch inv.GetRestart().GetState() {
+	case "yes":
+		f.RebootRequired = true
+	case "no":
+	default:
+		f.RestartUnknown = true // an agent that does not report it, too
+	}
 	f.RestorePointOK = true
 	if inv.PackageManager != "" {
 		f.RestorePointOK = false
@@ -146,9 +165,13 @@ func gatherNode(ctx context.Context, src UpdateSources, cluster string, n *model
 				}
 				if p.KernelOrFirmware {
 					f.KernelUpdate = true
+					f.SecurityKernel = f.SecurityKernel || securityName[p.Name]
 				}
 				if p.MigratesData {
 					f.DataMigrating = append(f.DataMigrating, p.Name)
+					if securityName[p.Name] {
+						f.SecurityDataMigrating = append(f.SecurityDataMigrating, p.Name)
+					}
 				}
 			}
 			if !r.RestoreSupported {

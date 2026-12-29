@@ -81,6 +81,33 @@ func (p *Power) Reboot(ctx context.Context, node string) error {
 	return nil
 }
 
+// CurrentBoot reads the boot the node is on now.
+func (p *Power) CurrentBoot(ctx context.Context, node string) (string, error) {
+	n, err := p.Resolve(node)
+	if err != nil {
+		return "", err
+	}
+	plan, err := p.Agent.PlanPower(ctx, n, &pb.PowerRequest{Action: "reboot"})
+	if err != nil {
+		return "", err
+	}
+	if plan.GetBootId() == "" {
+		return "", fmt.Errorf("the node does not report its boot")
+	}
+	return plan.GetBootId(), nil
+}
+
+// ExpectNewBoot remembers the boot the node was on before a restart that an earlier
+// run asked for, so WaitAgent waits for a different one.
+func (p *Power) ExpectNewBoot(node, before string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.boot == nil {
+		p.boot = map[string]string{}
+	}
+	p.boot[node] = before
+}
+
 // WaitAgent waits until the node's agent answers from a new boot.
 func (p *Power) WaitAgent(ctx context.Context, node string) error {
 	n, err := p.Resolve(node)
@@ -137,3 +164,4 @@ type Machine struct {
 
 var _ rollout.Node = Machine{}
 var _ rollout.Releaser = Machine{}
+var _ rollout.BootTracker = Machine{}

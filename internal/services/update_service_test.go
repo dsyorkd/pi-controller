@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -183,10 +184,10 @@ func TestStartRunsTheRolloutAndWritesAnAuditRecordPerNode(t *testing.T) {
 func TestStartRefusals(t *testing.T) {
 	f := newUpdateFx(t)
 	req := allReq()
-	req.Scope = "security"
+	req.Scope = "weekly"
 	_, err := f.svc.Start(context.Background(), "alice", req)
 	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrInvalidInput), "security-only is not offered until the nodes report it")
+	assert.True(t, errors.Is(err, ErrInvalidInput), "an unknown scope is refused")
 
 	// nothing waits: no steps
 	f.src.inv = map[string]*pb.GetSystemInventoryResponse{"s1": {PackageManager: "apt"}, "w1": {PackageManager: "apt"}, "w2": {PackageManager: "apt"}}
@@ -361,4 +362,46 @@ func TestPauseAfterTheCurrentNodeIsAuditedAndRefusedWhenNotRunning(t *testing.T)
 	err = f.svc.Pause(ctx, "alice", r.ID)
 	assert.True(t, errors.Is(err, ErrConflict), "got %v", err)
 	assert.True(t, errors.Is(f.svc.Pause(ctx, "alice", "ro-nope"), rollout.ErrNotFound))
+}
+
+func TestSecurityOnlyUpgradesOnlyTheSecurityPackagesAndSaysWhatItLeftOut(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	f.src.inv = map[string]*pb.GetSystemInventoryResponse{
+		"s1": {PackageManager: "apt", Updates: []*pb.PackageUpdateInfo{{Name: "openssl", Security: "security"}, {Name: "vim", Security: "other"}}, Restart: &pb.RestartInfo{State: "no"}},
+		"w1": {PackageManager: "apt", Updates: []*pb.PackageUpdateInfo{{Name: "curl", Security: "unknown"}, {Name: "tmux"}}, Restart: &pb.RestartInfo{State: "no"}},
+		"w2": {PackageManager: "apt", Updates: []*pb.PackageUpdateInfo{{Name: "libc6", Security: "security"}}, Restart: &pb.RestartInfo{State: "unknown", UnknownReason: "no needrestart"}},
+	}
+	req := allReq()
+	req.Scope = "security"
+	view, err := f.svc.planner.Plan(ctx, req)
+	require.NoError(t, err)
+	names := map[string][]string{}
+	for _, b := range view.Plan.Batches {
+		for _, st := range b.Steps {
+			names[st.Node] = st.PackageNames
+		}
+	}
+	assert.Equal(t, []string{"openssl"}, names["s1"], "only the security package, not vim")
+	assert.Equal(t, []string{"libc6"}, names["w2"])
+	_, planned := names["w1"]
+	assert.False(t, planned, "w1 has only unclassed updates: nothing is planned for it")
+	joined := strings.Join(view.Plan.Warnings, "\n")
+	assert.Contains(t, joined, "2 updates could not be classed", "the plan says what it left out")
+	assert.Contains(t, joined, "w1 (2)")
+	assert.Contains(t, joined, "not fully patched")
+	assert.Contains(t, joined, "w2", "a node that cannot tell whether it must restart is named, and is not restarted")
+
+	// the same nodes under scope all: the unclassed updates are in
+	req.Scope = "all"
+	view, err = f.svc.planner.Plan(ctx, req)
+	require.NoError(t, err)
+	got := map[string]bool{}
+	for _, b := range view.Plan.Batches {
+		for _, st := range b.Steps {
+			got[st.Node] = true
+			assert.Empty(t, st.PackageNames, "scope all upgrades everything")
+		}
+	}
+	assert.True(t, got["w1"])
 }
