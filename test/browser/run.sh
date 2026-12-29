@@ -3,6 +3,9 @@
 # controller, and runs node-page.mjs in a browser against them. The agent runs as root, because the one change the test
 # makes is to /etc/hosts (the line it adds is marked and the test removes it again).
 #
+# The Updates page is tried last, against a real K3s (a Docker container, so Docker is needed; PI_SKIP_UPDATES=1 leaves it
+# out) and a small local package archive that gives the agent's machine one pending security update.
+#
 # Needs: the web UI built into internal/webui/dist (make ui), Go, Node 22, a Chrome or Chromium (PI_BROWSER), curl,
 # openssl, and root or passwordless sudo.
 set -euo pipefail
@@ -19,12 +22,27 @@ URL="https://127.0.0.1:$API_PORT"
 SUDO=""
 [[ "$(id -u)" == 0 ]] || SUDO="sudo"
 
+if [[ "${PI_SKIP_UPDATES:-}" != 1 ]]; then
+	command -v docker >/dev/null || { echo "run.sh: Docker is needed for the Updates page test (a real K3s runs in it); set PI_SKIP_UPDATES=1 to leave that test out" >&2; exit 2; }
+	command -v dpkg-deb >/dev/null || { echo "run.sh: dpkg-deb is needed for the Updates page test; set PI_SKIP_UPDATES=1 to leave it out" >&2; exit 2; }
+fi
+K3S_NAME="pictl-browser-k3s"
+K3S_IMAGE="${PI_K3S_IMAGE:-rancher/k3s:v1.34.13-k3s1}" # keep equal to DefaultK3sVersion (internal/services/k3s.go), as the e2e job does
+DEMO_PKG="pictl-browser-demo"
+DEMO_LIST="/etc/apt/sources.list.d/pictl-browser-test.list"
+
 WORK="$(mktemp -d)"
 mkdir -p "$WORK/c" "$WORK/a/data"
 PIDS=()
 cleanup() {
 	status=$?
 	[[ -z "${EDIT_FILE:-}" ]] || $SUDO rm -f "$EDIT_FILE" || true
+	if [[ -n "${UPDATES_SET_UP:-}" ]]; then
+		docker rm -f "$K3S_NAME" >/dev/null 2>&1 || true
+		$SUDO dpkg --purge "$DEMO_PKG" >/dev/null 2>&1 || true
+		$SUDO rm -f "$DEMO_LIST" 2>/dev/null || true
+		[[ -z "${REPO:-}" ]] || rm -rf "$REPO" || true
+	fi
 	for p in "${PIDS[@]:-}"; do
 		if [[ -n "$p" ]]; then $SUDO kill "$p" 2>/dev/null || true; fi
 	done
@@ -115,3 +133,79 @@ cd "$HERE"
 PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_NAME=browser-node PI_SCREENSHOT="$HERE/browser-failure.png" node first-run.mjs
 PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_NAME=browser-node PI_SCREENSHOT="$HERE/browser-failure.png" node certificates.mjs
 PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_ID=1 PI_EDIT_FILE="$EDIT_FILE" PI_SCREENSHOT="$HERE/browser-failure.png" node node-page.mjs
+
+if [[ "${PI_SKIP_UPDATES:-}" == 1 ]]; then
+	echo "the Updates page test is left out (PI_SKIP_UPDATES=1)"
+	exit 0
+fi
+
+echo "updates: a small package archive with one security update waiting"
+UPDATES_SET_UP=1 # from here the clean-up also removes the package, the archive's source line and the K3s container
+# apt reads the archive as its own unprivileged user, so the directory must be readable by anyone.
+REPO="$(mktemp -d)"
+chmod 755 "$REPO"
+make_deb() { # version
+	local d="$WORK/deb-$1"
+	mkdir -p "$d/DEBIAN"
+	printf 'Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: test <test@example.invalid>\nDescription: a package for the Updates page test\n' "$DEMO_PKG" "$1" > "$d/DEBIAN/control"
+	dpkg-deb --build "$d" "$REPO/${DEMO_PKG}_$1_all.deb" >/dev/null
+}
+index_repo() {
+	# The index is written by hand (a flat archive needs only a Packages file and a Release file), so no archive tool is needed.
+	(
+		cd "$REPO"
+		: > Packages
+		for f in ./*.deb; do
+			{
+				dpkg-deb -f "$f"
+				printf 'Filename: %s\nSize: %s\nSHA256: %s\n\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
+			} >> Packages
+		done
+		# The suite ends in -security, which is how the agent tells a security update from another one.
+		{
+			printf 'Origin: pictl-browser-test\nSuite: pictl-security\nCodename: pictl-security\nArchitectures: all\nComponents: main\nDescription: the Updates page test\n'
+			printf 'Date: %s\nSHA256:\n %s %s Packages\n' "$(date -Ru)" "$(sha256sum Packages | cut -d' ' -f1)" "$(stat -c %s Packages)"
+		} > Release
+		chmod 644 Packages Release ./*.deb
+	)
+	# Only this archive is refreshed, so the test does not depend on the runner's mirrors.
+	$SUDO apt-get update -qq -o Dir::Etc::sourcelist="$DEMO_LIST" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" >/dev/null
+}
+echo "deb [trusted=yes] file:$REPO ./" | $SUDO tee "$DEMO_LIST" >/dev/null
+make_deb 1.0
+index_repo
+$SUDO apt-get install -y -qq "$DEMO_PKG=1.0" >/dev/null
+make_deb 2.0
+index_repo
+installed() { dpkg-query -W -f='${Version}' "$DEMO_PKG"; }
+[[ "$(installed)" == "1.0" ]] || { echo "the demo package is at $(installed), not 1.0" >&2; exit 1; }
+
+echo "updates: a real K3s with the agent's node in it"
+docker rm -f "$K3S_NAME" >/dev/null 2>&1 || true
+docker run -d --name "$K3S_NAME" --privileged --network host "$K3S_IMAGE" server --disable=metrics-server --node-name browser-node >/dev/null
+for _ in $(seq 1 90); do
+	docker exec "$K3S_NAME" kubectl get nodes 2>/dev/null | grep -q ' Ready' && break
+	sleep 2
+done
+docker exec "$K3S_NAME" kubectl get nodes | grep -q ' Ready' || { echo "K3s did not come up" >&2; docker logs --tail 30 "$K3S_NAME" >&2; exit 1; }
+docker cp "$K3S_NAME:/etc/rancher/k3s/k3s.yaml" "$WORK/kubeconfig.yaml"
+(cd "$ROOT" && CGO_ENABLED=0 go build -o "$WORK/seed" ./test/browser/seed)
+"$WORK/seed" -db "$WORK/c/data/pi.db" -kubeconfig "$WORK/kubeconfig.yaml" -endpoint https://127.0.0.1:6443 -node browser-node -name browser-cluster
+
+updates_env=(PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_NAME=browser-node PI_CLUSTER=browser-cluster PI_PACKAGE="$DEMO_PKG" PI_SCREENSHOT="$HERE/browser-failure.png")
+echo "updates: plan and update from the page"
+env "${updates_env[@]}" PI_PHASE=plan node updates.mjs
+env "${updates_env[@]}" PI_PHASE=update node updates.mjs
+[[ "$(installed)" == "2.0" ]] || { echo "after the update the demo package is at $(installed), not 2.0" >&2; exit 1; }
+[[ -z "$(docker exec "$K3S_NAME" kubectl get node browser-node -o jsonpath='{.spec.unschedulable}')" ]] || { echo "the node is still cordoned after the update" >&2; exit 1; }
+echo "updates: a newer version of the package is waiting; stop that update part way and roll back from the page"
+make_deb 3.0
+index_repo
+env "${updates_env[@]}" PI_PHASE=rollback node updates.mjs
+[[ "$(installed)" == "2.0" ]] || {
+	echo "after the rollback the demo package is at $(installed), not 2.0" >&2
+	api "$URL/api/v1/updates/rollouts" -H "Authorization: Bearer $TOKEN" >&2 || true
+	exit 1
+}
+[[ -z "$(docker exec "$K3S_NAME" kubectl get node browser-node -o jsonpath='{.spec.unschedulable}')" ]] || { echo "the node is still cordoned after the rollback" >&2; exit 1; }
+echo "updates: the page worked against a real controller, agent and K3s"
