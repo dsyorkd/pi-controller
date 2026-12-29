@@ -340,3 +340,25 @@ func TestReleaseReportsAnUpgradeModeThatCouldNotBeEnded(t *testing.T) {
 	got, _ := f.store.Load("ro-um2")
 	assert.True(t, got.Nodes[0].Released, "the release itself stands, and the keeper no longer renews the node")
 }
+
+func TestPauseAfterTheCurrentNodeIsAuditedAndRefusedWhenNotRunning(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	f.node.hold = make(chan struct{})
+	r, err := f.svc.Start(ctx, "alice", allReq())
+	require.NoError(t, err)
+	waitStatus(t, f.store, r.ID, rollout.StatusRunning)
+	require.NoError(t, f.svc.Pause(ctx, "alice", r.ID))
+	close(f.node.hold) // the node in flight finishes; the next one must not start
+	got := waitStatus(t, f.store, r.ID, rollout.StatusPaused)
+	assert.Contains(t, got.Message, "paused by a person")
+
+	var rec models.NodeAction
+	require.NoError(t, f.db.db.DB().Where("action = ? AND result = ?", "pause", models.NodeActionOK).First(&rec).Error)
+	assert.Equal(t, "alice", rec.Actor)
+
+	// a paused rollout is not running: nothing to pause, and nothing is recorded as done
+	err = f.svc.Pause(ctx, "alice", r.ID)
+	assert.True(t, errors.Is(err, ErrConflict), "got %v", err)
+	assert.True(t, errors.Is(f.svc.Pause(ctx, "alice", "ro-nope"), rollout.ErrNotFound))
+}

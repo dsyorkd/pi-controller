@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -247,6 +248,24 @@ func (s *UpdateService) Abort(ctx context.Context, actor, id string) error {
 	}
 	settle := s.audit(actor, "abort", id, nodeNames(r))
 	err = s.mgr.Abort(ctx, id)
+	settle(err)
+	return err
+}
+
+// Pause asks a running rollout to stop once the node it is on is done and healthy.
+func (s *UpdateService) Pause(ctx context.Context, actor, id string) error {
+	r, err := s.store.Load(id)
+	if err != nil {
+		return err
+	}
+	if r.Status != rollout.StatusRunning {
+		return fmt.Errorf("%w: rollout %s is %s, not running", ErrConflict, id, r.Status)
+	}
+	settle := s.audit(actor, "pause", id, nodeNames(r))
+	err = s.mgr.Pause(id)
+	if errors.Is(err, rollout.ErrNotRunning) {
+		err = fmt.Errorf("%w: %v", ErrConflict, err)
+	}
 	settle(err)
 	return err
 }

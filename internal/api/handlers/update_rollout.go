@@ -115,6 +115,18 @@ func (h *UpdateRolloutHandler) Skip(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+// Pause stops the rollout after the node it is on.
+func (h *UpdateRolloutHandler) Pause(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	if err := h.svc.Pause(c.Request.Context(), middleware.GetUsername(c), c.Param("id")); err != nil {
+		h.fail(c, err, "Could not pause the update")
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"message": "the update stops after the node it is on"})
+}
+
 // Abort ends the rollout.
 func (h *UpdateRolloutHandler) Abort(c *gin.Context) {
 	if !h.ready(c) {

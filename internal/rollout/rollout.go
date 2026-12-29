@@ -173,7 +173,12 @@ type Engine struct {
 	runMu  sync.Mutex // held while a rollout runs
 	curMu  sync.Mutex
 	cancel context.CancelFunc // of the run in progress
+	// pauseAfter is a person's request to stop once the node being updated is done.
+	pauseAfter bool
 }
+
+// ErrNotRunning means the rollout has no run in progress.
+var ErrNotRunning = errors.New("the rollout is not running")
 
 // ErrNeedsAnswers means the plan still has questions for the person.
 var ErrNeedsAnswers = errors.New("the plan still needs answers")
@@ -251,6 +256,9 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 	case StatusRunning:
 		return e.markInterrupted(r)
 	}
+	e.curMu.Lock()
+	e.pauseAfter = false // a request made before this run does not apply to it
+	e.curMu.Unlock()
 	r.Status, r.Message = StatusRunning, ""
 	if err := e.Store.Save(r); err != nil {
 		return err
@@ -272,6 +280,11 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 		}
 		ns.Err = ""
 		r.Cursor++
+		if e.takePauseRequest() && r.Cursor < len(r.Nodes) {
+			r.Status = StatusPaused
+			r.Message = fmt.Sprintf("paused by a person after %s; resume to go on with %s", ns.Step.Node, r.Nodes[r.Cursor].Step.Node)
+			return e.Store.Save(r)
+		}
 		if err := e.Store.Save(r); err != nil {
 			return err
 		}
@@ -279,6 +292,35 @@ func (e *Engine) Run(ctx context.Context, id string) error {
 	r.Status = StatusDone
 	e.releasePins(ctx, r, false)
 	return e.Store.Save(r)
+}
+
+// Pause asks a running rollout to stop once the node it is working on is done and
+// healthy. Nothing is interrupted: the node is finished, uncordoned and verified
+// first, and the rollout stays paused until it is resumed, skipped on or aborted.
+// It fails when no run is in progress.
+func (e *Engine) Pause(id string) error {
+	e.curMu.Lock()
+	defer e.curMu.Unlock()
+	if e.cancel == nil {
+		return fmt.Errorf("%w: rollout %s is not running", ErrNotRunning, id)
+	}
+	e.pauseAfter = true
+	return nil
+}
+
+// PauseRequested says a person asked for a pause after the current node.
+func (e *Engine) PauseRequested() bool {
+	e.curMu.Lock()
+	defer e.curMu.Unlock()
+	return e.pauseAfter
+}
+
+func (e *Engine) takePauseRequest() bool {
+	e.curMu.Lock()
+	defer e.curMu.Unlock()
+	was := e.pauseAfter
+	e.pauseAfter = false
+	return was
 }
 
 // releasePins lets go of the pinned restore points once the rollout has ended.

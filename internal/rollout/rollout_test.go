@@ -49,6 +49,8 @@ type fake struct {
 	// blockOn is "<call> <node>": that call waits for its context to end.
 	blockOn string
 	entered chan struct{}
+	// hook runs on every call, before it is answered.
+	hook func(call string)
 }
 
 func (f *fake) rec(call, node string) error {
@@ -56,6 +58,9 @@ func (f *fake) rec(call, node string) error {
 }
 
 func (f *fake) recCtx(ctx context.Context, call, node string) error {
+	if f.hook != nil {
+		f.hook(call + " " + node)
+	}
 	f.mu.Lock()
 	f.log = append(f.log, call+" "+node)
 	fail := f.failOn == call+" "+node
@@ -729,5 +734,63 @@ func TestUnfinishedRollbackKeepsItsPinThroughAnAbort(t *testing.T) {
 	}
 	if index(f.calls(), "release w1") < 0 {
 		t.Fatalf("pin kept after the rollback finished: %v", f.calls())
+	}
+}
+
+func TestPauseStopsAfterTheCurrentNodeAndResumeGoesOn(t *testing.T) {
+	e, f, st := setup(t, "w1", "w2", "w3")
+	if err := e.Pause("r1"); !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("pausing a rollout that is not running: %v", err)
+	}
+	f.hook = func(call string) {
+		if call == "pkgs w1" {
+			if err := e.Pause("r1"); err != nil {
+				t.Errorf("pause: %v", err)
+			}
+		}
+	}
+	if err := e.Run(context.Background(), "r1"); err != nil {
+		t.Fatalf("a requested pause is not a failure: %v", err)
+	}
+	r, _ := st.Load("r1")
+	if r.Status != StatusPaused || !strings.Contains(r.Message, "paused by a person after w1") || !strings.Contains(r.Message, "w2") {
+		t.Fatalf("status %s message %q", r.Status, r.Message)
+	}
+	// the node it was on was finished, uncordoned and verified; the next one was not touched
+	for _, c := range []string{"reboot w1", "uncordon w1", "maint-off w1"} {
+		if !hasCall(f, c) {
+			t.Fatalf("%q missing: %v", c, f.calls())
+		}
+	}
+	for _, c := range f.calls() {
+		if strings.HasSuffix(c, " w2") || strings.HasSuffix(c, " w3") {
+			t.Fatalf("a node after the pause was touched: %v", f.calls())
+		}
+	}
+	if e.PauseRequested() {
+		t.Fatal("the request is used up")
+	}
+	f.hook = nil
+	if err := e.Run(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	r, _ = st.Load("r1")
+	if r.Status != StatusDone || !hasCall(f, "maint-off w3") {
+		t.Fatalf("resume must finish the rollout, status %s calls %v", r.Status, f.calls())
+	}
+}
+
+func TestPauseDuringTheLastNodeJustFinishes(t *testing.T) {
+	e, f, st := setup(t, "w1")
+	f.hook = func(call string) {
+		if call == "pkgs w1" {
+			_ = e.Pause("r1")
+		}
+	}
+	if err := e.Run(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := st.Load("r1"); r.Status != StatusDone {
+		t.Fatalf("nothing is left to pause before, status %s", r.Status)
 	}
 }

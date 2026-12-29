@@ -664,6 +664,7 @@ func (s *Server) setupRoutes() {
 		v1.POST("/updates/rollouts", s.requireRole("admin"), ur.Start)
 		v1.POST("/updates/rollouts/:id/resume", s.requireRole("admin"), ur.Resume)
 		v1.POST("/updates/rollouts/:id/skip", s.requireRole("admin"), ur.Skip)
+		v1.POST("/updates/rollouts/:id/pause", s.requireRole("admin"), ur.Pause)
 		v1.POST("/updates/rollouts/:id/abort", s.requireRole("admin"), ur.Abort)
 		v1.POST("/updates/rollouts/:id/rollback", s.requireRole("admin"), ur.Rollback)
 		v1.POST("/updates/rollouts/:id/release", s.requireRole("admin"), ur.Release)
