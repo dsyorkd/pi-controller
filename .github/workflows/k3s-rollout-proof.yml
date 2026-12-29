@@ -1,0 +1,45 @@
+name: K3s rollout proof
+
+# Shows on three real K3s servers (Docker containers, embedded etcd) that the rolling
+# update keeps the API answering, refuses to go on past a stopped etcd member, and rolls
+# a node back (see test/k3scluster/run.sh). It touches nothing outside the runner.
+on:
+  pull_request:
+    paths:
+      - "test/k3scluster/**"
+      - ".github/workflows/k3s-rollout-proof.yml"
+      - "internal/rollout/**"
+      - "internal/updateplan/**"
+      - "internal/agent/k3supgrade*.go"
+      - "internal/agent/etcdhealth*.go"
+      - "internal/agentclient/**"
+      - "pkg/k8s/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  three-servers:
+    name: Rolling update on three K3s servers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run the proof
+        run: bash test/k3scluster/run.sh
+
+      - name: Show what the containers said, if the proof failed
+        if: failure()
+        run: |
+          for n in pc-k3s-1 pc-k3s-2 pc-k3s-3; do
+            echo "::group::$n"; docker logs --tail 80 "$n" 2>&1 || true; echo "::endgroup::"
+          done
