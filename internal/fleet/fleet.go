@@ -107,6 +107,9 @@ func (f *Fleet) SetKeys(primary []byte, others ...[]byte) error {
 	return nil
 }
 
+// Port is the port gossip listens on, which is the one the system chose when the configuration asked for port 0.
+func (f *Fleet) Port() int { return int(f.list.LocalNode().Port) }
+
 // Authenticated reports whether only nodes holding the fleet's secret can take
 // part in gossip. Without it anyone on the network can add themselves to the
 // member list, so what it says must not be published or trusted.

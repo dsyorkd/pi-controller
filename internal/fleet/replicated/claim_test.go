@@ -18,15 +18,15 @@ func claim(n *Node, key, owner string, ttl time.Duration) error {
 	return n.Apply(Command{Type: CmdClaimSetting, Key: key, Value: ClaimValue(owner, ttl, nextNonce())}, 5*time.Second)
 }
 
-func leaderNode(t *testing.T, addr string) *Node {
+func leaderNode(t *testing.T) *Node {
 	t.Helper()
-	m := newMember(t, "n1", addr, true)
+	m := newMember(t, "n1", reserve(t), true)
 	require.NoError(t, m.node.WaitLeader(5*time.Second))
 	return m.node
 }
 
 func TestAClaimIsHeldWhileItsOwnerRenewsItAndGivenUpWhenItStops(t *testing.T) {
-	n := leaderNode(t, "127.0.0.1:18930")
+	n := leaderNode(t)
 	// A renewal that is late by more than the lease would let b in, so the lease is long next to what a busy runner can
 	// delay a write by; waiting longer than the lease is the safe direction.
 	ttl := time.Second
@@ -46,7 +46,7 @@ func TestAClaimIsHeldWhileItsOwnerRenewsItAndGivenUpWhenItStops(t *testing.T) {
 }
 
 func TestAClaimGivenUpIsFreeAtOnce(t *testing.T) {
-	n := leaderNode(t, "127.0.0.1:18932")
+	n := leaderNode(t)
 	require.NoError(t, claim(n, "k", "a", time.Minute))
 	require.NoError(t, claim(n, "k", "a", 0))
 	require.NoError(t, claim(n, "k", "b", time.Minute))
@@ -55,7 +55,7 @@ func TestAClaimGivenUpIsFreeAtOnce(t *testing.T) {
 // The caller's clock plays no part: a command stamped hours off neither steals
 // a live lease nor loses its own.
 func TestAClaimIgnoresTheCallersClock(t *testing.T) {
-	n := leaderNode(t, "127.0.0.1:18934")
+	n := leaderNode(t)
 	for _, skew := range []time.Duration{-6 * time.Hour, 6 * time.Hour} {
 		key := "k" + skew.String()
 		with := func(owner string) error {
@@ -70,7 +70,7 @@ func TestAClaimIgnoresTheCallersClock(t *testing.T) {
 // A leader that has not seen the current value change for a whole lease counts
 // from when it first saw it, so a new leader never steals early.
 func TestANewLeaderWaitsAFullLeaseBeforeItBelievesOneRanOut(t *testing.T) {
-	n := leaderNode(t, "127.0.0.1:18936")
+	n := leaderNode(t)
 	require.NoError(t, claim(n, "k", "a", 400*time.Millisecond))
 	n.fsm.claims = claimBook{} // as on a node that has just become leader
 	assert.ErrorIs(t, claim(n, "k", "b", 400*time.Millisecond), ErrClaimed)
@@ -79,14 +79,14 @@ func TestANewLeaderWaitsAFullLeaseBeforeItBelievesOneRanOut(t *testing.T) {
 }
 
 func TestAClaimNeedsAnOwnerATtlAndANonce(t *testing.T) {
-	n := leaderNode(t, "127.0.0.1:18938")
+	n := leaderNode(t)
 	assert.Error(t, n.Apply(Command{Type: CmdClaimSetting, Key: "k", Value: "nobody"}, 5*time.Second))
 	assert.Error(t, n.Apply(Command{Type: CmdClaimSetting, Value: ClaimValue("a", time.Second, "1")}, 5*time.Second))
 }
 
 // Of two nodes claiming the same key through the log, one wins.
 func TestTwoNodesClaimingAtOnceThroughTheLogGetOneWinner(t *testing.T) {
-	n := leaderNode(t, "127.0.0.1:18940")
+	n := leaderNode(t)
 	errs := make(chan error, 2)
 	go func() { errs <- claim(n, "k", "a", time.Minute) }()
 	go func() { errs <- claim(n, "k", "b", time.Minute) }()
@@ -96,7 +96,7 @@ func TestTwoNodesClaimingAtOnceThroughTheLogGetOneWinner(t *testing.T) {
 
 // The store alone refuses to replace a claim it was not told about.
 func TestTheStoreOnlyReplacesTheClaimTheLeaderSaw(t *testing.T) {
-	m := newMember(t, "n1", "127.0.0.1:18942", true)
+	m := newMember(t, "n1", reserve(t), true)
 	put := func(v string, expect *string) error {
 		return m.store.Apply(Command{Type: CmdClaimSetting, Key: "k", Value: v, Expect: expect})
 	}

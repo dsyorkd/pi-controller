@@ -2,8 +2,10 @@ package testing
 
 import (
 	"database/sql/driver"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -189,4 +191,41 @@ var GPIOTestPins = []int{18, 19, 20, 21, 22, 23, 24, 25}
 // IsTestEnvironment returns true if running in test environment
 func IsTestEnvironment() bool {
 	return os.Getenv("GO_TEST") != "" || os.Getenv("CI") != ""
+}
+
+// FreeGossipPort is a port that nothing holds for TCP or UDP right now, for a gossip node that has to be told its port
+// before it starts (a node started with port 0 picks one itself and keeps it, which is better where a test can do
+// that). Another process may take it before the node does, so start through WithFreePort.
+func FreeGossipPort(t *testing.T) int {
+	t.Helper()
+	for range 50 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		port := l.Addr().(*net.TCPAddr).Port
+		u, uerr := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		_ = l.Close()
+		if uerr == nil {
+			_ = u.Close()
+			return port
+		}
+	}
+	require.FailNow(t, "no port free for both TCP and UDP")
+	return 0
+}
+
+// WithFreePort starts something on a free gossip port, on a new port when another process took the one it had been
+// given before it could start.
+func WithFreePort[T any](t *testing.T, start func(port int) (T, error)) T {
+	t.Helper()
+	var last error
+	for range 5 {
+		v, err := start(FreeGossipPort(t))
+		if err == nil {
+			return v
+		}
+		last = err
+	}
+	require.FailNow(t, "could not start on a free port five times in a row", "%v", last)
+	var zero T
+	return zero
 }

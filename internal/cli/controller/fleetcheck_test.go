@@ -46,26 +46,26 @@ func TestIdentityProblems(t *testing.T) {
 // old one has run out or its address changed. Another node cannot, and is told.
 func TestACertificateThatCannotWorkIsFixedOnTheFirstNodeAndReportedOnOthers(t *testing.T) {
 	log := logger.Default()
-	first := replConfig(t, "pi-03", 18990, true)
-	require.NoError(t, makeFirstIdentity(first, tlsDir(first), "pi-03", "127.0.0.1:18990"))
-	assert.Empty(t, checkFleetIdentity(first, "pi-03", "127.0.0.1:18990", time.Now(), log), "a good certificate is left alone")
+	first := replConfig(t, "pi-03", true)
+	require.NoError(t, makeFirstIdentity(first, tlsDir(first), "pi-03", replAddr(t, first)))
+	assert.Empty(t, checkFleetIdentity(first, "pi-03", replAddr(t, first), time.Now(), log), "a good certificate is left alone")
 
 	before, err := os.ReadFile(filepath.Join(tlsDir(first), tlsNodeFile))
 	require.NoError(t, err)
 	// the address changed
-	assert.Empty(t, checkFleetIdentity(first, "pi-03", "127.0.0.1:18990", time.Now().Add(400*24*time.Hour), log), "the first node made a new one")
+	assert.Empty(t, checkFleetIdentity(first, "pi-03", replAddr(t, first), time.Now().Add(400*24*time.Hour), log), "the first node made a new one")
 	after, err := os.ReadFile(filepath.Join(tlsDir(first), tlsNodeFile))
 	require.NoError(t, err)
 	assert.NotEqual(t, before, after)
 
 	// a node that does not hold the root can only say what to do
-	other := replConfig(t, "pi-04", 18991, false)
+	other := replConfig(t, "pi-04", false)
 	root, err := ca.Load(filepath.Join(first.App.DataDir, "ca"))
 	require.NoError(t, err)
 	b, err := services.IssueNodeBundle(root, "pi-04", "127.0.0.1", services.NodeCertTTL)
 	require.NoError(t, err)
 	require.NoError(t, writeIdentity(tlsDir(other), b))
-	msg := checkFleetIdentity(other, "pi-04", "127.0.0.1:18991", time.Now().Add(400*24*time.Hour), log)
+	msg := checkFleetIdentity(other, "pi-04", replAddr(t, other), time.Now().Add(400*24*time.Hour), log)
 	assert.Contains(t, msg, "expired")
 	assert.Contains(t, msg, "pi fleet enrol")
 }

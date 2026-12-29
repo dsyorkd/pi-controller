@@ -13,7 +13,7 @@ import (
 // Two of three nodes are lost for good. The survivor is made a group of one,
 // keeps what the fleet had agreed, and accepts writes again.
 func TestTheSurvivorOfALostMajorityCanBeRecovered(t *testing.T) {
-	a, b, c := threeNodes(t, 18880)
+	a, b, c := threeNodes(t)
 	leader := waitLeader(t, a, b, c)
 	mustApply(t, leader, Command{Type: CmdSetSetting, Key: "kept", Value: "yes"})
 	survivor := a
@@ -29,7 +29,7 @@ func TestTheSurvivorOfALostMajorityCanBeRecovered(t *testing.T) {
 	raftDir := filepath.Join(survivor.dir, "raft")
 	require.NoError(t, Recover(raftDir, survivor.id, survivor.addr, survivor.store))
 
-	n, err := Start(Config{ID: survivor.id, Addr: survivor.addr, DataDir: raftDir, Store: survivor.store, Fast: true, PlaintextForTests: true})
+	n, err := Start(Config{ID: survivor.id, Addr: survivor.addr, Listener: takeRaft(t, survivor.addr), DataDir: raftDir, Store: survivor.store, Fast: true, PlaintextForTests: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	survivor.node = n
@@ -50,14 +50,14 @@ func TestRecoverRefusesWhileTheControllerIsRunning(t *testing.T) {
 	old := recoverLockWait
 	recoverLockWait = 300 * time.Millisecond
 	t.Cleanup(func() { recoverLockWait = old })
-	m := newMember(t, "solo", "127.0.0.1:18890", true)
+	m := newMember(t, "solo", reserve(t), true)
 	waitLeader(t, m)
 	err := Recover(filepath.Join(m.dir, "raft"), m.id, m.addr, m.store)
 	assert.ErrorContains(t, err, "still running")
 }
 
 func TestRecoverNeedsExistingRaftState(t *testing.T) {
-	m := newMember(t, "solo", "127.0.0.1:18900", true)
+	m := newMember(t, "solo", reserve(t), true)
 	dir := t.TempDir()
 	err := Recover(dir, m.id, m.addr, m.store)
 	assert.ErrorContains(t, err, "no Raft state")

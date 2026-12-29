@@ -13,7 +13,7 @@ import (
 
 func TestHoldersShowsTheRiskOfASingleHolderAndTheFingerprintToConfirm(t *testing.T) {
 	db := testDB(t)
-	cfg := replConfig(t, "pi-b", 18900, false)
+	cfg := replConfig(t, "pi-b", false)
 	cfg.Fleet.Replication.CAHolderKeys = true
 
 	// pi-a holds the root; pi-b (this node) has published a key and is not a holder yet.
@@ -43,7 +43,7 @@ func TestHoldersShowsTheRiskOfASingleHolderAndTheFingerprintToConfirm(t *testing
 
 func TestHoldersSaysSoWhenHolderKeysAreNotInUse(t *testing.T) {
 	var out bytes.Buffer
-	require.NoError(t, printHolders(&out, replConfig(t, "pi-a", 18902, true), testDB(t)))
+	require.NoError(t, printHolders(&out, replConfig(t, "pi-a", true), testDB(t)))
 	assert.Contains(t, out.String(), "Holder keys are not in use")
-	assert.Empty(t, holderAdvice(replConfig(t, "pi-a", 18904, true), testDB(t)))
+	assert.Empty(t, holderAdvice(replConfig(t, "pi-a", true), testDB(t)))
 }

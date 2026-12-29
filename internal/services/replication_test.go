@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,14 +20,26 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/storage"
 )
 
+// heldListener is an address on this machine that nothing else can take, because this test holds it until the node
+// that uses it starts (replicated.Config.Listener). Other packages' tests run beside this one, so an address picked by
+// number, or picked by listening and closing again, can be taken in between.
+func heldListener(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
 // raftFixture is a one-node group over a real database.
-func raftFixture(t *testing.T, addr string) (*storage.Database, Replicator) {
+func raftFixture(t *testing.T) (*storage.Database, Replicator) {
 	t.Helper()
 	db, err := storage.New(&storage.Config{Path: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error"}, logger.Default())
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
+	ln := heldListener(t)
 	n, err := replicated.Start(replicated.Config{
-		ID: "a", Addr: addr, DataDir: filepath.Join(t.TempDir(), "raft"),
+		ID: "a", Addr: ln.Addr().String(), Listener: ln, DataDir: filepath.Join(t.TempDir(), "raft"),
 		Store: replicated.NewMultiStore(db.DB()), Bootstrap: true, Fast: true, PlaintextForTests: true,
 	})
 	require.NoError(t, err)
@@ -45,7 +58,7 @@ func settingValue(t *testing.T, db *storage.Database, key string) (string, bool)
 }
 
 func TestSettingsAndAdminGoThroughReplication(t *testing.T) {
-	db, repl := raftFixture(t, "127.0.0.1:18410")
+	db, repl := raftFixture(t)
 
 	metrics := NewMetricsService(db)
 	metrics.SetReplicator(repl)
@@ -80,7 +93,7 @@ func TestSettingsAndAdminGoThroughReplication(t *testing.T) {
 }
 
 func TestJoinFlowsGoThroughReplication(t *testing.T) {
-	db, repl := raftFixture(t, "127.0.0.1:18411")
+	db, repl := raftFixture(t)
 	join := NewJoinService(db, logger.Default())
 	join.SetReplicator(repl)
 
@@ -129,7 +142,7 @@ func TestJoinFlowsGoThroughReplication(t *testing.T) {
 }
 
 func TestNodeWritesGoThroughReplication(t *testing.T) {
-	db, repl := raftFixture(t, "127.0.0.1:18412")
+	db, repl := raftFixture(t)
 	nodes := NewNodeService(db, logger.Default())
 	nodes.SetReplicator(repl)
 
@@ -166,7 +179,7 @@ func TestNodeWritesGoThroughReplication(t *testing.T) {
 }
 
 func TestClusterWritesGoThroughReplication(t *testing.T) {
-	db, repl := raftFixture(t, "127.0.0.1:18413")
+	db, repl := raftFixture(t)
 	clusters := NewClusterService(db, logger.Default())
 	clusters.SetReplicator(repl)
 
@@ -212,7 +225,7 @@ func TestClusterWritesGoThroughReplication(t *testing.T) {
 }
 
 func TestNetworkCanvasGoesThroughReplication(t *testing.T) {
-	db, repl := raftFixture(t, "127.0.0.1:18414")
+	db, repl := raftFixture(t)
 	require.NoError(t, repl.Replicate(replicated.Command{Type: replicated.CmdNodeUpsert, Node: &replicated.NodeIdentity{
 		Name: "pi-31", IPAddress: "10.0.0.31", MACAddress: "aa:00:00:00:00:31", AgentToken: "tok",
 	}}))
@@ -274,7 +287,7 @@ func TestASecretBoxPicksUpAReplacedKeyFile(t *testing.T) {
 }
 
 func TestReplicatedJoinRefusesAKnownMACWithoutConfirmation(t *testing.T) {
-	db, repl := raftFixture(t, "127.0.0.1:18439")
+	db, repl := raftFixture(t)
 	join := NewJoinService(db, logger.Default())
 	join.SetReplicator(repl)
 
@@ -315,7 +328,7 @@ func TestReplicatedJoinRefusesAKnownMACWithoutConfirmation(t *testing.T) {
 // A join that cannot be stored must not burn the token it used: the corrected
 // retry with the same token still works.
 func TestAFailedReplicatedJoinDoesNotBurnTheToken(t *testing.T) {
-	db, repl := raftFixture(t, "127.0.0.1:18420")
+	db, repl := raftFixture(t)
 	join := NewJoinService(db, logger.Default())
 	join.SetReplicator(repl)
 
@@ -341,7 +354,7 @@ func TestAFailedReplicatedJoinDoesNotBurnTheToken(t *testing.T) {
 // A request that is denied, or already approved, must leave no node behind when
 // someone tries to approve it: the node and the approval are one step in the log.
 func TestReplicatedApprovalOfARequestThatIsNotWaitingStoresNoNode(t *testing.T) {
-	db, repl := raftFixture(t, "127.0.0.1:18448")
+	db, repl := raftFixture(t)
 	join := NewJoinService(db, logger.Default())
 	join.SetReplicator(repl)
 	nodes := func(mac string) int64 {

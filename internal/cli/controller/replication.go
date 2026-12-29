@@ -86,6 +86,22 @@ func useRecordKey(keys *fleetsecret.Keyset) error {
 	return nil
 }
 
+// heldReplicationListeners, for tests, hands out the Raft and forwarding listeners they already hold for an address, so
+// the ports stay theirs from the moment they were picked until the node starts. Either may be nil, and then the node
+// binds the address itself, as it always does outside tests.
+var heldReplicationListeners = func(string) (raft, forward net.Listener) { return nil, nil }
+
+// serveForwarded accepts forwarded writes on held when there is such a listener, else on addr.
+func serveForwarded(node *replicated.Node, addr string, held net.Listener, tc *replicated.TLS) error {
+	var err error
+	if held != nil {
+		_, err = node.ServeForwardOn(held, tc)
+	} else {
+		_, err = node.ServeForward(addr, tc)
+	}
+	return err
+}
+
 // startReplication joins this node to the fleet's shared state when it is
 // enabled. The first node (bootstrap) seeds the group with the data it already
 // holds. A node that joins must start empty, because its own records would
@@ -125,7 +141,8 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 	tc.Revoked = func(serial string) (bool, error) { return services.IsRevoked(db.DB(), serial) }
 	tc.Pinned = func(c *x509.Certificate) error { return services.CheckNodeKey(db.DB(), c) }
 	store := replicated.NewMultiStore(db.DB())
-	node, err := replicated.Start(replicated.Config{ID: id, Addr: addr, DataDir: dir, Store: store, Bootstrap: rc.Bootstrap, TLS: tc, Warn: func(m string) { log.Warn(m) }})
+	heldRaft, heldForward := heldReplicationListeners(addr)
+	node, err := replicated.Start(replicated.Config{ID: id, Addr: addr, Listener: heldRaft, DataDir: dir, Store: store, Bootstrap: rc.Bootstrap, TLS: tc, Warn: func(m string) { log.Warn(m) }})
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +152,7 @@ func startReplication(cfg *config.Config, db *storage.Database, log logger.Inter
 		_ = node.Close()
 		return nil, err
 	}
-	if _, err := node.ServeForward(fwdAddr, tc); err != nil {
+	if err := serveForwarded(node, fwdAddr, heldForward, tc); err != nil {
 		_ = node.Close()
 		return nil, fmt.Errorf("listen for forwarded writes: %w", err)
 	}

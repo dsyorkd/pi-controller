@@ -2,30 +2,43 @@ package fleet
 
 import (
 	"encoding/json"
+	"net"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	testutils "github.com/dsyorkd/pi-controller/internal/testing"
 )
 
-func start(t *testing.T, name string, port int, serves bool, key []byte) *Fleet {
+// addr is where other nodes reach this one: tests start every node on port 0, so the system picks a port that is
+// bound before Start returns and nothing else can take it in between.
+func (f *Fleet) addr() string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(f.Port())) }
+
+func start(t *testing.T, name string, serves bool, key []byte) *Fleet {
 	t.Helper()
-	f, err := Start(Config{Name: name, BindAddr: "127.0.0.1", Port: port, SecretKey: key, Meta: Meta{Serves: serves, APIPort: 8080, Version: "test"}})
+	f, err := Start(Config{Name: name, BindAddr: "127.0.0.1", Port: 0, SecretKey: key, Meta: Meta{Serves: serves, APIPort: 8080, Version: "test"}})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = f.Leave() })
 	return f
 }
 
-func TestNodesFindEachOtherAndShareMetadata(t *testing.T) {
-	a := start(t, "pi-03", 17946, true, nil)
-	b := start(t, "pi-04", 17947, false, nil)
-
-	n, err := b.Join([]string{"127.0.0.1:17946"})
+// joinAndSee has joiner join seed, and waits until both list both of them.
+func joinAndSee(t *testing.T, joiner, seed *Fleet) {
+	t.Helper()
+	n, err := joiner.Join([]string{seed.addr()})
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
+	require.Eventually(t, func() bool { return len(seed.Members()) == 2 && len(joiner.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
+}
 
-	require.Eventually(t, func() bool { return len(a.Members()) == 2 && len(b.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
+func TestNodesFindEachOtherAndShareMetadata(t *testing.T) {
+	a := start(t, "pi-03", true, nil)
+	b := start(t, "pi-04", false, nil)
+
+	joinAndSee(t, b, a)
 
 	got := a.Members()
 	assert.Equal(t, "pi-03", got[0].Name)
@@ -38,10 +51,10 @@ func TestNodesFindEachOtherAndShareMetadata(t *testing.T) {
 }
 
 func TestALeavingNodeDisappears(t *testing.T) {
-	a := start(t, "pi-03", 17948, true, nil)
-	b, err := Start(Config{Name: "pi-04", BindAddr: "127.0.0.1", Port: 17949})
+	a := start(t, "pi-03", true, nil)
+	b, err := Start(Config{Name: "pi-04", BindAddr: "127.0.0.1", Port: 0})
 	require.NoError(t, err)
-	_, err = b.Join([]string{"127.0.0.1:17948"})
+	_, err = b.Join([]string{a.addr()})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return len(a.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
 
@@ -50,9 +63,9 @@ func TestALeavingNodeDisappears(t *testing.T) {
 }
 
 func TestNodesWithDifferentKeysDoNotJoin(t *testing.T) {
-	start(t, "pi-03", 17950, true, []byte("0123456789abcdef"))
-	b := start(t, "pi-04", 17951, false, []byte("fedcba9876543210"))
-	_, err := b.Join([]string{"127.0.0.1:17950"})
+	a := start(t, "pi-03", true, []byte("0123456789abcdef"))
+	b := start(t, "pi-04", false, []byte("fedcba9876543210"))
+	_, err := b.Join([]string{a.addr()})
 	assert.Error(t, err, "a node with the wrong gossip key must not be accepted")
 	assert.Len(t, b.Members(), 1)
 }
@@ -60,12 +73,12 @@ func TestNodesWithDifferentKeysDoNotJoin(t *testing.T) {
 func TestInvalidConfig(t *testing.T) {
 	_, err := Start(Config{})
 	assert.Error(t, err)
-	_, err = Start(Config{Name: "x", BindAddr: "127.0.0.1", Port: 17952, SecretKey: []byte("short")})
+	_, err = Start(Config{Name: "x", BindAddr: "127.0.0.1", Port: 0, SecretKey: []byte("short")})
 	assert.Error(t, err)
 }
 
 func TestJoinWithNoSeedsIsNotAnError(t *testing.T) {
-	f := start(t, "solo", 17953, true, nil)
+	f := start(t, "solo", true, nil)
 	n, err := f.Join([]string{"", "  "})
 	require.NoError(t, err)
 	assert.Zero(t, n)
@@ -76,29 +89,26 @@ func TestJoinWithNoSeedsIsNotAnError(t *testing.T) {
 func TestNodesOnTwoGenerationsOfTheGossipKeyStillFindEachOther(t *testing.T) {
 	oldKey := []byte("0123456789abcdef")
 	newKey := []byte("fedcba9876543210")
-	a, err := Start(Config{Name: "pi-03", BindAddr: "127.0.0.1", Port: 17954, SecretKey: newKey, OtherKeys: [][]byte{oldKey}, Meta: Meta{Serves: true}})
+	a, err := Start(Config{Name: "pi-03", BindAddr: "127.0.0.1", Port: 0, SecretKey: newKey, OtherKeys: [][]byte{oldKey}, Meta: Meta{Serves: true}})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = a.Leave() })
-	b, err := Start(Config{Name: "pi-04", BindAddr: "127.0.0.1", Port: 17955, SecretKey: oldKey, OtherKeys: [][]byte{newKey}})
+	b, err := Start(Config{Name: "pi-04", BindAddr: "127.0.0.1", Port: 0, SecretKey: oldKey, OtherKeys: [][]byte{newKey}})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = b.Leave() })
 
-	n, err := b.Join([]string{"127.0.0.1:17954"})
-	require.NoError(t, err)
-	assert.Equal(t, 1, n)
-	require.Eventually(t, func() bool { return len(a.Members()) == 2 && len(b.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
+	joinAndSee(t, b, a)
 
-	c := start(t, "pi-05", 17956, false, []byte("aaaaaaaaaaaaaaaa"))
-	_, err = c.Join([]string{"127.0.0.1:17954"})
+	c := start(t, "pi-05", false, []byte("aaaaaaaaaaaaaaaa"))
+	_, err = c.Join([]string{a.addr()})
 	assert.Error(t, err, "a key that is in neither generation is still refused")
 }
 
 func TestTheGossipKeysOfARunningNodeCanChangeAndTheOldKeyCanBeRetired(t *testing.T) {
 	oldKey := []byte("0123456789abcdef")
 	newKey := []byte("fedcba9876543210")
-	a := start(t, "pi-03", 17957, true, oldKey)
-	b := start(t, "pi-04", 17958, false, oldKey)
-	_, err := b.Join([]string{"127.0.0.1:17957"})
+	a := start(t, "pi-03", true, oldKey)
+	b := start(t, "pi-04", false, oldKey)
+	_, err := b.Join([]string{a.addr()})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return len(a.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
 
@@ -113,12 +123,12 @@ func TestTheGossipKeysOfARunningNodeCanChangeAndTheOldKeyCanBeRetired(t *testing
 	require.NoError(t, a.SetKeys(newKey))
 	require.NoError(t, b.SetKeys(newKey))
 
-	c := start(t, "pi-05", 17959, false, newKey)
-	n, err := c.Join([]string{"127.0.0.1:17957"})
+	c := start(t, "pi-05", false, newKey)
+	n, err := c.Join([]string{a.addr()})
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, "a node with only the new key joins")
-	d := start(t, "pi-06", 17960, false, oldKey)
-	_, err = d.Join([]string{"127.0.0.1:17957"})
+	d := start(t, "pi-06", false, oldKey)
+	_, err = d.Join([]string{a.addr()})
 	assert.Error(t, err, "the retired key is no longer accepted")
 
 	var none *Fleet
@@ -138,25 +148,37 @@ func TestTheSealedVersionIsGossipedAndOldNodesReportNone(t *testing.T) {
 }
 
 func TestANodeThatStartedBeforeItsSeedKeepsTryingUntilTheSeedIsThere(t *testing.T) {
-	b := start(t, "pi-b", 17981, false, nil)
-	seeds := []string{"127.0.0.1:17980"}
-	_, err := b.Join(seeds)
-	require.Error(t, err, "nobody is listening at the seed yet")
-	b.Rejoin(seeds, 50*time.Millisecond)
+	// The seed's port has to be known before the seed exists, so it cannot be held open. If another process takes it
+	// in between, the seed does not start, and the whole scenario runs again on a new port.
+	for attempt := 0; attempt < 5; attempt++ {
+		port := testutils.FreeGossipPort(t)
+		seeds := []string{net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+		b := start(t, "pi-b", false, nil)
+		_, err := b.Join(seeds)
+		require.Error(t, err, "nobody is listening at the seed yet")
+		b.Rejoin(seeds, 50*time.Millisecond)
 
-	a := start(t, "pi-a", 17980, true, nil)
-	require.Eventually(t, func() bool { return len(a.Members()) == 2 && len(b.Members()) == 2 }, 10*time.Second, 50*time.Millisecond,
-		"the node that was early finds the seed once it is up")
+		a, err := Start(Config{Name: "pi-a", BindAddr: "127.0.0.1", Port: port, Meta: Meta{Serves: true, APIPort: 8080, Version: "test"}})
+		if err != nil {
+			_ = b.Leave()
+			continue
+		}
+		t.Cleanup(func() { _ = a.Leave() })
+		require.Eventually(t, func() bool { return len(a.Members()) == 2 && len(b.Members()) == 2 }, 10*time.Second, 50*time.Millisecond,
+			"the node that was early finds the seed once it is up")
+		return
+	}
+	require.FailNow(t, "the seed's port was taken five times in a row")
 }
 
 func TestTwoGroupsOfTwoThatCannotSeeEachOtherFindEachOtherAgainThroughTheirSeeds(t *testing.T) {
-	a := start(t, "pi-a", 17982, true, nil)
-	b := start(t, "pi-b", 17983, true, nil)
-	c := start(t, "pi-c", 17984, true, nil)
-	d := start(t, "pi-d", 17985, true, nil)
-	_, err := b.Join([]string{"127.0.0.1:17982"})
+	a := start(t, "pi-a", true, nil)
+	b := start(t, "pi-b", true, nil)
+	c := start(t, "pi-c", true, nil)
+	d := start(t, "pi-d", true, nil)
+	_, err := b.Join([]string{a.addr()})
 	require.NoError(t, err)
-	_, err = d.Join([]string{"127.0.0.1:17984"})
+	_, err = d.Join([]string{c.addr()})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return len(a.Members()) == 2 && len(c.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
 	for _, f := range []*Fleet{a, b, c, d} {
@@ -165,8 +187,8 @@ func TestTwoGroupsOfTwoThatCannotSeeEachOtherFindEachOtherAgainThroughTheirSeeds
 
 	// Every member lists a member of the other group among its seeds. Nobody is alone, so only the missing seed makes
 	// them try again.
-	b.Rejoin([]string{"127.0.0.1:17982", "127.0.0.1:17984"}, 50*time.Millisecond)
-	d.Rejoin([]string{"127.0.0.1:17984", "127.0.0.1:17982"}, 50*time.Millisecond)
+	b.Rejoin([]string{a.addr(), c.addr()}, 50*time.Millisecond)
+	d.Rejoin([]string{c.addr(), a.addr()}, 50*time.Millisecond)
 	require.Eventually(t, func() bool {
 		for _, f := range []*Fleet{a, b, c, d} {
 			if len(f.Members()) != 4 {
@@ -178,13 +200,13 @@ func TestTwoGroupsOfTwoThatCannotSeeEachOtherFindEachOtherAgainThroughTheirSeeds
 }
 
 func TestASeedThatIsGoneForGoodIsRetriedLessAndLessOftenAndIsCountedAsMissing(t *testing.T) {
-	a := start(t, "pi-a", 17986, true, nil)
-	b := start(t, "pi-b", 17987, true, nil)
-	_, err := b.Join([]string{"127.0.0.1:17986"})
+	a := start(t, "pi-a", true, nil)
+	b := start(t, "pi-b", true, nil)
+	_, err := b.Join([]string{a.addr()})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return len(a.Members()) == 2 }, 5*time.Second, 50*time.Millisecond)
 
-	assert.Zero(t, b.seedsMissing([]string{"127.0.0.1:17986", "127.0.0.1:17987"}), "a member and this node itself are not missing")
-	assert.Equal(t, 1, b.seedsMissing([]string{"127.0.0.1:17986", "127.0.0.1:17999"}), "a seed nobody answers at is missing")
+	assert.Zero(t, b.seedsMissing([]string{a.addr(), b.addr()}), "a member and this node itself are not missing")
+	assert.Equal(t, 1, b.seedsMissing([]string{a.addr(), net.JoinHostPort("127.0.0.1", strconv.Itoa(testutils.FreeGossipPort(t)))}), "a seed nobody answers at is missing")
 	assert.Zero(t, b.seedsMissing([]string{" ", ""}), "blank seeds are ignored")
 }

@@ -144,6 +144,20 @@ func (n *Node) ServeForward(addr string, t *TLS) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	return n.serveForward(ln, t), nil
+}
+
+// ServeForwardOn is ServeForward on a listener the caller already holds, for tests that keep their ports open from
+// the moment they pick them. The listener is closed when serving stops.
+func (n *Node) ServeForwardOn(held net.Listener, t *TLS) (func(), error) {
+	pool, err := t.pool()
+	if err != nil {
+		return nil, err
+	}
+	return n.serveForward(serveTLS(held, t.serverConfig(pool, t.allowForward)), t), nil
+}
+
+func (n *Node) serveForward(ln *tlsListener, t *TLS) func() {
 	fwd := &forwarder{tls: t, stop: func() { _ = ln.Close() }}
 	n.forward.Store(fwd)
 	go func() {
@@ -155,7 +169,7 @@ func (n *Node) ServeForward(addr string, t *TLS) (func(), error) {
 			go n.handleForward(c)
 		}
 	}()
-	return fwd.stop, nil
+	return fwd.stop
 }
 
 func (n *Node) handleForward(c net.Conn) {

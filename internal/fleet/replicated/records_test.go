@@ -67,7 +67,7 @@ func skewIDs(t *testing.T, b *member) {
 }
 
 func TestClustersAndMembershipSurviveDifferentLocalIDs(t *testing.T) {
-	a, b, c := threeNodes(t, 18300)
+	a, b, c := threeNodes(t)
 	skewIDs(t, b)
 
 	mustApply(t, a, Command{Type: CmdNodeUpsert, Node: pi("pi-04", mac4, "10.0.0.4")})
@@ -111,7 +111,7 @@ func TestClustersAndMembershipSurviveDifferentLocalIDs(t *testing.T) {
 }
 
 func TestClusterCommandsRejectUnknownReferences(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18310), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	assert.Error(t, apply(t, a, Command{Type: CmdClusterUpsert, Cluster: &ClusterRecord{Name: "x", PlannedNodes: []PlannedRef{{MAC: "nope"}}}}))
 	assert.Error(t, apply(t, a, Command{Type: CmdNodeAssign, Membership: &Membership{MAC: "nope", Cluster: "x"}}))
@@ -122,7 +122,7 @@ func TestClusterCommandsRejectUnknownReferences(t *testing.T) {
 }
 
 func TestAJoinTokenCanBeUsedOnlyOnce(t *testing.T) {
-	a, b, c := threeNodes(t, 18320)
+	a, b, c := threeNodes(t)
 	now := time.Now()
 	mustApply(t, a, Command{Type: CmdNodeUpsert, Node: pi("pi-04", mac4, "10.0.0.4")})
 	mustApply(t, a, Command{Type: CmdTokenCreate, Token: &TokenRecord{Hash: "h1", Description: "pi-04", ExpiresAt: now.Add(time.Hour)}})
@@ -143,7 +143,7 @@ func TestAJoinTokenCanBeUsedOnlyOnce(t *testing.T) {
 }
 
 func TestExpiredAndUnknownTokensAreRefused(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18330), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	now := time.Now()
 	mustApply(t, a, Command{Type: CmdTokenCreate, Token: &TokenRecord{Hash: "old", ExpiresAt: now.Add(-time.Minute)}})
@@ -154,7 +154,7 @@ func TestExpiredAndUnknownTokensAreRefused(t *testing.T) {
 }
 
 func TestJoinRequestsGoThroughApprovalOnEveryNode(t *testing.T) {
-	a, b, _ := threeNodes(t, 18340)
+	a, b, _ := threeNodes(t)
 	now := time.Now()
 	req := RequestRecord{PollHash: "p1", Code: "AB12", Name: "pi-06", IPAddress: "10.0.0.6", MACAddress: "aa:00:00:00:00:06", RemoteAddr: "10.0.0.6:5000", ExpiresAt: now.Add(10 * time.Minute)}
 	mustApply(t, a, Command{Type: CmdRequestCreate, Request: &req})
@@ -196,7 +196,7 @@ func TestJoinRequestsGoThroughApprovalOnEveryNode(t *testing.T) {
 }
 
 func TestDenyingARequest(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18350), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	mustApply(t, a, Command{Type: CmdRequestCreate, Request: &RequestRecord{PollHash: "p1", MACAddress: mac4, ExpiresAt: time.Now().Add(time.Hour)}})
 	mustApply(t, a, Command{Type: CmdRequestDeny, Key: "p1"})
@@ -208,7 +208,7 @@ func TestDenyingARequest(t *testing.T) {
 }
 
 func TestAccountsWorkOnEveryNode(t *testing.T) {
-	a, b, c := threeNodes(t, 18360)
+	a, b, c := threeNodes(t)
 	mustApply(t, a, Command{Type: CmdUserUpsert, User: &UserRecord{Username: "spencer", PasswordHash: "$2a$hash", Role: "admin"}})
 	for _, m := range []*member{a, b, c} {
 		m := m
@@ -235,8 +235,8 @@ func TestAccountsWorkOnEveryNode(t *testing.T) {
 }
 
 func TestSnapshotCarriesEverythingAndFixesReferences(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18370), true)
-	b := newMember(t, "pi-04", addr(18371), true)
+	a := newMember(t, "pi-03", reserve(t), true)
+	b := newMember(t, "pi-04", reserve(t), true)
 	skewIDs(t, b)
 	now := time.Now()
 
@@ -293,13 +293,13 @@ func TestSnapshotCarriesEverythingAndFixesReferences(t *testing.T) {
 }
 
 func TestAnUnknownCommandIsRefused(t *testing.T) {
-	a := newMember(t, "pi-03", addr(18380), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	assert.Error(t, apply(t, a, Command{Type: "nonsense.thing"}))
 }
 
 func TestTheCanvasReachesEveryNodeWithLocalNodeLinks(t *testing.T) {
-	a, b, c := threeNodes(t, 18330)
+	a, b, c := threeNodes(t)
 	skewIDs(t, b)
 	mustApply(t, a, Command{Type: CmdNodeUpsert, Node: pi("pi-04", mac4, "10.0.0.4")})
 
@@ -334,7 +334,7 @@ func ptrUint(v uint) *uint { return &v }
 // Approving a request stores the node and approves the request in one step.
 // Neither half may happen without the other.
 func TestApprovingStoresTheNodeAndApprovesTheRequestTogether(t *testing.T) {
-	m := newMember(t, "solo", "127.0.0.1:18970", true)
+	m := newMember(t, "solo", reserve(t), true)
 	waitLeader(t, m)
 	apply := func(c Command) error { return m.node.Apply(c, 5*time.Second) }
 	node := func(mac string) *NodeIdentity {

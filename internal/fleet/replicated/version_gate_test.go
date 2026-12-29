@@ -74,7 +74,7 @@ func lastStamp(t *testing.T, m *member) int {
 }
 
 func TestTheFleetWritesOnlyWhatEveryMemberHasReported(t *testing.T) {
-	a, b, c := threeNodes(t, 19040)
+	a, b, c := threeNodes(t)
 	allBuildsKnowFormat2(a, b, c)
 	leader := waitLeader(t, a, b, c)
 	rep := &reported{}
@@ -109,12 +109,12 @@ func TestTheFleetWritesOnlyWhatEveryMemberHasReported(t *testing.T) {
 }
 
 func TestANodeThatCannotReadTheLogIsNotAdmitted(t *testing.T) {
-	a := newMember(t, "pi-03", addr(19050), true)
+	a := newMember(t, "pi-03", reserve(t), true)
 	waitLeader(t, a)
 	rep := &reported{}
 	rep.set(a.id, 2)
 	a.node.SetVersionSource(rep.source())
-	b := newMember(t, "pi-04", addr(19051), false)
+	b := newMember(t, "pi-04", reserve(t), false)
 
 	// While the fleet has only written format 1, anyone may join.
 	require.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "k", Value: "v"}, 2*time.Second))
@@ -179,7 +179,7 @@ func snapshotFormat(t *testing.T, s raft.FSMSnapshot) int {
 // A write that starts on a follower is checked by the leader too: the format it
 // needs travels with it, and the refusal comes back as the same typed error.
 func TestAWriteFromAFollowerNeedingANewerFormatIsRefused(t *testing.T) {
-	leader, follower := leaderAndFollower(t, 19070)
+	leader, follower := leaderAndFollower(t)
 	allBuildsKnowFormat2(leader, follower)
 	rep := &reported{}
 	rep.set(leader.id, 2)

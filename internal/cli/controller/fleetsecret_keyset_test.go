@@ -140,7 +140,7 @@ func TestShowNamesGenerationsWithoutTheSecretsAndExportIsAudited(t *testing.T) {
 
 // A member's key is accepted from that member alone, over the real forward channel and its certificate checks.
 func TestAMembersKeyAndAcknowledgementAreAcceptedOnlyFromThatMember(t *testing.T) {
-	ms := newFleet(t, []string{"pi-a", "pi-b", "pi-c"}, 19300)
+	ms := newFleet(t, []string{"pi-a", "pi-b", "pi-c"})
 	for _, m := range ms {
 		m.node.SetForwardGuard(replicated.GuardMemberRecords(nil))
 	}
@@ -188,7 +188,7 @@ func (w settingWriter) Replicate(cmd replicated.Command) error {
 
 func TestAMemberPublishesItsKeyOnceAndWaitsQuietlyForALeader(t *testing.T) {
 	db := testDB(t)
-	cfg := replConfig(t, "pi-a", 19400, true)
+	cfg := replConfig(t, "pi-a", true)
 	s := &sharedSecrets{db: db, log: logger.Default()}
 	require.NoError(t, s.useMemberKey(cfg))
 	assert.NotEmpty(t, s.memberKey)

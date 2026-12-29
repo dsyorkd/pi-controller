@@ -42,9 +42,9 @@ func (m *rotMember) appliedKeyset() *fleetsecret.Keyset {
 }
 
 // newRotationGroup makes three members with their own secret files and published member keys.
-func newRotationGroup(t *testing.T, basePort int) []*rotMember {
+func newRotationGroup(t *testing.T) []*rotMember {
 	t.Helper()
-	ms := newFleet(t, []string{"pi-a", "pi-b", "pi-c"}, basePort)
+	ms := newFleet(t, []string{"pi-a", "pi-b", "pi-c"})
 	first, err := os.ReadFile(ms[0].cfg.Fleet.SecretFile)
 	require.NoError(t, err)
 	var out []*rotMember
@@ -134,7 +134,7 @@ func stepUntilDone(t *testing.T, ms []*rotMember) {
 }
 
 func TestAChangeOfTheFleetSecretRunsOnARealGroup(t *testing.T) {
-	ms := newRotationGroup(t, 19500)
+	ms := newRotationGroup(t)
 	for _, m := range ms {
 		m.attach(t)
 	}
@@ -173,7 +173,7 @@ func TestAChangeOfTheFleetSecretRunsOnARealGroup(t *testing.T) {
 }
 
 func TestLockingAMemberOutOfARealGroupLeavesItOnTheOldSecret(t *testing.T) {
-	ms := newRotationGroup(t, 19560)
+	ms := newRotationGroup(t)
 	for _, m := range ms {
 		m.attach(t)
 	}
@@ -251,7 +251,7 @@ func TestApplyingAKeysetPutsTheNewGenerationFirstInEveryKeyring(t *testing.T) {
 // A leader that has not seen the newest record must not overwrite it: the claim carries what the caller read, and every
 // member compares that with what it holds when it applies the claim.
 func TestAClaimBuiltOnAnOlderRecordChangesNothing(t *testing.T) {
-	ms := newRotationGroup(t, 19580)
+	ms := newRotationGroup(t)
 	leader := leaderRot(ms)
 	require.NotNil(t, leader)
 	leader.attach(t)

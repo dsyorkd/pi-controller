@@ -33,9 +33,14 @@ func listenTLS(addr string, cfg *tls.Config) (*tlsListener, error) {
 	if err != nil {
 		return nil, err
 	}
+	return serveTLS(ln, cfg), nil
+}
+
+// serveTLS is listenTLS on a listener that is already bound.
+func serveTLS(ln net.Listener, cfg *tls.Config) *tlsListener {
 	l := &tlsListener{ln: ln, cfg: cfg, ready: make(chan net.Conn), done: make(chan struct{}), slots: make(chan struct{}, maxHandshakes), timeout: handshakeTimeout}
 	go l.loop()
-	return l, nil
+	return l
 }
 
 func (l *tlsListener) loop() {

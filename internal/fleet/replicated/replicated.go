@@ -174,6 +174,10 @@ type Config struct {
 	// PlaintextForTests allows a nil TLS, so tests need no certificates. Nothing
 	// outside tests may set it.
 	PlaintextForTests bool
+	// Listener, for tests, is a listener already bound to Addr, which the node serves Raft traffic on instead of
+	// binding Addr itself. A test that holds the port open from the moment it picks it until the node starts never
+	// loses it to another process on the machine. The node closes it with the rest of its transport.
+	Listener net.Listener
 }
 
 // Node is a member of the replicated group.
@@ -700,9 +704,12 @@ func (snapshot) Release() {
 // newTransport opens the Raft transport, over TLS when the config asks for it.
 func newTransport(cfg Config, advertise *net.TCPAddr) (*raft.NetworkTransport, error) {
 	if cfg.TLS == nil {
+		if cfg.Listener != nil {
+			return raft.NewNetworkTransport(&tcpLayer{ln: cfg.Listener, advertise: advertise}, 3, 5*time.Second, io.Discard), nil
+		}
 		return raft.NewTCPTransport(cfg.Addr, advertise, 3, 5*time.Second, io.Discard)
 	}
-	layer, err := newTLSLayer(cfg.Addr, advertise, cfg.TLS)
+	layer, err := newTLSLayer(cfg.Addr, cfg.Listener, advertise, cfg.TLS)
 	if err != nil {
 		return nil, err
 	}

@@ -89,7 +89,7 @@ func newTLSMember(t *testing.T, id, addr string, bootstrap bool, tc *TLS, opts .
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 	store := NewMultiStore(db.DB())
-	cfgNode := Config{ID: id, Addr: addr, DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true, TLS: tc}
+	cfgNode := Config{ID: id, Addr: addr, Listener: takeRaft(t, addr), DataDir: filepath.Join(dir, "raft"), Store: store, Bootstrap: bootstrap, Fast: true, TLS: tc}
 	for _, o := range opts {
 		o(&cfgNode)
 	}
@@ -103,9 +103,7 @@ func newTLSMember(t *testing.T, id, addr string, bootstrap bool, tc *TLS, opts .
 // serveForward starts the forwarding port for m, as a serving node does.
 func serveForward(t *testing.T, m *member, tc *TLS) {
 	t.Helper()
-	fwd, err := ForwardAddr(m.addr)
-	require.NoError(t, err)
-	stop, err := m.node.ServeForward(fwd, tc)
+	stop, err := m.node.ServeForwardOn(takeForward(t, m.addr), tc)
 	require.NoError(t, err)
 	t.Cleanup(stop)
 }
@@ -116,11 +114,11 @@ func TestNodesWithFleetCertificatesReplicateOverTLS(t *testing.T) {
 	root := fleetCA.CACertPEM()
 
 	atc := nodeTLS(t, fleetCA, root, "pi-03")
-	a := newTLSMember(t, "pi-03", addr(18790), true, atc)
+	a := newTLSMember(t, "pi-03", reserve(t), true, atc)
 	serveForward(t, a, atc)
 	waitLeader(t, a)
 	btc := nodeTLS(t, fleetCA, root, "pi-04")
-	b := newTLSMember(t, "pi-04", addr(18800), false, btc)
+	b := newTLSMember(t, "pi-04", reserve(t), false, btc)
 	serveForward(t, b, btc)
 	// AddVoter returns once b has caught up, so the next write has its majority.
 	require.NoError(t, a.node.AddVoter(b.id, b.addr))
@@ -141,11 +139,11 @@ func TestAVoterThatCannotBeReachedNeverGetsAVote(t *testing.T) {
 	require.NoError(t, err)
 	root := fleetCA.CACertPEM()
 	atc := nodeTLS(t, fleetCA, root, "pi-03")
-	a := newTLSMember(t, "pi-03", addr(18810), true, atc)
+	a := newTLSMember(t, "pi-03", reserve(t), true, atc)
 	serveForward(t, a, atc)
 	waitLeader(t, a)
 
-	err = a.node.AddVoter("pi-09", addr(18820)) // nothing listens there
+	err = a.node.AddVoter("pi-09", freeAddr(t)) // nothing listens there
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "without a vote")
 	assert.False(t, a.node.isVoter("pi-09"))
@@ -165,9 +163,9 @@ func TestANodeWithACertificateFromAnotherCAIsShutOut(t *testing.T) {
 	rogueCA, err := ca.New(t.TempDir(), "someone else")
 	require.NoError(t, err)
 
-	a := newTLSMember(t, "pi-03", addr(18710), true, nodeTLS(t, fleetCA, fleetCA.CACertPEM(), "pi-03"))
+	a := newTLSMember(t, "pi-03", reserve(t), true, nodeTLS(t, fleetCA, fleetCA.CACertPEM(), "pi-03"))
 	waitLeader(t, a)
-	rogue := newTLSMember(t, "rogue", addr(18711), false, nodeTLS(t, rogueCA, fleetCA.CACertPEM(), "rogue"))
+	rogue := newTLSMember(t, "rogue", reserve(t), false, nodeTLS(t, rogueCA, fleetCA.CACertPEM(), "rogue"))
 
 	// The leader cannot talk to the rogue (a non-voter, so it cannot stall the leader), and
 	// nothing the leader writes reaches it.
@@ -212,9 +210,9 @@ func intermediateTLS(t *testing.T, fleetCA *ca.CA) *TLS {
 func TestACertificateFromAClusterIntermediateIsNotANodeIdentity(t *testing.T) {
 	fleetCA, err := ca.New(t.TempDir(), "test fleet")
 	require.NoError(t, err)
-	a := newTLSMember(t, "pi-03", addr(18740), true, nodeTLS(t, fleetCA, fleetCA.CACertPEM(), "pi-03"))
+	a := newTLSMember(t, "pi-03", reserve(t), true, nodeTLS(t, fleetCA, fleetCA.CACertPEM(), "pi-03"))
 	waitLeader(t, a)
-	rogue := newTLSMember(t, "mint", addr(18741), false, intermediateTLS(t, fleetCA))
+	rogue := newTLSMember(t, "mint", reserve(t), false, intermediateTLS(t, fleetCA))
 
 	_ = a.node.AddNonvoter(rogue.id, rogue.addr)
 	assert.NoError(t, a.node.Apply(Command{Type: CmdSetSetting, Key: "secret", Value: "x"}, 5*time.Second))
@@ -224,26 +222,34 @@ func TestACertificateFromAClusterIntermediateIsNotANodeIdentity(t *testing.T) {
 }
 
 // leaderAndFollower starts two members that forward writes over TLS and returns
-// them once the follower knows the leader. base is the first of the ports used.
-func leaderAndFollower(t *testing.T, base int) (leader, follower *member) {
+// them once the follower knows the leader.
+func leaderAndFollower(t *testing.T) (leader, follower *member) {
 	t.Helper()
 	fleetCA, err := ca.New(t.TempDir(), "test fleet")
 	require.NoError(t, err)
-	root := fleetCA.CACertPEM()
+	return forwardingPair(t, fleetCA, fleetCA.CACertPEM(), nil)
+}
 
+// forwardingPair starts a leader (pi-03) and a follower (pi-04) with certificates the fleet's CA issued, each serving
+// forwarded writes, and returns once the follower knows the leader. prepare, when set, runs on each member before it
+// takes part.
+func forwardingPair(t *testing.T, fleetCA *ca.CA, root []byte, prepare func(*member)) (leader, follower *member) {
+	t.Helper()
 	var members []*member
 	for i, boot := range []bool{true, false} {
-		tc := nodeTLS(t, fleetCA, root, "pi-0"+strconv.Itoa(i+3))
-		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(base+i*10), boot, tc)
-		fwd, ferr := ForwardAddr(m.addr)
-		require.NoError(t, ferr)
-		stop, ferr := m.node.ServeForward(fwd, tc)
-		require.NoError(t, ferr)
+		id := "pi-0" + strconv.Itoa(i+3)
+		tc := nodeTLS(t, fleetCA, root, id)
+		m := newTLSMember(t, id, reserve(t), boot, tc)
+		stop, err := m.node.ServeForwardOn(takeForward(t, m.addr), tc)
+		require.NoError(t, err)
 		t.Cleanup(stop)
+		if prepare != nil {
+			prepare(m)
+		}
 		if boot {
 			waitLeader(t, m)
 		} else {
-			addVoter(t, members, m)
+			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
 		}
 		members = append(members, m)
 	}
@@ -253,7 +259,7 @@ func leaderAndFollower(t *testing.T, base int) (leader, follower *member) {
 }
 
 func TestAFollowerForwardsItsWriteToTheLeader(t *testing.T) {
-	leader, follower := leaderAndFollower(t, 18720)
+	leader, follower := leaderAndFollower(t)
 	var err error
 
 	require.NoError(t, follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "from", Value: "follower"}, 5*time.Second))
@@ -304,24 +310,7 @@ func TestSilentConnectionsAreDroppedAndDoNotStopForwarding(t *testing.T) {
 	fleetCA, err := ca.New(t.TempDir(), "test fleet")
 	require.NoError(t, err)
 	root := fleetCA.CACertPEM()
-	var members []*member
-	for i, boot := range []bool{true, false} {
-		tc := nodeTLS(t, fleetCA, root, "pi-0"+strconv.Itoa(i+3))
-		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(18780+i*10), boot, tc)
-		fwd, ferr := ForwardAddr(m.addr)
-		require.NoError(t, ferr)
-		stop, ferr := m.node.ServeForward(fwd, tc)
-		require.NoError(t, ferr)
-		t.Cleanup(stop)
-		if boot {
-			waitLeader(t, m)
-		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
-		}
-		members = append(members, m)
-	}
-	leader, follower := members[0], members[1]
-	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	leader, follower := forwardingPair(t, fleetCA, root, nil)
 
 	// A host opens a pile of connections to the forward port and says nothing.
 	fwd, err := ForwardAddr(leader.addr)
@@ -351,23 +340,13 @@ func TestSilentConnectionsAreDroppedAndDoNotStopForwarding(t *testing.T) {
 	}, 10*time.Second, 100*time.Millisecond)
 }
 
-// pair makes a leader and a follower that forward writes, over ports from base.
-func pair(t *testing.T, base int) (leader, follower *member, fleetCA *ca.CA) {
+// pair makes a leader and a follower that forward writes.
+func pair(t *testing.T) (leader, follower *member, fleetCA *ca.CA) {
 	t.Helper()
 	var err error
 	fleetCA, err = ca.New(t.TempDir(), "test fleet")
 	require.NoError(t, err)
-	root := fleetCA.CACertPEM()
-	var members []*member
-	for i, boot := range []bool{true, false} {
-		id := "pi-0" + strconv.Itoa(i+3)
-		tc := nodeTLS(t, fleetCA, root, id)
-		m := newTLSMember(t, id, addr(base+i*10), boot, tc)
-		fwd, ferr := ForwardAddr(m.addr)
-		require.NoError(t, ferr)
-		stop, ferr := m.node.ServeForward(fwd, tc)
-		require.NoError(t, ferr)
-		t.Cleanup(stop)
+	leader, follower = forwardingPair(t, fleetCA, fleetCA.CACertPEM(), func(m *member) {
 		m.node.SetSigner(func(peer *x509.Certificate, csr []byte) ([]byte, error) {
 			pid, ok := ca.NodeID(peer)
 			if !ok {
@@ -375,20 +354,12 @@ func pair(t *testing.T, base int) (leader, follower *member, fleetCA *ca.CA) {
 			}
 			return fleetCA.Sign(csr, ca.SignOptions{IPs: peer.IPAddresses, URIs: []*url.URL{ca.NodeURI(pid)}, Usage: ca.UsageBoth})
 		})
-		if boot {
-			waitLeader(t, m)
-		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
-		}
-		members = append(members, m)
-	}
-	leader, follower = members[0], members[1]
-	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	})
 	return leader, follower, fleetCA
 }
 
 func TestANodeRenewsItsCertificateThroughTheLeader(t *testing.T) {
-	_, follower, _ := pair(t, 18760)
+	_, follower, _ := pair(t)
 	key, err := ca.NewKey()
 	require.NoError(t, err)
 	csr, err := ca.NewCSR(key, "pi-04")
@@ -404,14 +375,12 @@ func TestANodeRenewsItsCertificateThroughTheLeader(t *testing.T) {
 }
 
 func TestOnlyAdmittedNodesMayWriteThroughTheLeader(t *testing.T) {
-	leader, follower, fleetCA := pair(t, 18800)
+	leader, follower, fleetCA := pair(t)
 
 	// A node with a valid certificate that was never admitted gets nowhere.
 	otc := nodeTLS(t, fleetCA, fleetCA.CACertPEM(), "pi-09")
-	outsider := newTLSMember(t, "pi-09", addr(18820), false, otc)
-	fwd, err := ForwardAddr(outsider.addr)
-	require.NoError(t, err)
-	stop, err := outsider.node.ServeForward(fwd, otc)
+	outsider := newTLSMember(t, "pi-09", reserve(t), false, otc)
+	stop, err := outsider.node.ServeForwardOn(takeForward(t, outsider.addr), otc)
 	require.NoError(t, err)
 	t.Cleanup(stop)
 	_, err = outsider.node.exchange(leader.addr, forwardRequest{Command: Command{Type: CmdSetSetting, Key: "planted", Value: "x"}}, 5*time.Second)
@@ -438,7 +407,7 @@ func TestAJoiningNodeTalksOnlyToTheNodeThatAdmitsIt(t *testing.T) {
 	fleetCA, err := ca.New(t.TempDir(), "test fleet")
 	require.NoError(t, err)
 	root := fleetCA.CACertPEM()
-	joiner := newTLSMember(t, "pi-04", addr(18830), false, nodeTLS(t, fleetCA, root, "pi-04"))
+	joiner := newTLSMember(t, "pi-04", reserve(t), false, nodeTLS(t, fleetCA, root, "pi-04"))
 
 	// Another holder of a valid fleet certificate is turned away before it is admitted.
 	other := nodeTLS(t, fleetCA, root, "pi-09")
@@ -473,7 +442,7 @@ func TestARevokedCertificateIsRefusedNewAndOpenConnections(t *testing.T) {
 	old := recheckEvery
 	recheckEvery = 200 * time.Millisecond
 	t.Cleanup(func() { recheckEvery = old })
-	leader, follower, _ := pair(t, 18830)
+	leader, follower, _ := pair(t)
 	require.NoError(t, follower.node.ApplyOrForward(Command{Type: CmdSetSetting, Key: "before", Value: "1"}, 5*time.Second))
 
 	// An open Raft connection from the follower, made the way a peer would.
@@ -503,7 +472,7 @@ func TestARevokedCertificateIsRefusedNewAndOpenConnections(t *testing.T) {
 
 // A node must not talk to a server whose certificate has been revoked either.
 func TestANodeDoesNotDialAPeerWithARevokedCertificate(t *testing.T) {
-	leader, follower, _ := pair(t, 19150)
+	leader, follower, _ := pair(t)
 	_, err := follower.node.exchange(leader.addr, forwardRequest{Status: true}, 5*time.Second)
 	require.NoError(t, err, "it works before the revocation")
 
@@ -519,7 +488,7 @@ func TestAFailedRevokedLookupRefusesNewConnectionsButKeepsOpenOnes(t *testing.T)
 	old := recheckEvery
 	recheckEvery = 150 * time.Millisecond
 	t.Cleanup(func() { recheckEvery = old })
-	leader, follower, _ := pair(t, 18870)
+	leader, follower, _ := pair(t)
 
 	ftc := follower.node.forward.Load().tls
 	pool, err := ftc.pool()
@@ -547,13 +516,12 @@ func TestAFailedRevokedLookupRefusesNewConnectionsButKeepsOpenOnes(t *testing.T)
 // which address. A server that answers at a member's address with another
 // member's identity is refused, even though its certificate is valid.
 func TestADialedServerMustBeTheMemberThatLivesAtThatAddress(t *testing.T) {
-	leader, follower, fleetCA := pair(t, 18890)
+	leader, follower, fleetCA := pair(t)
 	impostor := nodeTLS(t, fleetCA, fleetCA.CACertPEM(), "pi-09") // a valid fleet certificate, for another id
 	ipool, err := impostor.pool()
 	require.NoError(t, err)
-	spare := addr(18920)
-	ln, err := tls.Listen("tcp", spare, impostor.serverConfig(ipool, func(string) bool { return true }))
-	require.NoError(t, err)
+	spare := reserve(t)
+	ln := tls.NewListener(takeRaft(t, spare), impostor.serverConfig(ipool, func(string) bool { return true }))
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		for {
@@ -586,24 +554,7 @@ func TestTheLeaderCanRefuseAForwardedWrite(t *testing.T) {
 	fleetCA, err := ca.New(t.TempDir(), "test fleet")
 	require.NoError(t, err)
 	root := fleetCA.CACertPEM()
-	var members []*member
-	for i, boot := range []bool{true, false} {
-		tc := nodeTLS(t, fleetCA, root, "pi-0"+strconv.Itoa(i+3))
-		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(18760+i*10), boot, tc)
-		fwd, ferr := ForwardAddr(m.addr)
-		require.NoError(t, ferr)
-		stop, ferr := m.node.ServeForward(fwd, tc)
-		require.NoError(t, ferr)
-		t.Cleanup(stop)
-		if boot {
-			waitLeader(t, m)
-		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
-		}
-		members = append(members, m)
-	}
-	leader, follower := members[0], members[1]
-	require.Eventually(t, func() bool { return follower.node.Leader() == leader.addr }, 5*time.Second, 20*time.Millisecond)
+	leader, follower := forwardingPair(t, fleetCA, root, nil)
 
 	var sawPeer string
 	leader.node.SetForwardGuard(func(peer string, cmd Command) error {
@@ -628,23 +579,7 @@ func TestAMemberCanAskAnotherMemberToDoSomethingOnlyItCan(t *testing.T) {
 	fleetCA, err := ca.New(t.TempDir(), "test fleet")
 	require.NoError(t, err)
 	root := fleetCA.CACertPEM()
-	var members []*member
-	for i, boot := range []bool{true, false} {
-		tc := nodeTLS(t, fleetCA, root, "pi-0"+strconv.Itoa(i+3))
-		m := newTLSMember(t, "pi-0"+strconv.Itoa(i+3), addr(18790+i*10), boot, tc)
-		fwd, ferr := ForwardAddr(m.addr)
-		require.NoError(t, ferr)
-		stop, ferr := m.node.ServeForward(fwd, tc)
-		require.NoError(t, ferr)
-		t.Cleanup(stop)
-		if boot {
-			waitLeader(t, m)
-		} else {
-			require.NoError(t, members[0].node.AddVoter(m.id, m.addr))
-		}
-		members = append(members, m)
-	}
-	a, b := members[0], members[1]
+	a, b := forwardingPair(t, fleetCA, root, nil)
 	require.Eventually(t, func() bool { return b.node.Leader() == a.addr }, 5*time.Second, 20*time.Millisecond)
 
 	_, err = b.node.CallNode("pi-03", "echo", []byte("hi"), 5*time.Second)
@@ -674,7 +609,7 @@ func TestAMemberCanAskAnotherMemberToDoSomethingOnlyItCan(t *testing.T) {
 
 // When the leader holds no root key it cannot renew; the node asks a holder.
 func TestRenewalFallsBackToAHolderWhenTheLeaderIsNotOne(t *testing.T) {
-	leader, follower, _ := pair(t, 18820)
+	leader, follower, _ := pair(t)
 	leader.node.SetSigner(func(*x509.Certificate, []byte) ([]byte, error) {
 		return nil, errors.New("this node does not hold the fleet's root key")
 	})
@@ -696,7 +631,7 @@ func TestRenewalFallsBackToAHolderWhenTheLeaderIsNotOne(t *testing.T) {
 // A member cannot hammer a holder: requests are limited per member, for requests
 // to a holder and for renewals alike.
 func TestAMemberIsLimitedInHowOftenItCanAskAHolder(t *testing.T) {
-	leader, follower, _ := pair(t, 19200)
+	leader, follower, _ := pair(t)
 	leader.node.SetOpHandler(func(op string, _ *x509.Certificate, payload []byte) ([]byte, error) { return payload, nil })
 	var got error
 	for i := 0; i < requestBurst+3; i++ {
@@ -721,7 +656,7 @@ func TestAMemberIsLimitedInHowOftenItCanAskAHolder(t *testing.T) {
 // A node that has been taken out of the fleet can neither renew through a holder
 // nor ask one to enrol a node.
 func TestARemovedNodeCannotRenewOrAskAHolderToEnrol(t *testing.T) {
-	leader, follower, _ := pair(t, 19230)
+	leader, follower, _ := pair(t)
 	leader.node.SetOpHandler(func(op string, _ *x509.Certificate, payload []byte) ([]byte, error) { return payload, nil })
 	key, err := ca.NewKey()
 	require.NoError(t, err)
@@ -781,7 +716,7 @@ func TestACertificateWithAKeyThatWasNotAdmittedIsRefusedButAnUnreadablePinKeepsO
 	old := recheckEvery
 	recheckEvery = 150 * time.Millisecond
 	t.Cleanup(func() { recheckEvery = old })
-	leader, follower, _ := pair(t, 18960)
+	leader, follower, _ := pair(t)
 	ftc := follower.node.forward.Load().tls
 	pool, err := ftc.pool()
 	require.NoError(t, err)
