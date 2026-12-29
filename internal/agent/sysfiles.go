@@ -440,14 +440,26 @@ func readFile(ctx context.Context, e sysEnv, req *pb.ReadFileRequest) (*pb.ReadF
 	return r, nil
 }
 
-// fileCritical says whether a file can stop the node or lock the person out when it is wrong.
+// fileHarmlessPlaces are folders whose files no part of the system runs as root or reads at start-up: a mistake there
+// costs only that file. Everything else on the node is treated as critical, because a list of dangerous places always
+// misses one (cron.d, ld.so.preload, profile.d, rc.local, polkit, udev, modprobe.d, apt hooks, dispatcher scripts ...).
+var fileHarmlessPlaces = []string{"/home/", "/srv/", "/opt/", "/mnt/", "/media/", "/tmp/", "/var/tmp/"}
+
+// fileShellStartup are the files in a home folder that the person's shell runs at login; they are not harmless.
+var fileShellStartup = map[string]bool{".bashrc": true, ".profile": true, ".bash_profile": true, ".bash_login": true, ".bash_logout": true, ".zshrc": true, ".zprofile": true, ".zshenv": true, ".zlogin": true, ".pam_environment": true, ".xprofile": true, ".xinitrc": true}
+
+// fileCritical says whether a file can stop the node, lock the person out, or run code as root when it is wrong or
+// changed by someone else. It is true for every file except those in a place known to be harmless.
 func fileCritical(p string) bool {
-	for _, pre := range []string{"/etc/fstab", "/etc/sudoers", "/etc/ssh/", "/etc/passwd", "/etc/group", "/etc/pam.d/", "/etc/security/", "/etc/systemd/", "/etc/default/grub", "/etc/network/", "/etc/netplan/", "/boot/"} {
-		if p == strings.TrimSuffix(pre, "/") || strings.HasPrefix(p, pre) || (pre == "/etc/sudoers" && strings.HasPrefix(p, "/etc/sudoers.d/")) {
-			return true
+	if inSSHDir(p) {
+		return true
+	}
+	for _, pre := range fileHarmlessPlaces {
+		if strings.HasPrefix(p, pre) {
+			return strings.HasPrefix(pre, "/home/") && fileShellStartup[path.Base(p)]
 		}
 	}
-	return false
+	return true
 }
 
 // fileEditRefusal is why a file is not edited from here, or "". text is the bytes about to be written, when there are some.

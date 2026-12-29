@@ -113,7 +113,7 @@ func TestATextFileIsReadWithItsDigestAndCanBeEdited(t *testing.T) {
 	assert.Len(t, r.Sha256, 64)
 	assert.Empty(t, r.Unreadable)
 	assert.True(t, r.CanEdit)
-	assert.False(t, r.Critical)
+	assert.True(t, r.Critical, "a system file is critical unless it is in a harmless place")
 	f, _ := readFile(context.Background(), e, &pb.ReadFileRequest{Path: "/etc/fstab"})
 	assert.True(t, f.Critical, "a file that can stop the node is marked")
 }

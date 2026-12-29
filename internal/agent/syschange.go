@@ -489,6 +489,12 @@ func revert(ctx context.Context, e sysEnv, rec *changeRecord) (notes []string, e
 				}
 			} else if err := atomicWriteOwned(full, u.Content, os.FileMode(u.Mode), u.Chown, int(u.Uid), int(u.Gid)); err != nil {
 				errs = append(errs, err)
+			} else if u.Chown && e.has("restorecon") {
+				// The put-back file is a new one to the kernel: give it the label its place expects, so SELinux
+				// can stay on. A failure is reported, not hidden.
+				if out, err := e.run(sctx, "restorecon", "-F", full); err != nil {
+					notes = append(notes, fmt.Sprintf("%s was put back, but restorecon could not set its SELinux label: %s", u.Path, firstLine(string(out), err)))
+				}
 			}
 		case "sysfs":
 			// A kernel setting that is a file: written in place (it cannot be replaced by a rename), never created.

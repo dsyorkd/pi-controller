@@ -91,7 +91,7 @@ func fileLoad(e sysEnv, w fileWrite) fileState {
 		st.refused = why
 		return st
 	}
-	st.critical = fileCritical(resolved) || inSSHDir(resolved)
+	st.critical = fileCritical(resolved)
 	full := e.fs.path(resolved)
 	fi, err := os.Lstat(full)
 	switch {
@@ -110,6 +110,10 @@ func fileLoad(e sysEnv, w fileWrite) fileState {
 			return st
 		}
 		st.uid, st.gid = sys.Uid, sys.Gid
+	}
+	if name := fileExtraAttr(full); name != "" {
+		st.refused = "the file has an access list or extended attribute (" + name + ") that saving would drop, so it is not edited here"
+		return st
 	}
 	old, err := readText(e, resolved)
 	if err != nil {
@@ -275,7 +279,7 @@ func (fileChange) verify(ctx context.Context, e sysEnv, c *pb.SystemChange) erro
 	if string(got) != w.text {
 		return fmt.Errorf("%s does not hold the new text", w.path)
 	}
-	if fileCritical(resolved) || inSSHDir(resolved) {
+	if fileCritical(resolved) {
 		if why := fileSyntax(ctx, e, resolved, string(got)); why != "" {
 			return errors.New(why)
 		}
@@ -299,4 +303,23 @@ func (s *stepper) writeFileOwned(p string, data []byte, mode os.FileMode, existe
 	s.rec.Undo = append(s.rec.Undo, step)
 	s.save()
 	return atomicWriteOwned(full, data, mode, existed, int(uid), int(gid))
+}
+
+// fileExtraAttr is the name of an extended attribute (an ACL, a capability, a user attribute) that a save would lose,
+// or "". The SELinux label is not one: it is set again after the save.
+func fileExtraAttr(full string) string {
+	n, err := syscall.Listxattr(full, nil)
+	if err != nil || n <= 0 {
+		return "" // not supported on this file system, or none
+	}
+	buf := make([]byte, n)
+	if n, err = syscall.Listxattr(full, buf); err != nil {
+		return ""
+	}
+	for _, name := range strings.Split(strings.TrimRight(string(buf[:n]), "\x00"), "\x00") {
+		if name != "" && name != "security.selinux" {
+			return name
+		}
+	}
+	return ""
 }

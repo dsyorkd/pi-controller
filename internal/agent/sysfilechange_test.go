@@ -29,22 +29,22 @@ func readBack(t *testing.T, ce *changeEnv, rel string) string {
 
 func TestAFileIsSavedKeepsItsModeAndCanBeConfirmed(t *testing.T) {
 	ce := newChangeEnv(t)
-	writeFile(t, ce.fs.root, "etc/motd", "hello\n")
-	require.NoError(t, os.Chmod(filepath.Join(ce.fs.root, "etc/motd"), 0o640))
+	writeFile(t, ce.fs.root, "srv/notes.txt", "hello\n")
+	require.NoError(t, os.Chmod(filepath.Join(ce.fs.root, "srv/notes.txt"), 0o640))
 	c := newChanges(t)
 	ctx := context.Background()
 
-	p, err := c.plan(ctx, ce.sysEnv, saveReq("/etc/motd", "hello world\n", sumOf([]byte("hello\n")), false))
+	p, err := c.plan(ctx, ce.sysEnv, saveReq("/srv/notes.txt", "hello world\n", sumOf([]byte("hello\n")), false))
 	require.NoError(t, err)
 	assert.Empty(t, p.Refused)
 	assert.False(t, p.NeedsAck)
 	assert.Contains(t, strings.Join(p.Warnings, " "), "restarts nothing")
-	assert.Equal(t, "hello\n", readBack(t, ce, "etc/motd"), "a plan changes nothing")
+	assert.Equal(t, "hello\n", readBack(t, ce, "srv/notes.txt"), "a plan changes nothing")
 
-	st, err := c.apply(ctx, ce.sysEnv, saveReq("/etc/motd", "hello world\n", sumOf([]byte("hello\n")), false), 60)
+	st, err := c.apply(ctx, ce.sysEnv, saveReq("/srv/notes.txt", "hello world\n", sumOf([]byte("hello\n")), false), 60)
 	require.NoError(t, err)
-	assert.Equal(t, "hello world\n", readBack(t, ce, "etc/motd"))
-	fi, err := os.Stat(filepath.Join(ce.fs.root, "etc/motd"))
+	assert.Equal(t, "hello world\n", readBack(t, ce, "srv/notes.txt"))
+	fi, err := os.Stat(filepath.Join(ce.fs.root, "srv/notes.txt"))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o640), fi.Mode().Perm())
 	done, err := c.confirm(ce.sysEnv, st.ChangeId)
@@ -54,8 +54,8 @@ func TestAFileIsSavedKeepsItsModeAndCanBeConfirmed(t *testing.T) {
 
 func TestAnUnconfirmedSaveIsRolledBackWithItsTextModeAndOwner(t *testing.T) {
 	ce := newChangeEnv(t)
-	writeFile(t, ce.fs.root, "etc/motd", "hello\n")
-	full := filepath.Join(ce.fs.root, "etc/motd")
+	writeFile(t, ce.fs.root, "srv/notes.txt", "hello\n")
+	full := filepath.Join(ce.fs.root, "srv/notes.txt")
 	require.NoError(t, os.Chmod(full, 0o600))
 	owner := os.Getuid()
 	if os.Geteuid() == 0 {
@@ -63,14 +63,14 @@ func TestAnUnconfirmedSaveIsRolledBackWithItsTextModeAndOwner(t *testing.T) {
 		require.NoError(t, os.Chown(full, owner, owner))
 	}
 	c := newChanges(t)
-	st, err := c.apply(context.Background(), ce.sysEnv, saveReq("/etc/motd", "changed\n", sumOf([]byte("hello\n")), false), 1)
+	st, err := c.apply(context.Background(), ce.sysEnv, saveReq("/srv/notes.txt", "changed\n", sumOf([]byte("hello\n")), false), 1)
 	require.NoError(t, err)
 	if os.Geteuid() == 0 {
 		fi, _ := os.Stat(full)
 		assert.Equal(t, uint32(owner), fi.Sys().(*syscall.Stat_t).Uid, "the saved file has the old owner")
 	}
 	require.Eventually(t, func() bool { g, _ := c.get(ce.sysEnv, st.ChangeId); return g != nil && g.State == changeReverted }, 5*time.Second, 20*time.Millisecond)
-	assert.Equal(t, "hello\n", readBack(t, ce, "etc/motd"))
+	assert.Equal(t, "hello\n", readBack(t, ce, "srv/notes.txt"))
 	fi, err := os.Stat(full)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
@@ -79,13 +79,13 @@ func TestAnUnconfirmedSaveIsRolledBackWithItsTextModeAndOwner(t *testing.T) {
 
 func TestANewFileIsMadeAndRemovedAgainByARollBack(t *testing.T) {
 	ce := newChangeEnv(t)
-	writeFile(t, ce.fs.root, "etc/motd", "x\n")
+	writeFile(t, ce.fs.root, "srv/notes.txt", "x\n")
 	c := newChanges(t)
-	st, err := c.apply(context.Background(), ce.sysEnv, saveReq("/etc/new.conf", "a=1\n", "", false), 1)
+	st, err := c.apply(context.Background(), ce.sysEnv, saveReq("/srv/new.conf", "a=1\n", "", false), 1)
 	require.NoError(t, err)
-	assert.Equal(t, "a=1\n", readBack(t, ce, "etc/new.conf"))
+	assert.Equal(t, "a=1\n", readBack(t, ce, "srv/new.conf"))
 	require.Eventually(t, func() bool { g, _ := c.get(ce.sysEnv, st.ChangeId); return g != nil && g.State == changeReverted }, 5*time.Second, 20*time.Millisecond)
-	_, err = os.Stat(filepath.Join(ce.fs.root, "etc/new.conf"))
+	_, err = os.Stat(filepath.Join(ce.fs.root, "srv/new.conf"))
 	assert.True(t, errors.Is(err, os.ErrNotExist), "the file this change made is gone again")
 }
 
@@ -245,4 +245,52 @@ func TestABadSaveRequestIsRejectedBeforeAnythingIsLooked(t *testing.T) {
 		_, err := c.plan(context.Background(), ce.sysEnv, req)
 		assert.Error(t, err)
 	}
+}
+
+func TestEverySystemFileNeedsTheWarningExceptThoseInHarmlessPlaces(t *testing.T) {
+	for _, p := range []string{"/etc/cron.d/job", "/etc/crontab", "/etc/ld.so.preload", "/etc/profile.d/x.sh", "/etc/bash.bashrc", "/etc/rc.local", "/etc/init.d/x", "/usr/lib/systemd/system/x.service", "/etc/polkit-1/rules.d/x.rules", "/etc/udev/rules.d/x.rules", "/etc/modprobe.d/x.conf", "/etc/apt/apt.conf.d/x", "/etc/NetworkManager/dispatcher.d/x", "/usr/local/bin/x", "/etc/hostname", "/root/.bashrc", "/home/pi/.bashrc", "/home/pi/.profile", "/home/pi/.ssh/authorized_keys"} {
+		assert.True(t, fileCritical(p), p)
+	}
+	for _, p := range []string{"/srv/notes.txt", "/home/pi/notes.txt", "/opt/app/config.yaml", "/mnt/data/x.txt", "/tmp/x", "/var/tmp/x"} {
+		assert.False(t, fileCritical(p), p)
+	}
+}
+
+func TestACronFileCannotBeSavedWithoutTheTick(t *testing.T) {
+	ce := newChangeEnv(t)
+	writeFile(t, ce.fs.root, "etc/cron.d/job", "* * * * * root true\n")
+	c := newChanges(t)
+	ctx := context.Background()
+	req := func(ack bool) *pb.SystemChange {
+		return saveReq("/etc/cron.d/job", "* * * * * root id\n", sumOf([]byte("* * * * * root true\n")), ack)
+	}
+	p, err := c.plan(ctx, ce.sysEnv, req(false))
+	require.NoError(t, err)
+	assert.True(t, p.NeedsAck)
+	_, err = c.apply(ctx, ce.sysEnv, req(false), 60)
+	require.Error(t, err)
+	assert.Equal(t, "* * * * * root true\n", readBack(t, ce, "etc/cron.d/job"))
+	_, err = c.apply(ctx, ce.sysEnv, req(true), 60)
+	require.NoError(t, err)
+}
+
+func TestAFileWithAnAccessListOrExtendedAttributeIsNotEditedBecauseSavingWouldDropIt(t *testing.T) {
+	ce := newChangeEnv(t)
+	writeFile(t, ce.fs.root, "srv/acl.txt", "a\n")
+	full := filepath.Join(ce.fs.root, "srv/acl.txt")
+	if err := syscall.Setxattr(full, "user.pictl-test", []byte("1"), 0); err != nil {
+		t.Skip("this file system has no extended attributes: " + err.Error())
+	}
+	assert.Equal(t, "user.pictl-test", fileExtraAttr(full))
+	st := fileLoad(ce.sysEnv, fileWrite{path: "/srv/acl.txt", text: "b\n", baseSum: sumOf([]byte("a\n"))})
+	assert.Contains(t, st.refused, "extended attribute")
+}
+
+func TestARolledBackFileGetsItsSELinuxLabelBack(t *testing.T) {
+	ce := newChangeEnv(t, "restorecon")
+	writeFile(t, ce.fs.root, "srv/notes.txt", "a\n")
+	rec := &changeRecord{ID: "x", Undo: []undoStep{{Op: "file", Path: "/srv/notes.txt", Content: []byte("a\n"), Mode: 0o644, Chown: true, Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}}}
+	_, err := revert(context.Background(), ce.sysEnv, rec)
+	require.NoError(t, err)
+	assert.Contains(t, ce.commands(), "restorecon -F "+filepath.Join(ce.fs.root, "srv/notes.txt"))
 }
