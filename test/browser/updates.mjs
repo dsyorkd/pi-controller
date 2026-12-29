@@ -8,7 +8,7 @@
 // page hit a problem" box, a step that does not show what the page promises, and a page wider than the screen.
 //
 // Settings from the environment: PI_URL, PI_ADMIN_PASSWORD, PI_NODE_NAME (the joined node, default browser-node),
-// PI_CLUSTER (default browser-cluster), PI_PACKAGE (the package with a pending update), PI_PHASE (plan | update | rollback;
+// PI_CLUSTER (default browser-cluster), PI_PACKAGE (the package with a pending update), PI_PHASE (plan | update | rollback | undo, undo only when asked for;
 // default all three, in that order, with the machine checked by run.sh between them), PI_BROWSER, PI_SCREENSHOT.
 
 import { failed, finish, launch, newPage, nodeName, noSidewaysScroll, problem, signIn, step } from "./harness.mjs";
@@ -125,6 +125,18 @@ try {
     await noSidewaysScroll(page, at, "the Updates page after the rollback");
   }
 
+
+  if (phase === "undo") {
+    step("roll a finished update back from the page: its restore point is still there");
+    await page.getByText("Finished", { exact: true }).first().waitFor();
+    await page.getByRole("button", { name: "Roll back" }).first().click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Roll back" }).click();
+    await page.getByText("Rolled back", { exact: true }).first().waitFor({ timeout: 240_000 });
+    await noErrorBox("the rolled back finished update");
+    await page.getByRole("button", { name: "Roll back" }).first().waitFor({ state: "detached", timeout: 15_000 })
+      .catch(async () => problem(at("Roll back is still offered after the node was rolled back: " + (await page.locator("main").innerText().catch(() => "")).replace(/\n+/g, " | ").slice(0, 700))));
+    await noSidewaysScroll(page, at, "the Updates page after rolling back a finished update");
+  }
 } catch (e) {
   await failed(page, at, e);
 } finally {

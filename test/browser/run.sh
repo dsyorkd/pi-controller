@@ -225,4 +225,14 @@ env "${updates_env[@]}" PI_PHASE=rollback node updates.mjs
 	exit 1
 }
 [[ -z "$(docker exec "$K3S_NAME" kubectl get node browser-node -o jsonpath='{.spec.unschedulable}')" ]] || { echo "the node is still cordoned after the rollback" >&2; exit 1; }
+echo "updates: update once more, then roll the finished update back from the page"
+env "${updates_env[@]}" PI_PHASE=update node updates.mjs
+[[ "$(installed)" == "3.0" ]] || { echo "after the second update the demo package is at $(installed), not 3.0" >&2; exit 1; }
+env "${updates_env[@]}" PI_PHASE=undo node updates.mjs
+[[ "$(installed)" == "2.0" ]] || {
+	echo "after rolling the finished update back the demo package is at $(installed), not 2.0" >&2
+	api "$URL/api/v1/updates/rollouts" -H "Authorization: Bearer $TOKEN" >&2 || true
+	exit 1
+}
+[[ -z "$(docker exec "$K3S_NAME" kubectl get node browser-node -o jsonpath='{.spec.unschedulable}')" ]] || { echo "the node is still cordoned after rolling back the finished update" >&2; exit 1; }
 echo "updates: the page worked against a real controller, agent and K3s"
