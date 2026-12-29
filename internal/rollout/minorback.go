@@ -77,6 +77,9 @@ type Datastore interface {
 // MinorBackEngine runs the cluster-wide rollback.
 type MinorBackEngine struct {
 	Cluster Cluster
+	// ClusterFor, when set, gives the Cluster of the named cluster, so that one engine (and so one rollback at a time per
+	// process) serves every cluster. Cluster is used when it is not set.
+	ClusterFor func(ctx context.Context, cluster string) (Cluster, error)
 	Data    Datastore
 	Store   Store
 	Maint   Maintenance
@@ -88,6 +91,15 @@ type MinorBackEngine struct {
 	Settle, Poll time.Duration
 
 	mu sync.Mutex
+}
+
+// Busy says a rollback or cancel is running in this process. It is for an early answer only: Run and Cancel check again.
+func (m *MinorBackEngine) Busy() bool {
+	if !m.mu.TryLock() {
+		return true
+	}
+	m.mu.Unlock()
+	return false
 }
 
 // ErrMinorBackBusy means a cluster rollback is in progress.
@@ -115,6 +127,21 @@ type mbNode struct {
 	ns      *NodeState
 	restore string // restore point name on the node
 	snap    int64
+}
+
+// cluster is what talks to the Kubernetes cluster the rollout belongs to.
+func (m *MinorBackEngine) cluster(ctx context.Context, name string) (Cluster, error) {
+	if m.ClusterFor != nil {
+		c, err := m.ClusterFor(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("reach cluster %s: %w", name, err)
+		}
+		return c, nil
+	}
+	if m.Cluster == nil {
+		return nil, errors.New("no way to reach the cluster")
+	}
+	return m.Cluster, nil
 }
 
 func (m *MinorBackEngine) now() time.Time {
@@ -317,6 +344,10 @@ func orderNodes(servers []*mbNode, restore string) []*mbNode {
 
 func (m *MinorBackEngine) steps(ctx context.Context, r *Rollout, mb *MinorBack, servers, workers []*mbNode) error {
 	restoring, others := servers[0], servers[1:]
+	cl, err := m.cluster(ctx, r.Cluster)
+	if err != nil {
+		return err
+	}
 	do := func(n *mbNode, step string, moves bool) error {
 		key := step + ":" + n.name
 		for _, d := range mb.Done {
@@ -343,7 +374,7 @@ func (m *MinorBackEngine) steps(ctx context.Context, r *Rollout, mb *MinorBack, 
 		if err := m.Maint.Start(n.name); err != nil {
 			return fmt.Errorf("upgrade mode on %s: %w", n.name, err)
 		}
-		if err := m.Cluster.WaitReady(ctx, n.name); err != nil {
+		if err := cl.WaitReady(ctx, n.name); err != nil {
 			return fmt.Errorf("waiting for %s to be Ready: %w", n.name, err)
 		}
 		return nil
@@ -394,7 +425,7 @@ func (m *MinorBackEngine) steps(ctx context.Context, r *Rollout, mb *MinorBack, 
 			return err
 		}
 	}
-	if err := m.settled(ctx); err != nil {
+	if err := m.settled(ctx, cl); err != nil {
 		return fmt.Errorf("final health check: %w", err)
 	}
 	var errs []error
@@ -407,7 +438,7 @@ func (m *MinorBackEngine) steps(ctx context.Context, r *Rollout, mb *MinorBack, 
 }
 
 // settled asks until every server is healthy, for as long as Settle allows, and returns the last answer when it never is.
-func (m *MinorBackEngine) settled(ctx context.Context) error {
+func (m *MinorBackEngine) settled(ctx context.Context, cl Cluster) error {
 	wait, poll := m.Settle, m.Poll
 	if wait == 0 {
 		wait = 3 * time.Minute
@@ -417,7 +448,7 @@ func (m *MinorBackEngine) settled(ctx context.Context) error {
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		err := m.Cluster.ServersHealthy(ctx, "")
+		err := cl.ServersHealthy(ctx, "")
 		if err == nil || !time.Now().Before(deadline) {
 			return err
 		}
@@ -454,6 +485,10 @@ func (m *MinorBackEngine) Cancel(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	cl, err := m.cluster(ctx, r.Cluster)
+	if err != nil {
+		return err
+	}
 	stopped := func(n *mbNode) bool {
 		for _, d := range mb.Done {
 			if d == dsStop+":"+n.name {
@@ -471,7 +506,7 @@ func (m *MinorBackEngine) Cancel(ctx context.Context, id string) error {
 		}
 	}
 	for _, n := range append(servers, workers...) {
-		if err := m.Cluster.WaitReady(ctx, n.name); err != nil {
+		if err := cl.WaitReady(ctx, n.name); err != nil {
 			failed = append(failed, fmt.Sprintf("%s is not Ready: %v", n.name, err))
 		}
 	}

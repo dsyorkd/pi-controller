@@ -185,3 +185,52 @@ func (h *UpdateRolloutHandler) Release(c *gin.Context) {
 	}
 	c.Status(http.StatusNoContent)
 }
+
+// ClusterRollbackPlan checks every node and returns what putting the whole cluster back would do, and what a person must
+// confirm before it starts. It changes nothing.
+func (h *UpdateRolloutHandler) ClusterRollbackPlan(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	p, err := h.svc.ClusterRollbackPlan(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		h.fail(c, err, "Could not plan the cluster rollback")
+		return
+	}
+	c.JSON(http.StatusOK, p)
+}
+
+type clusterRollbackRequest struct {
+	Cluster      string `json:"cluster" binding:"required"`
+	SnapshotUnix int64  `json:"snapshot_unix" binding:"required"`
+}
+
+// ClusterRollback puts the whole cluster back, in the background, once the person has confirmed the cluster's name and
+// the snapshot time the plan showed.
+func (h *UpdateRolloutHandler) ClusterRollback(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	var req clusterRollbackRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "cluster and snapshot_unix are required: the cluster's name and the snapshot time the plan showed"})
+		return
+	}
+	if err := h.svc.ClusterRollback(c.Request.Context(), middleware.GetUsername(c), c.Param("id"), req.Cluster, req.SnapshotUnix); err != nil {
+		h.fail(c, err, "Could not start the cluster rollback")
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"message": "the cluster is being put back; the cluster's API is down while this runs"})
+}
+
+// ClusterRollbackCancel gives up a cluster rollback that stopped before any data moved.
+func (h *UpdateRolloutHandler) ClusterRollbackCancel(c *gin.Context) {
+	if !h.ready(c) {
+		return
+	}
+	if err := h.svc.ClusterRollbackCancel(c.Request.Context(), middleware.GetUsername(c), c.Param("id")); err != nil {
+		h.fail(c, err, "Could not cancel the cluster rollback")
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"message": "the servers that were stopped are being started again"})
+}

@@ -31,6 +31,7 @@ type UpdateService struct {
 	list    func(onlyActive bool) ([]*rollout.Rollout, error) // the saved updates, newest first; tests replace it
 	agent   adapters.K3sAgent
 	maint   rollout.Maintenance
+	minor   *rollout.MinorBackEngine // the one cluster-wide rollback engine of this process; nil until EnableClusterRollback
 	log     logger.Interface
 
 	ctx    context.Context

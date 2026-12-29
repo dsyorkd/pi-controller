@@ -78,8 +78,8 @@ func (m *RolloutMaintenance) Renew(ctx context.Context) ([]string, error) {
 	var renewed []string
 	var first error
 	for _, r := range rs {
-		if r.Status == rollout.StatusDone {
-			continue
+		if r.Status == rollout.StatusDone && !r.MinorBack.Holds() {
+			continue // a finished update needs nothing, unless its cluster-wide rollback has started and not ended
 		}
 		for i := range r.Nodes {
 			ns := &r.Nodes[i]
