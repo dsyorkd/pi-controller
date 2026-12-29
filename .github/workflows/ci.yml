@@ -90,7 +90,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22.x
+          node-version: 26.x
 
       - name: Build the web UI
         # The UI commit comes from UI_VERSION
@@ -158,7 +158,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22.x
+          node-version: 26.x
 
       - name: Test the desktop app
         working-directory: desktop
@@ -181,7 +181,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22.x
+          node-version: 26.x
 
       - name: Start BIND with a zone that takes signed dynamic updates
         run: |
@@ -272,7 +272,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22.x
+          node-version: 26.x
 
       - name: Build the web UI
         # The UI commit comes from UI_VERSION

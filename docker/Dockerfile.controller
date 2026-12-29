@@ -1,5 +1,5 @@
 # Web UI build stage (kubes-aura), embedded into the binary below
-FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS ui
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS ui
 RUN apk add --no-cache git
 ARG KUBES_AURA_REPO=https://github.com/dsyorkd/kubes-aura.git
 # The UI commit is the one in UI_VERSION unless a build argument names another
