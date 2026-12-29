@@ -864,6 +864,9 @@ func (j *packageJobs) previewFrom(ctx context.Context, e sysEnv, action string, 
 			res.Refused = fmt.Sprintf("this change would also change %s, which was not asked for, so nothing would be changed", strings.Join(extra, ", "))
 		}
 	}
+	if action == "upgrade_only" && res.Refused == "" {
+		previewUpgradeExtras(ctx, e, mgr, out, pkgs, rems, res)
+	}
 	for _, r := range rems {
 		why := pc.protectedReason(r.name, r.version)
 		res.Removals = append(res.Removals, &pb.PackageRemoval{Name: r.name, Version: r.version, KeptReason: why})
@@ -877,4 +880,48 @@ func (j *packageJobs) previewFrom(ctx context.Context, e sysEnv, action string, 
 // PreviewPackageJob shows what a package request would do, without doing it.
 func (s *AgentService) PreviewPackageJob(ctx context.Context, req *pb.StartPackageJobRequest) (*pb.PackagePreview, error) {
 	return agentJobs.previewFrom(ctx, realSysEnv(), req.GetAction(), req.GetPackages(), req.GetRestoreRef())
+}
+
+// previewUpgradeExtras fills in what an upgrade of the named packages would also change, split into packages that are
+// installed (a restore point can put them back) and packages that would be installed new (it cannot remove them). It
+// refuses when the dry run cannot be read or a name is not installed, as the real job would.
+func previewUpgradeExtras(ctx context.Context, e sysEnv, mgr string, out []byte, names []string, rems []removal, res *pb.PackagePreview) {
+	if m := notInstalledName.FindStringSubmatch(string(out)); m != nil {
+		res.Refused = fmt.Sprintf("%s is not installed, so it cannot be upgraded", m[1])
+		return
+	}
+	extra, why := extraChanges(mgr, out, names)
+	if why != "" {
+		res.Refused = fmt.Sprintf("could not check what else this upgrade would change (%s), so it would not be run", why)
+		return
+	}
+	asked := map[string]bool{}
+	for _, n := range names {
+		asked[n] = true
+	}
+	for _, r := range rems {
+		if !asked[r.name] {
+			res.Refused = fmt.Sprintf("this upgrade would remove %s, which is not part of the plan and cannot be put back by a rollback", r.name)
+			return
+		}
+	}
+	if len(extra) == 0 {
+		return
+	}
+	have, ok := allInstalled(ctx, e, mgr)
+	if !ok {
+		res.Refused = "could not read the installed packages to tell what else this upgrade would change, so it would not be run"
+		return
+	}
+	installed := map[string]bool{}
+	for k := range have {
+		installed[strings.SplitN(k, ":", 2)[0]] = true
+	}
+	for _, n := range extra {
+		if installed[n] {
+			res.AlsoChanges = append(res.AlsoChanges, n)
+		} else {
+			res.AlsoInstalls = append(res.AlsoInstalls, n)
+		}
+	}
 }

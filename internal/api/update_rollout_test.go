@@ -143,6 +143,25 @@ func TestRolloutRoutesStartRunAndReport(t *testing.T) {
 	// a finished rollout cannot be resumed, skipped or aborted again
 	assert.Equal(t, http.StatusConflict, agentCall(srv, "POST", "/api/v1/updates/rollouts/"+started.ID+"/resume", "", "", nil).Code)
 	assert.Equal(t, http.StatusConflict, agentCall(srv, "POST", "/api/v1/updates/rollouts/"+started.ID+"/abort", "", "", nil).Code)
+
+	// but it is still rolled back from its restore points; the answer is JSON, which the page reads
+	node := started.Nodes[0].Step.Node
+	rec = agentCall(srv, "POST", "/api/v1/updates/rollouts/"+started.ID+"/rollback", "", "", map[string]any{"node": node})
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.True(t, json.Valid(rec.Body.Bytes()), "the rollback answer must be JSON, got %q", rec.Body.String())
+	require.Eventually(t, func() bool {
+		rec := agentCall(srv, "GET", "/api/v1/updates/rollouts/"+started.ID, "", "", nil)
+		var r rollout.Rollout
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &r) != nil {
+			return false
+		}
+		for _, ns := range r.Nodes {
+			if ns.Step.Node == node {
+				return ns.RolledBack
+			}
+		}
+		return false
+	}, 20*time.Second, 50*time.Millisecond, "a finished update's node should be rolled back")
 }
 
 func TestRolloutRoutesRefusals(t *testing.T) {

@@ -336,6 +336,16 @@ func realUpgradeOnlyFlow(t *testing.T, ops realPkgOps, oldV, newV string) {
 	assert.Contains(t, err.Error(), "nothing was changed")
 	assert.Equal(t, oldV, strings.Split(ops.installed(t, realDemo), "-")[0], "nothing changed")
 	assert.Equal(t, oldV, strings.Split(ops.installed(t, realLib), "-")[0], "nothing changed")
+	// The preview says the same thing in a form the planner reads: the library is an installed package that would also
+	// change, and naming it leaves nothing else.
+	prev, err := j.previewFrom(ctx, e, "upgrade_only", []string{realDemo}, "")
+	require.NoError(t, err)
+	assert.Empty(t, prev.Refused)
+	assert.Equal(t, []string{realLib}, prev.AlsoChanges)
+	assert.Empty(t, prev.AlsoInstalls)
+	prev, err = j.previewFrom(ctx, e, "upgrade_only", []string{realDemo, realLib}, "")
+	require.NoError(t, err)
+	assert.Empty(t, prev.AlsoChanges)
 	// Naming both is what was planned: it goes through.
 	id, err = j.startFrom(ctx, e, "upgrade_only", []string{realDemo, realLib}, false, "")
 	require.NoError(t, err)
@@ -348,6 +358,10 @@ func realUpgradeOnlyFlow(t *testing.T, ops realPkgOps, oldV, newV string) {
 	ops.install2(t, "pictl-app", "1.0")
 	ops.add(t, "pictl-newdep", "1.0", "")
 	ops.add(t, "pictl-app", "2.0", "pictl-newdep")
+	prev, err = j.previewFrom(ctx, e, "upgrade_only", []string{"pictl-app"}, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pictl-newdep"}, prev.AlsoInstalls, "a new package is reported as new, which a rollback cannot take away")
+	assert.Empty(t, prev.AlsoChanges)
 	_, err = j.startFrom(ctx, e, "upgrade_only", []string{"pictl-app"}, false, "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "pictl-newdep")

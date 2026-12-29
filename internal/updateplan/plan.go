@@ -49,6 +49,12 @@ type Node struct {
 	UnknownUpdates int `json:"unknown_updates"`
 	// SecurityPackages are the packages a security-only step upgrades, and nothing else.
 	SecurityPackages []string `json:"security_packages"`
+	// PulledIn are installed packages, among SecurityPackages, that are there only because upgrading the security
+	// ones needs them too (their dependencies). They are upgraded and saved in the restore point with the rest.
+	PulledIn []string `json:"pulled_in"`
+	// PulledInInstalls are packages the security upgrade would install new. A restore point cannot take a new
+	// package away again, so a security-only step is refused for a node that would get any.
+	PulledInInstalls []string `json:"pulled_in_installs"`
 	// SecurityKernel and SecurityDataMigrating are KernelUpdate and DataMigrating for the
 	// security updates alone.
 	SecurityKernel         bool     `json:"security_kernel_update"`
@@ -161,6 +167,7 @@ func Build(nodes []Node, o Options) Plan {
 		moveToEnd(&p, apiHost)
 	}
 	p.Warnings = append(p.Warnings, unclassifiedWarnings(nodes, o)...)
+	p.Warnings = append(p.Warnings, pulledInWarnings(nodes, o)...)
 	return p
 }
 
@@ -392,6 +399,9 @@ func stepFor(n Node, o Options) (*Step, string) {
 	}
 	st := &Step{Node: n.Name, Packages: wantPackages(n, o), K3s: wantK3s(n, o)}
 	if st.Packages && o.Scope != ScopeAll {
+		if len(n.PulledInInstalls) > 0 {
+			return nil, fmt.Sprintf("upgrading its security packages would also install new packages (%s), and a rollback cannot take a new package away again; choose all updates instead", strings.Join(n.PulledInInstalls, ", "))
+		}
 		if len(n.SecurityPackages) > MaxNamedPackages {
 			return nil, fmt.Sprintf("%d security updates are more than one safe step takes (%d); choose all updates instead", len(n.SecurityPackages), MaxNamedPackages)
 		}
@@ -583,4 +593,25 @@ func unclassifiedWarnings(nodes []Node, o Options) []string {
 		out = append(out, "these nodes cannot tell whether they need a restart, but they are restarted anyway because a kernel update is among the updates: "+strings.Join(restartedForKernel, ", "))
 	}
 	return out
+}
+
+// pulledInWarnings says, per node of a security-only plan, which more packages the security upgrade brings along.
+func pulledInWarnings(nodes []Node, o Options) []string {
+	var out []string
+	if o.Scope == ScopeAll {
+		return out
+	}
+	for _, n := range nodes {
+		if len(n.PulledIn) > 0 && wantPackages(n, o) {
+			out = append(out, fmt.Sprintf("%s: upgrading its security packages also upgrades %d package%s they need (%s). They are in the plan and in the restore point.", n.Name, len(n.PulledIn), plural(len(n.PulledIn)), strings.Join(n.PulledIn, ", ")))
+		}
+	}
+	return out
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }

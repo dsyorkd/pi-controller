@@ -21,6 +21,7 @@ import (
 type UpdateAgent interface {
 	SystemInventory(ctx context.Context, node *models.Node) (*pb.GetSystemInventoryResponse, error)
 	PackageVersions(ctx context.Context, node *models.Node, names []string) (*pb.PackageVersionsResponse, error)
+	PreviewPackageJob(ctx context.Context, node *models.Node, action string, pkgs []string) (*pb.PackagePreview, error)
 	EtcdHealth(ctx context.Context, node *models.Node) (*pb.EtcdHealth, error)
 }
 
@@ -73,6 +74,10 @@ func (s *liveUpdateSources) Inventory(ctx context.Context, n *models.Node) (*pb.
 
 func (s *liveUpdateSources) PackageVersions(ctx context.Context, n *models.Node, names []string) (*pb.PackageVersionsResponse, error) {
 	return s.agent.PackageVersions(ctx, n, names)
+}
+
+func (s *liveUpdateSources) PreviewUpgrade(ctx context.Context, n *models.Node, names []string) (*pb.PackagePreview, error) {
+	return s.agent.PreviewPackageJob(ctx, n, "upgrade_only", names)
 }
 
 func (s *liveUpdateSources) EtcdHealthy(ctx context.Context, n *models.Node) (bool, error) {

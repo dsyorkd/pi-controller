@@ -432,3 +432,115 @@ func TestStartRefusesANetworkBootNodeThatNobodyConfirmed(t *testing.T) {
 	assert.Equal(t, []string{"w1"}, trueKeys(map[string]bool{"w1": true}))
 	waitStatus(t, f.store, r.ID, rollout.StatusDone)
 }
+
+func TestAFinishedUpdateKeepsItsRestorePointsUntilANewerUpdateOrAPersonLetsGo(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	r := &rollout.Rollout{ID: "ro-old", Cluster: "home", Status: rollout.StatusReady, Nodes: []rollout.NodeState{
+		{Step: updateplan.Step{Node: "w1", Packages: true}}, {Step: updateplan.Step{Node: "w2", Packages: true}}}}
+	require.NoError(t, f.store.Create(r))
+	r.Status = rollout.StatusDone
+	for i := range r.Nodes {
+		r.Nodes[i].Changed = true
+		r.Nodes[i].Restore = &rollout.RestorePoint{K3sBinary: true, K3sRef: "ro-old"}
+	}
+	require.NoError(t, f.store.Save(r))
+
+	// it still counts as holding, can be rolled back, and does not stop a newer update
+	active, known := f.svc.mgr.RolloutActive(ctx, "ro-old")
+	assert.True(t, active && known)
+	_, err := f.svc.mgr.Engine("ro-old")
+	require.NoError(t, err)
+	assert.True(t, errors.Is(f.svc.Rollback(ctx, "alice", "ro-old", "s1", false), ErrNotFound), "s1 is not in it")
+
+	// a newer update that covers w1 and w2 lets the old points go, and is not blocked
+	nr, err := f.svc.Start(ctx, "alice", allReq())
+	require.NoError(t, err)
+	waitStatus(t, f.store, nr.ID, rollout.StatusDone)
+	old, err := f.store.Load("ro-old")
+	require.NoError(t, err)
+	assert.True(t, old.Nodes[0].Released && old.Nodes[1].Released)
+	assert.ElementsMatch(t, []string{"w1/ro-old", "w2/ro-old"}, f.agent.unpin[len(f.agent.unpin)-2:])
+	assert.False(t, old.KeepsRestorePoints())
+	_, err = f.svc.mgr.Engine("ro-old")
+	assert.True(t, errors.Is(err, ErrConflict), "nothing left to roll back there")
+	err = f.svc.Rollback(ctx, "alice", "ro-old", "w1", false)
+	assert.True(t, errors.Is(err, ErrConflict))
+	// the newer update holds its own points now
+	got, _ := f.store.Load(nr.ID)
+	assert.True(t, got.KeepsRestorePoints())
+}
+
+func TestARollbackAfterTheUpdateIsDoneRunsAndReleasesTheNode(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	r, err := f.svc.Start(ctx, "alice", allReq())
+	require.NoError(t, err)
+	waitStatus(t, f.store, r.ID, rollout.StatusDone)
+	require.NoError(t, f.svc.Rollback(ctx, "alice", r.ID, "w1", false))
+	require.Eventually(t, func() bool {
+		got, _ := f.store.Load(r.ID)
+		return got != nil && got.Nodes[indexOfNode(got, "w1")].RolledBack
+	}, 5*time.Second, 10*time.Millisecond)
+	got, _ := f.store.Load(r.ID)
+	assert.Equal(t, rollout.StatusDone, got.Status)
+	assert.True(t, got.KeepsRestorePoints(), "the other nodes can still be rolled back")
+}
+
+func indexOfNode(r *rollout.Rollout, node string) int {
+	for i := range r.Nodes {
+		if r.Nodes[i].Step.Node == node {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestTheOlderPointIsLetGoOnlyOnceTheNewerUpdateHasSavedItsOwn(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	r := &rollout.Rollout{ID: "ro-old", Cluster: "home", Status: rollout.StatusReady, Nodes: []rollout.NodeState{
+		{Step: updateplan.Step{Node: "w1", Packages: true}}}}
+	require.NoError(t, f.store.Create(r))
+	r.Status = rollout.StatusDone
+	r.Nodes[0].Changed, r.Nodes[0].Restore = true, &rollout.RestorePoint{K3sBinary: true, K3sRef: "ro-old"}
+	require.NoError(t, f.store.Save(r))
+
+	f.node.hold = make(chan struct{}) // the newer update waits at its package upgrade, after its point is saved
+	nr, err := f.svc.Start(ctx, "alice", allReq())
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		old, _ := f.store.Load("ro-old")
+		return old != nil && old.Nodes[0].Released
+	}, 5*time.Second, 10*time.Millisecond, "the older point goes once the newer one is saved")
+	got, _ := f.store.Load(nr.ID)
+	w1 := got.Nodes[indexOfNode(got, "w1")]
+	assert.NotNil(t, w1.Restore, "the newer update has its own point by then")
+	close(f.node.hold)
+	waitStatus(t, f.store, nr.ID, rollout.StatusDone)
+}
+
+func TestARollbackOfAnOlderUpdateIsRefusedOnceANewerOneChangedTheNode(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	old := &rollout.Rollout{ID: "ro-a-old", Cluster: "home", Status: rollout.StatusReady, Nodes: []rollout.NodeState{{Step: updateplan.Step{Node: "w1", Packages: true}}}}
+	require.NoError(t, f.store.Create(old))
+	old.Status = rollout.StatusDone
+	old.Nodes[0].Changed, old.Nodes[0].Restore = true, &rollout.RestorePoint{K3sRef: "ro-a-old"}
+	require.NoError(t, f.store.Save(old))
+	time.Sleep(20 * time.Millisecond)
+	newer := &rollout.Rollout{ID: "ro-b-new", Cluster: "home", Status: rollout.StatusReady, Nodes: []rollout.NodeState{{Step: updateplan.Step{Node: "w1", Packages: true}}}}
+	require.NoError(t, f.store.Create(newer))
+	newer.Status = rollout.StatusDone
+	newer.Nodes[0].Changed, newer.Nodes[0].Restore = true, &rollout.RestorePoint{K3sRef: "ro-b-new"}
+	require.NoError(t, f.store.Save(newer))
+
+	// the older point could not be let go (the node did not answer), so it is still held ...
+	err := f.svc.Rollback(ctx, "alice", "ro-a-old", "w1", false)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrConflict))
+	assert.Contains(t, err.Error(), "ro-b-new")
+	assert.Contains(t, err.Error(), "undo that newer update")
+	// ... but the newer update can be rolled back
+	require.NoError(t, f.svc.Rollback(ctx, "alice", "ro-b-new", "w1", false))
+}

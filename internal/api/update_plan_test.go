@@ -29,6 +29,10 @@ func (f *fakeUpdateAgent) SystemInventory(_ context.Context, n *models.Node) (*p
 		Updates: []*pb.PackageUpdateInfo{{Name: "curl", CurrentVersion: "1", NewVersion: "2"}}}, nil
 }
 
+func (f *fakeUpdateAgent) PreviewPackageJob(context.Context, *models.Node, string, []string) (*pb.PackagePreview, error) {
+	return &pb.PackagePreview{Simulated: true}, nil
+}
+
 func (f *fakeUpdateAgent) PackageVersions(context.Context, *models.Node, []string) (*pb.PackageVersionsResponse, error) {
 	return &pb.PackageVersionsResponse{RestoreSupported: true, Packages: []*pb.PackageVersionInfo{{Name: "curl", InstalledVersion: "1", CandidateVersion: "2"}}}, nil
 }

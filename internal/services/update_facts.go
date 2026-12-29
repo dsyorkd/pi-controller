@@ -26,6 +26,8 @@ type UpdateSources interface {
 	Inventory(ctx context.Context, node *models.Node) (*pb.GetSystemInventoryResponse, error)
 	// PackageVersions asks the node's agent about at most packageQueryChunk packages.
 	PackageVersions(ctx context.Context, node *models.Node, names []string) (*pb.PackageVersionsResponse, error)
+	// PreviewUpgrade asks the node's agent what upgrading only the named packages would also change.
+	PreviewUpgrade(ctx context.Context, node *models.Node, names []string) (*pb.PackagePreview, error)
 	// KubeNodes reads every node of the cluster from its Kubernetes API, by node name.
 	KubeNodes(ctx context.Context, cluster string) (map[string]KubeNodeFact, error)
 	// EtcdHealthy asks a server's agent whether its own etcd member is healthy.
@@ -142,6 +144,14 @@ func gatherNode(ctx context.Context, src UpdateSources, cluster string, n *model
 			f.UnknownUpdates++
 		}
 	}
+	if len(f.SecurityPackages) > 0 && inv.PackageManager != "" {
+		if warn, held := pullInDependencies(ctx, src, n, &f, securityName); warn != "" {
+			warns = append(warns, warn)
+			if held {
+				f.Ready = false
+			}
+		}
+	}
 	switch inv.GetRestart().GetState() {
 	case "yes":
 		f.RebootRequired = true
@@ -191,4 +201,59 @@ func gatherNode(ctx context.Context, src UpdateSources, cluster string, n *model
 		f.EtcdHealthy = ok
 	}
 	return f, warns
+}
+
+// namesNotIn returns the names of list that are not in have, in order.
+func namesNotIn(have, list []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(have))
+	for _, x := range have {
+		seen[x] = true
+	}
+	for _, x := range list {
+		if !seen[x] {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// maxClosureRounds bounds how often the dry run is repeated while packages pulled in bring in more.
+const maxClosureRounds = 4
+
+// pullInDependencies asks the node's package manager what upgrading the security packages would also change. Installed
+// packages that are pulled in join the step's names, so they are upgraded and saved in the restore point with the rest;
+// new packages are only noted, and the planner refuses the step. A dry run that cannot be read, or that the real run
+// would refuse, holds the node (held true) with the reason in warn.
+func pullInDependencies(ctx context.Context, src UpdateSources, n *models.Node, f *updateplan.Node, securityName map[string]bool) (warn string, held bool) {
+	names := append([]string(nil), f.SecurityPackages...)
+	var prev *pb.PackagePreview
+	for round := 0; round < maxClosureRounds; round++ {
+		if len(names) > updateplan.MaxNamedPackages {
+			break // the planner says it is too many; no need to keep asking
+		}
+		var err error
+		prev, err = src.PreviewUpgrade(ctx, n, names)
+		if err != nil {
+			return fmt.Sprintf("%s: what upgrading its security packages would also change could not be read (%v); the node is held", n.Name, err), true
+		}
+		if prev.GetRefused() != "" {
+			return fmt.Sprintf("%s: upgrading its security packages would be refused: %s; the node is held", n.Name, prev.GetRefused()), true
+		}
+		added := namesNotIn(names, prev.GetAlsoChanges())
+		if len(added) == 0 {
+			break
+		}
+		names = append(names, added...)
+		f.PulledIn = append(f.PulledIn, added...)
+		for _, x := range added {
+			securityName[x] = true
+		}
+		if round == maxClosureRounds-1 {
+			return fmt.Sprintf("%s: upgrading its security packages keeps pulling in more packages; the node is held", n.Name), true
+		}
+	}
+	f.SecurityPackages = names
+	f.PulledInInstalls = prev.GetAlsoInstalls()
+	return "", false
 }

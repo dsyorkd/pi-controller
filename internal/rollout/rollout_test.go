@@ -652,26 +652,48 @@ func (r releaser) ReleaseRestorePoints(_ context.Context, n string, rp *RestoreP
 }
 
 func TestPinsAreReleasedWhenTheRolloutEnds(t *testing.T) {
-	// done
+	// done: a changed node keeps its pin, so it can still be rolled back; the pin goes
+	// when that rollback finishes
 	e, f, st := setup(t, "w1", "s1")
 	e.Node = releaser{fake: f}
 	if err := e.Run(context.Background(), "r1"); err != nil {
 		t.Fatal(err)
 	}
-	if index(f.calls(), "release w1") < 0 || index(f.calls(), "release s1") < 0 {
-		t.Fatalf("calls %v", f.calls())
+	if index(f.calls(), "release w1") >= 0 || index(f.calls(), "release s1") >= 0 {
+		t.Fatalf("a finished update lost its restore points: %v", f.calls())
 	}
-	// a release that fails does not fail the rollout, and is said
+	done, _ := st.Load("r1")
+	if done.Status != StatusDone || !done.KeepsRestorePoints() {
+		t.Fatalf("%s keeps=%v", done.Status, done.KeepsRestorePoints())
+	}
+	if active, known := e.RolloutActive(context.Background(), "r1"); !active || !known {
+		t.Fatal("a done rollout that holds restore points must count as active")
+	}
+	if err := e.Rollback(context.Background(), "r1", "w1", false); err != nil {
+		t.Fatal(err)
+	}
+	if index(f.calls(), "release w1") < 0 || index(f.calls(), "release s1") >= 0 {
+		t.Fatalf("only the rolled back node lets go: %v", f.calls())
+	}
+	// a release that fails does not fail the rollback, and is said
 	e2, f2, st2 := setup(t, "w1")
 	e2.Node = releaser{fake: f2, err: errors.New("agent gone")}
 	if err := e2.Run(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e2.Rollback(context.Background(), "r1", "w1", false); err != nil {
 		t.Fatal(err)
 	}
 	r2, _ := st2.Load("r1")
 	if r2.Status != StatusDone || !strings.Contains(r2.Message, "stays pinned") {
 		t.Fatalf("%s %q", r2.Status, r2.Message)
 	}
-	_ = st
+	// a node whose restore point was let go of cannot be rolled back
+	r2.Nodes[0].Released, r2.Nodes[0].RolledBack, r2.Nodes[0].Changed = true, false, true
+	_ = st2.Save(r2)
+	if err := e2.Rollback(context.Background(), "r1", "w1", false); err == nil {
+		t.Fatal("a released node must refuse a rollback")
+	}
 	// aborted after a node was changed: its pin stays, because a rollback is still allowed
 	e3, f3, st3 := setup(t, "w1", "s1")
 	f3.failOn = "pkgs w1"
@@ -882,5 +904,34 @@ func TestNoRestartWhenTheBootCannotBeRead(t *testing.T) {
 	}
 	if r, _ := st.Load("r1"); r.Status != StatusPaused {
 		t.Fatalf("status %s", r.Status)
+	}
+}
+
+func TestTheRestorePointHookRunsAfterThePointIsSavedAndBeforeTheNodeChanges(t *testing.T) {
+	e, f, st := setup(t, "w1")
+	var told []string
+	e.OnRestorePointSaved = func(_ context.Context, id, node string) {
+		r, _ := st.Load(id)
+		told = append(told, node)
+		if r.Nodes[0].Restore == nil || r.Nodes[0].Phase < PhaseRestorePoint || r.Nodes[0].Changed {
+			t.Errorf("the hook must see the saved point and an unchanged node: %+v", r.Nodes[0])
+		}
+		f.rec("hook", node) //nolint:errcheck // the fake records only
+	}
+	if err := e.Run(context.Background(), "r1"); err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	if len(told) != 1 || index(c, "hook w1") < 0 || index(c, "hook w1") > index(c, "pkgs w1") || index(c, "save w1") > index(c, "hook w1") {
+		t.Fatalf("told %v, calls %v", told, c)
+	}
+
+	// no point saved because the first health check failed: the hook is not called
+	e2, f2, _ := setup(t, "w1")
+	f2.unhealthy = true
+	called := false
+	e2.OnRestorePointSaved = func(context.Context, string, string) { called = true }
+	if err := e2.Run(context.Background(), "r1"); err == nil || called {
+		t.Fatalf("err %v called %v", err, called)
 	}
 }

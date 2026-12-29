@@ -21,6 +21,9 @@ type RolloutManager struct {
 	// adapters are incomplete (for example no way to read a node's K3s version).
 	build func(r *rollout.Rollout) (*rollout.Engine, error)
 
+	// onPoint is told when a node's new restore point is saved; the update service sets it.
+	onPoint func(ctx context.Context, rolloutID, node string)
+
 	mu      sync.Mutex
 	engines map[string]*rollout.Engine
 }
@@ -47,6 +50,7 @@ func (m *RolloutManager) Create(cluster string, p updateplan.Plan, settings roll
 	if err != nil {
 		return nil, err
 	}
+	e.OnRestorePointSaved = m.onPoint
 	if err := m.store.Create(r); err != nil {
 		if errors.Is(err, ErrNodeInRollout) {
 			return nil, fmt.Errorf("%w: %v", ErrConflict, err)
@@ -66,8 +70,8 @@ func (m *RolloutManager) Engine(id string) (*rollout.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	// An aborted rollout can still be rolled back while a changed node holds its restore point.
-	if !activeStatus(r.Status) && !(r.Status == rollout.StatusAborted && r.HoldsNodes()) {
+	// An ended rollout can still be rolled back while a changed node holds its restore point.
+	if !activeStatus(r.Status) && !r.KeepsRestorePoints() {
 		m.mu.Lock()
 		delete(m.engines, id)
 		m.mu.Unlock()
@@ -82,6 +86,7 @@ func (m *RolloutManager) Engine(id string) (*rollout.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	e.OnRestorePointSaved = m.onPoint
 	m.engines[id] = e
 	return e, nil
 }
@@ -147,12 +152,12 @@ func (m *RolloutManager) RolloutActive(ctx context.Context, id string) (active, 
 	}
 	// Aborted but still holding a changed node's restore point counts as active: the
 	// node page must not let go of a pin a rollback will need.
-	return r.Status == rollout.StatusRunning || r.Status == rollout.StatusPaused || (r.Status == rollout.StatusAborted && r.HoldsNodes()), true
+	return r.Status == rollout.StatusRunning || r.Status == rollout.StatusPaused || r.KeepsRestorePoints(), true
 }
 
 func (m *RolloutManager) forgetIfEnded(id string) {
 	r, err := m.store.Load(id)
-	if err != nil || activeStatus(r.Status) || (r.Status == rollout.StatusAborted && r.HoldsNodes()) {
+	if err != nil || activeStatus(r.Status) || r.KeepsRestorePoints() {
 		return
 	}
 	m.mu.Lock()
