@@ -45,6 +45,12 @@ type fakeSystemAgent struct {
 	raid        *fakeRaid        // when set, the node's RAID changes
 	manyBans    bool             // the fail2ban jail has more bans than the view lists
 	zeroSensors bool             // the sensors have readings of exactly zero
+
+	rmu        sync.Mutex    // the calls about restore points, which a save makes from its own goroutine
+	rcalls     []string      // what the node was asked about restore points
+	saveHold   chan struct{} // when set, a save waits until this is closed
+	saveFails  error         // when set, a save fails with this
+	unsupposed bool          // the node's package manager cannot make restore points
 }
 
 // fakePower is a node that restarts: its boot id changes once a reboot was asked for.
@@ -111,6 +117,91 @@ func (f *fakeSystemAgent) PreviewPackageJob(_ context.Context, _ *models.Node, a
 	}
 	return &pb.PackagePreview{Simulated: true, Output: []string{"Remv libfoo1 [1]", "Remv openssh-server [1]"}, Refused: "this change would also remove openssh-server, which is kept installed",
 		Removals: []*pb.PackageRemoval{{Name: "libfoo1", Version: "1"}, {Name: "openssh-server", Version: "1", KeptReason: "it is needed"}}}, nil
+}
+
+func (f *fakeSystemAgent) restoreCall(call string) {
+	f.rmu.Lock()
+	defer f.rmu.Unlock()
+	f.rcalls = append(f.rcalls, call)
+}
+
+func (f *fakeSystemAgent) restoreCalls() []string {
+	f.rmu.Lock()
+	defer f.rmu.Unlock()
+	return append([]string(nil), f.rcalls...)
+}
+
+func (f *fakeSystemAgent) PackageVersions(_ context.Context, _ *models.Node, names []string) (*pb.PackageVersionsResponse, error) {
+	f.restoreCall("versions " + strings.Join(names, ","))
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.PackageVersionsResponse{PackageManager: "apt", RestoreSupported: true, Packages: []*pb.PackageVersionInfo{
+		{Name: "curl", InstalledVersion: "7.88.1", CandidateVersion: "7.88.2", OldSource: "repo"},
+		{Name: "linux-image-6.1.0-18-arm64", InstalledVersion: "6.1.90", CandidateVersion: "6.1.91", OldSource: "cache", KernelOrFirmware: true},
+	}}, nil
+}
+
+func (f *fakeSystemAgent) ListRestorePoints(context.Context, *models.Node) (*pb.ListRestorePointsResponse, error) {
+	f.restoreCall("list")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.ListRestorePointsResponse{PackageManager: "apt", Supported: !f.unsupposed, Points: []*pb.RestorePoint{
+		{Ref: "rp-1-2", PackageManager: "apt", Supported: true, Pinned: true, PinnedBy: "rollout:7", CreatedAt: timestamppb.Now(), Bytes: 12,
+			Entries: []*pb.RestorePointEntry{{Name: "curl", OldVersion: "7.88.1", NewVersion: "7.88.2", Saved: true, Source: "file", Bytes: 12}}},
+		{Ref: "rp-5-6", PackageManager: "apt", Supported: true, CreatedAt: timestamppb.Now()},
+		{Ref: "rp-7-8", PackageManager: "apt", Supported: true, Pinned: true, PinnedBy: "someone else", CreatedAt: timestamppb.Now()},
+	}}, nil
+}
+
+func (f *fakeSystemAgent) UnpinRestorePoint(_ context.Context, _ *models.Node, ref string) (*pb.RestorePoint, error) {
+	f.restoreCall("unpin " + ref)
+	return &pb.RestorePoint{Ref: ref}, f.err
+}
+
+func (f *fakeSystemAgent) DeleteRestorePoint(_ context.Context, _ *models.Node, ref string) (*pb.RestorePoint, error) {
+	f.restoreCall("delete " + ref)
+	return &pb.RestorePoint{Ref: ref}, f.err
+}
+
+// fakeRollouts says which rollouts are active.
+type fakeRollouts map[string]bool
+
+func (f fakeRollouts) RolloutActive(_ context.Context, id string) (bool, bool) {
+	active, known := f[id]
+	return active, known
+}
+
+func (f *fakeSystemAgent) SaveRestorePoint(_ context.Context, _ *models.Node, names []string) (*pb.RestorePoint, error) {
+	f.restoreCall("save " + strings.Join(names, ","))
+	if f.saveHold != nil {
+		<-f.saveHold
+	}
+	if f.saveFails != nil {
+		return nil, f.saveFails
+	}
+	if f.unsupposed {
+		return &pb.RestorePoint{PackageManager: "pacman", Supported: false, UnsupportedReason: "restore points are not supported with pacman"}, nil
+	}
+	return &pb.RestorePoint{Ref: "rp-3-4", PackageManager: "apt", Supported: true, CreatedAt: timestamppb.Now(),
+		Entries: []*pb.RestorePointEntry{{Name: "curl", OldVersion: "7.88.1", Saved: true, Source: "repo"}}}, nil
+}
+
+func (f *fakeSystemAgent) StartPackageRestore(_ context.Context, _ *models.Node, ref string, names []string) (string, error) {
+	f.restoreCall("restore " + ref + " " + strings.Join(names, ","))
+	if f.err != nil {
+		return "", f.err
+	}
+	return "8-1", nil
+}
+
+func (f *fakeSystemAgent) PreviewPackageRestore(_ context.Context, _ *models.Node, ref string, names []string) (*pb.PackagePreview, error) {
+	f.restoreCall("restore preview " + ref + " " + strings.Join(names, ","))
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.PackagePreview{Simulated: true, Output: []string{"Inst curl [7.88.2] (7.88.1 repo [arm64])"}}, nil
 }
 
 func (f *fakeSystemAgent) PackageJob(_ context.Context, _ *models.Node, id string, from int) (*pb.PackageJobStatus, error) {
@@ -423,12 +514,17 @@ func (f *fakeSystemAgent) SystemInventory(_ context.Context, n *models.Node) (*p
 
 func systemServer(t *testing.T, agent *fakeSystemAgent) (*Server, *storage.Database) {
 	t.Helper()
+	return systemServerWith(t, agent)
+}
+
+func systemServerWith(t *testing.T, agent *fakeSystemAgent, more ...Option) (*Server, *storage.Database) {
+	t.Helper()
 	t.Setenv("PI_CONTROLLER_ENVIRONMENT", "development")
 	log := logger.Default()
 	db, err := storage.New(&storage.Config{Path: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error"}, log)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
-	var opts []Option
+	opts := more
 	if agent != nil {
 		opts = append(opts, WithSystemAgent(agent))
 	}
@@ -600,6 +696,22 @@ func TestSystemRoutesNeedTheRightRole(t *testing.T) {
 		{"POST", "/api/v1/nodes/1/system/packages/jobs", "viewer", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/packages/preview", "operator", http.StatusForbidden},
 		{"POST", "/api/v1/nodes/1/system/packages/preview", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/packages/versions", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/packages/versions", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/packages/versions", "admin", http.StatusOK},
+		{"GET", "/api/v1/nodes/1/system/packages/restore-points", "viewer", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/packages/restore-points", "operator", http.StatusForbidden},
+		{"GET", "/api/v1/nodes/1/system/packages/restore-points", "admin", http.StatusOK},
+		{"POST", "/api/v1/nodes/1/system/packages/restore-points", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/restore-points", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/restore/preview", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/restore/preview", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/restore-points/rp-1-2/unpin", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/restore-points/rp-1-2/unpin", "operator", http.StatusForbidden},
+		{"DELETE", "/api/v1/nodes/1/system/packages/restore-points/rp-1-2", "viewer", http.StatusForbidden},
+		{"DELETE", "/api/v1/nodes/1/system/packages/restore-points/rp-1-2", "operator", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/restore", "viewer", http.StatusForbidden},
+		{"POST", "/api/v1/nodes/1/system/packages/restore", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "viewer", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "operator", http.StatusForbidden},
 		{"GET", "/api/v1/nodes/1/system/packages/jobs/latest", "admin", http.StatusOK},
@@ -1712,4 +1824,172 @@ func TestASavedFileReachesTheNodeWithItsTextAndOnlyThePathIsRecorded(t *testing.
 	big := strings.Repeat("x", 256<<10+1)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/changes/plan", "", `{"kind":"file","file_action":"write","file_path":"/etc/motd","file_content":"`+big+`"}`).Code)
 	assert.Empty(t, agent.calls)
+}
+
+func TestPackageVersionsAndRestorePointsAreListedForAdminsOnly(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/versions?names=curl,wget", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var v struct {
+		PackageManager   string `json:"package_manager"`
+		RestoreSupported bool   `json:"restore_supported"`
+		Packages         []struct {
+			Name             string
+			InstalledVersion string `json:"installed_version"`
+			OldSource        string `json:"old_source"`
+			KernelOrFirmware bool   `json:"kernel_or_firmware"`
+		}
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &v))
+	assert.True(t, v.RestoreSupported)
+	require.Len(t, v.Packages, 2)
+	assert.True(t, v.Packages[1].KernelOrFirmware)
+	assert.Equal(t, []string{"versions curl,wget"}, agent.restoreCalls())
+	for _, bad := range []string{"names=-y", "names=a%3Bb", "names=" + strings.Repeat("a,", 60) + "a"} {
+		assert.Equal(t, http.StatusBadRequest, rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/versions?"+bad, "", "").Code, bad)
+	}
+	assert.Len(t, agent.restoreCalls(), 1, "a bad name never reaches the agent")
+
+	rec = rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/restore-points", "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var l struct {
+		Points []struct {
+			Ref      string
+			Pinned   bool
+			PinnedBy string `json:"pinned_by"`
+		}
+		Save *struct{ State string }
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &l))
+	require.Len(t, l.Points, 3)
+	assert.True(t, l.Points[0].Pinned, "a point a rollout holds is shown as held")
+	assert.Equal(t, "rollout:7", l.Points[0].PinnedBy, "and by which rollout")
+	assert.False(t, l.Points[1].Pinned)
+	assert.Nil(t, l.Save)
+}
+
+func TestARestorePointIsSavedInTheBackgroundOnePerNodeAndAudited(t *testing.T) {
+	agent := &fakeSystemAgent{saveHold: make(chan struct{})}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/restore-points", "", `{"packages":["curl"]}`)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	// It runs on its own: a second one at once is refused, and the list says it is running.
+	assert.Equal(t, http.StatusConflict, rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/restore-points", "", `{}`).Code)
+	assert.Contains(t, rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/restore-points", "", "").Body.String(), `"state":"running"`)
+	close(agent.saveHold)
+	require.Eventually(t, func() bool {
+		return strings.Contains(rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/restore-points", "", "").Body.String(), `"state":"succeeded"`)
+	}, 5*time.Second, 10*time.Millisecond)
+	body := rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/restore-points", "", "").Body.String()
+	assert.Contains(t, body, "rp-3-4")
+	var act models.NodeAction
+	require.Eventually(t, func() bool {
+		require.NoError(t, db.DB().First(&act).Error)
+		return act.Result == models.NodeActionOK
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, "packages", act.Area)
+	assert.Equal(t, "save_restore_point", act.Action)
+	assert.Equal(t, "curl", act.Target)
+	assert.Contains(t, act.Detail, "rp-3-4")
+
+	// A failed save is shown, and a new one may start.
+	agent.saveHold, agent.saveFails = nil, status.Error(codes.Internal, "the disk is full")
+	require.Equal(t, http.StatusAccepted, rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/restore-points", "", ``).Code)
+	require.Eventually(t, func() bool {
+		return strings.Contains(rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/restore-points", "", "").Body.String(), `"state":"failed"`)
+	}, 5*time.Second, 10*time.Millisecond)
+	// A package manager that cannot make them says so instead of "succeeded".
+	agent.saveFails, agent.unsupposed = nil, true
+	require.Equal(t, http.StatusAccepted, rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/restore-points", "", ``).Code)
+	require.Eventually(t, func() bool {
+		return strings.Contains(rawCall(srv, "GET", "/api/v1/nodes/1/system/packages/restore-points", "", "").Body.String(), "not supported with pacman")
+	}, 5*time.Second, 10*time.Millisecond)
+
+	for _, bad := range []string{`not json`, `{"packages":["-y"]}`, `{"packages":["a;b"]}`} {
+		assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/restore-points", "", bad).Code, bad)
+	}
+}
+
+func TestGoingBackToARestorePointIsPreviewedThenStartedAndAudited(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	rec := rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/restore/preview", "", `{"ref":"rp-1-2","packages":["curl"]}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "Inst curl")
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "a preview changes nothing, so it is not audited")
+
+	rec = rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/restore", "", `{"ref":"rp-1-2","packages":["curl"]}`)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "8-1")
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "downgrade", act.Action)
+	assert.Equal(t, "rp-1-2 curl", act.Target)
+	assert.Equal(t, "job 8-1", act.Detail)
+	assert.Equal(t, []string{"restore preview rp-1-2 curl", "restore rp-1-2 curl"}, agent.restoreCalls())
+
+	// Bad input never reaches the agent.
+	for _, path := range []string{"restore", "restore/preview"} {
+		for _, bad := range []string{`{"ref":"x","packages":["curl"]}`, `{"ref":"rp-1-2","packages":[]}`, `{"ref":"rp-1-2","packages":["-y"]}`, `{"ref":"../rp-1-2","packages":["curl"]}`, `nope`} {
+			assert.Equal(t, http.StatusBadRequest, rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/"+path, "", bad).Code, path+" "+bad)
+		}
+	}
+	assert.Len(t, agent.restoreCalls(), 2)
+
+	// The agent refusing it (for example, it would change another package) reaches the caller and the audit record.
+	agent.err = status.Error(codes.FailedPrecondition, "this change would also change pictl-demo, which was not asked for")
+	assert.Equal(t, http.StatusConflict, rawCall(srv, "POST", "/api/v1/nodes/1/system/packages/restore", "", `{"ref":"rp-1-2","packages":["curl"]}`).Code)
+	var last models.NodeAction
+	require.NoError(t, db.DB().Order("id DESC").First(&last).Error)
+	assert.Equal(t, models.NodeActionFailed, last.Result)
+}
+
+func TestAHeldRestorePointIsUnpinnedOrDeletedOnlyWhenNoActiveRolloutNeedsItOrTheyConfirm(t *testing.T) {
+	agent := &fakeSystemAgent{}
+	srv, db := systemServer(t, agent)
+	addNode(t, db)
+	base := "/api/v1/nodes/1/system/packages/restore-points/"
+	for _, c := range []struct{ method, path string }{{"POST", base + "rp-1-2/unpin"}, {"DELETE", base + "rp-1-2"}} {
+		// Nothing can say whether rollout 7 is still active: the person must confirm.
+		rec := rawCall(srv, c.method, c.path, "", "")
+		require.Equal(t, http.StatusConflict, rec.Code, c.method+" "+rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"needs_confirm":true`)
+		assert.Contains(t, rec.Body.String(), "rollout 7")
+	}
+	assert.Equal(t, []string{"list", "list"}, agent.restoreCalls(), "nothing was changed on the node")
+	var n int64
+	require.NoError(t, db.DB().Model(&models.NodeAction{}).Count(&n).Error)
+	assert.Zero(t, n, "a refused request is not an action")
+
+	// Confirmed: it goes ahead and the audit record says what was overridden.
+	require.Equal(t, http.StatusNoContent, rawCall(srv, "DELETE", base+"rp-1-2?confirm=true", "", "").Code)
+	var act models.NodeAction
+	require.NoError(t, db.DB().First(&act).Error)
+	assert.Equal(t, "delete_restore_point", act.Action)
+	assert.Equal(t, "rp-1-2 rollout:7", act.Target)
+	assert.Equal(t, models.NodeActionOK, act.Result)
+	assert.Contains(t, act.Detail, "confirmed over")
+	assert.Contains(t, agent.restoreCalls(), "delete rp-1-2")
+
+	// With a way to ask: an active rollout still needs a confirmation, a finished or unknown one does not.
+	rollouts := fakeRollouts{"7": true}
+	srv2, db2 := systemServerWith(t, agent, WithRolloutStates(rollouts))
+	addNode(t, db2)
+	assert.Equal(t, http.StatusConflict, rawCall(srv2, "POST", base+"rp-1-2/unpin", "", "").Code)
+	rollouts["7"] = false
+	assert.Equal(t, http.StatusNoContent, rawCall(srv2, "POST", base+"rp-1-2/unpin", "", "").Code)
+	delete(rollouts, "7") // the rollout is gone from the record
+	assert.Equal(t, http.StatusNoContent, rawCall(srv2, "DELETE", base+"rp-1-2", "", "").Code)
+	// A restore point nobody holds needs no confirmation; one held by something this page cannot check does.
+	assert.Equal(t, http.StatusNoContent, rawCall(srv2, "DELETE", base+"rp-5-6", "", "").Code)
+	assert.Equal(t, http.StatusConflict, rawCall(srv2, "DELETE", base+"rp-7-8", "", "").Code)
+	assert.Equal(t, http.StatusNotFound, rawCall(srv2, "DELETE", base+"rp-9-9", "", "").Code)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv2, "DELETE", base+"x", "", "").Code)
+	assert.Equal(t, http.StatusBadRequest, rawCall(srv2, "POST", base+"..%2Fx/unpin", "", "").Code)
 }

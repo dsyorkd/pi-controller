@@ -1373,3 +1373,55 @@ func explainMissingToken(ctx context.Context, method string, req, reply any, cc 
 	}
 	return fmt.Errorf("%s: %w", errNoAgentToken, err)
 }
+
+// ListRestorePoints lists the package restore points kept on the node.
+func (c *Client) ListRestorePoints(ctx context.Context, node *models.Node) (*pb.ListRestorePointsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.ListRestorePoints(ctx, &pb.ListRestorePointsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s restore points: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
+
+// PinRestorePoint keeps a restore point on the node from being pruned. It can be repeated safely.
+func (c *Client) PinRestorePoint(ctx context.Context, node *models.Node, ref, holder string) (*pb.RestorePoint, error) {
+	return c.restorePointRef(ctx, node, &pb.RestorePointRef{Ref: ref, Holder: holder}, "PinRestorePoint")
+}
+
+// UnpinRestorePoint lets a restore point be pruned again. It can be repeated safely.
+func (c *Client) UnpinRestorePoint(ctx context.Context, node *models.Node, ref string) (*pb.RestorePoint, error) {
+	return c.restorePointRef(ctx, node, &pb.RestorePointRef{Ref: ref}, "UnpinRestorePoint")
+}
+
+// DeleteRestorePoint deletes a restore point, pinned or not; the node refuses while a package job runs.
+func (c *Client) DeleteRestorePoint(ctx context.Context, node *models.Node, ref string) (*pb.RestorePoint, error) {
+	return c.restorePointRef(ctx, node, &pb.RestorePointRef{Ref: ref}, "DeleteRestorePoint")
+}
+
+func (c *Client) restorePointRef(ctx context.Context, node *models.Node, req *pb.RestorePointRef, call string) (*pb.RestorePoint, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	var resp *pb.RestorePoint
+	switch call {
+	case "PinRestorePoint":
+		resp, err = stub.PinRestorePoint(ctx, req)
+	case "DeleteRestorePoint":
+		resp, err = stub.DeleteRestorePoint(ctx, req)
+	default:
+		resp, err = stub.UnpinRestorePoint(ctx, req)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("agent %s %s: %w", node.IPAddress, call, err)
+	}
+	return resp, nil
+}
