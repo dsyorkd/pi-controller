@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -881,4 +882,81 @@ func TestPreviewAnswersAtOnceWhileAnotherPackageManagerHoldsTheLock(t *testing.T
 	_, err := newJobs(t, nil).preview(context.Background(), e, "remove", []string{"htop"})
 	assert.Equal(t, codes.FailedPrecondition, code(err))
 	assert.Contains(t, err.Error(), "another package manager")
+}
+
+func TestUpgradeOnlyCommandsOnAptAndDnf(t *testing.T) {
+	argv, sim, err := pkgCommand("apt", "upgrade_only", []string{"openssl", "libc6"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=60", "--only-upgrade", "--no-remove", "openssl", "libc6"}, argv)
+	assert.Equal(t, []string{"apt-get", "-s", "install", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=60", "--only-upgrade", "openssl", "libc6"}, sim)
+	argv, sim, err = pkgCommand("dnf", "upgrade_only", []string{"openssl"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"dnf", "-y", "upgrade", "openssl"}, argv)
+	assert.Equal(t, []string{"dnf", "--assumeno", "upgrade", "openssl"}, sim)
+	for _, mgr := range []string{"apk", "pacman", "zypper"} {
+		_, _, err = pkgCommand(mgr, "upgrade_only", []string{"openssl"})
+		assert.Equal(t, codes.FailedPrecondition, code(err), mgr)
+	}
+}
+
+func TestUpgradeOnlyRefusesAPlanThatPullsInOtherPackages(t *testing.T) {
+	ran := false
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { ran = true; return 0, nil })
+	e := aptEnv(t)
+	// openssl pulls in a new kernel and a database package that nobody planned or saved
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("Inst openssl [3.1] (3.0 repo [arm64])\nInst linux-image-6.1 (6.1 repo [arm64])\nInst postgresql-16 [16.2] (16.1 repo [arm64])\nConf openssl (3.0 repo [arm64])\n"), nil
+	}
+	_, err := j.start(context.Background(), e, "upgrade_only", []string{"openssl"}, false)
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "linux-image-6.1, postgresql-16")
+	assert.Contains(t, err.Error(), "nothing was changed")
+	assert.False(t, ran, "nothing may run")
+	_, err = j.get(e, "", 0)
+	assert.Equal(t, codes.NotFound, code(err), "no job was created")
+
+	// the same names alone are fine, and a named package that is already current does not matter
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("Inst openssl [3.1] (3.0 repo [arm64])\nConf openssl (3.0 repo [arm64])\n"), nil
+	}
+	id, err := j.start(context.Background(), e, "upgrade_only", []string{"openssl", "libc6"}, false)
+	require.NoError(t, err)
+	waitState(t, j, e, id)
+	assert.True(t, ran)
+
+	// a dry run that cannot be read is not "nothing else changes"
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("Remv gone [1]\nPurg x [2]\n"), nil
+	}
+	_, err = j.start(context.Background(), e, "upgrade_only", []string{"openssl"}, false)
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+}
+
+func TestUpgradeOnlyNeedsConfirmationOnANetbootNode(t *testing.T) {
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { return 0, nil })
+	e := aptEnv(t)
+	e.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("Inst openssl [3.1] (3.0 repo [arm64])\n"), nil
+	}
+	writeFile(t, e.fs.root, "proc/self/mounts", "10.0.0.9:/pi / nfs rw 0 0\n")
+	_, err := j.start(context.Background(), e, "upgrade_only", []string{"openssl"}, false)
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "boots from the network")
+	id, err := j.start(context.Background(), e, "upgrade_only", []string{"openssl"}, true)
+	require.NoError(t, err)
+	waitState(t, j, e, id)
+}
+
+func TestUpgradeOnlyTakesUpToTheLimitInOneJob(t *testing.T) {
+	var many []string
+	for i := 0; i < maxUpgradeNames; i++ {
+		many = append(many, fmt.Sprintf("pkg%d", i))
+	}
+	assert.NoError(t, checkPackageJob("upgrade_only", many, protectCtx{}))
+	assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("upgrade_only", append(many, "one-more"), protectCtx{})))
+	assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("upgrade_only", nil, protectCtx{})))
+	assert.Equal(t, codes.InvalidArgument, code(checkPackageJob("install", many[:maxJobPackages+1], protectCtx{})), "install keeps its own limit")
 }

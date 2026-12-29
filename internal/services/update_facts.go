@@ -165,7 +165,10 @@ func gatherNode(ctx context.Context, src UpdateSources, cluster string, n *model
 				}
 				if p.KernelOrFirmware {
 					f.KernelUpdate = true
-					f.SecurityKernel = f.SecurityKernel || securityName[p.Name]
+					if securityName[p.Name] {
+						f.SecurityKernel = true
+						f.SecurityKernelPackages = append(f.SecurityKernelPackages, p.Name)
+					}
 				}
 				if p.MigratesData {
 					f.DataMigrating = append(f.DataMigrating, p.Name)

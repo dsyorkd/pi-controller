@@ -905,6 +905,26 @@ func otherChanges(mgr string, out []byte, allowed []string) (extra []string, unr
 	return extra, ""
 }
 
+// extraChanges lists what a dry run would change besides the allowed packages. Unlike otherChanges it does not need
+// every allowed package to show up: one that an earlier upgrade already brought in is simply not touched again.
+func extraChanges(mgr string, out []byte, allowed []string) (extra []string, unreadable string) {
+	touched, why := touchedPackages(mgr, out)
+	if why != "" {
+		return nil, why
+	}
+	ok := map[string]bool{}
+	for _, n := range allowed {
+		ok[n] = true
+	}
+	for n := range touched {
+		if !ok[n] {
+			extra = append(extra, n)
+		}
+	}
+	sort.Strings(extra)
+	return extra, ""
+}
+
 // allInstalled is every installed package with its version, keyed by name and architecture; ok is false when the
 // list could not be read.
 func allInstalled(ctx context.Context, e sysEnv, mgr string) (map[string]string, bool) {

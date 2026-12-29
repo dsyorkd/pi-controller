@@ -109,6 +109,9 @@ func (s *UpdateService) Start(ctx context.Context, actor string, req UpdatePlanR
 	if steps == 0 {
 		return nil, fmt.Errorf("%w: nothing to update: %s", ErrConflict, planWhy(view))
 	}
+	if err := checkNetbootConfirmed(view); err != nil {
+		return nil, err
+	}
 	settings := rollout.Settings{
 		Scope:               string(view.Options.Scope),
 		TargetK3s:           view.Options.TargetK3s,
@@ -124,6 +127,27 @@ func (s *UpdateService) Start(ctx context.Context, actor string, req UpdatePlanR
 	settle := s.audit(actor, "start", r.ID, nodeNames(r))
 	s.launch(settle, func(ctx context.Context) error { return s.mgr.Run(ctx, r.ID) }, r.ID)
 	return r, nil
+}
+
+// checkNetbootConfirmed refuses, before anything is saved or changed, a plan that upgrades or restarts a node that
+// boots from the network when a person did not confirm that node: it may not come back without someone at the machine.
+func checkNetbootConfirmed(view *UpdatePlanView) error {
+	boot := map[string]bool{}
+	for _, f := range view.Facts {
+		boot[f.Name] = f.Netboot
+	}
+	var holds []string
+	for _, b := range view.Plan.Batches {
+		for _, st := range b.Steps {
+			if boot[st.Node] && (st.Packages || st.Reboot) && !view.Options.ConfirmedNetboot[st.Node] {
+				holds = append(holds, st.Node)
+			}
+		}
+	}
+	if len(holds) > 0 {
+		return fmt.Errorf("%w: %s boots from the network and may not come back from a restart without someone at the machine; confirm each of them first", ErrConflict, strings.Join(holds, ", "))
+	}
+	return nil
 }
 
 // planWhy says why a plan has no steps: what it refused, or that nothing waits.

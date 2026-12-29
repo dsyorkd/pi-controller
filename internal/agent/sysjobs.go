@@ -498,9 +498,9 @@ func (j *packageJobs) startFrom(ctx context.Context, e sysEnv, action string, pk
 	if err != nil {
 		return "", err
 	}
-	if pc.netboot && action == "upgrade_all" && !allowNetboot {
+	if pc.netboot && (action == "upgrade_all" || action == "upgrade_only") && !allowNetboot {
 		_, why := detectNetboot(e.fs)
-		return "", status.Errorf(codes.FailedPrecondition, "this node boots from the network (%s); upgrading everything can replace a kernel the boot server does not know about. Confirm to continue", why)
+		return "", status.Errorf(codes.FailedPrecondition, "this node boots from the network (%s); upgrading can replace a kernel the boot server does not know about. Confirm to continue", why)
 	}
 	if packageManagerBusy(e, mgr) {
 		return "", status.Error(codes.FailedPrecondition, busyMessage)
@@ -526,7 +526,10 @@ func (j *packageJobs) startFrom(ctx context.Context, e sysEnv, action string, pk
 			return "", status.Error(codes.FailedPrecondition, alreadyBackMessage)
 		}
 	}
-	plan, err := simulatePlan(ctx, e, mgr, sim, pc, only)
+	if action == "upgrade_only" {
+		only = pkgs // nothing but these may change: they are what was planned and saved in the restore point
+	}
+	plan, err := simulatePlanWith(ctx, e, mgr, sim, pc, only, action == "upgrade_only")
 	if err != nil {
 		return "", err
 	}

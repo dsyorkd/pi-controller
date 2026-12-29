@@ -14,6 +14,9 @@ import (
 
 const (
 	maxJobPackages = 20
+	// maxUpgradeNames is how many names one "upgrade_only" job takes. It is one job, so it is one dry run and one
+	// transaction: splitting it would let a later part pull in what the first part did not show.
+	maxUpgradeNames = 200
 
 	aptGet         = "apt-get"
 	nonInteractive = "--non-interactive"
@@ -94,16 +97,22 @@ func pkgCommand(mgr, action string, pkgs []string) (argv, sim []string, err erro
 	if action == "downgrade" && mgr != "apt" && mgr != "dnf" {
 		return nil, nil, status.Errorf(codes.FailedPrecondition, "restore points are not supported with %q", mgr)
 	}
+	if action == "upgrade_only" && mgr != "apt" && mgr != "dnf" {
+		return nil, nil, status.Errorf(codes.FailedPrecondition, "upgrading only the named packages is not supported with %q", mgr)
+	}
 	switch mgr {
 	case "apt":
 		conf := []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", dpkgLock}
 		switch action {
 		case "refresh":
 			base = []string{aptGet, "update", "-o", dpkgLock}
-		case "install", "downgrade":
+		case "install", "downgrade", "upgrade_only":
 			base = append([]string{aptGet, "install", "-y"}, conf...)
 			if action == "downgrade" {
 				base = append(base, "--allow-downgrades")
+			}
+			if action == "upgrade_only" {
+				base = append(base, "--only-upgrade") // never installs a package that is not installed
 			}
 		case "remove":
 			base = append([]string{aptGet, "remove", "-y"}, conf...)
@@ -114,11 +123,11 @@ func pkgCommand(mgr, action string, pkgs []string) (argv, sim []string, err erro
 			simBase = append([]string{aptGet, "-s", base[1]}, base[3:]...)
 		}
 		// The dry run must show what would be removed, so only the real command refuses removals.
-		if action == "install" || action == "upgrade_all" || action == "downgrade" {
+		if action == "install" || action == "upgrade_all" || action == "downgrade" || action == "upgrade_only" {
 			base = append(base, "--no-remove")
 		}
 	case "dnf":
-		verb := map[string]string{"install": "install", "remove": "remove", "upgrade_all": "upgrade", "downgrade": "downgrade"}[action]
+		verb := map[string]string{"install": "install", "remove": "remove", "upgrade_all": "upgrade", "downgrade": "downgrade", "upgrade_only": "upgrade"}[action]
 		if action == "refresh" {
 			base = []string{"dnf", "-y", "makecache"}
 		} else {
@@ -158,7 +167,7 @@ func pkgCommand(mgr, action string, pkgs []string) (argv, sim []string, err erro
 		return nil, nil, status.Errorf(codes.FailedPrecondition, "package management is not supported for %q", mgr)
 	}
 	names := []string(nil)
-	if action == "install" || action == "remove" || action == "downgrade" {
+	if action == "install" || action == "remove" || action == "downgrade" || action == "upgrade_only" {
 		names = pkgs
 	}
 	argv = append(append([]string{}, base...), names...)
@@ -176,13 +185,16 @@ func checkPackageJob(action string, pkgs []string, c protectCtx) error {
 			return status.Errorf(codes.InvalidArgument, "%s takes no package names", action)
 		}
 		return nil
-	case "install", "remove", "downgrade":
+	case "install", "remove", "downgrade", "upgrade_only":
 	default:
 		return status.Errorf(codes.InvalidArgument, "unknown action %q", action)
 	}
 	most := maxJobPackages
 	if action == "downgrade" {
 		most = maxDowngradeNames
+	}
+	if action == "upgrade_only" {
+		most = maxUpgradeNames
 	}
 	if len(pkgs) == 0 || len(pkgs) > most {
 		return status.Errorf(codes.InvalidArgument, "give between 1 and %d package names", most)
@@ -218,6 +230,12 @@ func simulate(ctx context.Context, e sysEnv, mgr string, sim []string, c protect
 //
 // only, when it is not nil, are the packages the request names: a plan that would touch any other package is refused.
 func simulatePlan(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx, only []string) (string, error) {
+	return simulatePlanWith(ctx, e, mgr, sim, c, only, false)
+}
+
+// simulatePlanWith is simulatePlan; with upgrade true the named packages may also be absent from the plan (an
+// upgrade of a package that is already current does nothing), while anything else in it is refused, listed by name.
+func simulatePlanWith(ctx context.Context, e sysEnv, mgr string, sim []string, c protectCtx, only []string, upgrade bool) (string, error) {
 	if sim == nil {
 		return "", nil
 	}
@@ -231,7 +249,15 @@ func simulatePlan(ctx context.Context, e sysEnv, mgr string, sim []string, c pro
 			return "", status.Errorf(codes.FailedPrecondition, "this change would also remove %s, which is kept installed: %s", r.name, why)
 		}
 	}
-	if only != nil {
+	if only != nil && upgrade {
+		extra, why := extraChanges(mgr, out, only)
+		if why != "" {
+			return "", status.Errorf(codes.FailedPrecondition, "could not check what else this upgrade would change (%s), so it was not run", why)
+		}
+		if len(extra) > 0 {
+			return "", status.Errorf(codes.FailedPrecondition, "upgrading %s would also change %s, which are not part of the plan and not in the restore point, so nothing was changed. Update everything (all updates) to cover them", strings.Join(only, ", "), strings.Join(extra, ", "))
+		}
+	} else if only != nil {
 		extra, why := otherChanges(mgr, out, only)
 		if why != "" {
 			return "", status.Errorf(codes.FailedPrecondition, "could not check what else this change would do (%s), so it was not run", why)

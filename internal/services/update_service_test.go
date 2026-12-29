@@ -405,3 +405,30 @@ func TestSecurityOnlyUpgradesOnlyTheSecurityPackagesAndSaysWhatItLeftOut(t *test
 	}
 	assert.True(t, got["w1"])
 }
+
+func TestStartRefusesANetworkBootNodeThatNobodyConfirmed(t *testing.T) {
+	f := newUpdateFx(t)
+	ctx := context.Background()
+	f.src.inv["w1"] = &pb.GetSystemInventoryResponse{PackageManager: "apt", Netboot: true, Updates: upd("curl")}
+	_, err := f.svc.Start(ctx, "alice", allReq())
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrConflict))
+	assert.Contains(t, err.Error(), "w1")
+	assert.Contains(t, err.Error(), "someone at the machine")
+	var saved int
+	rs, _ := f.store.List(false)
+	saved = len(rs)
+	assert.Zero(t, saved, "nothing was saved or started")
+
+	// confirming another node does not cover it
+	req := allReq()
+	req.ConfirmedNetboot = map[string]bool{"w2": true}
+	_, err = f.svc.Start(ctx, "alice", req)
+	require.Error(t, err)
+
+	req.ConfirmedNetboot = map[string]bool{"w1": true}
+	r, err := f.svc.Start(ctx, "alice", req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"w1"}, trueKeys(map[string]bool{"w1": true}))
+	waitStatus(t, f.store, r.ID, rollout.StatusDone)
+}

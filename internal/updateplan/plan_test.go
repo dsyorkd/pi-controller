@@ -1,6 +1,7 @@
 package updateplan
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -129,6 +130,7 @@ func TestNetbootKernelAndMigratingPackagesAsk(t *testing.T) {
 	w := n("w1", RoleWorker)
 	w.Netboot, w.KernelUpdate, w.DataMigrating = true, true, []string{"postgresql-16"}
 	w.SecurityKernel, w.SecurityDataMigrating = true, []string{"postgresql-16"}
+	w.SecurityPackages, w.SecurityKernelPackages = []string{"linux-image-6", "postgresql-16"}, []string{"linux-image-6"}
 	p := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, DefaultOptions())
 	st := p.Batches[0].Steps[0]
 	if len(st.NeedsAsk) != 1 || !st.SkipKernel {
@@ -415,5 +417,56 @@ func TestSecurityScopeLooksOnlyAtTheSecurityKernelAndMigrations(t *testing.T) {
 	s = Build([]Node{base}, Options{Scope: ScopeSecurity, MaxUnavailable: 1, AutoReboot: true}).Batches[0].Steps[0]
 	if !s.Reboot || len(s.NeedsAsk) == 0 {
 		t.Fatalf("a security kernel restarts the node and a migrating package asks: %+v", s)
+	}
+}
+
+func TestSecurityStepOnAnUnconfirmedNetbootNodeDropsTheKernelPackages(t *testing.T) {
+	w := n("w1", RoleWorker)
+	w.Netboot, w.SecurityUpdates = true, 2
+	w.SecurityKernel = true
+	w.SecurityPackages, w.SecurityKernelPackages = []string{"linux-image-6", "openssl"}, []string{"linux-image-6"}
+	o := Options{Scope: ScopeSecurity, MaxUnavailable: 1, AutoReboot: true}
+	st := Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, o).Batches[0].Steps[0]
+	if !st.SkipKernel || len(st.PackageNames) != 1 || st.PackageNames[0] != "openssl" {
+		t.Fatalf("the kernel must not be among the names: %+v", st)
+	}
+	// only a kernel was waiting: there is nothing left to do on this node
+	w.SecurityPackages = []string{"linux-image-6"}
+	p := Build([]Node{w}, o)
+	if len(p.Batches) != 0 && len(p.Batches[0].Steps) != 0 {
+		t.Fatalf("a node that may only take a kernel update it may not take has no step: %+v", p.Batches)
+	}
+	// confirmed: the kernel package stays
+	o.ConfirmedNetboot = map[string]bool{"w1": true}
+	w.SecurityPackages = []string{"linux-image-6", "openssl"}
+	st = Build([]Node{w, n("s1", RoleServer), n("s2", RoleServer), n("s3", RoleServer)}, o).Batches[0].Steps[0]
+	if st.SkipKernel || len(st.PackageNames) != 2 {
+		t.Fatalf("a confirmed node takes the kernel too: %+v", st)
+	}
+}
+
+func TestSecurityStepWithMoreNamesThanOneStepTakesIsRefused(t *testing.T) {
+	w := n("w1", RoleWorker)
+	w.SecurityUpdates = MaxNamedPackages + 1
+	for i := 0; i <= MaxNamedPackages; i++ {
+		w.SecurityPackages = append(w.SecurityPackages, fmt.Sprintf("pkg%d", i))
+	}
+	p := Build([]Node{w}, Options{Scope: ScopeSecurity, MaxUnavailable: 1, AutoReboot: true})
+	if len(p.Refusals) != 1 || !strings.Contains(p.Refusals[0].Reason, "choose all updates") {
+		t.Fatalf("refusals %+v batches %+v", p.Refusals, p.Batches)
+	}
+	if got := Build([]Node{w}, Options{Scope: ScopeAll, MaxUnavailable: 1, AutoReboot: true}); len(got.Refusals) != 0 {
+		t.Fatalf("all updates has no list of names: %+v", got.Refusals)
+	}
+}
+
+func TestRestartUnknownWarningIsTrueForANodeThatGetsAKernel(t *testing.T) {
+	a := n("a", RoleWorker)
+	a.SecurityUpdates, a.RestartUnknown = 1, true
+	b := n("b", RoleWorker)
+	b.SecurityUpdates, b.RestartUnknown, b.SecurityKernel = 1, true, true
+	w := strings.Join(Build([]Node{a, b}, Options{Scope: ScopeSecurity, MaxUnavailable: 1, AutoReboot: true}).Warnings, "\n")
+	if !strings.Contains(w, "not restarted by this plan: a") || !strings.Contains(w, "restarted anyway because a kernel update is among the updates: b") {
+		t.Fatalf("warnings: %q", w)
 	}
 }

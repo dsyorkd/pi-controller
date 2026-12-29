@@ -107,7 +107,7 @@ func TestUpgradeWaitsForTheJobAndReportsFailure(t *testing.T) {
 	}
 	p := pk(&fakeAgent{})
 	p.Names = func(string) []string { return []string{"curl"} }
-	if err := p.UpgradePackages(context.Background(), "w1"); err != nil || !strings.HasPrefix(p.Agent.(*fakeAgent).calls[0], "job install curl") {
+	if err := p.UpgradePackages(context.Background(), "w1"); err != nil || !strings.HasPrefix(p.Agent.(*fakeAgent).calls[0], "job upgrade_only curl") {
 		t.Fatalf("named upgrade: %v %v", err, p.Agent.(*fakeAgent).calls)
 	}
 }

@@ -29,6 +29,10 @@ const (
 	ScopeAll      Scope = "all"
 )
 
+// MaxNamedPackages is how many packages one security-only step can name: the node's agent takes them in one job,
+// so that one dry run and one transaction cover all of them.
+const MaxNamedPackages = 200
+
 // Node is what one node reports before a rollout.
 type Node struct {
 	Name            string `json:"name"`
@@ -47,9 +51,10 @@ type Node struct {
 	SecurityPackages []string `json:"security_packages"`
 	// SecurityKernel and SecurityDataMigrating are KernelUpdate and DataMigrating for the
 	// security updates alone.
-	SecurityKernel        bool     `json:"security_kernel_update"`
-	SecurityDataMigrating []string `json:"security_data_migrating"`
-	RebootRequired        bool     `json:"reboot_required"`
+	SecurityKernel         bool     `json:"security_kernel_update"`
+	SecurityKernelPackages []string `json:"security_kernel_packages"`
+	SecurityDataMigrating  []string `json:"security_data_migrating"`
+	RebootRequired         bool     `json:"reboot_required"`
 	// RestartUnknown: the node cannot tell whether it must restart. It is not restarted.
 	RestartUnknown bool     `json:"restart_unknown"`
 	K3sVersion     string   `json:"k3s_version"` // e.g. v1.34.1+k3s1, empty when not installed
@@ -387,6 +392,9 @@ func stepFor(n Node, o Options) (*Step, string) {
 	}
 	st := &Step{Node: n.Name, Packages: wantPackages(n, o), K3s: wantK3s(n, o)}
 	if st.Packages && o.Scope != ScopeAll {
+		if len(n.SecurityPackages) > MaxNamedPackages {
+			return nil, fmt.Sprintf("%d security updates are more than one safe step takes (%d); choose all updates instead", len(n.SecurityPackages), MaxNamedPackages)
+		}
 		st.PackageNames = append([]string(nil), n.SecurityPackages...)
 	}
 	if n.Role != RoleNone && !n.Ready {
@@ -422,6 +430,23 @@ func stepFor(n Node, o Options) (*Step, string) {
 		// userland only: the boot server may not know the new kernel
 		st.SkipKernel = true
 		st.Reboot = n.RebootRequired
+		if o.Scope != ScopeAll {
+			// no kernel or firmware package among the names
+			skip := map[string]bool{}
+			for _, k := range n.SecurityKernelPackages {
+				skip[k] = true
+			}
+			var keep []string
+			for _, p := range st.PackageNames {
+				if !skip[p] {
+					keep = append(keep, p)
+				}
+			}
+			st.PackageNames = keep
+			if len(keep) == 0 {
+				st.Packages = false
+			}
+		}
 	}
 	if len(migrating) > 0 && st.Packages && !o.ConfirmedMigrations[n.Name] {
 		st.NeedsAsk = append(st.NeedsAsk, "packages that migrate data are skipped unless confirmed: "+strings.Join(migrating, ", "))
@@ -436,6 +461,9 @@ func stepFor(n Node, o Options) (*Step, string) {
 	if !n.RestorePointOK {
 		st.NoRestorePoint = true
 		st.NoRollback = append(st.NoRollback, "no restore point: packages and K3s cannot be rolled back on this node")
+	}
+	if !st.Packages && !st.K3s && !st.Reboot {
+		return nil, "" // only a kernel update was waiting and this node may not take it unconfirmed
 	}
 	return st, ""
 }
@@ -537,14 +565,22 @@ func unclassifiedWarnings(nodes []Node, o Options) []string {
 	if total > 0 {
 		out = append(out, fmt.Sprintf("%d updates could not be classed as security or other updates and are left out of this security-only plan: %s. The nodes are not fully patched after it.", total, strings.Join(parts, ", ")))
 	}
-	var rs []string
+	var notRestarted, restartedForKernel []string
 	for _, n := range nodes {
-		if n.RestartUnknown && wantPackages(n, o) {
-			rs = append(rs, n.Name)
+		if !n.RestartUnknown || !wantPackages(n, o) {
+			continue
+		}
+		if kernelFor(n, o) {
+			restartedForKernel = append(restartedForKernel, n.Name)
+		} else {
+			notRestarted = append(notRestarted, n.Name)
 		}
 	}
-	if len(rs) > 0 {
-		out = append(out, "these nodes cannot tell whether they need a restart, so they are not restarted by this plan: "+strings.Join(rs, ", "))
+	if len(notRestarted) > 0 {
+		out = append(out, "these nodes cannot tell whether they need a restart, so they are not restarted by this plan: "+strings.Join(notRestarted, ", "))
+	}
+	if len(restartedForKernel) > 0 {
+		out = append(out, "these nodes cannot tell whether they need a restart, but they are restarted anyway because a kernel update is among the updates: "+strings.Join(restartedForKernel, ", "))
 	}
 	return out
 }
