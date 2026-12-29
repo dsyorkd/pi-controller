@@ -547,3 +547,40 @@ func TestAMinorK3sPlanSaysWhenTheClusterCouldNotBeRolledBackWhole(t *testing.T) 
 		t.Fatalf("warnings %s", w)
 	}
 }
+
+func TestTheServerThatStartedTheClusterStaysFirstEvenOnTheAPIHostWithNoWorkers(t *testing.T) {
+	o := DefaultOptions()
+	o.AllowMinorK3s = true
+	o.ConfirmedAPIHost = true
+	o.TargetK3s = "v1.35.0+k3s1"
+	ns := minorServers("s3")
+	ns[2].ServesAPI = true
+	p := Build(ns, o)
+	if got := strings.Join(order(p), ","); got != "s3,s1,s2" {
+		t.Fatalf("order %s", got)
+	}
+	w := strings.Join(p.Warnings, "\n")
+	if !strings.Contains(w, "s3 serves this UI and started the cluster, so it is updated first") {
+		t.Fatalf("warnings %s", w)
+	}
+	// with workers the same server still leads the servers, and says so
+	wk := n("w1", RoleWorker)
+	p = Build(append(ns, wk), o)
+	if got := strings.Join(order(p), ","); !strings.HasPrefix(got, "s3,s1,s2") {
+		t.Fatalf("order with a worker %s", got)
+	}
+	if w := strings.Join(p.Warnings, "\n"); !strings.Contains(w, "and the other servers (it started the cluster)") {
+		t.Fatalf("warnings %s", w)
+	}
+	// an API host that did not start the cluster still goes last
+	ns = minorServers("s1")
+	ns[0].ServesAPI = true
+	if got := strings.Join(order(Build(ns, o)), ","); got != "s1,s2,s3" {
+		t.Fatalf("API host that started it: %s", got)
+	}
+	ns = minorServers("s2")
+	ns[2].ServesAPI = true
+	if got := strings.Join(order(Build(ns, o)), ","); got != "s2,s1,s3" {
+		t.Fatalf("API host last: %s", got)
+	}
+}

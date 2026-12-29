@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -73,6 +74,7 @@ type K3sPaths struct {
 	AgentUnit        string // systemd unit present on workers
 	NodeToken        string // server's node token
 	Kubeconfig       string // server's kubeconfig
+	ConfigDir        string // K3s's own config folder (config.yaml and config.yaml.d); how a server was set up may be written there
 	UninstallServer  string
 	UninstallAgent   string
 	ScriptDir        string // where the downloaded install script is written
@@ -87,6 +89,7 @@ func DefaultK3sPaths() K3sPaths {
 		AgentUnit:       "/etc/systemd/system/k3s-agent.service",
 		NodeToken:       "/var/lib/rancher/k3s/server/node-token",
 		Kubeconfig:      "/etc/rancher/k3s/k3s.yaml",
+		ConfigDir:       "/etc/rancher/k3s",
 		UninstallServer: "/usr/local/bin/k3s-uninstall.sh",
 		UninstallAgent:  "/usr/local/bin/k3s-agent-uninstall.sh",
 		ScriptDir:       os.TempDir(),
@@ -425,7 +428,7 @@ func (m *K3sManager) Status(ctx context.Context, includeCredentials bool) *pb.Ge
 		resp.Version = parseK3sVersion(string(out))
 	}
 	if role == pb.K3SRole_K3S_ROLE_SERVER {
-		resp.ClusterInit, resp.JoinKnown = serverJoinMode(m.paths.ServerUnit)
+		resp.ClusterInit, resp.JoinKnown = serverJoinMode(m.paths.ServerUnit, m.paths.ConfigDir)
 	}
 	if includeCredentials && role == pb.K3SRole_K3S_ROLE_SERVER {
 		if b, err := os.ReadFile(m.paths.NodeToken); err == nil {
@@ -438,26 +441,76 @@ func (m *K3sManager) Status(ctx context.Context, includeCredentials bool) *pb.Ge
 	return resp
 }
 
-// serverJoinMode reads how a server was set up from its service file: it started the cluster (--cluster-init), or
-// it joined one (--server <url>). known is false when the file says neither, or cannot be read.
-func serverJoinMode(unit string) (clusterInit, known bool) {
-	b, err := os.ReadFile(unit)
-	if err != nil {
-		return false, false
-	}
+// serverJoinMode reads how a server was set up: it started the cluster (--cluster-init), or it joined one. The install
+// script quotes every argument in the service file and keeps K3S_URL, the address a server joins, in the file beside
+// it (k3s.service.env); K3s's own config files can say both too. Only the keys are looked at: the token, which is in
+// the same env file, is never read into anything. known is false when nothing says either.
+func serverJoinMode(unit, configDir string) (clusterInit, known bool) {
 	var init, join bool
-	for _, f := range strings.FieldsFunc(string(b), func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\\' }) {
-		switch {
-		case f == "--cluster-init":
-			init = true
-		case f == "--server" || f == "-s" || strings.HasPrefix(f, "--server="):
-			join = true
+	if b, err := os.ReadFile(unit); err == nil {
+		for _, f := range strings.FieldsFunc(string(b), func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\\' }) {
+			f = strings.Trim(f, `'"`)
+			switch {
+			case f == "--cluster-init":
+				init = true
+			case f == "--server" || f == "-s" || strings.HasPrefix(f, "--server="):
+				join = true
+			}
+		}
+	}
+	join = join || envFileSays(unit+".env", "K3S_URL")
+	if configDir != "" {
+		files, _ := filepath.Glob(filepath.Join(configDir, "config.yaml.d", "*.yaml"))
+		for _, f := range append([]string{filepath.Join(configDir, "config.yaml")}, files...) {
+			cinit, cjoin := configSays(f)
+			init, join = init || cinit, join || cjoin
 		}
 	}
 	if join {
 		return false, true // a server that joins may rejoin
 	}
 	return init, init
+}
+
+// keyValue returns the value of a line "key<sep>value" (quotes stripped), and whether the line has that key.
+func keyValue(line, key, sep string) (string, bool) {
+	line = strings.TrimSpace(line)
+	rest, ok := strings.CutPrefix(line, key+sep)
+	if !ok {
+		return "", false
+	}
+	return strings.Trim(strings.TrimSpace(rest), `'"`), true
+}
+
+// envFileSays reports whether the file sets key to something. Other lines, the token among them, are not kept.
+func envFileSays(path, key string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := keyValue(line, key, "="); ok && v != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// configSays reads the two keys that matter from a K3s config file: cluster-init: true and server: <url>.
+func configSays(path string) (clusterInit, join bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := keyValue(line, "cluster-init", ":"); ok && strings.EqualFold(v, "true") {
+			clusterInit = true
+		}
+		if v, ok := keyValue(line, "server", ":"); ok && v != "" {
+			join = true
+		}
+	}
+	return clusterInit, join
 }
 
 // parseK3sVersion pulls "v1.31.4+k3s1" out of `k3s --version` output.

@@ -239,8 +239,12 @@ func planCluster(p *Plan, cluster string, ns []Node, o Options) (stay []string) 
 	byName(workers)
 	byName(servers)
 	byName(loose)
+	initFirst := "" // the server that started the cluster, when this plan updates it ahead of the others
 	if cluster != "" && len(servers) > 1 && minorOnServers(servers, o) {
 		servers = initServerFirst(p, cluster, servers)
+		if servers[0].ClusterInit {
+			initFirst = servers[0].Name
+		}
 	}
 
 	if cluster != "" && len(servers) > 0 {
@@ -299,10 +303,19 @@ func planCluster(p *Plan, cluster string, ns []Node, o Options) (stay []string) 
 	}
 	addWorkers(wo)
 	for _, sv := range servers {
-		if sv.ServesAPI && len(workers) > 0 {
+		switch {
+		case sv.ServesAPI && len(workers) > 0:
 			// it stays ahead of the workers; the plan cannot end with it
 			stay = append(stay, sv.Name)
-			p.Warnings = append(p.Warnings, fmt.Sprintf("%s serves this UI and is a server in a K3s update: it is updated before the workers, so the rollout must be handed to another node first", sv.Name))
+			why := ""
+			if sv.Name == initFirst {
+				why = " and the other servers (it started the cluster)"
+			}
+			p.Warnings = append(p.Warnings, fmt.Sprintf("%s serves this UI and is a server in a K3s update: it is updated before the workers%s, so the rollout must be handed to another node first", sv.Name, why))
+		case sv.ServesAPI && sv.Name == initFirst:
+			// it must be the first server so the cluster can be rolled back whole, also with no workers to be ahead of
+			stay = append(stay, sv.Name)
+			p.Warnings = append(p.Warnings, fmt.Sprintf("%s serves this UI and started the cluster, so it is updated first in this minor K3s upgrade, ahead of the other servers: the rollout must be handed to another node first", sv.Name))
 		}
 	}
 	checkK3sSkew(p, servers, workers, o)

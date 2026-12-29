@@ -197,7 +197,7 @@ func (u *K3sUpgrader) canRejoin() error {
 	if !u.isServer() {
 		return nil
 	}
-	init, known := serverJoinMode(u.paths.ServerUnit)
+	init, known := serverJoinMode(u.paths.ServerUnit, u.paths.ConfigDir)
 	switch {
 	case !known:
 		return errors.New("cannot tell how this server joined its cluster (its service file has neither --server nor --cluster-init), so it cannot be trusted to rejoin after its datastore is set aside")

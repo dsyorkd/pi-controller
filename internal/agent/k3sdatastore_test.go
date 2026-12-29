@@ -544,26 +544,48 @@ func TestDatastoreAServerThatRejoinsMovesAsideThenStarts(t *testing.T) {
 	must(t, err)
 }
 
-func TestServerJoinModeReadsTheServiceFile(t *testing.T) {
-	dir := t.TempDir()
+// The service file and env file the official install script writes: every argument quoted, K3S_URL and the token in the
+// env file beside the unit. The agent installs a first server with --cluster-init and a joining server with K3S_URL.
+const (
+	realFirstServerUnit = "[Unit]\nDescription=Lightweight Kubernetes\n[Service]\nEnvironmentFile=-/etc/systemd/system/k3s.service.env\nExecStart=/usr/local/bin/k3s \\\n    server \\\n    '--cluster-init' \\\n    '--flannel-iface=eth0' \\\n"
+	realJoinedUnit      = "[Unit]\nDescription=Lightweight Kubernetes\n[Service]\nEnvironmentFile=-/etc/systemd/system/k3s.service.env\nExecStart=/usr/local/bin/k3s \\\n    server \\\n"
+	realJoinedEnv       = "K3S_URL=https://10.0.0.2:6443\nK3S_TOKEN=K10secret::server:abc\n"
+	realSingleUnit      = "[Service]\nExecStart=/usr/local/bin/k3s \\\n    server \\\n"
+)
+
+func TestServerJoinModeReadsWhatTheInstallerWrites(t *testing.T) {
 	cases := []struct {
-		name, unit      string
-		init, wantKnown bool
+		name, unit, env, config string
+		init, known             bool
 	}{
-		{"first server", "ExecStart=/usr/local/bin/k3s \\\n    server \\\n    --cluster-init\n", true, true},
-		{"joined", "ExecStart=/usr/local/bin/k3s \\\n    server \\\n    --server https://10.0.0.2:6443 \\\n", false, true},
-		{"joined with =", "ExecStart=/usr/local/bin/k3s server --server=https://10.0.0.2:6443\n", false, true},
-		{"neither", "ExecStart=/usr/local/bin/k3s server\n", false, false},
-		{"both is a joiner", "ExecStart=/usr/local/bin/k3s server --cluster-init --server https://x\n", false, true},
+		{"first server as the installer quotes it", realFirstServerUnit, "", "", true, true},
+		{"joined: K3S_URL in the env file", realJoinedUnit, realJoinedEnv, "", false, true},
+		{"joined with the address quoted", realJoinedUnit, "K3S_URL='https://10.0.0.2:6443'\n", "", false, true},
+		{"joined by --server in the unit", "ExecStart=/k3s server '--server' 'https://a:6443'\n", "", "", false, true},
+		{"joined by --server=", "ExecStart=/k3s server --server=https://a:6443\n", "", "", false, true},
+		{"nothing says", realSingleUnit, "K3S_TOKEN=x\n", "", false, false},
+		{"an empty K3S_URL is nothing", realSingleUnit, "K3S_URL=\n", "", false, false},
+		{"config file starts the cluster", realSingleUnit, "", "cluster-init: true\n", true, true},
+		{"config file joins", realSingleUnit, "", "server: https://10.0.0.2:6443\ntoken: secret\n", false, true},
+		{"both is a joiner", realFirstServerUnit, realJoinedEnv, "", false, true},
 	}
 	for _, c := range cases {
-		p := filepath.Join(dir, strings.ReplaceAll(c.name, " ", "_"))
-		must(t, os.WriteFile(p, []byte(c.unit), 0o644))
-		if init, known := serverJoinMode(p); init != c.init || known != c.wantKnown {
+		dir := t.TempDir()
+		unit := filepath.Join(dir, "k3s.service")
+		must(t, os.WriteFile(unit, []byte(c.unit), 0o644))
+		if c.env != "" {
+			must(t, os.WriteFile(unit+".env", []byte(c.env), 0o600))
+		}
+		cfg := filepath.Join(dir, "etc")
+		must(t, os.MkdirAll(filepath.Join(cfg, "config.yaml.d"), 0o755))
+		if c.config != "" {
+			must(t, os.WriteFile(filepath.Join(cfg, "config.yaml.d", "10.yaml"), []byte(c.config), 0o600))
+		}
+		if init, known := serverJoinMode(unit, cfg); init != c.init || known != c.known {
 			t.Errorf("%s: init %v known %v", c.name, init, known)
 		}
 	}
-	if _, known := serverJoinMode(filepath.Join(dir, "missing")); known {
+	if _, known := serverJoinMode(filepath.Join(t.TempDir(), "missing"), ""); known {
 		t.Error("a missing file was understood")
 	}
 }
@@ -576,13 +598,15 @@ func TestDatastoreCanRejoinRefusesTheServerThatStartedTheCluster(t *testing.T) {
 		_, err := u.RestoreDatastore(ctx, "r1", DatastoreCanRejoin)
 		return err
 	}
-	if err := check("ExecStart=/k3s server --server https://a:6443\n"); err != nil {
+	must(t, os.WriteFile(u.paths.ServerUnit+".env", []byte(realJoinedEnv), 0o600))
+	if err := check(realJoinedUnit); err != nil {
 		t.Fatalf("a joined server: %v", err)
 	}
-	if err := check("ExecStart=/k3s server --cluster-init\n"); err == nil || !strings.Contains(err.Error(), "updated first") {
+	must(t, os.Remove(u.paths.ServerUnit+".env"))
+	if err := check(realFirstServerUnit); err == nil || !strings.Contains(err.Error(), "updated first") {
 		t.Fatalf("the first server: %v", err)
 	}
-	if err := check("ExecStart=/k3s server\n"); err == nil || !strings.Contains(err.Error(), "cannot tell") {
+	if err := check(realSingleUnit); err == nil || !strings.Contains(err.Error(), "cannot tell") {
 		t.Fatalf("unknown: %v", err)
 	}
 	// it is read-only: no step is recorded and nothing ran
