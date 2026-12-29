@@ -113,14 +113,18 @@ func realFlow(t *testing.T, ops realPkgOps, oldV, newV string) {
 	assert.True(t, pv.Simulated)
 	assert.Empty(t, pv.Refused)
 	assert.Empty(t, pv.Removals, "going back removes nothing")
-	for i := 0; i < 2; i++ {
-		id, err := j.startFrom(ctx, e, "downgrade", []string{realDemo, realLib}, false, rp.Ref)
-		require.NoError(t, err)
-		require.Equal(t, jobSucceeded, realWait(t, j, e, id), "run %d", i+1)
-		assert.Equal(t, oldV, strings.Split(ops.installed(t, realDemo), "-")[0])
-		assert.Equal(t, oldV, strings.Split(ops.installed(t, realLib), "-")[0])
-		ops.check(t)
-	}
+	id, err := j.startFrom(ctx, e, "downgrade", []string{realDemo, realLib}, false, rp.Ref)
+	require.NoError(t, err)
+	require.Equal(t, jobSucceeded, realWait(t, j, e, id))
+	assert.Equal(t, oldV, strings.Split(ops.installed(t, realDemo), "-")[0])
+	assert.Equal(t, oldV, strings.Split(ops.installed(t, realLib), "-")[0])
+	ops.check(t)
+	// The same request again finds both already back: it says so and changes nothing more.
+	_, err = j.startFrom(ctx, e, "downgrade", []string{realDemo, realLib}, false, rp.Ref)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already at the version")
+	assert.Equal(t, oldV, strings.Split(ops.installed(t, realDemo), "-")[0])
+	ops.check(t)
 
 	// A package that must stay as it is cannot be put back from here.
 	_, err = j.startFrom(ctx, e, "downgrade", []string{"libc6"}, false, rp.Ref)

@@ -639,45 +639,62 @@ func (s *AgentService) SaveRestorePoint(ctx context.Context, req *pb.SaveRestore
 	return saveRestorePoint(ctx, realSysEnv(), req.GetPackages())
 }
 
-var aptChange = regexp.MustCompile(`^(?:Inst|Remv) (\S+)`)
+var (
+	// aptAction is the shape of a line of apt's dry run that names a package and what happens to it.
+	aptAction = regexp.MustCompile(`^([A-Z][a-z]{3}) (\S+) [\[(]`)
+	// dnfHeading is a table section title of dnf's dry run (dnf 4 and 5): "Downgrading:", "Installing dependencies:" ...
+	dnfHeading = regexp.MustCompile(`^[A-Z][A-Za-z ]*:$`)
+)
 
-// dnfChangeHeads are the section titles of a dnf dry run that name packages the change would touch.
-var dnfChangeHeads = []string{"Installing", "Upgrading", "Downgrading", "Removing", "Replacing", "Reinstalling"}
+// dnfKnownHeadings are the section titles whose rows are packages the change touches. Any other title is refused,
+// because a dependent could be listed under it while the requested packages look fine.
+var dnfKnownHeadings = map[string]bool{
+	"Installing:": true, "Installing dependencies:": true, "Installing weak dependencies:": true,
+	"Upgrading:": true, "Downgrading:": true, "Reinstalling:": true, "Replacing:": true,
+	"Removing:": true, "Removing dependent packages:": true, "Removing unused dependencies:": true,
+}
 
-// otherChanges is the sorted list of packages a dry run would install, upgrade, downgrade or remove that are not in
-// allowed. A change that puts one package back must not move anything else with it, so a request that would is
-// refused, with this list, before anything runs.
-func otherChanges(mgr string, out []byte, allowed []string) []string {
-	ok := map[string]bool{}
-	for _, n := range allowed {
-		ok[n] = true
-	}
-	seen := map[string]bool{}
-	note := func(n string) {
-		if n != "" && !ok[n] {
-			seen[n] = true
-		}
-	}
+// touchedPackages reads a dry run of a downgrade and returns every package it would install, upgrade, downgrade or
+// remove. A line or section it does not recognise, or a dry run in which a requested package does not appear, is
+// "unreadable": the result says why, and the request is then refused rather than guessed at.
+func touchedPackages(mgr string, out []byte) (names map[string]bool, unreadable string) {
+	names = map[string]bool{}
 	switch mgr {
 	case "apt":
 		for _, l := range strings.Split(string(out), "\n") {
-			if m := aptChange.FindStringSubmatch(l); m != nil {
-				note(m[1])
+			m := aptAction.FindStringSubmatch(l)
+			if m == nil {
+				continue
+			}
+			switch m[1] {
+			case "Inst", "Remv":
+				names[m[2]] = true
+			case "Conf": // configuring a package that is already counted
+			default:
+				return nil, "the dry run has an action it does not know (" + strings.TrimSpace(l) + ")"
 			}
 		}
 	case "dnf":
-		section, wrapped := false, false
+		section, wrapped, summary := false, false, false
 		for _, l := range strings.Split(string(out), "\n") {
 			t := strings.TrimSpace(l)
-			if strings.HasSuffix(t, ":") && matchesPrefix(t, dnfChangeHeads) {
+			switch {
+			case strings.HasPrefix(t, "Transaction Summary"):
+				section, wrapped, summary = false, false, true
+				continue
+			case summary || t == "" || strings.HasPrefix(t, "="):
+				if t == "" {
+					section, wrapped = false, false
+				}
+				continue
+			case dnfHeading.MatchString(t):
+				if !dnfKnownHeadings[t] {
+					return nil, "the dry run has a section it does not know (" + t + ")"
+				}
 				section, wrapped = true, false
 				continue
 			}
-			if t == "" || strings.HasPrefix(t, "Transaction Summary") || strings.HasSuffix(t, ":") {
-				section, wrapped = false, false
-				continue
-			}
-			if !section || strings.HasPrefix(t, "=") || strings.HasPrefix(t, "Package ") || strings.HasPrefix(t, "Arch") || strings.HasPrefix(t, "replacing") {
+			if !section || strings.HasPrefix(t, "Package ") || strings.HasPrefix(t, "replacing") {
 				continue
 			}
 			if wrapped { // the rest of a row whose long name had a line to itself
@@ -685,23 +702,109 @@ func otherChanges(mgr string, out []byte, allowed []string) []string {
 				continue
 			}
 			f := strings.Fields(t)
-			note(f[0])
+			names[f[0]] = true
 			wrapped = len(f) == 1
 		}
+	default:
+		return nil, "restore points are not supported with " + mgr
 	}
-	names := make([]string, 0, len(seen))
-	for n := range seen {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
+	return names, ""
 }
 
-func matchesPrefix(s string, prefixes []string) bool {
-	for _, p := range prefixes {
-		if strings.HasPrefix(s, p) {
-			return true
+// otherChanges checks a dry run against the packages a request names: it returns the sorted list of other packages
+// the change would touch, or why the dry run cannot be trusted (it does not show every requested package, or has
+// something this code does not recognise).
+func otherChanges(mgr string, out []byte, allowed []string) (extra []string, unreadable string) {
+	touched, why := touchedPackages(mgr, out)
+	if why != "" {
+		return nil, why
+	}
+	ok := map[string]bool{}
+	for _, n := range allowed {
+		ok[n] = true
+		if !touched[n] {
+			return nil, "the dry run does not show " + n + " being put back, so it cannot be checked"
 		}
 	}
-	return false
+	for n := range touched {
+		if !ok[n] {
+			extra = append(extra, n)
+		}
+	}
+	sort.Strings(extra)
+	return extra, ""
 }
+
+// allInstalled is every installed package with its version, keyed by name and architecture; ok is false when the
+// list could not be read.
+func allInstalled(ctx context.Context, e sysEnv, mgr string) (map[string]string, bool) {
+	var raw []byte
+	var err error
+	switch mgr {
+	case "apt":
+		raw, err = e.run(ctx, "dpkg-query", "-W", "-f", "${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\n")
+	case "dnf":
+		raw, err = e.run(ctx, "rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\tii\n")
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if f := strings.Split(line, "\t"); len(f) >= 4 && strings.HasPrefix(f[3], "ii") {
+			out[f[0]+":"+f[2]] = f[1]
+		}
+	}
+	return out, err == nil && len(out) > 0
+}
+
+// movedBesides lists (sorted, at most 10) the packages other than named whose version differs between two lists,
+// or that were added or removed.
+func movedBesides(before, after map[string]string, named []string) []string {
+	skip := map[string]bool{}
+	for _, n := range named {
+		skip[n] = true
+	}
+	seen := map[string]bool{}
+	for k, v := range before {
+		if a, ok := after[k]; !ok || a != v {
+			seen[strings.SplitN(k, ":", 2)[0]] = true
+		}
+	}
+	for k := range after {
+		if _, ok := before[k]; !ok {
+			seen[strings.SplitN(k, ":", 2)[0]] = true
+		}
+	}
+	var moved []string
+	for n := range seen {
+		if !skip[n] {
+			moved = append(moved, n)
+		}
+	}
+	sort.Strings(moved)
+	if len(moved) > 10 {
+		moved = append(moved[:10], "…")
+	}
+	return moved
+}
+
+// stillToPutBack is the part of names that is not already at the version the restore point has. A request for
+// packages that are all back already has nothing to do, and the dry run of one that is partly done shows only the rest.
+func stillToPutBack(ctx context.Context, e sysEnv, mgr, ref string, names []string) []string {
+	old := map[string]string{}
+	for _, m := range manifests(e) {
+		if m.Ref == ref {
+			for _, en := range m.Entries {
+				old[en.Name] = en.Old
+			}
+		}
+	}
+	have := installedVersions(ctx, e, mgr, names)
+	var left []string
+	for _, n := range names {
+		if v, ok := have[n]; !ok || v.version != old[n] {
+			left = append(left, n)
+		}
+	}
+	return left
+}
+
+const alreadyBackMessage = "these packages are already at the version in this restore point, so there is nothing to put back"

@@ -315,6 +315,7 @@ func TestDowngradePreviewAndStartGoThroughTheDryRunAndRunTheRightCommandTwiceSaf
 	rp, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"libfoo1"})
 	require.NoError(t, err)
 	n.answ["apt-get -s install"] = "Inst libfoo1 [2.0] (1.9 stable [arm64])\n"
+	n.answ["dpkg-query"] = strings.Replace(n.answ["dpkg-query"], "libfoo1\t1.9", "libfoo1\t2.0", 1) // upgraded since the restore point was made
 
 	var got [][]string
 	var mu sync.Mutex
@@ -516,17 +517,43 @@ Downgrade  2 Packages
 Operation aborted.
 `
 
+const dnf5Downgrade = `Package                Arch   Version      Repository        Size
+Downgrading:
+ pictl-demo            noarch 1.0-1        pictl-real     3.0 KiB
+   replacing pictl-demo noarch 2.0-1        @System        3.0 KiB
+ pictl-demo-lib        noarch 1.0-1        pictl-real     3.0 KiB
+   replacing pictl-demo-lib noarch 2.0-1    @System        3.0 KiB
+
+Transaction Summary:
+ Downgrading:         2 packages
+ Replacing:           2 packages
+`
+
 func TestAPutBackRequestThatWouldChangeAnotherPackageIsRefusedWithTheList(t *testing.T) {
 	// dnf takes the program back with its library: not asked for, so not done.
-	assert.Equal(t, []string{"pictl-demo"}, otherChanges("dnf", []byte(dnfDowngradeBoth), []string{"pictl-demo-lib"}))
-	assert.Empty(t, otherChanges("dnf", []byte(dnfDowngradeBoth), []string{"pictl-demo", "pictl-demo-lib"}))
-	// every kind of change counts, a long name on a line of its own is one package, and "replacing" rows are not extra
+	extra, why := otherChanges("dnf", []byte(dnfDowngradeBoth), []string{"pictl-demo-lib"})
+	assert.Empty(t, why)
+	assert.Equal(t, []string{"pictl-demo"}, extra)
+	extra, why = otherChanges("dnf", []byte(dnfDowngradeBoth), []string{"pictl-demo", "pictl-demo-lib"})
+	assert.Empty(t, why)
+	assert.Empty(t, extra)
+	// dnf 5 lays the same plan out with "replacing" rows and a "Transaction Summary:" with a colon.
+	extra, why = otherChanges("dnf", []byte(dnf5Downgrade), []string{"pictl-demo-lib"})
+	assert.Empty(t, why)
+	assert.Equal(t, []string{"pictl-demo"}, extra)
+	extra, why = otherChanges("dnf", []byte(dnf5Downgrade), []string{"pictl-demo", "pictl-demo-lib"})
+	assert.Empty(t, why)
+	assert.Empty(t, extra)
+	// every kind of change counts, and a long name on a line of its own is one package
 	long := "Installing dependencies:\n a-very-long-package-name-that-wraps\n                noarch 2-1 repo 5 k\nUpgrading:\n up noarch 2-1 repo 1 k\nRemoving:\n gone noarch 1-1 @repo 1 k\nInstalling:\n x noarch 1 repo 1 k\n replacing  y.noarch 1\n\nTransaction Summary\n"
-	assert.Equal(t, []string{"a-very-long-package-name-that-wraps", "gone", "up"}, otherChanges("dnf", []byte(long), []string{"x"}))
+	extra, why = otherChanges("dnf", []byte(long), []string{"x"})
+	assert.Empty(t, why)
+	assert.Equal(t, []string{"a-very-long-package-name-that-wraps", "gone", "up"}, extra)
 	// apt: installs and removals of other packages
 	apt := "Inst libfoo1 [2.0] (1.9 repo [arm64])\nInst libbar (3 repo [arm64])\nRemv old [1]\nConf libfoo1 (1.9 repo [arm64])\n"
-	assert.Equal(t, []string{"libbar", "old"}, otherChanges("apt", []byte(apt), []string{"libfoo1"}))
-	assert.Empty(t, otherChanges("pacman", []byte(apt), nil))
+	extra, why = otherChanges("apt", []byte(apt), []string{"libfoo1"})
+	assert.Empty(t, why)
+	assert.Equal(t, []string{"libbar", "old"}, extra)
 
 	// Through the dry run of a job: nothing runs.
 	for mgr, out := range map[string]string{"dnf": dnfDowngradeBoth, "apt": "Inst pictl-demo [2.0] (1.0 repo [all])\nInst pictl-demo-lib [2.0] (1.0 repo [all])\n"} {
@@ -536,8 +563,87 @@ func TestAPutBackRequestThatWouldChangeAnotherPackageIsRefusedWithTheList(t *tes
 		assert.Equal(t, codes.FailedPrecondition, code(err), mgr)
 		assert.Contains(t, err.Error(), "pictl-demo, which was not asked for", mgr)
 		_, err = simulatePlan(context.Background(), e, mgr, []string{"x"}, protectCtx{}, []string{"pictl-demo", "pictl-demo-lib"})
-		if mgr == "apt" {
-			require.NoError(t, err)
-		}
+		assert.NoError(t, err, mgr)
 	}
+}
+
+// A dry run that cannot be read is not "nothing else changes".
+func TestADryRunThatCannotBeReadRefusesTheRequest(t *testing.T) {
+	for name, c := range map[string]struct{ mgr, out string }{
+		"dnf: another section title": {"dnf", "Dependencies resolved.\nUpgrading dependents:\n pictl-demo noarch 3 repo 1 k\nDowngrading:\n pictl-demo-lib noarch 1.0-1 repo 3 k\n\nTransaction Summary\n"},
+		"dnf: only a title":          {"dnf", "Dependencies resolved.\nSwitching:\n pictl-demo-lib noarch 1.0-1 repo 3 k\n\nTransaction Summary\n"},
+		"apt: another action word":   {"apt", "Inst pictl-demo-lib [2.0] (1.0 repo [all])\nPurg pictl-demo [2.0]\n"},
+		"apt: other wording":         {"apt", "pictl-demo-lib will be downgraded\nthe following will be removed: pictl-demo\n"},
+		"empty":                      {"apt", ""},
+		"dnf empty":                  {"dnf", ""},
+		"dnf: asked name missing":    {"dnf", "Downgrading:\n other noarch 1 repo 3 k\n\nTransaction Summary\n"},
+		"apt: asked name missing":    {"apt", "Inst other [2] (1 repo [all])\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, why := otherChanges(c.mgr, []byte(c.out), []string{"pictl-demo-lib"})
+			assert.NotEmpty(t, why)
+			_, err := simulatePlan(context.Background(), simEnv(t, c.out, nil), c.mgr, []string{"x"}, protectCtx{}, []string{"pictl-demo-lib"})
+			require.Error(t, err)
+			assert.Equal(t, codes.FailedPrecondition, code(err))
+			assert.Contains(t, err.Error(), "could not")
+		})
+	}
+}
+
+func TestOtherPackagesThatMovedAreFoundFromTheVersionsBeforeAndAfter(t *testing.T) {
+	before := map[string]string{"a:all": "1", "b:arm64": "1", "c:arm64": "1", "lib:all": "2"}
+	assert.Empty(t, movedBesides(before, map[string]string{"a:all": "1", "b:arm64": "1", "c:arm64": "1", "lib:all": "1"}, []string{"lib"}))
+	assert.Equal(t, []string{"a", "d"}, movedBesides(before, map[string]string{"a:all": "2", "b:arm64": "1", "c:arm64": "1", "lib:all": "1", "d:all": "1"}, []string{"lib"}))
+	assert.Equal(t, []string{"b"}, movedBesides(before, map[string]string{"a:all": "1", "c:arm64": "1", "lib:all": "2"}, []string{"lib"}), "removed")
+}
+
+func TestADowngradeThatMovedAnotherPackageIsReportedAsFailed(t *testing.T) {
+	n := aptPkgNode(t)
+	rp, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"libfoo1"})
+	require.NoError(t, err)
+	n.answ["apt-get -s install"] = "Inst libfoo1 [2.0] (1.9 stable [arm64])\n"
+	n.answ["dpkg-query"] = strings.Replace(n.answ["dpkg-query"], "libfoo1\t1.9", "libfoo1\t2.0", 1)
+	listing := n.answ["dpkg-query"]
+	for name, after := range map[string]string{
+		"another version": strings.Replace(listing, "curl\t7.88.1", "curl\t8.0", 1),
+		"one removed":     strings.Replace(listing, "curl\t7.88.1\tarm64\tii \n", "", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			n.answ["dpkg-query"] = listing
+			require.NotEqual(t, listing, after)
+			j := newJobs(t, func(_ context.Context, _ []string, out io.Writer) (int, error) {
+				n.answ["dpkg-query"] = after // the package manager moved curl too
+				_, _ = out.Write([]byte("done\n"))
+				return 0, nil
+			})
+			id, err := j.startFrom(context.Background(), n.sysEnv, "downgrade", []string{"libfoo1"}, false, rp.Ref)
+			require.NoError(t, err)
+			require.Equal(t, jobFailed, waitState(t, j, n.sysEnv, id))
+			s, _ := j.get(n.sysEnv, id, 0)
+			assert.Contains(t, s.Error, "not asked for")
+			assert.Contains(t, s.Error, "curl")
+		})
+	}
+
+	// The installed packages cannot be listed before the job: it does not start.
+	n.answ["dpkg-query"] = ""
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { t.Fatal("must not run"); return 0, nil })
+	_, err = j.startFrom(context.Background(), n.sysEnv, "downgrade", []string{"libfoo1"}, false, rp.Ref)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "could not be listed")
+}
+
+func TestAPutBackOfPackagesThatAreAlreadyBackDoesNothingAndIsSaid(t *testing.T) {
+	n := aptPkgNode(t)
+	rp, err := saveRestorePoint(context.Background(), n.sysEnv, []string{"libfoo1"})
+	require.NoError(t, err)
+	n.answ["apt-get -s install"] = "Reading package lists...\n0 upgraded, 0 newly installed, 0 to remove.\n" // libfoo1 is at 1.9, the saved version
+	j := newJobs(t, func(context.Context, []string, io.Writer) (int, error) { t.Fatal("must not run"); return 0, nil })
+	_, err = j.startFrom(context.Background(), n.sysEnv, "downgrade", []string{"libfoo1"}, false, rp.Ref)
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, code(err))
+	assert.Contains(t, err.Error(), "already at the version")
+	pv, err := j.previewFrom(context.Background(), n.sysEnv, "downgrade", []string{"libfoo1"}, rp.Ref)
+	require.NoError(t, err)
+	assert.Contains(t, pv.Refused, "already at the version")
 }

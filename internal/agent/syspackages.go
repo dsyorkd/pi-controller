@@ -232,7 +232,11 @@ func simulatePlan(ctx context.Context, e sysEnv, mgr string, sim []string, c pro
 		}
 	}
 	if only != nil {
-		if extra := otherChanges(mgr, out, only); len(extra) > 0 {
+		extra, why := otherChanges(mgr, out, only)
+		if why != "" {
+			return "", status.Errorf(codes.FailedPrecondition, "could not check what else this change would do (%s), so it was not run", why)
+		}
+		if len(extra) > 0 {
 			return "", status.Errorf(codes.FailedPrecondition, "this change would also change %s, which was not asked for, so nothing was changed", strings.Join(extra, ", "))
 		}
 	}
