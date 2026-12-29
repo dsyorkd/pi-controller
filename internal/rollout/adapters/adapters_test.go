@@ -681,3 +681,84 @@ func TestPackagesValidateRequiresNodeVersionForK3s(t *testing.T) {
 		t.Fatal("no agent must be refused")
 	}
 }
+
+type fakePower struct {
+	plans   []*pb.PowerPlan // answered per PlanPower call; the last one repeats
+	planErr []error
+	calls   []string
+	applied *pb.PowerRequest
+	st      *pb.PowerStatus
+}
+
+func (f *fakePower) PlanPower(context.Context, *models.Node, *pb.PowerRequest) (*pb.PowerPlan, error) {
+	f.calls = append(f.calls, "plan")
+	i := len(f.calls) - 1
+	var err error
+	if i < len(f.planErr) {
+		err = f.planErr[i]
+	}
+	if err != nil {
+		return nil, err
+	}
+	if i >= len(f.plans) {
+		i = len(f.plans) - 1
+	}
+	return f.plans[i], nil
+}
+
+func (f *fakePower) ApplyPower(_ context.Context, _ *models.Node, req *pb.PowerRequest) (*pb.PowerStatus, error) {
+	f.calls = append(f.calls, "apply")
+	f.applied = req
+	return f.st, nil
+}
+
+func powerFor(f *fakePower) *Power {
+	return &Power{Agent: f, Resolve: func(n string) (*models.Node, error) { return &models.Node{Name: n}, nil },
+		Poll: time.Millisecond, BackTimeout: 200 * time.Millisecond}
+}
+
+func TestPowerRebootAndWaitForANewBoot(t *testing.T) {
+	f := &fakePower{
+		plans:   []*pb.PowerPlan{{BootId: "b1", Digest: "d1", Warnings: []string{"runs pods"}}, {BootId: "b1"}, {BootId: "b2"}},
+		planErr: []error{nil, nil, errors.New("connection refused")},
+		st:      &pb.PowerStatus{BootId: "b1"},
+	}
+	p := powerFor(f)
+	if err := p.WaitAgent(context.Background(), "n1"); err == nil {
+		t.Fatal("waiting without having asked for a restart must fail")
+	}
+	f.calls = nil
+	if err := p.Reboot(context.Background(), "n1"); err != nil {
+		t.Fatal(err)
+	}
+	if f.applied == nil || !f.applied.Acknowledge || f.applied.Action != "reboot" || f.applied.PlanDigest != "d1" {
+		t.Fatalf("apply request: %+v", f.applied)
+	}
+	// the node still shows boot b1, then does not answer, then answers from boot b2
+	if err := p.WaitAgent(context.Background(), "n1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WaitAgent(context.Background(), "n1"); err == nil {
+		t.Fatal("the wait is spent once the node is back")
+	}
+}
+
+func TestPowerRebootRefusalsAndTimeout(t *testing.T) {
+	refused := powerFor(&fakePower{plans: []*pb.PowerPlan{{BootId: "b1", Refused: "an installer is running"}}})
+	if err := refused.Reboot(context.Background(), "n1"); err == nil || !strings.Contains(err.Error(), "an installer is running") {
+		t.Fatalf("a refusal must stop the reboot, got %v", err)
+	}
+	noBoot := powerFor(&fakePower{plans: []*pb.PowerPlan{{}}})
+	if err := noBoot.Reboot(context.Background(), "n1"); err == nil {
+		t.Fatal("a node that does not report its boot cannot be waited for, so it is not restarted")
+	}
+	f := &fakePower{plans: []*pb.PowerPlan{{BootId: "b1"}}, st: &pb.PowerStatus{BootId: "b1"}}
+	stuck := powerFor(f)
+	if err := stuck.Reboot(context.Background(), "n1"); err != nil {
+		t.Fatal(err)
+	}
+	err := stuck.WaitAgent(context.Background(), "n1")
+	if err == nil || !strings.Contains(err.Error(), "did not come back") || !strings.Contains(err.Error(), "still the same boot") {
+		t.Fatalf("a node that never restarts must time out and say what it saw, got %v", err)
+	}
+}
