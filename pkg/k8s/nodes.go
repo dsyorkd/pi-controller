@@ -213,3 +213,29 @@ func (c *Client) ListServerNodes(ctx context.Context) ([]ServerNode, error) {
 	}
 	return out, nil
 }
+
+// NodeState is what Kubernetes says about one node.
+type NodeState struct {
+	Ready          bool
+	KubeletVersion string
+}
+
+// NodeStates reads every node's Ready condition and kubelet version in one call.
+func (c *Client) NodeStates(ctx context.Context) (map[string]NodeState, error) {
+	list, err := c.clientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list nodes: %w", err)
+	}
+	out := make(map[string]NodeState, len(list.Items))
+	for i := range list.Items {
+		n := &list.Items[i]
+		st := NodeState{KubeletVersion: n.Status.NodeInfo.KubeletVersion}
+		for _, cond := range n.Status.Conditions {
+			if cond.Type == corev1.NodeReady {
+				st.Ready = cond.Status == corev1.ConditionTrue
+			}
+		}
+		out[n.Name] = st
+	}
+	return out, nil
+}
