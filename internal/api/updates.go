@@ -27,6 +27,7 @@ func (s *Server) setupUpdates() {
 	})
 	mgr := services.NewRolloutManager(store, build)
 	s.updates = services.NewUpdateService(s.database, s.updatePlanner, mgr, store, s.rolloutAgent, maint, s.logger)
+	s.updates.EnableClusterRollback(s.rolloutAgent, s.rolloutKube, 0)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s.stopUpdates = cancel

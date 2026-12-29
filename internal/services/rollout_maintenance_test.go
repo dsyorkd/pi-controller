@@ -122,3 +122,46 @@ func TestNeedsUpgradeModeFollowsTheNodesPhase(t *testing.T) {
 		assert.Equal(t, c.want, c.ns.NeedsUpgradeMode(), c.name)
 	}
 }
+
+// A finished update whose cluster-wide rollback has started keeps its nodes in upgrade mode while the rollback runs or
+// sits failed, and lets go when it is done or cancelled: stopped servers and workers must not look gone for ten minutes.
+func TestRolloutMaintenanceKeepsTheNodesOfAClusterRollbackInUpgradeMode(t *testing.T) {
+	fx := newK3sFixture(t)
+	ids := map[string]uint{}
+	for i, name := range []string{"s1", "s2", "w1"} {
+		ids[name] = fx.addNode(t, name, "10.0.4."+string(rune('1'+i)), "02:00:00:00:04:0"+string(rune('1'+i))).ID
+	}
+	st := NewRolloutStore(fx.db)
+	ctl := &fakeMaintenance{}
+	m := NewRolloutMaintenance(fx.db, ctl, st)
+	r := newRollout(t, "ro-minor", "s1", "s2", "w1")
+	require.NoError(t, st.Create(r))
+	r.Status = rollout.StatusDone
+	for i := range r.Nodes {
+		r.Nodes[i].Changed, r.Nodes[i].Phase = true, rollout.PhaseUncordoned
+		r.Nodes[i].RollbackActive = true // set when the cluster rollback starts
+	}
+	r.MinorBack = &rollout.MinorBack{Phase: rollout.MinorBackRunning, Restore: "s1", Servers: []string{"s1", "s2"}, Workers: []string{"w1"}}
+	require.NoError(t, st.Save(r))
+
+	for _, phase := range []string{rollout.MinorBackRunning, rollout.MinorBackFailed} {
+		r.MinorBack.Phase = phase
+		require.NoError(t, st.Save(r))
+		renewed, err := m.Renew(context.Background())
+		require.NoError(t, err)
+		sort.Strings(renewed)
+		assert.Equal(t, []string{"s1", "s2", "w1"}, renewed, "a %s cluster rollback keeps every node in upgrade mode", phase)
+	}
+
+	// done or cancelled: the engine lets the nodes go (RollbackActive cleared), and nothing is renewed any more
+	for _, phase := range []string{rollout.MinorBackDone, rollout.MinorBackCancelled} {
+		r.MinorBack.Phase = phase
+		for i := range r.Nodes {
+			r.Nodes[i].RollbackActive = false
+		}
+		require.NoError(t, st.Save(r))
+		renewed, err := m.Renew(context.Background())
+		require.NoError(t, err)
+		assert.Empty(t, renewed, "a %s cluster rollback needs nothing", phase)
+	}
+}

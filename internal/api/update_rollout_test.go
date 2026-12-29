@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +32,34 @@ import (
 type rolloutFakeAgent struct {
 	fakeUpdateAgent
 	unpinned []string
+
+	// the datastore steps of a cluster-wide rollback: the steps asked for ("step node"), and a step that waits for hold to close
+	dsMu      sync.Mutex
+	dsSteps   []string
+	dsHold    string // "step" that waits
+	dsRelease chan struct{}
+	dsSnap    int64
+}
+
+func (a *rolloutFakeAgent) RestoreK3sDatastore(ctx context.Context, n *models.Node, _, step string) (*pb.RestoreK3SDatastoreResponse, error) {
+	a.dsMu.Lock()
+	a.dsSteps = append(a.dsSteps, step+" "+n.Name)
+	hold, release, snap := a.dsHold, a.dsRelease, a.dsSnap
+	a.dsMu.Unlock()
+	if step == hold && release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return &pb.RestoreK3SDatastoreResponse{Version: "v1.34.12+k3s1", Snapshot: "snap", SnapshotUnix: snap}, nil
+}
+
+func (a *rolloutFakeAgent) dsLog() []string {
+	a.dsMu.Lock()
+	defer a.dsMu.Unlock()
+	return append([]string(nil), a.dsSteps...)
 }
 
 func (a *rolloutFakeAgent) SaveRestorePoint(context.Context, *models.Node, []string) (*pb.RestorePoint, error) {
@@ -286,7 +315,8 @@ func TestUpdateRoutesNeedTheRightRole(t *testing.T) {
 		assert.NotEqual(t, http.StatusForbidden, call(method, path, "operator"), p+" as operator")
 	}
 	for _, p := range []string{"POST /api/v1/updates/rollouts", "POST /api/v1/updates/rollouts/ro-x/resume", "POST /api/v1/updates/rollouts/ro-x/skip",
-		"POST /api/v1/updates/rollouts/ro-x/abort", "POST /api/v1/updates/rollouts/ro-x/pause", "POST /api/v1/updates/rollouts/ro-x/rollback", "POST /api/v1/updates/rollouts/ro-x/release"} {
+		"POST /api/v1/updates/rollouts/ro-x/abort", "POST /api/v1/updates/rollouts/ro-x/pause", "POST /api/v1/updates/rollouts/ro-x/rollback", "POST /api/v1/updates/rollouts/ro-x/release",
+		"GET /api/v1/updates/rollouts/ro-x/cluster-rollback", "POST /api/v1/updates/rollouts/ro-x/cluster-rollback", "POST /api/v1/updates/rollouts/ro-x/cluster-rollback/cancel"} {
 		method, path, _ := splitOnce(p)
 		assert.Equal(t, http.StatusForbidden, call(method, path, "viewer"), p+" as viewer")
 		assert.Equal(t, http.StatusForbidden, call(method, path, "operator"), p+" as operator")

@@ -20,6 +20,7 @@ type RolloutAgent interface {
 	adapters.PackageAgent
 	adapters.K3sAgent
 	adapters.PowerAgent
+	adapters.RestoreAgent
 	EtcdHealth(ctx context.Context, node *models.Node) (*pb.EtcdHealth, error)
 }
 

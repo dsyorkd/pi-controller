@@ -668,6 +668,9 @@ func (s *Server) setupRoutes() {
 		v1.POST("/updates/rollouts/:id/abort", s.requireRole("admin"), ur.Abort)
 		v1.POST("/updates/rollouts/:id/rollback", s.requireRole("admin"), ur.Rollback)
 		v1.POST("/updates/rollouts/:id/release", s.requireRole("admin"), ur.Release)
+		v1.GET("/updates/rollouts/:id/cluster-rollback", s.requireRole("admin"), ur.ClusterRollbackPlan)
+		v1.POST("/updates/rollouts/:id/cluster-rollback", s.requireRole("admin"), ur.ClusterRollback)
+		v1.POST("/updates/rollouts/:id/cluster-rollback/cancel", s.requireRole("admin"), ur.ClusterRollbackCancel)
 
 		nodes := v1.Group("/nodes")
 		{
