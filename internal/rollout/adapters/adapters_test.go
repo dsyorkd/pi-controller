@@ -180,6 +180,7 @@ func (k *fakeKube) NodeNotReady(context.Context, string) (bool, error) {
 	}
 	return false, nil
 }
+func (k *fakeKube) NodeKubeletVersion(context.Context, string) (string, error) { return "", nil }
 func (k *fakeKube) ListServerNodes(context.Context) ([]k8s.ServerNode, error) {
 	return k.servers, k.listErr
 }

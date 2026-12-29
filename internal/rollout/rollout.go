@@ -89,6 +89,15 @@ type NodeState struct {
 	RollbackActive bool     `json:"rollback_active,omitempty"`
 }
 
+// Settings are the choices a rollout was made with. They are saved with it, so a
+// run that resumes after a restart uses the same ones.
+type Settings struct {
+	TargetK3s           string   `json:"target_k3s,omitempty"`
+	AllowNetboot        []string `json:"allow_netboot,omitempty"` // nodes whose package upgrade the person confirmed
+	AutoRollbackFailing bool     `json:"auto_rollback_failing,omitempty"`
+	SoakSeconds         int      `json:"soak_seconds,omitempty"`
+}
+
 // Rollout is the whole saved run.
 type Rollout struct {
 	ID      string      `json:"id"`
@@ -97,6 +106,8 @@ type Rollout struct {
 	Nodes   []NodeState `json:"nodes"` // in plan order
 	Cursor  int         `json:"cursor"`
 	Message string      `json:"message,omitempty"`
+	// Settings are what the rollout was made with.
+	Settings Settings `json:"settings"`
 }
 
 // ErrNotFound is what a Store's Load returns (possibly wrapped) for a rollout it
