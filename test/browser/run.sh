@@ -24,6 +24,7 @@ mkdir -p "$WORK/c" "$WORK/a/data"
 PIDS=()
 cleanup() {
 	status=$?
+	[[ -z "${EDIT_FILE:-}" ]] || $SUDO rm -f "$EDIT_FILE" || true
 	for p in "${PIDS[@]:-}"; do
 		if [[ -n "$p" ]]; then $SUDO kill "$p" 2>/dev/null || true; fi
 	done
@@ -73,6 +74,13 @@ sleep 2 # a controller that cannot bind its port exits within moments
 kill -0 "${PIDS[0]}" 2>/dev/null || { echo "the controller exited at start-up (is port $API_PORT in use?)" >&2; exit 1; }
 PASSWORD="$(tr -d '\n' < "$WORK/c/data/initial-admin-password")"
 
+# The file the node page opens and edits. It is owned by the user running the test, so the test can also change it
+# from outside; /srv is a place the editor treats as harmless, so saving needs no tick.
+EDIT_FILE="${PI_EDIT_FILE:-/srv/pictl-browser-test.txt}"
+$SUDO mkdir -p "$(dirname "$EDIT_FILE")"
+$SUDO install -m 0666 -o "$(id -u)" -g "$(id -g)" /dev/null "$EDIT_FILE"
+printf 'first text\n' > "$EDIT_FILE"
+
 api() { curl -fsk --noproxy '*' "$@"; }
 json_field() {
 	local key="$1"
@@ -100,4 +108,4 @@ cd "$HERE"
 # The first-run path and the certificate path change nothing on the node, so they go first; node-page.mjs then makes its one change and takes it away.
 PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_NAME=browser-node PI_SCREENSHOT="$HERE/browser-failure.png" node first-run.mjs
 PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_NAME=browser-node PI_SCREENSHOT="$HERE/browser-failure.png" node certificates.mjs
-PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_ID=1 PI_SCREENSHOT="$HERE/browser-failure.png" node node-page.mjs
+PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_ID=1 PI_EDIT_FILE="$EDIT_FILE" PI_SCREENSHOT="$HERE/browser-failure.png" node node-page.mjs

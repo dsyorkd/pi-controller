@@ -10,14 +10,17 @@
 //   PI_ADMIN_PASSWORD    the admin's password
 //   PI_NODE_ID           the node's id (default 1)
 //   PI_HOSTS_FILE        the node's hosts file, read to check the change (default /etc/hosts)
+//   PI_EDIT_FILE         a text file under /srv that the node page opens and edits (default /srv/pictl-browser-test.txt); run.sh
+//                        makes it, owned by the user running the test, so the test can also change it from outside
 //   PI_BROWSER           path to a Chrome or Chromium binary (default: the installed Google Chrome)
 //   PI_DEBUG             set it to print every API answer the page gets
 //   PI_SCREENSHOT        where to save a screenshot if the test fails
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { finish, launch, password, problem, url } from "./harness.mjs";
 
 const nodeId = process.env.PI_NODE_ID ?? "1";
+const editFile = process.env.PI_EDIT_FILE ?? "/srv/pictl-browser-test.txt";
 const hostsFile = process.env.PI_HOSTS_FILE ?? "/etc/hosts";
 
 const browser = await launch();
@@ -92,6 +95,39 @@ try {
   await page.getByText(/confirmed/).first().waitFor();
   await page.waitForLoadState("networkidle");
   if (onNode()) problem(`the line is still in ${hostsFile} after Remove`);
+
+  // The file editor: open a file, save it, save it again without reopening, then change it from outside between
+  // opening and saving and check that the page refuses to overwrite it and keeps the person's text.
+  const text = () => readFileSync(editFile, "utf8");
+  const editor = page.getByLabel(`Edit ${editFile}`);
+  const save = async (next, what) => {
+    await editor.fill(next);
+    await page.getByRole("button", { name: "Review the change" }).click();
+    await page.getByRole("group", { name: "Review the change" }).getByRole("button", { name: "Apply" }).click();
+    await page.getByText("it was kept.", { exact: false }).waitFor();
+    if (text() !== next) problem(`${what}: the page said the file was kept, but ${editFile} holds ${JSON.stringify(text())}`);
+  };
+
+  step("open a file on the node and save it");
+  await sections.locator("button", { hasText: "Files" }).click();
+  const dirName = editFile.split("/").slice(0, -1).filter(Boolean);
+  for (const d of dirName) await page.getByRole("button", { name: `${d}/`, exact: true }).click();
+  await page.getByRole("button", { name: editFile.split("/").pop(), exact: true }).click();
+  await page.getByText("first text", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Edit this file" }).click();
+  await save("second text\n", "first save");
+
+  step("save it a second time without opening it again");
+  await save("third text\n", "second save");
+
+  step("change it from outside between opening and saving");
+  await editor.fill("my text\n");
+  writeFileSync(editFile, "outside text\n");
+  await page.getByRole("button", { name: "Review the change" }).click();
+  await page.getByText("changed since it was opened", { exact: false }).waitFor();
+  if (text() !== "outside text\n") problem(`the page overwrote a file that was changed from outside: ${editFile} holds ${JSON.stringify(text())}`);
+  if ((await editor.inputValue()) !== "my text\n") problem("the person's text was lost when the file turned out to have changed");
+  if (await page.getByRole("group", { name: "Review the change" }).getByRole("button", { name: "Apply" }).isEnabled()) problem("Apply can be pressed for a file that changed since it was opened");
 } catch (e) {
   problem(`the test could not finish: ${e.message}`);
   await page.screenshot({ path: process.env.PI_SCREENSHOT || "browser-failure.png", fullPage: true }).catch(() => {});
