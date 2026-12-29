@@ -87,6 +87,10 @@ func fileLoad(e sysEnv, w fileWrite) fileState {
 		st.refused = w.path + " leads into a place that is not edited here"
 		return st
 	}
+	if why := bindRefusal(e, resolved); why != "" {
+		st.refused = why
+		return st
+	}
 	st.critical = fileCritical(resolved) || inSSHDir(resolved)
 	full := e.fs.path(resolved)
 	fi, err := os.Lstat(full)

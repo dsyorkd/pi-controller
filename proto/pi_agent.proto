@@ -570,7 +570,7 @@ message SystemChange {
   string jail_value = 65;        // fail2ban_set: the number (seconds for the two times)
   string mac_action = 66;        // kind "mac": aa_complain or aa_enforce (an AppArmor profile's mode)
   string mac_name = 67;          // kind "mac": the profile's name as the kernel lists it
-  string firmware_action = 68;   // kind "firmware": set_channel (the release line of a Raspberry Pi bootloader; nothing is flashed)
+  string firmware_action = 68;   // kind "firmware": set_channel (the release line of a Raspberry Pi bootloader), stage or cancel (a staged update is flashed by the firmware at the next boot; the node is never restarted from here)
   string firmware_channel = 69;  // kind "firmware": default or latest
   string cpu_action = 70;        // kind "cpu": set_governor (the running CPU frequency governor, until the node restarts)
   string cpu_governor = 71;      // kind "cpu": the governor's name as the kernel lists it
@@ -1711,6 +1711,8 @@ message PiBootloader {
   string release = 8;             // default, latest, critical ...
   bool frozen = 9;                // the EEPROM is write-protected or frozen
   string detail = 10;             // why it could not be read
+  bool staged = 11;               // an update is waiting in the boot partition and is flashed at the next boot
+  bool immediate_update = 12;     // /etc/default/rpi-eeprom-update lets the updater flash at once, not at the next boot
 }
 
 message FirmwareDevice {

@@ -98,8 +98,8 @@ type SystemChangeRequest struct {
 	// SELinux and AppArmor
 	MacAction string `json:"mac_action,omitempty"` // aa_complain or aa_enforce (AppArmor); se_enforce, se_permissive, se_bool_on or se_bool_off (SELinux, until the next restart)
 	MacName   string `json:"mac_name,omitempty"`   // the AppArmor profile
-	// firmware: the release channel of a Raspberry Pi bootloader (nothing is flashed)
-	FirmwareAction  string `json:"firmware_action,omitempty"`  // set_channel
+	// firmware: a Raspberry Pi bootloader's release channel, or a staged update (flashed by the firmware at the next boot, never by this)
+	FirmwareAction  string `json:"firmware_action,omitempty"`  // set_channel, stage or cancel
 	FirmwareChannel string `json:"firmware_channel,omitempty"` // default or latest
 	// the CPU frequency governor, until the node restarts
 	CPUAction   string `json:"cpu_action,omitempty"`   // set_governor
@@ -242,6 +242,12 @@ func (r SystemChangeRequest) target() string {
 	case "mac":
 		return r.MacAction + " " + r.MacName
 	case "firmware":
+		switch r.FirmwareAction {
+		case "stage":
+			return "stage a bootloader update, flashed at the next boot"
+		case "cancel":
+			return "cancel the staged bootloader update"
+		}
 		return "set the bootloader release channel to " + r.FirmwareChannel
 	case "cpu":
 		return "set the CPU frequency governor to " + r.CPUGovernor
@@ -514,6 +520,13 @@ func (s *NodeSystemService) verifyChange(ctx context.Context, node *models.Node,
 		r, err := s.agent.Firmware(ctx, node)
 		if err != nil {
 			return fmt.Errorf("the node's firmware state could not be read: %w", err)
+		}
+		switch req.FirmwareAction {
+		case "stage", "cancel":
+			if got := r.GetPi().GetStaged(); got != (req.FirmwareAction == "stage") {
+				return fmt.Errorf("the node reports a staged bootloader update as %t after %s", got, req.FirmwareAction)
+			}
+			return nil
 		}
 		if got := r.GetPi().GetRelease(); got != req.FirmwareChannel {
 			return fmt.Errorf("the node reports the release channel %q, not %q", got, req.FirmwareChannel)

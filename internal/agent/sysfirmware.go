@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
@@ -90,7 +92,11 @@ func collectPiBootloader(ctx context.Context, e sysEnv) *pb.PiBootloader {
 	if len(out) == 0 {
 		return &pb.PiBootloader{Installed: true, Detail: "rpi-eeprom-update did not answer (it needs root): " + errText(err)}
 	}
-	return parseEepromStatus(out, exitCodeOrZero(err))
+	p := parseEepromStatus(out, exitCodeOrZero(err))
+	p.Staged = eepromStagedQuick(e)
+	text, _ := readEepromDefaults(e)
+	p.ImmediateUpdate = eepromImmediateUpdate(text)
+	return p
 }
 
 func errText(err error) string {
@@ -149,6 +155,12 @@ func fwupdList(ctx context.Context, e sysEnv, verb string) (devs []fwupdDevice, 
 	return nil, verb == "get-updates" && err != nil && exitCode(err) == 2
 }
 
+// fwupdBudget is how long the page's read waits for fwupd. The controller gives the whole firmware read about five
+// seconds, and fwupdmgr can hang for much longer than that (the first call starts the fwupd daemon over D-Bus, and
+// where there is no system bus it waits for a timeout). So fwupd gets its own short budget and its two questions
+// are asked together: when it does not answer in time the page says so, and every other part still shows.
+var fwupdBudget = 2 * time.Second
+
 func collectFwupd(ctx context.Context, e sysEnv, r *pb.GetFirmwareResponse) {
 	if !e.has(fwupdmgr) {
 		return
@@ -158,12 +170,17 @@ func collectFwupd(ctx context.Context, e sysEnv, r *pb.GetFirmwareResponse) {
 		r.Warnings = append(r.Warnings, "fwupd was not asked: the time for reading the firmware ran out")
 		return
 	}
-	devs, ok1 := fwupdList(ctx, e, "get-devices")
-	var ups []fwupdDevice
-	ok2 := false
-	if ok1 && !timeRanOut(ctx) {
-		ups, ok2 = fwupdList(ctx, e, "get-updates")
-	}
+	fctx, cancel := context.WithTimeout(ctx, fwupdBudget)
+	defer cancel()
+	var (
+		devs, ups  []fwupdDevice
+		ok1, ok2   bool
+		inParallel sync.WaitGroup
+	)
+	inParallel.Add(2)
+	go func() { defer inParallel.Done(); devs, ok1 = fwupdList(fctx, e, "get-devices") }()
+	go func() { defer inParallel.Done(); ups, ok2 = fwupdList(fctx, e, "get-updates") }()
+	inParallel.Wait()
 	r.FwupdKnown = ok1 && ok2
 	if !r.FwupdKnown {
 		r.Warnings = append(r.Warnings, "fwupd did not answer in time, or at all, so device firmware is not listed")

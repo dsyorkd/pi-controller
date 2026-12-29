@@ -281,7 +281,7 @@ func (s *CAService) Get() (*ca.CA, error) {
 	if !s.Ready() {
 		if s.holderMode() != nil {
 			if _, shared := s.SharedRootCertPEM(); shared {
-				return nil, ErrNotHolder
+				return nil, s.notHolderError()
 			}
 		}
 		return nil, ErrNotFound

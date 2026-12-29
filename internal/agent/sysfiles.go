@@ -194,6 +194,9 @@ func fileGuard(e sysEnv, p string) (clean, resolved string, err error) {
 	if _, perr := cleanFilePath(resolved); perr != nil {
 		return "", "", status.Error(codes.InvalidArgument, p+" leads into a place that is not browsed here")
 	}
+	if why := bindRefusal(e, resolved); why != "" {
+		return "", "", status.Error(codes.InvalidArgument, why)
+	}
 	return clean, resolved, nil
 }
 
@@ -243,10 +246,10 @@ func fileKind(m os.FileMode) string {
 	return "other"
 }
 
-func fileEntry(e sysEnv, dirPath, name string, fi os.FileInfo) *pb.FileEntry {
+func fileEntry(e sysEnv, mounts []mountRow, dirPath, name string, fi os.FileInfo) *pb.FileEntry {
 	full := path.Join(dirPath, name)
 	owner, group := ownerNames(fi)
-	en := &pb.FileEntry{Name: cleanShown(name, 255), Kind: fileKind(fi.Mode()), Size: fi.Size(), Mode: uint32(fi.Mode().Perm()), Owner: owner, Group: group, MtimeUnix: fi.ModTime().Unix(), Hidden: fileSecretReason(full) != ""}
+	en := &pb.FileEntry{Name: cleanShown(name, 255), Kind: fileKind(fi.Mode()), Size: fi.Size(), Mode: uint32(fi.Mode().Perm()), Owner: owner, Group: group, MtimeUnix: fi.ModTime().Unix(), Hidden: fileSecretReason(full) != "" || bindReasonIn(mounts, full) != ""}
 	if fi.Mode()&os.ModeSymlink != 0 {
 		if t, err := os.Readlink(e.fs.path(full)); err == nil {
 			en.LinkTarget = cleanShown(t, 512)
@@ -286,13 +289,17 @@ func listDir(e sysEnv, dirPath string) (*pb.ListFilesResponse, error) {
 	}
 	sort.Slice(des, func(i, j int) bool { return des[i].Name() < des[j].Name() })
 	out := &pb.ListFilesResponse{Path: dirPath}
+	mounts, merr := readMounts(e)
+	if merr != nil {
+		mounts = nil // an unreadable table already refused the folder itself
+	}
 	for _, de := range des {
 		if len(out.Entries) >= maxFileListing {
 			out.Truncated = true
 			break
 		}
 		if fi, err := de.Info(); err == nil {
-			out.Entries = append(out.Entries, fileEntry(e, dirPath, de.Name(), fi))
+			out.Entries = append(out.Entries, fileEntry(e, mounts, dirPath, de.Name(), fi))
 		}
 	}
 	return out, nil
@@ -354,7 +361,7 @@ func openChecked(e sysEnv, resolved string, wantDir bool) (*os.File, error) {
 		f.Close()
 		return nil, errors.New("what was opened could not be confirmed")
 	}
-	if _, perr := cleanFilePath(opened); perr != nil || fileSecretReason(opened) != "" {
+	if _, perr := cleanFilePath(opened); perr != nil || fileSecretReason(opened) != "" || bindRefusal(e, opened) != "" {
 		f.Close()
 		return nil, errors.New("the path led somewhere that is not shown, so nothing was read")
 	}
