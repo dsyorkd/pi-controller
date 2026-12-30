@@ -239,3 +239,5 @@ env "${updates_env[@]}" PI_PHASE=undo node updates.mjs
 }
 [[ -z "$(docker exec "$K3S_NAME" kubectl get node browser-node -o jsonpath='{.spec.unschedulable}')" ]] || { echo "the node is still cordoned after rolling back the finished update" >&2; exit 1; }
 echo "updates: the page worked against a real controller, agent and K3s"
+echo "clusters: the cluster, network and node pages against the same K3s"
+PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_NAME=browser-node PI_CLUSTER=browser-cluster PI_SCREENSHOT="$HERE/browser-failure.png" node clusters.mjs
