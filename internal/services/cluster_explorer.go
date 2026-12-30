@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -36,6 +37,7 @@ type KubeExplorerClient interface {
 	ListHelmReleases(ctx context.Context) ([]k8s.HelmRelease, error)
 	UninstallHelmChart(ctx context.Context, name string) error
 	GetServerVersion(ctx context.Context) (string, error)
+	StreamPodLogs(ctx context.Context, namespace, pod, container string, opts k8s.LogStreamOptions) (io.ReadCloser, error)
 	ListResourceTypes(ctx context.Context) ([]k8s.ResourceType, error)
 	ListResources(ctx context.Context, ref k8s.ResourceRef, namespace string) ([]k8s.ResourceSummary, error)
 	GetResourceYAML(ctx context.Context, ref k8s.ResourceRef, namespace, name string) (string, error)
@@ -117,22 +119,31 @@ func decodeKubeconfig(c *models.Cluster) ([]byte, error) {
 	return raw, nil
 }
 
+// kubeconfigs returns the stored kubeconfig first and then one per other server of an HA cluster.
+func (s *ClusterExplorer) kubeconfigs(clusterID uint) ([][]byte, error) {
+	c, err := s.cluster(clusterID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := decodeKubeconfig(c)
+	if err != nil {
+		return nil, err
+	}
+	configs := [][]byte{raw}
+	for _, endpoint := range otherServerEndpoints(s.db, c) {
+		configs = append(configs, []byte(strings.ReplaceAll(string(raw), c.MasterEndpoint, endpoint)))
+	}
+	return configs, nil
+}
+
 // explore runs fn against the cluster. The stored kubeconfig points at the first
 // server; when that one cannot be reached, the other servers of an HA cluster
 // serve the same API, so they are tried too.
 func explore[T any](ctx context.Context, s *ClusterExplorer, clusterID uint, fn func(context.Context, KubeExplorerClient) (T, error)) (T, error) {
 	var zero T
-	c, err := s.cluster(clusterID)
+	configs, err := s.kubeconfigs(clusterID)
 	if err != nil {
 		return zero, err
-	}
-	raw, err := decodeKubeconfig(c)
-	if err != nil {
-		return zero, err
-	}
-	configs := [][]byte{raw}
-	for _, endpoint := range otherServerEndpoints(s.db, c) {
-		configs = append(configs, []byte(strings.ReplaceAll(string(raw), c.MasterEndpoint, endpoint)))
 	}
 
 	var lastErr error

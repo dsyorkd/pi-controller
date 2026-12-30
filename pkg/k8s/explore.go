@@ -180,6 +180,28 @@ func (c *Client) PodLogs(ctx context.Context, namespace, pod, container string, 
 	return buf.String(), nil
 }
 
+// LogStreamOptions says how to read a container's log as a stream.
+type LogStreamOptions struct {
+	Tail       int64
+	Follow     bool
+	Previous   bool // the log of the container's previous run, for one that crashed and restarted
+	Timestamps bool
+}
+
+// StreamPodLogs opens a container's log as a stream; with Follow it stays open and delivers new lines until
+// ctx ends. The caller closes the stream.
+func (c *Client) StreamPodLogs(ctx context.Context, namespace, pod, container string, o LogStreamOptions) (io.ReadCloser, error) {
+	opts := &corev1.PodLogOptions{Container: container, Follow: o.Follow, Previous: o.Previous, Timestamps: o.Timestamps}
+	if o.Tail > 0 {
+		opts.TailLines = &o.Tail
+	}
+	stream, err := c.clientset.CoreV1().Pods(namespace).GetLogs(pod, opts).Stream(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read logs of %s/%s: %w", namespace, pod, err)
+	}
+	return stream, nil
+}
+
 // ListWorkloads lists Deployments, StatefulSets and DaemonSets.
 func (c *Client) ListWorkloads(ctx context.Context, namespace string) ([]WorkloadInfo, error) {
 	var out []WorkloadInfo
