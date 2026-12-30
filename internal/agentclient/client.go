@@ -278,7 +278,9 @@ func (c *Client) dial(node *models.Node, addr string) (*agentConn, error) {
 	if creds != nil {
 		opt = grpc.WithTransportCredentials(creds)
 	}
-	conn, err := grpc.NewClient(addr, opt, grpc.WithChainUnaryInterceptor(explainMissingToken))
+	// The agents are on the fleet's own network, so a proxy named in HTTPS_PROXY (which gRPC would otherwise follow for any
+	// address NO_PROXY does not list) is never wanted here: through it every agent looks unreachable.
+	conn, err := grpc.NewClient(addr, opt, grpc.WithNoProxy(), grpc.WithChainUnaryInterceptor(explainMissingToken))
 	if err != nil {
 		return nil, fmt.Errorf("dial agent %s: %w", addr, err)
 	}
