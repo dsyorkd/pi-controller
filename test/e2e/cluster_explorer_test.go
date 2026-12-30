@@ -126,6 +126,7 @@ func TestExplorerAgainstRealK3s(t *testing.T) {
 	t.Run("browse", e.browse)
 	t.Run("logs", e.logs)
 	t.Run("logs: live following", e.followLogs)
+	t.Run("usage without metrics-server", e.usageWithoutMetricsServer)
 	t.Run("describe node, workload and pod", e.describe)
 	t.Run("apply and restart a pod", e.applyAndRestart)
 	t.Run("objects: browse, scale, restart, cordon, delete", e.objects)

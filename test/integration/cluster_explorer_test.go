@@ -117,6 +117,14 @@ func (f *fakeExplorer) StreamPodLogs(_ context.Context, _, _, _ string, o k8s.Lo
 	return io.NopCloser(strings.NewReader("first\n\nthird\r\n" + strings.Repeat("x", 70000) + "\nlast-without-newline")), nil
 }
 
+func (f *fakeExplorer) NodeMetrics(context.Context) (*k8s.Usage, error) {
+	return &k8s.Usage{Available: true, Items: []k8s.UsageInfo{{Name: "pi-1", CPUMillicores: 250, MemoryBytes: 1 << 20}}}, nil
+}
+func (f *fakeExplorer) PodMetrics(_ context.Context, ns string) (*k8s.Usage, error) {
+	f.namespace = ns
+	return &k8s.Usage{Items: []k8s.UsageInfo{}}, nil
+}
+
 func (f *fakeExplorer) DescribePod(_ context.Context, ns, name string) (*k8s.PodDescription, error) {
 	return &k8s.PodDescription{PodDetail: k8s.PodDetail{Name: name, Namespace: ns}}, nil
 }
@@ -294,6 +302,18 @@ func TestClusterExplorerStreamsLogs(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/pods/default/web-1/logs/stream?tail=0", "").Code)
 	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/pods/default/web-1/logs/stream?follow=true&previous=true", "").Code)
 	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/pods/default/web-1/logs/stream?container=Bad_C", "").Code)
+}
+
+func TestClusterExplorerUsage(t *testing.T) {
+	srv, fake, base := explorerServer(t)
+	rec := getWithToken(srv, base+"/k8s/metrics/nodes", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"cpu_millicores":250`)
+	rec = getWithToken(srv, base+"/k8s/metrics/pods?namespace=apps", "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"available":false`)
+	assert.Equal(t, "apps", fake.namespace)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/metrics/pods?namespace=Bad_NS", "").Code)
 }
 
 func TestClusterExplorerDescribe(t *testing.T) {
