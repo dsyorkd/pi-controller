@@ -593,3 +593,18 @@ func TestWatcher_ASlowPassIsNotAGap(t *testing.T) {
 	}
 	assert.True(t, removed, "passes that each take two minutes do not keep restarting the grace period")
 }
+
+func TestProbeFailureIsNotedOncePerReasonAndClearsWhenTheAgentAnswers(t *testing.T) {
+	w := &AgentWatcher{logger: logger.Default()}
+	n := &models.Node{ID: 4, Name: "pi-4", IPAddress: "10.0.0.4"}
+
+	w.noteProbeFailure(n, errors.New("dial: connection refused"))
+	assert.Equal(t, "dial: connection refused", w.lastProbeErr[4], "the reason is kept so the log says it once")
+	w.noteProbeFailure(n, errors.New("dial: connection refused"))
+	assert.Len(t, w.lastProbeErr, 1)
+	w.noteProbeFailure(n, errors.New("deadline exceeded"))
+	assert.Equal(t, "deadline exceeded", w.lastProbeErr[4], "a different reason is noted again")
+	w.noteProbeFailure(n, nil)
+	assert.Empty(t, w.lastProbeErr, "an agent that answers again is forgotten")
+	w.noteProbeFailure(n, nil) // nothing to clear: must not panic
+}
