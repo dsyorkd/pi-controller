@@ -117,6 +117,16 @@ func (f *fakeExplorer) StreamPodLogs(_ context.Context, _, _, _ string, o k8s.Lo
 	return io.NopCloser(strings.NewReader("first\n\nthird\r\n" + strings.Repeat("x", 70000) + "\nlast-without-newline")), nil
 }
 
+func (f *fakeExplorer) DescribePod(_ context.Context, ns, name string) (*k8s.PodDescription, error) {
+	return &k8s.PodDescription{PodDetail: k8s.PodDetail{Name: name, Namespace: ns}}, nil
+}
+func (f *fakeExplorer) DescribeNode(_ context.Context, name string) (*k8s.NodeDescription, error) {
+	return &k8s.NodeDescription{Name: name}, nil
+}
+func (f *fakeExplorer) DescribeWorkload(_ context.Context, kind, ns, name string) (*k8s.WorkloadDescription, error) {
+	return &k8s.WorkloadDescription{WorkloadInfo: k8s.WorkloadInfo{Kind: kind, Name: name, Namespace: ns}, Rollout: "complete"}, nil
+}
+
 func (f *fakeExplorer) GetServerVersion(context.Context) (string, error) { return "v1.34.2+k3s1", nil }
 
 func (f *fakeExplorer) NetworkTopology(context.Context) (*k8s.NetworkTopology, error) {
@@ -284,4 +294,18 @@ func TestClusterExplorerStreamsLogs(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/pods/default/web-1/logs/stream?tail=0", "").Code)
 	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/pods/default/web-1/logs/stream?follow=true&previous=true", "").Code)
 	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/pods/default/web-1/logs/stream?container=Bad_C", "").Code)
+}
+
+func TestClusterExplorerDescribe(t *testing.T) {
+	srv, _, base := explorerServer(t)
+	rec := getWithToken(srv, base+"/k8s/describe/pods/default/web-1", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"web-1"`)
+	assert.Equal(t, http.StatusOK, getWithToken(srv, base+"/k8s/describe/nodes/pi-1", "").Code)
+	rec = getWithToken(srv, base+"/k8s/describe/workloads/Deployment/default/web", "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"complete"`)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/describe/workloads/Job/default/web", "").Code)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/describe/pods/Bad_NS/web", "").Code)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/describe/nodes/a$b", "").Code)
 }

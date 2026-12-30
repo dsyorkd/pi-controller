@@ -1527,3 +1527,18 @@ func (c *Client) restorePointRef(ctx context.Context, node *models.Node, req *pb
 	}
 	return resp, nil
 }
+
+// SystemMetrics asks the node's agent for its current CPU, memory, disk, network, temperature and load.
+func (c *Client) SystemMetrics(ctx context.Context, node *models.Node) (*pb.GetSystemMetricsResponse, error) {
+	ctx, cancel := context.WithTimeout(c.tokenCtx(ctx, node), c.timeout)
+	defer cancel()
+	_, stub, err := c.agent(node, node.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := stub.GetSystemMetrics(ctx, &pb.GetSystemMetricsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("agent %s system metrics: %w", node.IPAddress, err)
+	}
+	return resp, nil
+}
