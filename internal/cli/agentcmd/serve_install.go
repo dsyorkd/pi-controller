@@ -153,6 +153,11 @@ RestartSec=5
 # TimeoutStopSec, the same wait the agent allows an installer.
 KillMode=mixed
 TimeoutStopSec=1800
+# On a small node (a Pi Zero 2 W has 512 MB) the kernel's out-of-memory killer picks
+# an app or a build before it picks the agent that manages them. The agent is also
+# asked to collect garbage early rather than grow, which costs nothing at its size.
+OOMScoreAdjust=-500
+Environment=GOMEMLIMIT=256MiB
 # Root, because the agent inside drives GPIO and installs K3s and apps. No
 # ProtectSystem: installing software writes to /usr and /etc.
 NoNewPrivileges=yes
