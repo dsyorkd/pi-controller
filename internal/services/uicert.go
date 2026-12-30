@@ -16,11 +16,13 @@ import (
 
 	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/enroll"
+	"github.com/dsyorkd/pi-controller/internal/fsutil"
 )
 
 const (
 	uiPendingKey = "ui.pending.key"
 	uiPendingID  = "ui.pending.id"
+	uiCertFile   = "ui.crt"
 )
 
 const uiCertSyncEvery = 5 * time.Second
@@ -199,10 +201,10 @@ func (s *UICertService) request() (*ca.Request, bool, error) {
 	}
 	// The new key waits beside the request until its certificate is approved,
 	// so the key being served never changes before the certificate does.
-	if err := os.WriteFile(s.path(uiPendingKey), keyPEM, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path(uiPendingKey), keyPEM, 0o600); err != nil {
 		return nil, false, err
 	}
-	if err := os.WriteFile(s.path(uiPendingID), []byte(r.ID), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path(uiPendingID), []byte(r.ID), 0o600); err != nil {
 		return nil, false, err
 	}
 	return r, replaced, nil
@@ -244,10 +246,11 @@ func (s *UICertService) install(certPEM string) error {
 		return fmt.Errorf("approved certificate does not match this node's key: %w", err)
 	}
 	// Key first: a reader that sees the new cert always finds a matching key.
-	if err := os.WriteFile(s.path("ui.key"), keyPEM, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path("ui.key"), keyPEM, 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.path("ui.crt"), []byte(certPEM), 0o644); err != nil { //nolint:gosec // a certificate is public
+	// Group-readable, not world-readable: only the controller itself reads it back.
+	if err := fsutil.WriteFileAtomic(s.path(uiCertFile), []byte(certPEM), 0o640); err != nil {
 		return err
 	}
 	_ = os.Remove(s.path(uiPendingID))
@@ -267,7 +270,7 @@ func (s *UICertService) installedStatus() UICertStatus {
 }
 
 func (s *UICertService) load() (*tls.Certificate, error) {
-	st, err := os.Stat(s.path("ui.crt"))
+	st, err := os.Stat(s.path(uiCertFile))
 	if err != nil {
 		return nil, nil //nolint:nilerr // no installed certificate is not an error
 	}
@@ -276,7 +279,7 @@ func (s *UICertService) load() (*tls.Certificate, error) {
 	if s.loaded != nil && s.loadedAt.Equal(st.ModTime()) {
 		return s.loaded, nil
 	}
-	pair, err := tls.LoadX509KeyPair(s.path("ui.crt"), s.path("ui.key"))
+	pair, err := tls.LoadX509KeyPair(s.path(uiCertFile), s.path("ui.key"))
 	if err != nil {
 		return nil, err
 	}
