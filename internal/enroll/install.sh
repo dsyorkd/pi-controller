@@ -178,25 +178,7 @@ After=network-online.target
 [Service]
 ExecStart=$BIN --config $CONF
 WorkingDirectory=$DATA
-Restart=always
-RestartSec=5
-# When the service stops only the agent is told to exit. An installer it started
-# (apt, dpkg, the K3s or Docker installer) is left to finish its step instead of
-# being killed in the middle of a package; systemd kills what is left only after
-# TimeoutStopSec, the same wait the agent allows an installer.
-KillMode=mixed
-TimeoutStopSec=1800
-# On a small node (a Pi Zero 2 W has 512 MB) the kernel's out-of-memory killer picks
-# an app or a build before it picks the agent that manages them. The agent is also
-# asked to collect garbage early rather than grow, which costs nothing at its size.
-OOMScoreAdjust=-500
-Environment=GOMEMLIMIT=256MiB
-# Root, because the agent drives GPIO hardware.
-NoNewPrivileges=yes
-ProtectHome=yes
-# No ProtectSystem: the agent installs software (K3s, Docker), which writes to
-# /usr and /etc.
-PrivateTmp=yes
+@@SERVICE_SETTINGS@@
 
 [Install]
 WantedBy=multi-user.target

@@ -209,3 +209,8 @@ func TestInstallScriptOnlyANotFoundMeansAnOlderControlPlane(t *testing.T) {
 		}
 	}
 }
+
+func TestScriptCarriesTheSharedUnitSettings(t *testing.T) {
+	assert.NotContains(t, string(Script), "@@", "the marker must be filled in before the script is served")
+	assert.Contains(t, string(Script), ServiceSettings, "the installer and install-server share one copy of the unit settings")
+}

@@ -20,10 +20,13 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/catrust"
 )
 
-// Script is the POSIX shell installer served at /install.sh.
+// rawScript is install.sh as written, with the shared unit settings still a marker.
 //
 //go:embed install.sh
-var Script []byte
+var rawScript []byte
+
+// Script is the POSIX shell installer served at /install.sh.
+var Script = withServiceSettings(rawScript)
 
 // Arches are the node architectures the installer downloads binaries for.
 var Arches = []string{"amd64", "arm64", "armv7"}
