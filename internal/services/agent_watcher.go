@@ -86,6 +86,9 @@ type AgentWatcher struct {
 	history      *metricshistory.Store // the history those readings go to
 	sampleBudget time.Duration         // overall limit on one pass's metric reads; 0 means the default
 
+	probeMu      sync.Mutex
+	lastProbeErr map[uint]string // the last probe failure logged for each node
+
 	crdMu    sync.Mutex
 	crdReady map[uint]bool
 
@@ -289,11 +292,41 @@ func (w *AgentWatcher) probeAll(ctx context.Context, nodes []models.Node) []prob
 				out[i].st = probeStatus{ok: true, k3sNotFound: k3sGone(st)}
 			case answeredWithError(err):
 				out[i].st = probeStatus{rejected: true}
+				w.noteProbeFailure(&nodes[i], err)
+			default:
+				w.noteProbeFailure(&nodes[i], err)
+			}
+			if err == nil {
+				w.noteProbeFailure(&nodes[i], nil)
 			}
 		}(i)
 	}
 	wg.Wait()
 	return out
+}
+
+// noteProbeFailure logs why a node's agent could not be reached or refused the probe. It says it once per distinct
+// reason per node (and once more when the node answers again), so a node that stays down does not fill the log, and
+// a person looking at an "unreachable" node can see why.
+func (w *AgentWatcher) noteProbeFailure(n *models.Node, err error) {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+	if w.lastProbeErr == nil {
+		w.lastProbeErr = map[uint]string{}
+	}
+	prev, had := w.lastProbeErr[n.ID]
+	if err == nil {
+		if had {
+			delete(w.lastProbeErr, n.ID)
+			w.logger.WithField("node", n.Name).Info("The node's agent answers again")
+		}
+		return
+	}
+	if had && prev == err.Error() {
+		return
+	}
+	w.lastProbeErr[n.ID] = err.Error()
+	w.logger.WithField("node", n.Name).WithField("address", n.IPAddress).WithError(err).Warn("The node's agent could not be probed")
 }
 
 // silentFor is how long this process has gone without hearing from the node's
