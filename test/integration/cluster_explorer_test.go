@@ -109,6 +109,16 @@ func (f *fakeExplorer) ListEvents(context.Context, string) ([]k8s.EventInfo, err
 	return []k8s.EventInfo{{Reason: "Scheduled"}}, nil
 }
 
+func (f *fakeExplorer) DescribePod(_ context.Context, ns, name string) (*k8s.PodDescription, error) {
+	return &k8s.PodDescription{PodDetail: k8s.PodDetail{Name: name, Namespace: ns}}, nil
+}
+func (f *fakeExplorer) DescribeNode(_ context.Context, name string) (*k8s.NodeDescription, error) {
+	return &k8s.NodeDescription{Name: name}, nil
+}
+func (f *fakeExplorer) DescribeWorkload(_ context.Context, kind, ns, name string) (*k8s.WorkloadDescription, error) {
+	return &k8s.WorkloadDescription{WorkloadInfo: k8s.WorkloadInfo{Kind: kind, Name: name, Namespace: ns}, Rollout: "complete"}, nil
+}
+
 func (f *fakeExplorer) GetServerVersion(context.Context) (string, error) { return "v1.34.2+k3s1", nil }
 
 func (f *fakeExplorer) NetworkTopology(context.Context) (*k8s.NetworkTopology, error) {
@@ -255,4 +265,18 @@ func TestClusterExplorerGenericObjects(t *testing.T) {
 	srv.Router().ServeHTTP(rec, httptest.NewRequest("DELETE", base+"/k8s/object"+q, nil))
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Equal(t, []string{"deployments/default/web"}, fake.deleted)
+}
+
+func TestClusterExplorerDescribe(t *testing.T) {
+	srv, _, base := explorerServer(t)
+	rec := getWithToken(srv, base+"/k8s/describe/pods/default/web-1", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"web-1"`)
+	assert.Equal(t, http.StatusOK, getWithToken(srv, base+"/k8s/describe/nodes/pi-1", "").Code)
+	rec = getWithToken(srv, base+"/k8s/describe/workloads/Deployment/default/web", "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"complete"`)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/describe/workloads/Job/default/web", "").Code)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/describe/pods/Bad_NS/web", "").Code)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/describe/nodes/a$b", "").Code)
 }
