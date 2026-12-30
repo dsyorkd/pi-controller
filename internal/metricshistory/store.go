@@ -90,7 +90,7 @@ func NewReading(at time.Time) Reading { return Reading{At: at} }
 
 // Set records a value for series index i (0..4 for cpu to load1).
 func (r *Reading) Set(i int, v float64) {
-	if i < 0 || i >= numVals || math.IsNaN(v) || math.IsInf(v, 0) {
+	if i < 0 || i >= numVals || !finite(v) {
 		return
 	}
 	r.Values[i], r.HasValue[i] = v, true
@@ -115,8 +115,8 @@ func (s *Store) Add(node uint, r Reading) {
 	if r.HasNet {
 		if p := rg.prev; p != nil && r.At.After(p.at) && r.NetRecv >= p.recv && r.NetSent >= p.sent {
 			secs := r.At.Sub(p.at).Seconds()
-			r.Values[5], r.HasValue[5] = float64(r.NetRecv-p.recv)/secs, true
-			r.Values[6], r.HasValue[6] = float64(r.NetSent-p.sent)/secs, true
+			r.Set(5, float64(r.NetRecv-p.recv)/secs)
+			r.Set(6, float64(r.NetSent-p.sent)/secs)
 		} // a counter that went back (agent restart) gives no point instead of a spike
 		rg.prev = &counterBase{at: r.At, recv: r.NetRecv, sent: r.NetSent}
 	}
@@ -142,7 +142,12 @@ func (rg *ring) close() {
 			sm.v[i] = float32(math.NaN())
 			continue
 		}
-		sm.v[i] = float32(rg.bucket.sum[i] / float64(rg.bucket.n[i]))
+		v := float32(rg.bucket.sum[i] / float64(rg.bucket.n[i]))
+		if !finite(float64(v)) { // a huge value overflows float32; a gap is better than a value JSON cannot carry
+			sm.v[i] = float32(math.NaN())
+			continue
+		}
+		sm.v[i] = v
 		has = true
 	}
 	rg.bucket = bucket{}
@@ -216,12 +221,12 @@ func (s *Store) Query(node uint, seconds int, now time.Time) History {
 			var sum float64
 			var n int
 			for _, sm := range rows[start:end] {
-				if v := float64(sm.v[i]); !math.IsNaN(v) {
+				if v := float64(sm.v[i]); finite(v) {
 					sum, n = sum+v, n+1
 				}
 			}
-			if n > 0 {
-				pts = append(pts, Point{T: int64(rows[end-1].t), V: sum / float64(n)})
+			if avg := sum / float64(max(n, 1)); n > 0 && finite(avg) {
+				pts = append(pts, Point{T: int64(rows[end-1].t), V: avg})
 			}
 		}
 		if len(pts) > 0 {
@@ -230,3 +235,6 @@ func (s *Store) Query(node uint, seconds int, now time.Time) History {
 	}
 	return h
 }
+
+// finite reports whether v is a number JSON can carry: not NaN and not infinite.
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

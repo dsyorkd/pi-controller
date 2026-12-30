@@ -1,6 +1,7 @@
 package metricshistory
 
 import (
+	"encoding/json"
 	"math"
 	"sync"
 	"testing"
@@ -117,3 +118,31 @@ func TestConcurrentAddAndQuery(t *testing.T) {
 }
 
 func sizeofSample(s sample) uintptr { return unsafe.Sizeof(s) }
+
+func TestNothingNonFiniteIsStoredOrReturned(t *testing.T) {
+	s := New(t0)
+	// Direct NaN and Inf are refused when set.
+	r := NewReading(t0)
+	r.Set(0, math.Inf(-1))
+	r.Set(3, math.NaN())
+	// A huge but finite value overflows float32 once stored; it must become a gap, not +Inf.
+	r.Set(1, math.MaxFloat64)
+	// Network counters far apart over a tiny interval give a huge finite rate.
+	r.SetNet(0, 0)
+	s.Add(1, r)
+	b := NewReading(t0.Add(time.Nanosecond))
+	b.SetNet(math.MaxUint64, math.MaxUint64)
+	s.Add(1, b)
+	s.Add(1, rd(t0.Add(time.Minute), 7))
+	h := s.Query(1, 3600, t0.Add(time.Hour))
+	if _, err := json.Marshal(h); err != nil {
+		t.Fatalf("the history must always encode as JSON: %v", err)
+	}
+	for name, pts := range h.Series {
+		for _, p := range pts {
+			if math.IsNaN(p.V) || math.IsInf(p.V, 0) {
+				t.Fatalf("%s holds a non-finite value %v", name, p.V)
+			}
+		}
+	}
+}
