@@ -17,13 +17,15 @@ import (
 
 func resClient(objs ...runtime.Object) (*Client, *dynamicfake.FakeDynamicClient) {
 	dc := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		{Version: "v1", Resource: "secrets"}:                     "SecretList",
-		{Version: "v1", Resource: "nodes"}:                       "NodeList",
-		{Version: "v1", Resource: "events"}:                      "EventList",
-		{Group: "apps", Version: "v1", Resource: "deployments"}:  "DeploymentList",
-		{Group: "apps", Version: "v1", Resource: "replicasets"}:  "ReplicaSetList",
-		{Group: "apps", Version: "v1", Resource: "daemonsets"}:   "DaemonSetList",
-		{Group: "apps", Version: "v1", Resource: "statefulsets"}: "StatefulSetList",
+		{Version: "v1", Resource: "secrets"}:                                                  "SecretList",
+		{Version: "v1", Resource: "namespaces"}:                                               "NamespaceList",
+		{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}: "CustomResourceDefinitionList",
+		{Version: "v1", Resource: "nodes"}:                                                    "NodeList",
+		{Version: "v1", Resource: "events"}:                                                   "EventList",
+		{Group: "apps", Version: "v1", Resource: "deployments"}:                               "DeploymentList",
+		{Group: "apps", Version: "v1", Resource: "replicasets"}:                               "ReplicaSetList",
+		{Group: "apps", Version: "v1", Resource: "daemonsets"}:                                "DaemonSetList",
+		{Group: "apps", Version: "v1", Resource: "statefulsets"}:                              "StatefulSetList",
 	}, objs...)
 	return exploreClient().withDynamic(dc, nil), dc
 }
@@ -121,4 +123,36 @@ func TestApplyRefusesSecretWithHiddenPlaceholder(t *testing.T) {
 		assert.Contains(t, err.Error(), "hidden placeholder")
 	}
 	assert.Zero(t, patched, "nothing is applied, not even the objects before the Secret")
+}
+
+func TestGetResourceYAML_DropsLastAppliedCopy(t *testing.T) {
+	s := obj("v1", "Secret", "default", "db", map[string]interface{}{"data": map[string]interface{}{"password": "c2VjcmV0"}})
+	s.SetAnnotations(map[string]string{lastAppliedAnnotation: `{"data":{"password":"c2VjcmV0"}}`, "keep": "me"})
+	cm := obj("v1", "ConfigMap", "default", "cfg", nil)
+	cm.SetAnnotations(map[string]string{lastAppliedAnnotation: `{"x":"y"}`})
+	c, _ := resClient(s, cm)
+	out, err := c.GetResourceYAML(context.Background(), ResourceRef{Version: "v1", Resource: "secrets"}, "default", "db")
+	require.NoError(t, err)
+	assert.NotContains(t, out, "c2VjcmV0")
+	assert.NotContains(t, out, "last-applied")
+	assert.Contains(t, out, "keep: me")
+}
+
+func TestDeleteResource_GuardsNamespacesAndCRDs(t *testing.T) {
+	proj := obj("v1", "Namespace", "", "pi-demo", nil)
+	proj.SetLabels(map[string]string{ProjectLabel: "demo"})
+	sys := obj("v1", "Namespace", "", "kube-system", nil)
+	sys.SetLabels(map[string]string{ProjectLabel: "oops"}) // even a label does not unlock a system namespace
+	other := obj("v1", "Namespace", "", "team-a", nil)
+	crd := obj("apiextensions.k8s.io/v1", "CustomResourceDefinition", "", "widgets.example.com", nil)
+	c, _ := resClient(proj, sys, other, crd)
+	ctx := context.Background()
+	nsRef := ResourceRef{Version: "v1", Resource: "namespaces"}
+
+	assert.ErrorIs(t, c.DeleteResource(ctx, nsRef, "", "kube-system"), ErrProtectedObject)
+	assert.ErrorIs(t, c.DeleteResource(ctx, nsRef, "", "team-a"), ErrNotProjectNamespace)
+	assert.ErrorIs(t, c.DeleteResource(ctx, ResourceRef{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, "", "widgets.example.com"), ErrProtectedObject)
+	require.NoError(t, c.DeleteResource(ctx, nsRef, "", "pi-demo"))
+	left, _ := c.ListResources(ctx, nsRef, "")
+	assert.Len(t, left, 2)
 }

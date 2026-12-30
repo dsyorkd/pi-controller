@@ -93,3 +93,39 @@ func (e *env) secretsStayIntact(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, realValue, string(got.Data["password"]), "the stored value is untouched")
 }
+
+// A Secret created with `kubectl apply` carries a full copy of itself in an annotation; the viewer must not show it.
+func (e *env) lastAppliedCopyIsNotShown(t *testing.T) {
+	const value = "an0ther-s3cret"
+	copyOfSelf := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"kc"},"stringData":{"token":"` + value + `"}}`
+	secret := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: kc\n  namespace: e2e\n  annotations:\n    kubectl.kubernetes.io/last-applied-configuration: '" + copyOfSelf + "'\n    keep: me\nstringData:\n  token: " + value + "\n"
+	require.Equal(t, http.StatusOK, e.apply(secret).Code)
+
+	view := e.body("/k8s/object?group=&version=v1&resource=secrets&namespace=e2e&name=kc")
+	assert.NotContains(t, view, value)
+	assert.NotContains(t, view, "last-applied-configuration")
+	assert.Contains(t, view, "keep: me")
+	// Nothing else that lists objects carries the value either.
+	assert.NotContains(t, e.body("/k8s/objects?group=&version=v1&resource=secrets&namespace=e2e"), value)
+	assert.NotContains(t, e.body("/k8s/events"), value)
+	rec := e.apply(secret)
+	assert.NotContains(t, rec.Body.String(), value, "the apply response")
+}
+
+// The generic delete keeps the project-namespace rule and never removes system namespaces or CRDs.
+func (e *env) genericDeleteGuards(t *testing.T) {
+	del := func(q string) int { return e.do("DELETE", "/k8s/object"+q, nil).Code }
+	require.Equal(t, http.StatusOK, e.apply("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: team-a\n").Code)
+
+	assert.Equal(t, http.StatusBadRequest, del("?group=&version=v1&resource=namespaces&name=kube-system"))
+	assert.Equal(t, http.StatusBadRequest, del("?group=&version=v1&resource=namespaces&name=default"))
+	assert.Equal(t, http.StatusBadRequest, del("?group=&version=v1&resource=namespaces&name=team-a"), "not made by a project")
+	assert.Equal(t, http.StatusBadRequest, del("?group=apiextensions.k8s.io&version=v1&resource=customresourcedefinitions&name=helmcharts.helm.cattle.io"))
+	assert.Contains(t, names(e.list("/k8s/namespaces")), "kube-system")
+	assert.Contains(t, names(e.list("/k8s/namespaces")), "team-a")
+	assert.Contains(t, e.body("/k8s/types"), `"resource":"helmcharts"`)
+
+	proj := "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: pi-generic\n  labels:\n    pi-controller.io/project: demo\n"
+	require.Equal(t, http.StatusOK, e.apply(proj).Code)
+	assert.Equal(t, http.StatusNoContent, del("?group=&version=v1&resource=namespaces&name=pi-generic"), "a project's own namespace can go")
+}

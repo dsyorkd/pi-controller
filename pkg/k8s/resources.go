@@ -18,6 +18,16 @@ import (
 // maxResourceList caps how many objects one list call returns.
 const maxResourceList = 1000
 
+// lastAppliedAnnotation holds a full copy of the object as `kubectl apply` last saw it,
+// Secret values included, so it is never shown.
+const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
+
+// ErrProtectedObject is returned when a delete would remove something the controller will not remove from here.
+var ErrProtectedObject = errors.New("this object is protected and cannot be deleted from here")
+
+// protectedNamespaces always stay, whatever their labels.
+var protectedNamespaces = map[string]bool{"default": true, "kube-system": true, "kube-public": true, "kube-node-lease": true}
+
 // restartAnnotation is what `kubectl rollout restart` sets.
 const restartAnnotation = "kubectl.kubernetes.io/restartedAt"
 
@@ -99,12 +109,15 @@ func hasVerb(verbs []string, v string) bool {
 	return false
 }
 
-func (c *Client) resourceFor(ref ResourceRef, namespace string) (interface {
+// resourceAccess is the part of a dynamic resource client this file uses.
+type resourceAccess interface {
 	List(context.Context, metav1.ListOptions) (*unstructured.UnstructuredList, error)
 	Get(context.Context, string, metav1.GetOptions, ...string) (*unstructured.Unstructured, error)
 	Delete(context.Context, string, metav1.DeleteOptions, ...string) error
 	Patch(context.Context, string, types.PatchType, []byte, metav1.PatchOptions, ...string) (*unstructured.Unstructured, error)
-}, error) {
+}
+
+func (c *Client) resourceFor(ref ResourceRef, namespace string) (resourceAccess, error) {
 	if ref.Version == "" || ref.Resource == "" {
 		return nil, errors.New("resource version and name are required")
 	}
@@ -150,6 +163,10 @@ func (c *Client) GetResourceYAML(ctx context.Context, ref ResourceRef, namespace
 		return "", err
 	}
 	unstructured.RemoveNestedField(o.Object, "metadata", "managedFields")
+	unstructured.RemoveNestedField(o.Object, "metadata", "annotations", lastAppliedAnnotation)
+	if len(o.GetAnnotations()) == 0 {
+		unstructured.RemoveNestedField(o.Object, "metadata", "annotations")
+	}
 	if o.GetKind() == "Secret" && ref.Group == "" {
 		for _, field := range []string{"data", "stringData"} {
 			if m, ok, _ := unstructured.NestedMap(o.Object, field); ok {
@@ -173,8 +190,33 @@ func (c *Client) DeleteResource(ctx context.Context, ref ResourceRef, namespace,
 	if err != nil {
 		return err
 	}
+	if err := c.guardDelete(ctx, res, ref, name); err != nil {
+		return err
+	}
 	policy := metav1.DeletePropagationBackground
 	return res.Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &policy})
+}
+
+// guardDelete applies the rules the dedicated project removal has to the generic delete:
+// a namespace goes only when a project made it (and never a system one), and a CRD, which
+// takes every object of its kind with it, is not deleted from here at all.
+func (c *Client) guardDelete(ctx context.Context, res resourceAccess, ref ResourceRef, name string) error {
+	switch {
+	case ref.Group == "" && ref.Resource == "namespaces":
+		if protectedNamespaces[name] {
+			return fmt.Errorf("%w: namespace %s is a system namespace", ErrProtectedObject, name)
+		}
+		o, err := res.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if _, ok := o.GetLabels()[ProjectLabel]; !ok {
+			return ErrNotProjectNamespace
+		}
+	case ref.Group == "apiextensions.k8s.io" && ref.Resource == "customresourcedefinitions":
+		return fmt.Errorf("%w: deleting a custom resource definition would delete every object of that kind", ErrProtectedObject)
+	}
+	return nil
 }
 
 // ScaleResource sets the replica count of a Deployment, StatefulSet or ReplicaSet.
