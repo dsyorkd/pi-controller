@@ -147,6 +147,15 @@ func (e *env) rejectedSecretsDoNotQuoteValues(t *testing.T) {
 	}
 }
 
+// CI runs K3s without metrics-server, so this checks the answer when there is none: a plain "not available", not an error.
+func (e *env) usageWithoutMetricsServer(t *testing.T) {
+	for _, path := range []string{"/k8s/metrics/nodes", "/k8s/metrics/pods?namespace=kube-system"} {
+		rec := e.do("GET", path, nil)
+		require.Equal(t, http.StatusOK, rec.Code, path+": "+rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"items":[]`, path)
+	}
+}
+
 // Detail pages for a node, a workload and a pod, read from the cluster's own system pods.
 func (e *env) describe(t *testing.T) {
 	var node struct {

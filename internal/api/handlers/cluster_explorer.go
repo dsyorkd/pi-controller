@@ -47,6 +47,8 @@ func (h *ClusterExplorerHandler) Routes(g *gin.RouterGroup, role func(string) gi
 	g.GET("/:id/k8s/types", role("viewer"), h.ResourceTypes)
 	g.GET("/:id/k8s/objects", role("viewer"), h.Resources)
 	g.GET("/:id/k8s/events", role("viewer"), h.Events)
+	g.GET("/:id/k8s/metrics/nodes", role("viewer"), h.NodeUsage)
+	g.GET("/:id/k8s/metrics/pods", role("viewer"), h.PodUsage)
 	g.GET("/:id/k8s/describe/pods/:namespace/:name", role("viewer"), h.DescribePod)
 	g.GET("/:id/k8s/describe/nodes/:name", role("viewer"), h.DescribeNode)
 	g.GET("/:id/k8s/describe/workloads/:kind/:namespace/:name", role("viewer"), h.DescribeWorkload)
