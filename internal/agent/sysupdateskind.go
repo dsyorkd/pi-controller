@@ -303,8 +303,7 @@ func aptRestart(ctx context.Context, e sysEnv) (state string, reasons []string, 
 			return "yes", reasons, ""
 		}
 	}
-	out, err := e.run(ctx, "dpkg-query", "-W", "-f=${db:Status-Abbrev}", "update-notifier-common")
-	if err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "ii") {
+	if installed, err := noticeInstalled(ctx, e); err == nil && installed {
 		return "no", nil, ""
 	}
 	return secUnknown, nil, "update-notifier-common is not installed, so this node does not record that a restart is needed"

@@ -516,10 +516,7 @@ func collectUpdates(ctx context.Context, e sysEnv, mgr string) ([]*pb.PackageUpd
 	var err error
 	switch mgr {
 	case "apt":
-		out, err = e.run(ctx, "apt", "list", "--upgradable")
-		ups := parseAptUpgradable(out)
-		markSecurity(ctx, e, mgr, ups, aptPockets(out))
-		return ups, cmdErr("apt list", out, err)
+		return aptUpdates(ctx, e)
 	case "dnf":
 		out, err = e.run(ctx, "dnf", "-q", "check-update", "--cacheonly")
 		// dnf exits 100 when updates exist.
