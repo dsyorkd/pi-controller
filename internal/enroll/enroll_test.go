@@ -134,6 +134,8 @@ func TestInstallScript(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(unit), "ExecStart="+root+"/usr/local/bin/pi --config "+root+"/etc/pi/pi.yaml")
 	assert.Contains(t, string(unit), "KillMode=mixed", "stopping the service must not kill an installer partway")
+	assert.Contains(t, string(unit), "OOMScoreAdjust=-500", "the agent must outlive the apps it manages")
+	assert.Contains(t, string(unit), "GOMEMLIMIT=")
 	assert.Contains(t, string(unit), "TimeoutStopSec=1800")
 	assert.FileExists(t, filepath.Join(root, "usr/local/bin/pi"))
 }

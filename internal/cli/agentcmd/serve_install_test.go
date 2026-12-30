@@ -49,6 +49,8 @@ func TestInstallServerRunsAsRootAndReplacesTheClientService(t *testing.T) {
 	// Stopping the service must not kill an installer in the middle of a package.
 	assert.Contains(t, string(unit), "KillMode=mixed")
 	assert.Contains(t, string(unit), "TimeoutStopSec=1800")
+	assert.Contains(t, string(unit), "OOMScoreAdjust=-500", "the agent must outlive the apps it manages")
+	assert.Contains(t, string(unit), "GOMEMLIMIT=")
 
 	conf, err := os.ReadFile(filepath.Join(root, "etc/pi/pi.yaml"))
 	require.NoError(t, err)
