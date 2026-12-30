@@ -248,7 +248,8 @@ func (s *UICertService) install(certPEM string) error {
 	if err := fsutil.WriteFileAtomic(s.path("ui.key"), keyPEM, 0o600); err != nil {
 		return err
 	}
-	if err := fsutil.WriteFileAtomic(s.path("ui.crt"), []byte(certPEM), 0o644); err != nil {
+	// Group-readable, not world-readable: only the controller itself reads it back.
+	if err := fsutil.WriteFileAtomic(s.path("ui.crt"), []byte(certPEM), 0o640); err != nil {
 		return err
 	}
 	_ = os.Remove(s.path(uiPendingID))
