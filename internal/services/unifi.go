@@ -122,25 +122,37 @@ type UnifiService struct {
 // NewUnifiService creates the service. The secret key sits next to the database
 // file, or lives in memory for an in-memory database.
 func NewUnifiService(db *storage.Database) (*UnifiService, error) {
-	keyPath := ""
-	var rows []struct{ File string }
-	if err := db.DB().Raw("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&rows).Error; err == nil && len(rows) == 1 && rows[0].File != "" {
-		keyPath = filepath.Join(filepath.Dir(rows[0].File), "secrets.key")
-	}
-	box, err := NewSecretBox(keyPath)
+	box, err := secretBoxFor(db)
 	if err != nil {
 		return nil, err
 	}
 	return &UnifiService{db: db, box: box}, nil
 }
 
-func (s *UnifiService) get(key string) (string, bool, error) {
+// secretBoxFor opens the secret box whose key sits next to the database file,
+// or one that lives in memory for an in-memory database. Every integration that
+// keeps a credential in the settings table uses it.
+func secretBoxFor(db *storage.Database) (*SecretBox, error) {
+	keyPath := ""
+	var rows []struct{ File string }
+	if err := db.DB().Raw("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&rows).Error; err == nil && len(rows) == 1 && rows[0].File != "" {
+		keyPath = filepath.Join(filepath.Dir(rows[0].File), "secrets.key")
+	}
+	return NewSecretBox(keyPath)
+}
+
+// readSetting reads one setting; the bool says whether it exists.
+func readSetting(db *gorm.DB, key string) (string, bool, error) {
 	var row models.Setting
-	err := s.db.DB().Where("key = ?", key).First(&row).Error
+	err := db.Where("key = ?", key).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", false, nil
 	}
 	return row.Value, err == nil, err
+}
+
+func (s *UnifiService) get(key string) (string, bool, error) {
+	return readSetting(s.db.DB(), key)
 }
 
 func (s *UnifiService) put(key, value string) error {

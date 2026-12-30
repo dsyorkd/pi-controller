@@ -87,6 +87,10 @@ type NetworkMap struct {
 	// nodes, and each cluster's pod and service network.
 	Overlays []NetworkOverlay `json:"overlays"`
 	Clusters []NetworkCluster `json:"clusters"`
+	// Hypervisors are machines that run virtual machines and containers, from
+	// the Proxmox integration, with Proxmox saying whether it contributed.
+	Hypervisors []NetworkHypervisor `json:"hypervisors"`
+	Proxmox     *ProxmoxMapInfo     `json:"proxmox,omitempty"`
 }
 
 // UnifiMapInfo says whether the UniFi integration contributed to the map.
@@ -107,6 +111,7 @@ type NetworkService struct {
 	db    *storage.Database
 	agent NetworkAgent
 	unifi *UnifiService
+	pve   *ProxmoxService
 	topo  ClusterTopologyReader
 
 	cacheMu      sync.Mutex
@@ -170,6 +175,7 @@ func (s *NetworkService) build(ctx context.Context) (*NetworkMap, error) {
 	m.Overlays = BuildOverlays(results)
 	m.Clusters = s.clusterViews(ctx)
 	s.addUnifi(ctx, m)
+	s.addProxmox(ctx, m)
 	return m, nil
 }
 
@@ -187,7 +193,7 @@ func onSegment(kind string) bool {
 // BuildNetworkMap joins per-node reports into segments, inferred routers and
 // links. It is pure so it can be tested without agents.
 func BuildNetworkMap(in []NodeNetwork) *NetworkMap {
-	m := &NetworkMap{Nodes: []NetworkNodeView{}, Segments: []NetworkSegment{}, Devices: []NetworkDevice{}, Links: []NetworkLink{}, Overlays: []NetworkOverlay{}, Clusters: []NetworkCluster{}}
+	m := &NetworkMap{Nodes: []NetworkNodeView{}, Segments: []NetworkSegment{}, Devices: []NetworkDevice{}, Links: []NetworkLink{}, Overlays: []NetworkOverlay{}, Clusters: []NetworkCluster{}, Hypervisors: []NetworkHypervisor{}}
 	segs := map[string]*NetworkSegment{}
 	devs := map[string]*NetworkDevice{}
 

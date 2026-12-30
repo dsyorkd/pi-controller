@@ -51,6 +51,7 @@ type Server struct {
 	updates         *services.UpdateService
 	stopUpdates     context.CancelFunc
 	unifiService    *services.UnifiService
+	proxmoxService  *services.ProxmoxService
 	dnssdService    *services.DNSSDService
 	caService       *services.CAService
 	secretRot       handlers.SecretRotator
@@ -369,6 +370,15 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 			s.networkService.SetUnifi(u)
 		}
 	}
+	if p, err := services.NewProxmoxService(db); err != nil {
+		log.WithError(err).Error("Proxmox integration unavailable")
+	} else {
+		s.proxmoxService = p
+		s.shared(p)
+		if s.networkService != nil {
+			s.networkService.SetProxmox(p)
+		}
+	}
 	s.netObjService = services.NewNetworkObjectService(db, s.networkService)
 	if s.networkService != nil {
 		s.networkWatcher = services.NewNetworkWatcher(s.networkService, hub, networkWatchInterval)
@@ -673,6 +683,13 @@ func (s *Server) setupRoutes() {
 		v1.PUT("/network/integrations/unifi", s.requireRole("admin"), unifi.Save)
 		v1.DELETE("/network/integrations/unifi", s.requireRole("admin"), unifi.Forget)
 		v1.POST("/network/integrations/unifi/test", s.requireRole("admin"), unifi.Test)
+		// Proxmox is read-only: it lists hosts, guests and bridges and changes nothing.
+		pve := handlers.NewProxmoxHandler(s.proxmoxService, s.logger)
+		v1.GET("/network/integrations/proxmox", s.requireRole("admin"), pve.Status)
+		v1.PUT("/network/integrations/proxmox", s.requireRole("admin"), pve.Save)
+		v1.DELETE("/network/integrations/proxmox", s.requireRole("admin"), pve.Forget)
+		v1.POST("/network/integrations/proxmox/test", s.requireRole("admin"), pve.Test)
+		v1.POST("/network/integrations/proxmox/certificate", s.requireRole("admin"), pve.Certificate)
 		// The update plan: read-only, built by the server from what the agents and
 		// Kubernetes report. It lists packages and versions, like the node system view.
 		v1.POST("/updates/plan", s.requireRole("operator"), handlers.NewUpdatePlanHandler(s.updatePlanner, s.logger).Plan)
