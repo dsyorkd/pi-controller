@@ -20,11 +20,13 @@ const (
 	TopicNodes    = "nodes"
 	TopicClusters = "clusters"
 	TopicGPIO     = "gpio"
+	// TopicNetwork carries network.changed: the network map changed, read it again.
+	TopicNetwork = "network"
 	// TopicAll subscribes to every topic.
 	TopicAll = "*"
 )
 
-var knownTopics = map[string]bool{TopicNodes: true, TopicClusters: true, TopicGPIO: true}
+var knownTopics = map[string]bool{TopicNodes: true, TopicClusters: true, TopicGPIO: true, TopicNetwork: true}
 
 // Message types.
 const (
@@ -198,6 +200,19 @@ func (h *Hub) Publish(topic, event string, payload interface{}) {
 		h.log.WithField("remote", cl.conn.RemoteAddr().String()).Warn("Dropping slow WebSocket client")
 		cl.close()
 	}
+}
+
+// HasSubscribers reports whether any client is subscribed to topic, by name or
+// through "*". Work that only serves live viewers can skip itself when it is false.
+func (h *Hub) HasSubscribers(topic string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for cl := range h.clients {
+		if cl.subscribedTo(topic) {
+			return true
+		}
+	}
+	return false
 }
 
 // CloseUser disconnects every connection opened by the named account, for when

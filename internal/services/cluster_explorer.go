@@ -36,6 +36,7 @@ type KubeExplorerClient interface {
 	ListHelmReleases(ctx context.Context) ([]k8s.HelmRelease, error)
 	UninstallHelmChart(ctx context.Context, name string) error
 	GetServerVersion(ctx context.Context) (string, error)
+	NetworkTopology(ctx context.Context) (*k8s.NetworkTopology, error)
 }
 
 // KubeExplorerFactory builds a client from a kubeconfig.
@@ -255,6 +256,13 @@ func (s *ClusterExplorer) ServerVersion(ctx context.Context, id uint) (string, e
 }
 
 // Charts lists the Helm charts installed in the cluster.
+// NetworkTopology reads a cluster's nodes, services, ingresses and policy counts.
+func (s *ClusterExplorer) NetworkTopology(ctx context.Context, id uint) (*k8s.NetworkTopology, error) {
+	return explore(ctx, s, id, func(ctx context.Context, c KubeExplorerClient) (*k8s.NetworkTopology, error) {
+		return c.NetworkTopology(ctx)
+	})
+}
+
 func (s *ClusterExplorer) Charts(ctx context.Context, id uint) ([]k8s.HelmRelease, error) {
 	return explore(ctx, s, id, func(ctx context.Context, c KubeExplorerClient) ([]k8s.HelmRelease, error) {
 		return c.ListHelmReleases(ctx)
