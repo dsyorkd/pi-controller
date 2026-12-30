@@ -169,6 +169,7 @@ func (c *Client) applyObjects(ctx context.Context, objs []*unstructured.Unstruct
 	applied := make([]AppliedObject, 0, len(objs))
 	for _, obj := range objs {
 		if err := dyn.apply(ctx, obj, defaultNamespace); err != nil {
+			err = sanitizeSecretError(obj, err)
 			return applied, &ApplyError{Object: fmt.Sprintf("%s %q", obj.GetKind(), obj.GetName()), Applied: applied, Err: err}
 		}
 		applied = append(applied, AppliedObject{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace()})
@@ -244,4 +245,42 @@ func rejectHiddenSecret(obj *unstructured.Unstructured) error {
 		}
 	}
 	return nil
+}
+
+// sanitizeSecretError replaces the cluster's own error for a Secret with one that names the
+// Secret and the fields at fault but never repeats the cluster's text, because that text can
+// quote the value that was rejected. Errors that are not the API's answer pass through.
+func sanitizeSecretError(obj *unstructured.Unstructured, err error) error {
+	if obj.GetKind() != "Secret" || obj.GetAPIVersion() != "v1" {
+		return err
+	}
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return err
+	}
+	s := status.Status()
+	msg := fmt.Sprintf("the cluster rejected Secret %q (HTTP %d)", obj.GetName(), s.Code)
+	if s.Details != nil {
+		var fields []string
+		for _, c := range s.Details.Causes {
+			if c.Field != "" {
+				fields = append(fields, safeField(c.Field))
+			}
+		}
+		if len(fields) > 0 {
+			msg += "; check: " + strings.Join(fields, ", ")
+		}
+	}
+	return errors.New(msg + ". The details are not shown because they can quote a secret value")
+}
+
+// safeField keeps a field path to plain path characters so that it cannot carry free text.
+func safeField(f string) string {
+	var b strings.Builder
+	for _, r := range f {
+		if r == '.' || r == '[' || r == ']' || r == '-' || r == '_' || r == '/' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

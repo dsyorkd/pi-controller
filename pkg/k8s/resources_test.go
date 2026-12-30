@@ -4,6 +4,9 @@ import (
 	"context"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -155,4 +158,33 @@ func TestDeleteResource_GuardsNamespacesAndCRDs(t *testing.T) {
 	require.NoError(t, c.DeleteResource(ctx, nsRef, "", "pi-demo"))
 	left, _ := c.ListResources(ctx, nsRef, "")
 	assert.Len(t, left, 2)
+}
+
+func TestApplySecretErrorsNeverQuoteTheCluster(t *testing.T) {
+	c, dc := resClient()
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, meta.RESTScopeNamespace)
+	mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, meta.RESTScopeNamespace)
+	c.withDynamic(dc, resettable{mapper})
+	leak := "hunter2-48151623"
+	dc.PrependReactor("patch", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+		e := apierrors.NewInvalid(schema.GroupKind{Kind: "Secret"}, "db", nil)
+		e.ErrStatus.Message = "Secret \"db\" is invalid: data[token]: Invalid value: \"" + leak + "\": illegal base64 data"
+		e.ErrStatus.Details.Causes = []metav1.StatusCause{{Field: "data[token]", Message: leak}}
+		return true, nil, e
+	})
+	_, err := c.ApplyManifest(context.Background(), []byte("apiVersion: v1\nkind: Secret\nmetadata: {name: db}\ndata: {token: \""+leak+"\"}\n"), "default")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), leak)
+	assert.Contains(t, err.Error(), `Secret "db"`)
+	assert.Contains(t, err.Error(), "data[token]")
+	_, _, isAPI := IsAPIError(err)
+	assert.False(t, isAPI, "the cluster's own text is not passed on")
+
+	// Other kinds keep the cluster's message, which is useful and holds no secrets.
+	_, err = c.ApplyManifest(context.Background(), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm}\n"), "default")
+	require.Error(t, err)
+	_, msg, isAPI := IsAPIError(err)
+	assert.True(t, isAPI)
+	assert.Contains(t, msg, leak)
 }

@@ -129,3 +129,19 @@ func (e *env) genericDeleteGuards(t *testing.T) {
 	require.Equal(t, http.StatusOK, e.apply(proj).Code)
 	assert.Equal(t, http.StatusNoContent, del("?group=&version=v1&resource=namespaces&name=pi-generic"), "a project's own namespace can go")
 }
+
+// A rejected Secret is reported by name and field only: the cluster's own text can quote the value.
+func (e *env) rejectedSecretsDoNotQuoteValues(t *testing.T) {
+	const marker = "48151623"
+	for name, body := range map[string]string{
+		"bad base64": "data:\n  token: \"!!!" + marker + "\"\n",
+		"wrong type": "stringData:\n  token: " + marker + "\n",
+	} {
+		secret := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: bad\n  namespace: e2e\n" + body
+		rec := e.apply(secret)
+		assert.GreaterOrEqual(t, rec.Code, 400, name+": "+rec.Body.String())
+		assert.Less(t, rec.Code, 500, name)
+		assert.NotContains(t, rec.Body.String(), marker, name)
+		assert.Contains(t, rec.Body.String(), `Secret \"bad\"`, name)
+	}
+}

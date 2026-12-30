@@ -130,6 +130,7 @@ func TestExplorerAgainstRealK3s(t *testing.T) {
 	t.Run("objects: secrets stay intact", e.secretsStayIntact)
 	t.Run("objects: last-applied copy is not shown", e.lastAppliedCopyIsNotShown)
 	t.Run("objects: generic delete guards", e.genericDeleteGuards)
+	t.Run("objects: rejected secrets do not quote values", e.rejectedSecretsDoNotQuoteValues)
 	t.Run("bad manifests", e.badManifests)
 	t.Run("remove a project namespace", e.removeProjectNamespace)
 	t.Run("failover lab manifest", e.failoverLab)
