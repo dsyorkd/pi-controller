@@ -63,7 +63,7 @@ func setup(t *testing.T) (*env, string) {
 	db, err := storage.New(&storage.Config{Path: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: "5m", LogLevel: "error"}, log)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
-	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"}, log, db, api.WithK3sAgent(noAgent{}))
+	srv := api.New(&config.APIConfig{Host: "localhost", Port: 8080, ReadTimeout: "30s", WriteTimeout: "30s"}, log, db, api.WithK3sAgent(noAgent{}), api.WithNetworkAgent(noNetworkAgent{}))
 
 	c := &models.Cluster{Name: "e2e", Status: models.ClusterStatusActive, KubeConfig: base64.StdEncoding.EncodeToString(raw)}
 	require.NoError(t, db.DB().Create(c).Error)
@@ -134,6 +134,7 @@ func TestExplorerAgainstRealK3s(t *testing.T) {
 	t.Run("bad manifests", e.badManifests)
 	t.Run("remove a project namespace", e.removeProjectNamespace)
 	t.Run("failover lab manifest", e.failoverLab)
+	t.Run("network map: cluster layer follows the cluster", e.networkLayer)
 	t.Run("helm: K3s charts left alone", e.helmK3sChartsLeftAlone)
 	t.Run("helm: broken chart", e.helmBrokenChart)
 	t.Run("helm: good chart", func(t *testing.T) { e.helmGoodChart(t, chartURL) })

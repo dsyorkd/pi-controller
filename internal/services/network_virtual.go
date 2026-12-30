@@ -30,6 +30,7 @@ type NetworkClusterNode struct {
 	Role     string   `json:"role,omitempty"`
 	PodCIDRs []string `json:"pod_cidrs"`
 	Ready    bool     `json:"ready"`
+	Pods     int      `json:"pods"`
 }
 
 // NetworkExposedService is a service reachable from outside its cluster.
@@ -60,7 +61,13 @@ type NetworkCluster struct {
 	ServiceCount   int                     `json:"service_count"`
 	Ingresses      []k8s.TopologyIngress   `json:"ingresses"`
 	PolicyCount    int                     `json:"policy_count"`
+	// Policies lists up to maxMapPolicies network policies; PolicyCount is the true total.
+	Policies []k8s.TopologyPolicy `json:"policies"`
+	// DeniesByDefault names the namespaces that have a default-deny policy.
+	DeniesByDefault []string `json:"denies_by_default"`
 }
+
+const maxMapPolicies = 50
 
 // NetworkOverlay is a tunnel or VPN that spans nodes: a CNI's VXLAN, a
 // WireGuard mesh, a Tailscale network.
@@ -151,6 +158,7 @@ func BuildClusterView(c models.Cluster, members []models.Node, topo *k8s.Network
 		ID: c.ID, Name: c.Name, Status: string(c.Status), CNI: cni, FlannelBackend: c.Network.FlannelBackend,
 		PodCIDR: c.Network.PodCIDR, ServiceCIDR: c.Network.ServiceCIDR,
 		Nodes: []NetworkClusterNode{}, Exposed: []NetworkExposedService{}, Ingresses: []k8s.TopologyIngress{},
+		Policies: []k8s.TopologyPolicy{}, DeniesByDefault: []string{},
 	}
 	byIP := map[string]models.Node{}
 	byName := map[string]models.Node{}
@@ -162,7 +170,7 @@ func BuildClusterView(c models.Cluster, members []models.Node, topo *k8s.Network
 	if topo != nil {
 		v.Reachable = true
 		for _, kn := range topo.Nodes {
-			cn := NetworkClusterNode{Name: kn.Name, PodCIDRs: kn.PodCIDRs, Ready: kn.Ready}
+			cn := NetworkClusterNode{Name: kn.Name, PodCIDRs: kn.PodCIDRs, Ready: kn.Ready, Pods: kn.Pods}
 			if cn.PodCIDRs == nil {
 				cn.PodCIDRs = []string{}
 			}
@@ -187,6 +195,16 @@ func BuildClusterView(c models.Cluster, members []models.Node, topo *k8s.Network
 		}
 		for _, n := range topo.PolicyCount {
 			v.PolicyCount += n
+		}
+		denied := map[string]bool{}
+		for _, p := range topo.Policies {
+			if p.DenyAll && !denied[p.Namespace] {
+				denied[p.Namespace] = true
+				v.DeniesByDefault = append(v.DeniesByDefault, p.Namespace)
+			}
+			if len(v.Policies) < maxMapPolicies {
+				v.Policies = append(v.Policies, p)
+			}
 		}
 	} else if err != nil {
 		v.Error = virtualErrorText(err)

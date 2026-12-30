@@ -325,8 +325,15 @@ func TestNetworkTopology_NodesServicesIngressesPolicies(t *testing.T) {
 			IngressClassName: &class,
 			Rules: []netv1.IngressRule{{Host: "shop.lab", IngressRuleValue: netv1.IngressRuleValue{HTTP: &netv1.HTTPIngressRuleValue{
 				Paths: []netv1.HTTPIngressPath{{Backend: netv1.IngressBackend{Service: &netv1.IngressServiceBackend{Name: "web"}}}}}}}}}},
-		&netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "deny", Namespace: "shop"}},
-		&netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "allow", Namespace: "shop"}},
+		&netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "deny", Namespace: "shop"}, Spec: netv1.NetworkPolicySpec{PolicyTypes: []netv1.PolicyType{netv1.PolicyTypeIngress}}},
+		&netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "allow", Namespace: "shop"}, Spec: netv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+			Ingress:     []netv1.NetworkPolicyIngressRule{{}},
+		}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "shop"}, Spec: corev1.PodSpec{NodeName: "pi-04"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "shop"}, Spec: corev1.PodSpec{NodeName: "pi-04"}, Status: corev1.PodStatus{Phase: corev1.PodPending}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "done", Namespace: "shop"}, Spec: corev1.PodSpec{NodeName: "pi-04"}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "unscheduled", Namespace: "shop"}},
 	)
 	topo, err := c.NetworkTopology(context.Background())
 	require.NoError(t, err)
@@ -341,4 +348,11 @@ func TestNetworkTopology_NodesServicesIngressesPolicies(t *testing.T) {
 	assert.Equal(t, []string{"shop.lab"}, topo.Ingresses[0].Hosts)
 	assert.Equal(t, []string{"web"}, topo.Ingresses[0].Services)
 	assert.Equal(t, 2, topo.PolicyCount["shop"])
+	assert.Equal(t, 2, topo.Nodes[0].Pods, "running and pending pods count; finished and unscheduled ones do not")
+	require.Len(t, topo.Policies, 2)
+	assert.Equal(t, "allow", topo.Policies[0].Name)
+	assert.False(t, topo.Policies[0].DenyAll, "it selects some pods and allows traffic")
+	assert.True(t, topo.Policies[1].DenyAll, "selects every pod, restricts ingress, allows nothing")
+	assert.True(t, topo.Policies[1].Ingress)
+	assert.False(t, topo.Policies[1].Egress)
 }

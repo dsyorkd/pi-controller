@@ -55,12 +55,18 @@ func TestBuildClusterView_MatchesNodesAndListsOnlyWhatIsExposed(t *testing.T) {
 	pi9 := models.Node{Name: "pi-09", IPAddress: "192.168.4.19", Role: models.NodeRoleWorker}
 	pi9.ID = 9
 	topo := &k8s.NetworkTopology{
-		Nodes: []k8s.TopologyNode{{Name: "pi-04.lan", InternalIP: "192.168.4.14", PodCIDRs: []string{"10.42.0.0/24"}, Ready: true}, {Name: "stranger", InternalIP: "10.1.1.1"}},
+		Nodes: []k8s.TopologyNode{{Name: "pi-04.lan", InternalIP: "192.168.4.14", PodCIDRs: []string{"10.42.0.0/24"}, Ready: true, Pods: 7}, {Name: "stranger", InternalIP: "10.1.1.1"}},
 		Services: []k8s.ServiceInfo{
 			{Name: "kubernetes", Namespace: "default", Type: "ClusterIP", ClusterIP: "10.43.0.1"},
 			{Name: "web", Namespace: "shop", Type: "LoadBalancer", ExternalIPs: []string{"192.168.4.200"}, Ports: []string{"80/TCP"}},
 		},
 		PolicyCount: map[string]int{"shop": 2, "dev": 1},
+		Policies: []k8s.TopologyPolicy{
+			{Namespace: "dev", Name: "deny", AllPods: true, Ingress: true, DenyAll: true},
+			{Namespace: "shop", Name: "web", Ingress: true},
+			{Namespace: "shop", Name: "deny-egress", AllPods: true, Egress: true, DenyAll: true},
+			{Namespace: "shop", Name: "deny-ingress", AllPods: true, Ingress: true, DenyAll: true},
+		},
 	}
 	v := BuildClusterView(c, []models.Node{pi4, pi9}, topo, nil)
 	assert.Equal(t, "flannel", v.CNI, "defaults to flannel")
@@ -69,6 +75,8 @@ func TestBuildClusterView_MatchesNodesAndListsOnlyWhatIsExposed(t *testing.T) {
 	require.Len(t, v.Exposed, 1)
 	assert.Equal(t, "web", v.Exposed[0].Name)
 	assert.Equal(t, 3, v.PolicyCount)
+	assert.Equal(t, []string{"dev", "shop"}, v.DeniesByDefault, "each namespace once")
+	assert.Len(t, v.Policies, 4)
 
 	byName := map[string]NetworkClusterNode{}
 	for _, n := range v.Nodes {
@@ -76,6 +84,7 @@ func TestBuildClusterView_MatchesNodesAndListsOnlyWhatIsExposed(t *testing.T) {
 	}
 	assert.Equal(t, uint(4), byName["pi-04"].NodeID, "matched by address, named after the fleet node")
 	assert.Equal(t, "master", byName["pi-04"].Role)
+	assert.Equal(t, 7, byName["pi-04"].Pods)
 	assert.Equal(t, uint(0), byName["stranger"].NodeID, "kept even though the fleet doesn't know it")
 	assert.Equal(t, uint(9), byName["pi-09"].NodeID, "fleet member Kubernetes has not reported")
 }
