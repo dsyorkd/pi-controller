@@ -22,6 +22,7 @@ import (
 const (
 	uiPendingKey = "ui.pending.key"
 	uiPendingID  = "ui.pending.id"
+	uiCertFile   = "ui.crt"
 )
 
 const uiCertSyncEvery = 5 * time.Second
@@ -249,7 +250,7 @@ func (s *UICertService) install(certPEM string) error {
 		return err
 	}
 	// Group-readable, not world-readable: only the controller itself reads it back.
-	if err := fsutil.WriteFileAtomic(s.path("ui.crt"), []byte(certPEM), 0o640); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path(uiCertFile), []byte(certPEM), 0o640); err != nil {
 		return err
 	}
 	_ = os.Remove(s.path(uiPendingID))
@@ -269,7 +270,7 @@ func (s *UICertService) installedStatus() UICertStatus {
 }
 
 func (s *UICertService) load() (*tls.Certificate, error) {
-	st, err := os.Stat(s.path("ui.crt"))
+	st, err := os.Stat(s.path(uiCertFile))
 	if err != nil {
 		return nil, nil //nolint:nilerr // no installed certificate is not an error
 	}
@@ -278,7 +279,7 @@ func (s *UICertService) load() (*tls.Certificate, error) {
 	if s.loaded != nil && s.loadedAt.Equal(st.ModTime()) {
 		return s.loaded, nil
 	}
-	pair, err := tls.LoadX509KeyPair(s.path("ui.crt"), s.path("ui.key"))
+	pair, err := tls.LoadX509KeyPair(s.path(uiCertFile), s.path("ui.key"))
 	if err != nil {
 		return nil, err
 	}
