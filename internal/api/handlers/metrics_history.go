@@ -31,20 +31,44 @@ func (h *MetricsHistoryHandler) Node(c *gin.Context) {
 	if !ok {
 		return
 	}
-	seconds := 3600
-	if v := c.Query("seconds"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "seconds must be a positive number"})
-			return
-		}
-		seconds = min(n, metricshistory.Capacity*60)
+	seconds, ok := historySeconds(c)
+	if !ok {
+		return
 	}
-	out := h.store.Query(id, seconds, h.now())
+	h.respond(c, h.store.Query(id, seconds, h.now()))
+}
+
+// Fleet returns the average CPU and memory over all nodes, and disk and
+// temperature for operators. ?seconds= works as for a single node.
+func (h *MetricsHistoryHandler) Fleet(c *gin.Context) {
+	seconds, ok := historySeconds(c)
+	if !ok {
+		return
+	}
+	out := h.store.QueryFleet(seconds, h.now())
+	delete(out.Series, metricshistory.Load1) // the fleet average covers cpu, memory, disk and temp only
+	h.respond(c, out)
+}
+
+func (h *MetricsHistoryHandler) respond(c *gin.Context, out metricshistory.History) {
 	if role, _ := c.Get(middleware.UserRoleKey); role == "viewer" {
 		for _, name := range operatorOnly { // viewers see what the live fleet metrics already show; the rest is for operators
 			delete(out.Series, name)
 		}
 	}
 	c.JSON(http.StatusOK, out)
+}
+
+// historySeconds reads ?seconds= (default one hour, at most a day) and answers 400 itself when it is bad.
+func historySeconds(c *gin.Context) (int, bool) {
+	seconds := 3600
+	if v := c.Query("seconds"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Bad Request", "message": "seconds must be a positive number"})
+			return 0, false
+		}
+		seconds = min(n, metricshistory.Capacity*60)
+	}
+	return seconds, true
 }

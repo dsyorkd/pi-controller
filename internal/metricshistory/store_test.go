@@ -166,3 +166,33 @@ func TestTimeLastsPastTheYear2038(t *testing.T) {
 		t.Fatalf("a 2040 sample must keep its time, got %v", got)
 	}
 }
+
+func TestFleetAveragesNodesPerMinuteAndSkipsGaps(t *testing.T) {
+	s := New(t0)
+	for i := range 3 {
+		at := t0.Add(time.Duration(i) * time.Minute)
+		s.Add(1, rd(at, 20))
+		s.Add(2, rd(at, 60))
+	}
+	r := NewReading(t0)
+	r.Set(1, 40) // node 3 reports memory only, so it must not drag CPU down
+	s.Add(3, r)
+	s.Add(3, rd(t0.Add(time.Minute), 100))
+	got := s.QueryFleet(3600, t0.Add(time.Hour))
+	cpu := got.Series[CPU]
+	if len(cpu) == 0 || cpu[0].V != 40 {
+		t.Fatalf("first minute: nodes 1 and 2 average to 40, got %v", cpu)
+	}
+	if len(got.Series[Memory]) != 1 || got.Series[Memory][0].V != 40 {
+		t.Fatalf("memory comes from the one node that reported it: %v", got.Series[Memory])
+	}
+	if _, ok := got.Series[NetIn]; ok {
+		t.Fatalf("the fleet series cover cpu, memory, disk and temp only: %v", got.Series)
+	}
+	if empty := New(t0).QueryFleet(3600, t0.Add(time.Hour)); len(empty.Series) != 0 {
+		t.Fatalf("no nodes, no series: %v", empty.Series)
+	}
+	if _, err := json.Marshal(got); err != nil {
+		t.Fatal(err)
+	}
+}

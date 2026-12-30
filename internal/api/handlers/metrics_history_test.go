@@ -69,3 +69,43 @@ func TestMetricsHistoryNode(t *testing.T) {
 		t.Fatalf("a node with no history answers with an empty series, got %d", w.Code)
 	}
 }
+
+func TestMetricsHistoryFleet(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t0 := time.Date(2026, 12, 30, 7, 0, 0, 0, time.UTC)
+	store := metricshistory.New(t0)
+	for _, node := range []uint{1, 2} {
+		for i := 0; i < 3; i++ {
+			r := metricshistory.NewReading(t0.Add(time.Duration(i) * time.Minute))
+			r.Set(0, float64(node)*10)
+			r.Set(2, 50)
+			store.Add(node, r)
+		}
+	}
+	h := NewMetricsHistoryHandler(store)
+	h.now = func() time.Time { return t0.Add(10 * time.Minute) }
+	serve := func(role string, path string) (int, metricshistory.History) {
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			if role != "" {
+				c.Set(middleware.UserRoleKey, role)
+			}
+		})
+		r.GET("/metrics/history", h.Fleet)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		var out metricshistory.History
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	code, op := serve("operator", "/metrics/history")
+	if code != http.StatusOK || len(op.Series["cpu"]) != 2 || op.Series["cpu"][0].V != 15 || len(op.Series["disk"]) == 0 {
+		t.Fatalf("an operator gets the fleet average (15) with disk: %d %+v", code, op.Series)
+	}
+	if _, v := serve("viewer", "/metrics/history"); len(v.Series["cpu"]) == 0 || len(v.Series["disk"]) != 0 {
+		t.Fatalf("a viewer gets cpu but not disk: %v", v.Series)
+	}
+	if code, _ := serve("operator", "/metrics/history?seconds=0"); code != http.StatusBadRequest {
+		t.Fatalf("a zero range must be refused, got %d", code)
+	}
+}
