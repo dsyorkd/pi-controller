@@ -96,10 +96,15 @@ func (m *AppManager) Deploy(req *pb.DeployAppRequest) error {
 	if err != nil {
 		return err
 	}
+	memLimit, settings, err := splitMemoryLimit(settings)
+	if err != nil {
+		return err
+	}
 	args, env, cmd, web, err := spec.prepare(settings, appDir)
 	if err != nil {
 		return invalidAppError{err.Error()}
 	}
+	args = append(args, resourceLimitArgs(memLimit, appMemTotalKB())...)
 	// A deploy can install Docker, so it counts as an installer from here on.
 	endInstaller, err := beginInstaller()
 	if err != nil {
