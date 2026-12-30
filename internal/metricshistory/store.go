@@ -49,7 +49,7 @@ type Reading struct {
 
 // sample is what the ring holds: 4 + 7*4 = 32 bytes.
 type sample struct {
-	t int32 // Unix seconds
+	t uint32 // Unix seconds; unsigned so it lasts past 2038
 	v [numVals]float32
 }
 
@@ -135,7 +135,7 @@ func (s *Store) Add(node uint, r Reading) {
 
 // close writes the finished minute into the ring and starts an empty one.
 func (rg *ring) close() {
-	sm := sample{t: int32(rg.bucket.start)}
+	sm := sample{t: uint32(rg.bucket.start)}
 	has := false
 	for i := range numVals {
 		if rg.bucket.n[i] == 0 {
@@ -201,11 +201,11 @@ func (s *Store) Query(node uint, seconds int, now time.Time) History {
 	if seconds <= 0 || seconds > Capacity*60 {
 		seconds = Capacity * 60
 	}
-	from := now.Unix() - int64(seconds)
+	from, to := now.Unix()-int64(seconds), now.Unix() // samples stamped after now (the clock stepped back) are not shown
 	var rows []sample
 	for i := range rg.count {
 		sm := rg.buf[(rg.next-rg.count+i+Capacity)%Capacity]
-		if int64(sm.t) >= from {
+		if int64(sm.t) >= from && int64(sm.t) <= to {
 			rows = append(rows, sm)
 		}
 	}
