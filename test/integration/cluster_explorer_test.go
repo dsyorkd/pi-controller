@@ -27,6 +27,7 @@ type fakeExplorer struct {
 	charts    []k8s.HelmChartSpec
 	removed   []string
 	deleted   []string
+	scaled    []string
 	applyErr  error
 	logTail   int64
 	namespace string
@@ -77,6 +78,35 @@ func (f *fakeExplorer) ListHelmReleases(context.Context) ([]k8s.HelmRelease, err
 func (f *fakeExplorer) UninstallHelmChart(_ context.Context, name string) error {
 	f.removed = append(f.removed, name)
 	return nil
+}
+
+func (f *fakeExplorer) ListResourceTypes(context.Context) ([]k8s.ResourceType, error) {
+	return []k8s.ResourceType{{ResourceRef: k8s.ResourceRef{Group: "apps", Version: "v1", Resource: "deployments"}, Kind: "Deployment", Namespaced: true}}, nil
+}
+func (f *fakeExplorer) ListResources(context.Context, k8s.ResourceRef, string) ([]k8s.ResourceSummary, error) {
+	return []k8s.ResourceSummary{{Name: "web", Namespace: "default"}}, nil
+}
+func (f *fakeExplorer) GetResourceYAML(context.Context, k8s.ResourceRef, string, string) (string, error) {
+	return "kind: Deployment\n", nil
+}
+func (f *fakeExplorer) DeleteResource(_ context.Context, ref k8s.ResourceRef, ns, name string) error {
+	f.deleted = append(f.deleted, ref.Resource+"/"+ns+"/"+name)
+	return nil
+}
+func (f *fakeExplorer) ScaleResource(_ context.Context, _ k8s.ResourceRef, _, name string, n int32) error {
+	f.scaled = append(f.scaled, name+"="+strconv.Itoa(int(n)))
+	return nil
+}
+func (f *fakeExplorer) RestartResource(_ context.Context, _ k8s.ResourceRef, _, name string) error {
+	f.scaled = append(f.scaled, "restart "+name)
+	return nil
+}
+func (f *fakeExplorer) SetNodeSchedulable(_ context.Context, name string, ok bool) error {
+	f.scaled = append(f.scaled, "node "+name+" "+strconv.FormatBool(ok))
+	return nil
+}
+func (f *fakeExplorer) ListEvents(context.Context, string) ([]k8s.EventInfo, error) {
+	return []k8s.EventInfo{{Reason: "Scheduled"}}, nil
 }
 
 func (f *fakeExplorer) GetServerVersion(context.Context) (string, error) { return "v1.34.2+k3s1", nil }
@@ -189,4 +219,36 @@ func TestClusterExplorerNeedsAKubernetesAPI(t *testing.T) {
 	require.NoError(t, db.DB().Create(c).Error)
 	rec := getWithToken(srv, "/api/v1/clusters/"+strconv.Itoa(int(c.ID))+"/kubeconfig", "")
 	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+}
+
+// Generic objects: browse any kind, read YAML, scale, restart, cordon, delete.
+func TestClusterExplorerGenericObjects(t *testing.T) {
+	srv, fake, base := explorerServer(t)
+	q := "?group=apps&version=v1&resource=deployments&namespace=default&name=web"
+
+	assert.Equal(t, http.StatusOK, getWithToken(srv, base+"/k8s/types", "").Code)
+	assert.Equal(t, http.StatusOK, getWithToken(srv, base+"/k8s/events", "").Code)
+	rec := getWithToken(srv, base+"/k8s/objects?group=apps&version=v1&resource=deployments", "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"web"`)
+	rec = getWithToken(srv, base+"/k8s/object"+q, "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "kind: Deployment\n", rec.Body.String())
+
+	// Nothing odd reaches the cluster.
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/objects?version=v1&resource=../x", "").Code)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/object?version=v1&resource=pods&name=a/b", "").Code)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/objects?group=Bad_G&version=v1&resource=pods", "").Code)
+
+	require.Equal(t, http.StatusNoContent, doJSON(srv, "POST", base+"/k8s/object/scale"+q, map[string]int{"replicas": 3}).Code)
+	assert.Equal(t, http.StatusBadRequest, doJSON(srv, "POST", base+"/k8s/object/scale"+q, map[string]int{"replicas": -1}).Code)
+	assert.Equal(t, http.StatusBadRequest, doJSON(srv, "POST", base+"/k8s/object/scale"+q, map[string]string{}).Code)
+	require.Equal(t, http.StatusNoContent, doJSON(srv, "POST", base+"/k8s/object/restart"+q, map[string]string{}).Code)
+	require.Equal(t, http.StatusNoContent, doJSON(srv, "POST", base+"/k8s/nodes/pi-1/schedulable", map[string]bool{"schedulable": false}).Code)
+	assert.Equal(t, []string{"web=3", "restart web", "node pi-1 false"}, fake.scaled)
+
+	rec = httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, httptest.NewRequest("DELETE", base+"/k8s/object"+q, nil))
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Equal(t, []string{"deployments/default/web"}, fake.deleted)
 }

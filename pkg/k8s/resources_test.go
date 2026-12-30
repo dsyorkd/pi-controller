@@ -1,0 +1,108 @@
+package k8s
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+func resClient(objs ...runtime.Object) (*Client, *dynamicfake.FakeDynamicClient) {
+	dc := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		{Version: "v1", Resource: "secrets"}:                     "SecretList",
+		{Version: "v1", Resource: "nodes"}:                       "NodeList",
+		{Version: "v1", Resource: "events"}:                      "EventList",
+		{Group: "apps", Version: "v1", Resource: "deployments"}:  "DeploymentList",
+		{Group: "apps", Version: "v1", Resource: "replicasets"}:  "ReplicaSetList",
+		{Group: "apps", Version: "v1", Resource: "daemonsets"}:   "DaemonSetList",
+		{Group: "apps", Version: "v1", Resource: "statefulsets"}: "StatefulSetList",
+	}, objs...)
+	return exploreClient().withDynamic(dc, nil), dc
+}
+
+func obj(apiVersion, kind, ns, name string, extra map[string]interface{}) *unstructured.Unstructured {
+	o := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": apiVersion, "kind": kind,
+		"metadata": map[string]interface{}{"name": name}}}
+	if ns != "" {
+		o.SetNamespace(ns)
+	}
+	for k, v := range extra {
+		o.Object[k] = v
+	}
+	return o
+}
+
+var deployRef = ResourceRef{Group: "apps", Version: "v1", Resource: "deployments"}
+
+func TestGetResourceYAML_HidesSecretValuesAndManagedFields(t *testing.T) {
+	s := obj("v1", "Secret", "default", "db", map[string]interface{}{"data": map[string]interface{}{"password": "c2VjcmV0"}})
+	s.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "x"}})
+	c, _ := resClient(s)
+	out, err := c.GetResourceYAML(context.Background(), ResourceRef{Version: "v1", Resource: "secrets"}, "default", "db")
+	require.NoError(t, err)
+	assert.Contains(t, out, "password: <hidden>")
+	assert.NotContains(t, out, "c2VjcmV0")
+	assert.NotContains(t, out, "managedFields")
+}
+
+func TestListAndDeleteResources(t *testing.T) {
+	c, _ := resClient(obj("apps/v1", "Deployment", "a", "web", nil), obj("apps/v1", "Deployment", "b", "api", nil))
+	all, err := c.ListResources(context.Background(), deployRef, "")
+	require.NoError(t, err)
+	assert.Len(t, all, 2)
+	one, err := c.ListResources(context.Background(), deployRef, "a")
+	require.NoError(t, err)
+	require.Len(t, one, 1)
+	assert.Equal(t, "web", one[0].Name)
+
+	require.NoError(t, c.DeleteResource(context.Background(), deployRef, "a", "web"))
+	left, _ := c.ListResources(context.Background(), deployRef, "")
+	assert.Len(t, left, 1)
+	_, err = c.ListResources(context.Background(), ResourceRef{}, "")
+	assert.Error(t, err)
+}
+
+func TestScaleRestartAndCordon(t *testing.T) {
+	c, dc := resClient(obj("apps/v1", "Deployment", "a", "web", nil), obj("v1", "Node", "", "n1", nil))
+	var patches []string
+	dc.PrependReactor("patch", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		pa := a.(k8stesting.PatchAction)
+		assert.Equal(t, types.MergePatchType, pa.GetPatchType())
+		patches = append(patches, string(pa.GetPatch()))
+		return true, &unstructured.Unstructured{Object: map[string]interface{}{}}, nil
+	})
+	ctx := context.Background()
+	require.NoError(t, c.ScaleResource(ctx, deployRef, "a", "web", 3))
+	require.NoError(t, c.RestartResource(ctx, deployRef, "a", "web"))
+	require.NoError(t, c.SetNodeSchedulable(ctx, "n1", false))
+	require.Len(t, patches, 3)
+	assert.Equal(t, `{"spec":{"replicas":3}}`, patches[0])
+	assert.Contains(t, patches[1], restartAnnotation)
+	assert.Equal(t, `{"spec":{"unschedulable":true}}`, patches[2])
+
+	assert.Error(t, c.ScaleResource(ctx, deployRef, "a", "web", -1))
+	assert.Error(t, c.ScaleResource(ctx, ResourceRef{Version: "v1", Resource: "pods"}, "a", "p", 1))
+	assert.Error(t, c.RestartResource(ctx, ResourceRef{Group: "apps", Version: "v1", Resource: "replicasets"}, "a", "r"))
+}
+
+func TestListEvents_NewestLast(t *testing.T) {
+	ev := func(name, ts, reason string) *unstructured.Unstructured {
+		return obj("v1", "Event", "a", name, map[string]interface{}{"lastTimestamp": ts, "reason": reason, "type": "Warning", "count": int64(2),
+			"involvedObject": map[string]interface{}{"kind": "Pod", "name": "p"}})
+	}
+	c, _ := resClient(ev("e2", "2026-01-02T00:00:00Z", "Later"), ev("e1", "2026-01-01T00:00:00Z", "Earlier"))
+	out, err := c.ListEvents(context.Background(), "")
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+	assert.Equal(t, "Earlier", out[0].Reason)
+	assert.Equal(t, "Pod/p", out[1].Object)
+	assert.Equal(t, int32(2), out[1].Count)
+}

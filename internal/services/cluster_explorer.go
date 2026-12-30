@@ -36,6 +36,14 @@ type KubeExplorerClient interface {
 	ListHelmReleases(ctx context.Context) ([]k8s.HelmRelease, error)
 	UninstallHelmChart(ctx context.Context, name string) error
 	GetServerVersion(ctx context.Context) (string, error)
+	ListResourceTypes(ctx context.Context) ([]k8s.ResourceType, error)
+	ListResources(ctx context.Context, ref k8s.ResourceRef, namespace string) ([]k8s.ResourceSummary, error)
+	GetResourceYAML(ctx context.Context, ref k8s.ResourceRef, namespace, name string) (string, error)
+	DeleteResource(ctx context.Context, ref k8s.ResourceRef, namespace, name string) error
+	ScaleResource(ctx context.Context, ref k8s.ResourceRef, namespace, name string, replicas int32) error
+	RestartResource(ctx context.Context, ref k8s.ResourceRef, namespace, name string) error
+	SetNodeSchedulable(ctx context.Context, name string, schedulable bool) error
+	ListEvents(ctx context.Context, namespace string) ([]k8s.EventInfo, error)
 }
 
 // KubeExplorerFactory builds a client from a kubeconfig.
