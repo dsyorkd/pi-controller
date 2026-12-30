@@ -19,6 +19,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/agent"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/enroll"
+	"github.com/dsyorkd/pi-controller/internal/fsutil"
 	"github.com/dsyorkd/pi-controller/internal/grpc/client"
 )
 
@@ -290,21 +291,5 @@ func refusal(what string, status int, body []byte) error {
 // readable by everyone would stay that way. The new file is written beside it
 // and renamed over it.
 func writeTokenFile(path, token string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".token-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.WriteString(token); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return fsutil.WriteFileAtomic(path, []byte(token), 0o600)
 }

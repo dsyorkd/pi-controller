@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/dsyorkd/pi-controller/internal/fsutil"
 	pb "github.com/dsyorkd/pi-controller/proto"
 )
 
@@ -284,14 +285,7 @@ func atomicWriteOwned(path string, data []byte, mode os.FileMode, chown bool, ui
 }
 
 // syncDir makes a rename in a folder survive a power cut.
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
-}
+func syncDir(dir string) error { return fsutil.SyncDir(dir) }
 
 // changeApplier is one kind of change.
 type changeApplier interface {

@@ -86,6 +86,18 @@ func TestAStaleTemporaryFileIsRemovedAndNeverRead(t *testing.T) {
 	assert.True(t, os.IsNotExist(err))
 }
 
+func TestATemporaryFileLeftByACrashedSaveIsRemoved(t *testing.T) {
+	p := writeSecret(t, testSecretA)
+	ks := &Keyset{Gens: []Generation{{N: 0, Secret: []byte(testSecretA)}}}
+	require.NoError(t, ks.Save(p))
+	left := filepath.Join(filepath.Dir(KeysPath(p)), "."+filepath.Base(KeysPath(p))+".tmp-987654")
+	require.NoError(t, os.WriteFile(left, []byte("{half"), 0o600))
+	_, _, err := LoadKeyset(p)
+	require.NoError(t, err)
+	_, err = os.Stat(left)
+	assert.True(t, os.IsNotExist(err))
+}
+
 func TestASaveReplacesTheFileInOneStep(t *testing.T) {
 	p := writeSecret(t, testSecretA)
 	first := &Keyset{Gens: []Generation{{N: 0, Secret: []byte(testSecretA)}}}
