@@ -778,7 +778,7 @@ func (s *Server) setupRoutes() {
 		v1.PUT("/observe/sources", s.requireRole("admin"), metricsHandler.SetSources)
 		v1.GET("/observe/metrics", s.requireRole("viewer"), metricsHandler.Fleet)
 		if s.metricsHistory != nil {
-			v1.GET("/nodes/:id/metrics/history", s.requireRole("operator"), handlers.NewMetricsHistoryHandler(s.metricsHistory).Node)
+			v1.GET("/nodes/:id/metrics/history", s.requireRole("viewer"), handlers.NewMetricsHistoryHandler(s.metricsHistory).Node)
 		}
 
 		// Certificate authority: creating it and deciding requests is admin only

@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/metricshistory"
 )
 
@@ -19,12 +20,16 @@ func TestMetricsHistoryNode(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		r := metricshistory.NewReading(t0.Add(time.Duration(i) * time.Minute))
 		r.Set(0, float64(10*(i+1)))
+		r.Set(2, 50) // disk
 		store.Add(7, r)
 	}
 	h := NewMetricsHistoryHandler(store)
 	h.now = func() time.Time { return t0.Add(10 * time.Minute) }
 	r := gin.New()
 	r.GET("/nodes/:id/metrics/history", h.Node)
+	asViewer := gin.New()
+	asViewer.Use(func(c *gin.Context) { c.Set(middleware.UserRoleKey, "viewer") })
+	asViewer.GET("/nodes/:id/metrics/history", h.Node)
 
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -41,6 +46,18 @@ func TestMetricsHistoryNode(t *testing.T) {
 	}
 	if len(got.Series["cpu"]) != 2 || !got.Since.Equal(t0) || got.IntervalSeconds != 60 {
 		t.Fatalf("unexpected history: %+v", got)
+	}
+	vw := httptest.NewRecorder()
+	asViewer.ServeHTTP(vw, httptest.NewRequest(http.MethodGet, "/nodes/7/metrics/history", nil))
+	var seen metricshistory.History
+	if err := json.Unmarshal(vw.Body.Bytes(), &seen); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen.Series["cpu"]) == 0 || len(seen.Series["disk"]) != 0 {
+		t.Fatalf("a viewer gets what live metrics show (cpu) but not disk, temperature or load: %v", seen.Series)
+	}
+	if len(got.Series["disk"]) == 0 {
+		t.Fatalf("an operator, or no sign-in at all, gets every series: %v", got.Series)
 	}
 	if w := get("/nodes/7/metrics/history?seconds=-5"); w.Code != http.StatusBadRequest {
 		t.Fatalf("a negative range must be refused, got %d", w.Code)

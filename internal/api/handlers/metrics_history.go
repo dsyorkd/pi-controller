@@ -7,8 +7,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/metricshistory"
 )
+
+// operatorOnly are the series the live fleet metrics do not show, so a viewer does not get them.
+var operatorOnly = []string{metricshistory.Disk, metricshistory.Temp, metricshistory.Load1}
 
 // MetricsHistoryHandler serves the history the controller keeps in memory.
 type MetricsHistoryHandler struct {
@@ -36,5 +40,11 @@ func (h *MetricsHistoryHandler) Node(c *gin.Context) {
 		}
 		seconds = min(n, metricshistory.Capacity*60)
 	}
-	c.JSON(http.StatusOK, h.store.Query(id, seconds, h.now()))
+	out := h.store.Query(id, seconds, h.now())
+	if role, _ := c.Get(middleware.UserRoleKey); role == "viewer" {
+		for _, name := range operatorOnly { // viewers see what the live fleet metrics already show; the rest is for operators
+			delete(out.Series, name)
+		}
+	}
+	c.JSON(http.StatusOK, out)
 }

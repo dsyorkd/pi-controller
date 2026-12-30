@@ -82,8 +82,9 @@ type AgentWatcher struct {
 	now      func() time.Time // wall clock: stamps shown to people and saved on rows
 	mono     func() time.Duration
 
-	metrics MetricsReader         // reads node metrics for the history; nil turns sampling off
-	history *metricshistory.Store // the history those readings go to
+	metrics      MetricsReader         // reads node metrics for the history; nil turns sampling off
+	history      *metricshistory.Store // the history those readings go to
+	sampleBudget time.Duration         // overall limit on one pass's metric reads; 0 means the default
 
 	crdMu    sync.Mutex
 	crdReady map[uint]bool
@@ -222,7 +223,6 @@ func (w *AgentWatcher) CheckAll(ctx context.Context) {
 		}
 	}
 	results := w.probeAll(ctx, nodes)
-	w.sampleMetrics(ctx, results)
 
 	// An agent that answers, even to refuse, proves the network works. This
 	// machine's own agent proves nothing, so it does not count: if no other
@@ -247,6 +247,7 @@ func (w *AgentWatcher) CheckAll(ctx context.Context) {
 		}
 	}
 	w.syncCRs(ctx)
+	w.sampleMetrics(ctx, results) // last, so a node that hangs on metrics cannot delay the silence decisions above
 }
 
 // guardAgainstGaps starts every grace period again when this pass cannot be

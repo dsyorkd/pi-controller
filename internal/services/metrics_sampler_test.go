@@ -78,3 +78,22 @@ func TestSampleMetricsIsOffWithoutAReader(t *testing.T) {
 	w := &AgentWatcher{now: time.Now}
 	w.sampleMetrics(context.Background(), []probeResult{{node: &models.Node{ID: 1}, st: probeStatus{ok: true}}}) // must not panic
 }
+
+// hangingReader never answers until its context ends.
+type hangingReader struct{}
+
+func (hangingReader) SystemMetrics(ctx context.Context, _ *models.Node) (*pb.GetSystemMetricsResponse, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestSampleMetricsHasOneOverallDeadline(t *testing.T) {
+	var results []probeResult
+	for id := uint(1); id <= 40; id++ { // five batches of eight: per-batch timeouts would add up
+		results = append(results, probeResult{node: &models.Node{ID: id}, st: probeStatus{ok: true}})
+	}
+	w := &AgentWatcher{metrics: hangingReader{}, history: metricshistory.New(time.Now()), now: time.Now, sampleBudget: 100 * time.Millisecond}
+	start := time.Now()
+	w.sampleMetrics(context.Background(), results)
+	assert.Less(t, time.Since(start), time.Second, "all the reads together stop at the one deadline")
+}

@@ -15,7 +15,12 @@ type MetricsReader interface {
 	SystemMetrics(ctx context.Context, node *models.Node) (*pb.GetSystemMetricsResponse, error)
 }
 
-const sampleConcurrent = 8
+const (
+	sampleConcurrent = 8
+	// sampleBudget is the longest all of one pass's metric reads may take together. A node that answers the probe but
+	// hangs on metrics costs this much once, not once per batch of eight.
+	sampleBudget = 10 * time.Second
+)
 
 // readingFrom turns an agent's answer into one history reading. Anything the
 // agent did not report is left out, so it shows as a gap.
@@ -82,6 +87,12 @@ func (w *AgentWatcher) sampleMetrics(ctx context.Context, results []probeResult)
 		keep[r.node.ID] = true
 	}
 	w.history.Retain(keep)
+	budget := w.sampleBudget
+	if budget <= 0 {
+		budget = sampleBudget
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, sampleConcurrent)
 	for _, r := range results {
@@ -89,7 +100,12 @@ func (w *AgentWatcher) sampleMetrics(ctx context.Context, results []probeResult)
 			continue
 		}
 		wg.Add(1)
-		sem <- struct{}{}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Done()
+			continue
+		}
 		go func(n *models.Node) {
 			defer wg.Done()
 			defer func() { <-sem }()
