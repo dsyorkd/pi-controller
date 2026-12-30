@@ -229,4 +229,7 @@ func (k *Keyset) Save(secretFile string) error {
 	return fsutil.WriteFileAtomic(path, data, 0o600)
 }
 
-func removeStaleTemp(path string) { _ = os.Remove(path + ".tmp") }
+func removeStaleTemp(path string) {
+	_ = os.Remove(path + ".tmp") // the name an older version used
+	fsutil.RemoveStaleTemps(path)
+}

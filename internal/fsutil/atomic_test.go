@@ -45,3 +45,25 @@ func TestCopyFileAtomic(t *testing.T) {
 	require.Equal(t, os.FileMode(0o755), st.Mode().Perm())
 	require.Error(t, CopyFileAtomic(filepath.Join(d, "missing"), dst, 0o600))
 }
+
+func TestRemoveStaleTempsRemovesOnlyThisFilesTemps(t *testing.T) {
+	d := t.TempDir()
+	p := filepath.Join(d, "keys.json")
+	stale := filepath.Join(d, ".keys.json.tmp-12345")
+	other := filepath.Join(d, ".other.json.tmp-1")
+	for _, f := range []string{p, stale, other} {
+		require.NoError(t, os.WriteFile(f, []byte("x"), 0o600))
+	}
+	RemoveStaleTemps(p)
+	_, err := os.Stat(stale)
+	require.True(t, os.IsNotExist(err))
+	for _, f := range []string{p, other} {
+		_, err = os.Stat(f)
+		require.NoError(t, err, f)
+	}
+}
+
+func TestSyncDirIgnoresEINVALOnly(t *testing.T) {
+	require.NoError(t, SyncDir(t.TempDir()))
+	require.Error(t, SyncDir(filepath.Join(t.TempDir(), "missing")))
+}
