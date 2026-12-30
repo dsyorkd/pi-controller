@@ -19,6 +19,7 @@ import (
 
 	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/catrust"
+	"github.com/dsyorkd/pi-controller/internal/fsutil"
 )
 
 const defaultFleetTLSDir = serverDataDir + "/raft-tls"
@@ -104,10 +105,10 @@ func enrolNode(controller, fingerprint, token, id, dir string) error {
 	// node.pem holds the certificate and its key together, so renewing it is one rename.
 	nodePEM := append(append([]byte(nil), certPEM...), '\n')
 	nodePEM = append(nodePEM, keyPEM...)
-	if err := os.WriteFile(filepath.Join(dir, "ca.pem"), caPEM, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(filepath.Join(dir, "ca.pem"), caPEM, 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "node.pem"), nodePEM, 0o600)
+	return fsutil.WriteFileAtomic(filepath.Join(dir, "node.pem"), nodePEM, 0o600)
 }
 
 // postEnrol sends the CSR. The connection is not verified (the serving node's
