@@ -177,3 +177,16 @@ func TestOneAccountCannotTakeEverySlot(t *testing.T) {
 	t.Cleanup(func() { admin.Close() })
 	require.Eventually(t, func() bool { return h.ClientCount() == maxPerUser+1 }, 2*time.Second, 10*time.Millisecond)
 }
+
+func TestHasSubscribersFollowsSubscriptions(t *testing.T) {
+	h, ts := newTestHub(t)
+	conn := dial(t, ts)
+	assert.False(t, h.HasSubscribers(TopicNetwork))
+	require.NoError(t, conn.WriteJSON(Message{Type: TypeSubscribe, Payload: []byte(`{"topics":["nodes"]}`)}))
+	require.Eventually(t, func() bool { return h.HasSubscribers(TopicNodes) }, time.Second, 10*time.Millisecond)
+	assert.False(t, h.HasSubscribers(TopicNetwork), "subscribing to nodes does not wake network work")
+	require.NoError(t, conn.WriteJSON(Message{Type: TypeSubscribe, Payload: []byte(`{"topics":["network"]}`)}))
+	require.Eventually(t, func() bool { return h.HasSubscribers(TopicNetwork) }, time.Second, 10*time.Millisecond)
+	require.NoError(t, conn.WriteJSON(Message{Type: TypeUnsubscribe, Payload: []byte(`{"topics":["network"]}`)}))
+	require.Eventually(t, func() bool { return !h.HasSubscribers(TopicNetwork) }, time.Second, 10*time.Millisecond)
+}

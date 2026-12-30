@@ -28,7 +28,7 @@ Every message, in both directions, is a JSON object:
 | Field | Type | Notes |
 |---|---|---|
 | `type` | string | `event`, `subscribed`, `error`, `pong` (server); `subscribe`, `unsubscribe`, `ping` (client) |
-| `topic` | string | events only: `nodes`, `clusters` or `gpio` |
+| `topic` | string | events only: `nodes`, `clusters`, `gpio` or `network` |
 | `event` | string | events only, e.g. `node.updated` |
 | `payload` | object | event data, or the request or response body |
 | `timestamp` | string | RFC 3339, set by the server |
@@ -63,6 +63,7 @@ Payloads for `*.created` and `*.updated` are the same JSON the REST API returns 
 | `clusters` | `cluster.deleted` | `{id}` | a cluster is deleted |
 | `gpio` | `gpio.created` / `gpio.updated` | GPIO device | a device is created or edited |
 | `gpio` | `gpio.deleted` | `{id}` | a device is deleted |
+| `network` | `network.changed` | `{revision}` | the network map changed (a link, address, tunnel, cluster range or service). Carries no map data: read `GET /api/v1/network/map` again. The controller only looks for changes, every 20 s, while at least one client is subscribed to `network`, so subscribe only on the page that shows the map. |
 | `gpio` | `gpio.value` | `{device_id, node_id, pin_number, value}` | a pin is read or written through the API |
 
 A node's cluster membership changing also fires `node.updated`; clients that show cluster node counts should refetch the cluster on `node.*` events.

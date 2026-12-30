@@ -81,6 +81,10 @@ func (f *fakeExplorer) UninstallHelmChart(_ context.Context, name string) error 
 
 func (f *fakeExplorer) GetServerVersion(context.Context) (string, error) { return "v1.34.2+k3s1", nil }
 
+func (f *fakeExplorer) NetworkTopology(context.Context) (*k8s.NetworkTopology, error) {
+	return &k8s.NetworkTopology{Nodes: []k8s.TopologyNode{}, Services: []k8s.ServiceInfo{}, Ingresses: []k8s.TopologyIngress{}, PolicyCount: map[string]int{}}, nil
+}
+
 func explorerServer(t *testing.T) (*api.Server, *fakeExplorer, string) {
 	t.Helper()
 	db, log := newTestDB(t)

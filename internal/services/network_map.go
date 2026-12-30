@@ -83,6 +83,10 @@ type NetworkMap struct {
 	Devices  []NetworkDevice   `json:"devices"`
 	Links    []NetworkLink     `json:"links"`
 	Unifi    *UnifiMapInfo     `json:"unifi,omitempty"`
+	// Overlays and Clusters are the virtual layer: tunnels and VPNs across
+	// nodes, and each cluster's pod and service network.
+	Overlays []NetworkOverlay `json:"overlays"`
+	Clusters []NetworkCluster `json:"clusters"`
 }
 
 // UnifiMapInfo says whether the UniFi integration contributed to the map.
@@ -103,6 +107,13 @@ type NetworkService struct {
 	db    *storage.Database
 	agent NetworkAgent
 	unifi *UnifiService
+	topo  ClusterTopologyReader
+
+	cacheMu      sync.Mutex
+	clusterCache map[uint]clusterCache
+	mapMu        sync.Mutex
+	mapAt        time.Time
+	mapCached    *NetworkMap
 }
 
 // SetUnifi lets the map include devices and VLAN names from UniFi.
@@ -110,13 +121,32 @@ func (s *NetworkService) SetUnifi(u *UnifiService) { s.unifi = u }
 
 // NewNetworkService creates a network service.
 func NewNetworkService(db *storage.Database, agent NetworkAgent) *NetworkService {
-	return &NetworkService{db: db, agent: agent}
+	return &NetworkService{db: db, agent: agent, clusterCache: map[uint]clusterCache{}}
 }
 
 // Map asks every node's agent for its network layout, in parallel, and joins
 // the answers into one map. A node that does not answer still appears,
 // marked unreachable.
 func (s *NetworkService) Map(ctx context.Context) (*NetworkMap, error) {
+	// One build at a time, and a build under mapTTL old is reused, so several
+	// viewers and the live watcher cost the nodes one round of calls, not many.
+	s.mapMu.Lock()
+	defer s.mapMu.Unlock()
+	if s.mapCached != nil && time.Since(s.mapAt) < mapTTL {
+		return s.mapCached, nil
+	}
+	m, err := s.build(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mapCached, s.mapAt = m, time.Now()
+	return m, nil
+}
+
+// mapTTL is how long a built map is reused.
+const mapTTL = 4 * time.Second
+
+func (s *NetworkService) build(ctx context.Context) (*NetworkMap, error) {
 	var nodes []models.Node
 	if err := s.db.DB().Order("name").Find(&nodes).Error; err != nil {
 		return nil, fmt.Errorf("list nodes: %w", err)
@@ -137,6 +167,8 @@ func (s *NetworkService) Map(ctx context.Context) (*NetworkMap, error) {
 	}
 	wg.Wait()
 	m := BuildNetworkMap(results)
+	m.Overlays = BuildOverlays(results)
+	m.Clusters = s.clusterViews(ctx)
 	s.addUnifi(ctx, m)
 	return m, nil
 }
@@ -155,7 +187,7 @@ func onSegment(kind string) bool {
 // BuildNetworkMap joins per-node reports into segments, inferred routers and
 // links. It is pure so it can be tested without agents.
 func BuildNetworkMap(in []NodeNetwork) *NetworkMap {
-	m := &NetworkMap{Nodes: []NetworkNodeView{}, Segments: []NetworkSegment{}, Devices: []NetworkDevice{}, Links: []NetworkLink{}}
+	m := &NetworkMap{Nodes: []NetworkNodeView{}, Segments: []NetworkSegment{}, Devices: []NetworkDevice{}, Links: []NetworkLink{}, Overlays: []NetworkOverlay{}, Clusters: []NetworkCluster{}}
 	segs := map[string]*NetworkSegment{}
 	devs := map[string]*NetworkDevice{}
 
