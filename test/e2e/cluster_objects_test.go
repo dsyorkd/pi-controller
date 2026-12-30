@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
@@ -146,11 +147,48 @@ func (e *env) rejectedSecretsDoNotQuoteValues(t *testing.T) {
 	}
 }
 
-// CI runs K3s without metrics-server, so this checks the answer when there is none: a plain "not available", not an error.
-func (e *env) usageWithoutMetricsServer(t *testing.T) {
-	for _, path := range []string{"/k8s/metrics/nodes", "/k8s/metrics/pods?namespace=kube-system"} {
+// Usage from a real metrics-server, then the same endpoints after it is turned off.
+func (e *env) usageFromMetricsServer(t *testing.T) {
+	type usage struct {
+		Data struct {
+			Available bool `json:"available"`
+			Items     []struct {
+				Name          string `json:"name"`
+				CPUMillicores int64  `json:"cpu_millicores"`
+				MemoryBytes   int64  `json:"memory_bytes"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	read := func(path string) usage {
+		var u usage
 		rec := e.do("GET", path, nil)
 		require.Equal(t, http.StatusOK, rec.Code, path+": "+rec.Body.String())
-		assert.Contains(t, rec.Body.String(), `"items":[]`, path)
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &u))
+		return u
 	}
+	// metrics-server needs a scrape or two before it has numbers.
+	e.eventually("node usage from metrics-server", 4*time.Minute, func() bool {
+		u := read("/k8s/metrics/nodes")
+		return u.Data.Available && len(u.Data.Items) > 0 && u.Data.Items[0].MemoryBytes > 0
+	})
+	nodes := read("/k8s/metrics/nodes")
+	assert.Positive(t, nodes.Data.Items[0].CPUMillicores+nodes.Data.Items[0].MemoryBytes)
+
+	e.eventually("pod usage from metrics-server", 3*time.Minute, func() bool {
+		for _, p := range read("/k8s/metrics/pods?namespace=kube-system").Data.Items {
+			if strings.HasPrefix(p.Name, "coredns") && p.MemoryBytes > 0 {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Turn metrics-server off: the endpoints must answer "not available", not an error.
+	const ms = "?group=apps&version=v1&resource=deployments&namespace=kube-system&name=metrics-server"
+	require.Equal(t, http.StatusNoContent, e.do("POST", "/k8s/object/scale"+ms, map[string]int{"replicas": 0}).Code)
+	e.eventually("usage reported as not available", 3*time.Minute, func() bool {
+		u := read("/k8s/metrics/nodes")
+		return !u.Data.Available && len(u.Data.Items) == 0
+	})
+	require.Equal(t, http.StatusNoContent, e.do("POST", "/k8s/object/scale"+ms, map[string]int{"replicas": 1}).Code)
 }
