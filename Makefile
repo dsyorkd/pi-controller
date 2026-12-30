@@ -6,6 +6,9 @@ VERSION ?= $(shell git describe --tags --always --dirty)
 COMMIT ?= $(shell git rev-parse --short HEAD)
 DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS = -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
+# Flags every shipped binary is built with. nomsgpack leaves out gin's MessagePack
+# support (Pi Controller only speaks JSON), which makes the binary about 8% smaller.
+GO_BUILD_FLAGS = -trimpath -tags nomsgpack
 
 # Go build variables
 GOOS ?= $(shell go env GOOS)
@@ -159,7 +162,7 @@ ui: ## Build the kubes-aura web UI and stage it for embedding (needs Node >= 22.
 build-pi: ## Build the single pi binary (control plane and client)
 	@echo "Building pi for $(GOOS)/$(GOARCH)..."
 	@mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) go build \
+	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) go build $(GO_BUILD_FLAGS) \
 		-ldflags "$(LDFLAGS)" \
 		-o $(BUILD_DIR)/pi-$(GOOS)-$(GOARCH) \
 		./cmd/pi
@@ -167,7 +170,7 @@ build-pi: ## Build the single pi binary (control plane and client)
 build-controller: ## Build pi-controller binary
 	@echo "Building pi-controller for $(GOOS)/$(GOARCH)..."
 	@mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) go build \
+	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) go build $(GO_BUILD_FLAGS) \
 		-ldflags "$(LDFLAGS)" \
 		-o $(BUILD_DIR)/$(CONTROLLER_BINARY)-$(GOOS)-$(GOARCH) \
 		./cmd/pi-controller
@@ -175,7 +178,7 @@ build-controller: ## Build pi-controller binary
 build-agent: ## Build pi-agent binary
 	@echo "Building pi-agent for $(GOOS)/$(GOARCH)..."
 	@mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) go build \
+	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) go build $(GO_BUILD_FLAGS) \
 		-ldflags "$(LDFLAGS)" \
 		-o $(BUILD_DIR)/$(AGENT_BINARY)-$(GOOS)-$(GOARCH) \
 		./cmd/pi-agent
@@ -183,9 +186,9 @@ build-agent: ## Build pi-agent binary
 # Cross-compilation targets
 build-node-binaries: ## Build the pi binaries new nodes download (served by the control plane)
 	@mkdir -p data/binaries
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w $(LDFLAGS)" -o data/binaries/pi-linux-amd64 ./cmd/pi
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-s -w $(LDFLAGS)" -o data/binaries/pi-linux-arm64 ./cmd/pi
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags "-s -w $(LDFLAGS)" -o data/binaries/pi-linux-armv7 ./cmd/pi
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GO_BUILD_FLAGS) -ldflags "-s -w $(LDFLAGS)" -o data/binaries/pi-linux-amd64 ./cmd/pi
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(GO_BUILD_FLAGS) -ldflags "-s -w $(LDFLAGS)" -o data/binaries/pi-linux-arm64 ./cmd/pi
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build $(GO_BUILD_FLAGS) -ldflags "-s -w $(LDFLAGS)" -o data/binaries/pi-linux-armv7 ./cmd/pi
 
 build-linux-amd64: ## Build for Linux AMD64
 	@$(MAKE) build GOOS=linux GOARCH=amd64
