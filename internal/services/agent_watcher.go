@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/metricshistory"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 	"github.com/dsyorkd/pi-controller/pkg/k8s"
@@ -80,6 +81,9 @@ type AgentWatcher struct {
 	grace    time.Duration
 	now      func() time.Time // wall clock: stamps shown to people and saved on rows
 	mono     func() time.Duration
+
+	metrics MetricsReader         // reads node metrics for the history; nil turns sampling off
+	history *metricshistory.Store // the history those readings go to
 
 	crdMu    sync.Mutex
 	crdReady map[uint]bool
@@ -218,6 +222,7 @@ func (w *AgentWatcher) CheckAll(ctx context.Context) {
 		}
 	}
 	results := w.probeAll(ctx, nodes)
+	w.sampleMetrics(ctx, results)
 
 	// An agent that answers, even to refuse, proves the network works. This
 	// machine's own agent proves nothing, so it does not count: if no other

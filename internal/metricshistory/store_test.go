@@ -146,3 +146,23 @@ func TestNothingNonFiniteIsStoredOrReturned(t *testing.T) {
 		}
 	}
 }
+
+func TestSamplesStampedInTheFutureAreNotReturned(t *testing.T) {
+	s := New(t0)
+	s.Add(1, rd(t0.Add(2*time.Hour), 1)) // the clock was ahead, then stepped back
+	s.Add(1, rd(t0.Add(2*time.Hour+time.Minute), 2))
+	if got := s.Query(1, 3600, t0).Series[CPU]; len(got) != 0 {
+		t.Fatalf("future samples must not show: %v", got)
+	}
+}
+
+func TestTimeLastsPastTheYear2038(t *testing.T) {
+	s := New(t0)
+	late := time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)
+	s.Add(1, rd(late, 3))
+	s.Add(1, rd(late.Add(time.Minute), 4))
+	got := s.Query(1, 3600, late.Add(time.Hour)).Series[CPU]
+	if len(got) != 1 || got[0].T != late.Unix() {
+		t.Fatalf("a 2040 sample must keep its time, got %v", got)
+	}
+}
