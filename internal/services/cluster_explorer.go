@@ -46,6 +46,9 @@ type KubeExplorerClient interface {
 	ListEvents(ctx context.Context, namespace string) ([]k8s.EventInfo, error)
 	NodeMetrics(ctx context.Context) (*k8s.Usage, error)
 	PodMetrics(ctx context.Context, namespace string) (*k8s.Usage, error)
+	DescribePod(ctx context.Context, namespace, name string) (*k8s.PodDescription, error)
+	DescribeNode(ctx context.Context, name string) (*k8s.NodeDescription, error)
+	DescribeWorkload(ctx context.Context, kind, namespace, name string) (*k8s.WorkloadDescription, error)
 	NetworkTopology(ctx context.Context) (*k8s.NetworkTopology, error)
 }
 

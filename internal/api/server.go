@@ -15,6 +15,7 @@ import (
 	"github.com/dsyorkd/pi-controller/internal/api/middleware"
 	"github.com/dsyorkd/pi-controller/internal/config"
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/metricshistory"
 	"github.com/dsyorkd/pi-controller/internal/services"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 	"github.com/dsyorkd/pi-controller/internal/websocket"
@@ -65,6 +66,7 @@ type Server struct {
 	agentGrace      time.Duration
 	agentLifecycle  *services.AgentLifecycle
 	agentWatcher    *services.AgentWatcher
+	metricsHistory  *metricshistory.Store        // a day of node metrics kept in memory; nil when no agent client is set
 	agentClocks     func(*services.AgentWatcher) // set only by WithAgentClocksForTests
 	stopAudit       context.CancelFunc
 	kubeFactory     services.KubeInspectorFactory
@@ -404,6 +406,10 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.shared(s.agentWatcher)
 		s.agentWatcher.SetPublisher(hub)
 		s.agentWatcher.SetGate(gate)
+		if reader, ok := s.k3sAgent.(services.MetricsReader); ok {
+			s.metricsHistory = metricshistory.New(time.Now())
+			s.agentWatcher.SetMetricsHistory(reader, s.metricsHistory)
+		}
 		if s.agentClocks != nil {
 			s.agentClocks(s.agentWatcher)
 		}
@@ -783,6 +789,9 @@ func (s *Server) setupRoutes() {
 		v1.GET("/observe/sources", s.requireRole("viewer"), metricsHandler.Sources)
 		v1.PUT("/observe/sources", s.requireRole("admin"), metricsHandler.SetSources)
 		v1.GET("/observe/metrics", s.requireRole("viewer"), metricsHandler.Fleet)
+		if s.metricsHistory != nil {
+			v1.GET("/nodes/:id/metrics/history", s.requireRole("viewer"), handlers.NewMetricsHistoryHandler(s.metricsHistory).Node)
+		}
 
 		// Certificate authority: creating it and deciding requests is admin only
 		v1.POST("/ca", s.requireRole("admin"), caHandler.Init)

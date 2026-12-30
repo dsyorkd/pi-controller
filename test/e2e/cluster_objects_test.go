@@ -192,3 +192,57 @@ func (e *env) usageFromMetricsServer(t *testing.T) {
 	})
 	require.Equal(t, http.StatusNoContent, e.do("POST", "/k8s/object/scale"+ms, map[string]int{"replicas": 1}).Code)
 }
+
+// Detail pages for a node, a workload and a pod, read from the cluster's own system pods.
+func (e *env) describe(t *testing.T) {
+	var node struct {
+		Data struct {
+			Ready        bool  `json:"ready"`
+			CPUCapacity  int64 `json:"cpu_capacity_millicores"`
+			MemCapacity  int64 `json:"memory_capacity_bytes"`
+			CPURequested int64 `json:"cpu_requested_millicores"`
+			PodCount     int   `json:"pod_count"`
+			Arch         string
+		} `json:"data"`
+	}
+	nodeName := names(e.list("/k8s/objects?group=&version=v1&resource=nodes"))[0]
+	require.NoError(t, json.Unmarshal([]byte(e.body("/k8s/describe/nodes/"+nodeName)), &node))
+	assert.True(t, node.Data.Ready)
+	assert.Positive(t, node.Data.CPUCapacity)
+	assert.Positive(t, node.Data.MemCapacity)
+	assert.Positive(t, node.Data.PodCount, "K3s runs system pods on every node")
+
+	var wl struct {
+		Data struct {
+			Rollout string `json:"rollout"`
+			Pods    []struct {
+				Name string `json:"name"`
+			} `json:"pods"`
+		} `json:"data"`
+	}
+	e.eventually("coredns rollout complete", 3*time.Minute, func() bool {
+		wl.Data.Pods = nil
+		if err := json.Unmarshal([]byte(e.body("/k8s/describe/workloads/Deployment/kube-system/coredns")), &wl); err != nil {
+			return false
+		}
+		return wl.Data.Rollout == "complete" && len(wl.Data.Pods) > 0
+	})
+
+	var pod struct {
+		Data struct {
+			Containers []struct {
+				Name  string `json:"name"`
+				Image string `json:"image"`
+				State string `json:"state"`
+			} `json:"container_details"`
+			Owner string `json:"owner"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(e.body("/k8s/describe/pods/kube-system/"+wl.Data.Pods[0].Name)), &pod))
+	require.NotEmpty(t, pod.Data.Containers)
+	assert.NotEmpty(t, pod.Data.Containers[0].Image)
+	assert.Equal(t, "running", pod.Data.Containers[0].State)
+	assert.Contains(t, pod.Data.Owner, "ReplicaSet/")
+
+	assert.Equal(t, http.StatusNotFound, e.do("GET", "/k8s/describe/pods/kube-system/no-such-pod", nil).Code)
+}

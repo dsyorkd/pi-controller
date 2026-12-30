@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/dsyorkd/pi-controller/internal/logger"
+	"github.com/dsyorkd/pi-controller/internal/metricshistory"
 	"github.com/dsyorkd/pi-controller/internal/models"
 	"github.com/dsyorkd/pi-controller/internal/storage"
 	"github.com/dsyorkd/pi-controller/pkg/k8s"
@@ -80,6 +81,10 @@ type AgentWatcher struct {
 	grace    time.Duration
 	now      func() time.Time // wall clock: stamps shown to people and saved on rows
 	mono     func() time.Duration
+
+	metrics      MetricsReader         // reads node metrics for the history; nil turns sampling off
+	history      *metricshistory.Store // the history those readings go to
+	sampleBudget time.Duration         // overall limit on one pass's metric reads; 0 means the default
 
 	crdMu    sync.Mutex
 	crdReady map[uint]bool
@@ -242,6 +247,7 @@ func (w *AgentWatcher) CheckAll(ctx context.Context) {
 		}
 	}
 	w.syncCRs(ctx)
+	w.sampleMetrics(ctx, results) // last, so a node that hangs on metrics cannot delay the silence decisions above
 }
 
 // guardAgainstGaps starts every grace period again when this pass cannot be
