@@ -126,6 +126,8 @@ func TestExplorerAgainstRealK3s(t *testing.T) {
 	t.Run("browse", e.browse)
 	t.Run("logs", e.logs)
 	t.Run("apply and restart a pod", e.applyAndRestart)
+	t.Run("objects: browse, scale, restart, cordon, delete", e.objects)
+	t.Run("objects: secrets stay intact", e.secretsStayIntact)
 	t.Run("bad manifests", e.badManifests)
 	t.Run("remove a project namespace", e.removeProjectNamespace)
 	t.Run("failover lab manifest", e.failoverLab)

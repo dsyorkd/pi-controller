@@ -106,3 +106,19 @@ func TestListEvents_NewestLast(t *testing.T) {
 	assert.Equal(t, "Pod/p", out[1].Object)
 	assert.Equal(t, int32(2), out[1].Count)
 }
+
+func TestApplyRefusesSecretWithHiddenPlaceholder(t *testing.T) {
+	c, dc := resClient()
+	patched := 0
+	dc.PrependReactor("patch", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+		patched++
+		return true, &unstructured.Unstructured{Object: map[string]interface{}{}}, nil
+	})
+	for _, field := range []string{"data", "stringData"} {
+		m := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\n---\napiVersion: v1\nkind: Secret\nmetadata: {name: db}\n" + field + ":\n  password: <hidden>\n"
+		_, err := c.ApplyManifest(context.Background(), []byte(m), "default")
+		require.Error(t, err, field)
+		assert.Contains(t, err.Error(), "hidden placeholder")
+	}
+	assert.Zero(t, patched, "nothing is applied, not even the objects before the Secret")
+}

@@ -153,6 +153,12 @@ func (c *Client) ApplyManifest(ctx context.Context, manifest []byte, defaultName
 }
 
 func (c *Client) applyObjects(ctx context.Context, objs []*unstructured.Unstructured, defaultNamespace string) ([]AppliedObject, error) {
+	// Checked up front so that nothing is applied before the refusal.
+	for _, obj := range objs {
+		if err := rejectHiddenSecret(obj); err != nil {
+			return nil, err
+		}
+	}
 	dyn, err := c.dynamicAccess()
 	if err != nil {
 		return nil, err
@@ -218,4 +224,24 @@ func IsAPIError(err error) (int, string, bool) {
 		return int(s.Code), s.Message, true
 	}
 	return 0, "", false
+}
+
+// HiddenSecretValue is what the object viewer shows in place of a Secret value.
+const HiddenSecretValue = "<hidden>"
+
+// rejectHiddenSecret refuses a Secret that still carries the viewer's placeholder, so
+// saving an edited copy of a Secret can never overwrite the real values with it.
+func rejectHiddenSecret(obj *unstructured.Unstructured) error {
+	if obj.GetKind() != "Secret" || obj.GetAPIVersion() != "v1" {
+		return nil
+	}
+	for _, field := range []string{"data", "stringData"} {
+		m, _, _ := unstructured.NestedMap(obj.Object, field)
+		for k, v := range m {
+			if v == HiddenSecretValue {
+				return fmt.Errorf("Secret %q key %q still has the hidden placeholder: replace it with the real value or remove the key", obj.GetName(), k)
+			}
+		}
+	}
+	return nil
 }

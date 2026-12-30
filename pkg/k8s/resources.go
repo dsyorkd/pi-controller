@@ -154,7 +154,7 @@ func (c *Client) GetResourceYAML(ctx context.Context, ref ResourceRef, namespace
 		for _, field := range []string{"data", "stringData"} {
 			if m, ok, _ := unstructured.NestedMap(o.Object, field); ok {
 				for k := range m {
-					m[k] = "<hidden>"
+					m[k] = HiddenSecretValue
 				}
 				_ = unstructured.SetNestedMap(o.Object, m, field)
 			}
