@@ -69,13 +69,13 @@ func (e *env) cordon(t *testing.T) {
 
 // Viewing a Secret never shows its values, and saving that view back never overwrites them.
 func (e *env) secretsStayIntact(t *testing.T) {
-	const real = "s3cr3t-value"
-	secret := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: e2e\nstringData:\n  password: " + real + "\n"
+	const realValue = "s3cr3t-value"
+	secret := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: e2e\nstringData:\n  password: " + realValue + "\n"
 	require.Equal(t, http.StatusOK, e.apply(secret).Code)
 
 	q := "?group=&version=v1&resource=secrets&namespace=e2e&name=db"
 	view := e.body("/k8s/object" + q)
-	assert.NotContains(t, view, real)
+	assert.NotContains(t, view, realValue)
 	assert.NotContains(t, view, "czNjcjN0", "nor its base64 form")
 	assert.Contains(t, view, "password: <hidden>")
 
@@ -91,5 +91,5 @@ func (e *env) secretsStayIntact(t *testing.T) {
 	require.NoError(t, err)
 	got, err := cs.CoreV1().Secrets("e2e").Get(context.Background(), "db", metav1.GetOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, real, string(got.Data["password"]), "the stored value is untouched")
+	assert.Equal(t, realValue, string(got.Data["password"]), "the stored value is untouched")
 }
