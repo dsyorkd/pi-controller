@@ -1036,7 +1036,7 @@ func (s *Server) forgetInventoryAfterChange() gin.HandlerFunc {
 		if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead || s.nodeSystem == nil {
 			return
 		}
-		if id, err := strconv.ParseUint(c.Param("id"), 10, 64); err == nil {
+		if id, err := strconv.ParseUint(c.Param("id"), 10, 32); err == nil {
 			s.nodeSystem.ForgetInventory(uint(id))
 		}
 	}
