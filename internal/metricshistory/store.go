@@ -23,6 +23,10 @@ const (
 
 // Series names, as the API returns them.
 const (
+	// Nodes is only in a fleet query: how many nodes reported in each minute, so a
+	// step in an average can be told apart from a change in the load.
+	Nodes = "nodes"
+
 	CPU     = "cpu"     // percent busy
 	Memory  = "memory"  // percent used
 	Disk    = "disk"    // root filesystem, percent used
@@ -210,6 +214,70 @@ func (s *Store) Query(node uint, seconds int, now time.Time) History {
 		}
 	}
 	sort.Slice(rows, func(a, b int) bool { return rows[a].t < rows[b].t })
+	h.Series = seriesOf(rows)
+	return h
+}
+
+// QueryFleet returns the fleet's average CPU, memory, disk and temperature for
+// the last `seconds`: each minute is the mean of the nodes that reported in it.
+func (s *Store) QueryFleet(seconds int, now time.Time) History {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := History{Since: s.since, IntervalSeconds: int(Interval / time.Second), Series: map[string][]Point{}}
+	if seconds <= 0 || seconds > Capacity*60 {
+		seconds = Capacity * 60
+	}
+	from, to := now.Unix()-int64(seconds), now.Unix()
+	type acc struct {
+		sum   [numVals]float64
+		n     [numVals]int
+		nodes int
+	}
+	byMinute := map[uint32]*acc{}
+	for _, rg := range s.rings {
+		for i := range rg.count {
+			sm := rg.buf[(rg.next-rg.count+i+Capacity)%Capacity]
+			if int64(sm.t) < from || int64(sm.t) > to {
+				continue
+			}
+			a := byMinute[sm.t/60]
+			if a == nil {
+				a = &acc{}
+				byMinute[sm.t/60] = a
+			}
+			a.nodes++
+			for k := 0; k < numVals; k++ {
+				if v := float64(sm.v[k]); finite(v) {
+					a.sum[k], a.n[k] = a.sum[k]+v, a.n[k]+1
+				}
+			}
+		}
+	}
+	rows := make([]sample, 0, len(byMinute))
+	counts := make([]sample, 0, len(byMinute))
+	for m, a := range byMinute {
+		counts = append(counts, sample{t: m*60 + 59, v: [numVals]float32{float32(a.nodes)}})
+		sm := sample{t: m*60 + 59}
+		for k := 0; k < numVals; k++ {
+			sm.v[k] = float32(math.NaN())
+			if a.n[k] > 0 && (k == 0 || k == 1 || k == 2 || k == 3) {
+				sm.v[k] = float32(a.sum[k] / float64(a.n[k]))
+			}
+		}
+		rows = append(rows, sm)
+	}
+	sort.Slice(rows, func(a, b int) bool { return rows[a].t < rows[b].t })
+	sort.Slice(counts, func(a, b int) bool { return counts[a].t < counts[b].t })
+	h.Series = seriesOf(rows)
+	if n := seriesOf(counts)[CPU]; len(n) > 0 { // slot 0 of a count row holds the count
+		h.Series[Nodes] = n
+	}
+	return h
+}
+
+// seriesOf averages neighbouring rows down to at most MaxPoints per series.
+func seriesOf(rows []sample) map[string][]Point {
+	out := map[string][]Point{}
 	group := (len(rows) + MaxPoints - 1) / MaxPoints
 	if group < 1 {
 		group = 1
@@ -230,10 +298,10 @@ func (s *Store) Query(node uint, seconds int, now time.Time) History {
 			}
 		}
 		if len(pts) > 0 {
-			h.Series[name] = pts
+			out[name] = pts
 		}
 	}
-	return h
+	return out
 }
 
 // finite reports whether v is a number JSON can carry: not NaN and not infinite.
