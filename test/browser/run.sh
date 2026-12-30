@@ -3,7 +3,9 @@
 # controller, and runs node-page.mjs in a browser against them. The agent runs as root, because the one change the test
 # makes is to /etc/hosts (the line it adds is marked and the test removes it again).
 #
-# The Updates page is tried last, against a real K3s and a second agent, both in throw-away Docker containers (so Docker is
+# The cluster, network and node-history pages are tried after the Updates page, on the same K3s (clusters.mjs).
+#
+# The Updates page is tried before them, against a real K3s and a second agent, both in throw-away Docker containers (so Docker is
 # needed; PI_SKIP_UPDATES=1 leaves it out). That agent's machine is a container whose only package source is a small local
 # archive with one demo package, so the test can only ever change that package, on a container, never on this machine,
 # whatever updates this machine has waiting.
@@ -239,3 +241,5 @@ env "${updates_env[@]}" PI_PHASE=undo node updates.mjs
 }
 [[ -z "$(docker exec "$K3S_NAME" kubectl get node browser-node -o jsonpath='{.spec.unschedulable}')" ]] || { echo "the node is still cordoned after rolling back the finished update" >&2; exit 1; }
 echo "updates: the page worked against a real controller, agent and K3s"
+echo "clusters: the cluster, network and node pages against the same K3s"
+PI_URL="$URL" PI_ADMIN_PASSWORD="$PASSWORD" PI_NODE_NAME=browser-node PI_CLUSTER=browser-cluster PI_SCREENSHOT="$HERE/browser-failure.png" node clusters.mjs
