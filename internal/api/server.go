@@ -75,6 +75,7 @@ type Server struct {
 	validator       *middleware.Validator
 	rateLimiter     *middleware.RateLimiter
 	hub             *websocket.Hub
+	networkWatcher  *services.NetworkWatcher
 	fleetMembers    handlers.FleetMembers
 	replicator      services.Replicator
 	raftNode        handlers.VoterAdmitter
@@ -122,6 +123,10 @@ func WithUpdateAgent(agent services.UpdateAgent, kube services.KubeStateFactory)
 func WithSystemAgent(agent services.SystemAgent) Option {
 	return func(s *Server) { s.systemAgent = agent }
 }
+
+// networkWatchInterval is how often the live network watcher looks, while at
+// least one client is subscribed to the network topic.
+const networkWatchInterval = 20 * time.Second
 
 // WithNetworkAgent lets the controller read each node's network layout from its
 // agent for the network map. Without it the map endpoint answers 501.
@@ -364,6 +369,10 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		}
 	}
 	s.netObjService = services.NewNetworkObjectService(db, s.networkService)
+	if s.networkService != nil {
+		s.networkWatcher = services.NewNetworkWatcher(s.networkService, hub, networkWatchInterval)
+		s.networkWatcher.Start()
+	}
 	s.shared(s.netObjService)
 	if s.k3sAgent != nil {
 		s.k3sService = services.NewK3sService(db, log, s.k3sAgent)
@@ -380,6 +389,9 @@ func New(cfg *config.APIConfig, log logger.Interface, db *storage.Database, opts
 		s.monitor.Start()
 
 		s.explorer = services.NewClusterExplorer(db, log, s.explorerFactory)
+		if s.networkService != nil {
+			s.networkService.SetClusters(s.explorer)
+		}
 
 		if s.kubeNodeFactory == nil {
 			s.kubeNodeFactory = services.DefaultKubeNodeFactory
@@ -943,6 +955,9 @@ func (s *Server) Stop(ctx context.Context) error {
 		s.updates.Close()
 	}
 	s.rateLimiter.Stop()
+	if s.networkWatcher != nil {
+		s.networkWatcher.Close()
+	}
 	s.hub.Close()
 	if s.agentWatcher != nil {
 		s.agentWatcher.Close()

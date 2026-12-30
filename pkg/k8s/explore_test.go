@@ -11,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -308,4 +309,36 @@ func TestInstallHelmChartStopsWhenTheLookupFails(t *testing.T) {
 	assert.Contains(t, err.Error(), "could not check")
 	_, gerr := dc.Tracker().Get(helmChartGVR, "kube-system", "traefik")
 	assert.Error(t, gerr, "nothing was applied")
+}
+
+func TestNetworkTopology_NodesServicesIngressesPolicies(t *testing.T) {
+	class := "traefik"
+	c := exploreClient(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "pi-04"}, Spec: corev1.NodeSpec{PodCIDRs: []string{"10.42.1.0/24"}},
+			Status: corev1.NodeStatus{
+				Addresses:  []corev1.NodeAddress{{Type: "Hostname", Address: "pi-04"}, {Type: "InternalIP", Address: "192.168.4.14"}},
+				Conditions: []corev1.NodeCondition{{Type: "Ready", Status: "True"}},
+			}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "shop"}, Spec: corev1.ServiceSpec{Type: "LoadBalancer", ClusterIP: "10.43.0.9"},
+			Status: corev1.ServiceStatus{LoadBalancer: corev1.LoadBalancerStatus{Ingress: []corev1.LoadBalancerIngress{{IP: "192.168.4.200"}}}}},
+		&netv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "shop"}, Spec: netv1.IngressSpec{
+			IngressClassName: &class,
+			Rules: []netv1.IngressRule{{Host: "shop.lab", IngressRuleValue: netv1.IngressRuleValue{HTTP: &netv1.HTTPIngressRuleValue{
+				Paths: []netv1.HTTPIngressPath{{Backend: netv1.IngressBackend{Service: &netv1.IngressServiceBackend{Name: "web"}}}}}}}}}},
+		&netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "deny", Namespace: "shop"}},
+		&netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "allow", Namespace: "shop"}},
+	)
+	topo, err := c.NetworkTopology(context.Background())
+	require.NoError(t, err)
+	require.Len(t, topo.Nodes, 1)
+	assert.Equal(t, "192.168.4.14", topo.Nodes[0].InternalIP)
+	assert.Equal(t, []string{"10.42.1.0/24"}, topo.Nodes[0].PodCIDRs)
+	assert.True(t, topo.Nodes[0].Ready)
+	require.Len(t, topo.Services, 1)
+	assert.Equal(t, []string{"192.168.4.200"}, topo.Services[0].ExternalIPs)
+	require.Len(t, topo.Ingresses, 1)
+	assert.Equal(t, "traefik", topo.Ingresses[0].Class)
+	assert.Equal(t, []string{"shop.lab"}, topo.Ingresses[0].Hosts)
+	assert.Equal(t, []string{"web"}, topo.Ingresses[0].Services)
+	assert.Equal(t, 2, topo.PolicyCount["shop"])
 }
