@@ -2003,3 +2003,21 @@ func TestAHeldRestorePointIsUnpinnedOrDeletedOnlyWhenNoActiveRolloutNeedsItOrThe
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv2, "DELETE", base+"x", "", "").Code)
 	assert.Equal(t, http.StatusBadRequest, rawCall(srv2, "POST", base+"..%2Fx/unpin", "", "").Code)
 }
+
+func TestInventoryIsReusedBrieflyAndForgottenAfterAChangeToTheNode(t *testing.T) {
+	agent := &fakeSystemAgent{inv: &pb.GetSystemInventoryResponse{Hostname: "before", PackageManager: "apt", Timestamp: timestamppb.Now()}}
+	srv, db := systemServer(t, agent)
+	require.NoError(t, db.DB().Create(&models.Node{Name: "pi-04", IPAddress: "10.0.0.4", MACAddress: "02:00:00:00:00:04", Role: models.NodeRoleWorker, Status: models.NodeStatusReady}).Error)
+	read := func() string {
+		rec := agentCall(srv, "GET", "/api/v1/nodes/1/system", "", "", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		return rec.Body.String()
+	}
+	assert.Contains(t, read(), `"before"`)
+	// The node reports something else, but a second look at once reuses the first answer, so the node is not asked again.
+	agent.inv = &pb.GetSystemInventoryResponse{Hostname: "after", PackageManager: "apt", Timestamp: timestamppb.Now()}
+	assert.Contains(t, read(), `"before"`)
+	// A change made through the API to this node makes the next read ask the node.
+	require.Equal(t, http.StatusOK, agentCall(srv, "POST", "/api/v1/nodes/1/system/services/nginx.service/restart", "", "", nil).Code)
+	assert.Contains(t, read(), `"after"`)
+}

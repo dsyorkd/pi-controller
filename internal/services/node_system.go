@@ -99,13 +99,14 @@ type NodeSystemService struct {
 	saves  restoreSaves
 	// rollouts says whether a rollout is still active; nil when nothing can tell (then a held restore point needs a confirmation).
 	rollouts RolloutStates
+	inv      *inventoryCache
 }
 
 // NewNodeSystemService creates the service. Actions left "started" by a
 // controller that stopped mid-call are marked interrupted: nobody is waiting
 // for them any more, and the record must not claim they are still running.
 func NewNodeSystemService(db *storage.Database, agent SystemAgent) *NodeSystemService {
-	s := &NodeSystemService{db: db, agent: agent}
+	s := &NodeSystemService{db: db, agent: agent, inv: newInventoryCache()}
 	if err := s.settleOldActions(time.Now()); err != nil {
 		log.Printf("node actions: could not settle old records: %v", err)
 	}
@@ -573,16 +574,26 @@ func (s *NodeSystemService) Inventory(ctx context.Context, nodeID uint) (*NodeSy
 	if err != nil {
 		return nil, err
 	}
-	inv, err := s.agent.SystemInventory(ctx, node)
-	if err != nil {
-		return nil, systemAgentError(err)
+	return s.inv.get(ctx, node.ID, func(ctx context.Context) (*NodeSystemInventory, error) {
+		inv, err := s.agent.SystemInventory(ctx, node)
+		if err != nil {
+			return nil, systemAgentError(err)
+		}
+		collected := time.Now().UTC()
+		if inv.Timestamp != nil {
+			collected = inv.Timestamp.AsTime()
+			inv.Timestamp = nil // the API reports it as collected_at
+		}
+		return &NodeSystemInventory{NodeID: node.ID, CollectedAt: collected, Inventory: inv}, nil
+	})
+}
+
+// ForgetInventory drops the stored inventory of a node. The API calls it after
+// any request that changes that node, so the page reads what the change did.
+func (s *NodeSystemService) ForgetInventory(nodeID uint) {
+	if s != nil && s.inv != nil {
+		s.inv.forget(nodeID)
 	}
-	collected := time.Now().UTC()
-	if inv.Timestamp != nil {
-		collected = inv.Timestamp.AsTime()
-		inv.Timestamp = nil // the API reports it as collected_at
-	}
-	return &NodeSystemInventory{NodeID: node.ID, CollectedAt: collected, Inventory: inv}, nil
 }
 
 // packageName matches what package managers accept in a name; it cannot start

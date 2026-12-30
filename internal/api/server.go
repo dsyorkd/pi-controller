@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -685,6 +686,8 @@ func (s *Server) setupRoutes() {
 		v1.POST("/updates/rollouts/:id/cluster-rollback/cancel", s.requireRole("admin"), ur.ClusterRollbackCancel)
 
 		nodes := v1.Group("/nodes")
+		// Whatever a request changes on a node, the next read of its inventory must ask the node again.
+		nodes.Use(s.forgetInventoryAfterChange())
 		{
 			// Read operations - require viewer role
 			nodes.GET("", s.requireRole("viewer"), nodeHandler.List)
@@ -1021,5 +1024,20 @@ func (s *Server) clustersOnTheOldRoot(clusterCA *services.ClusterCAService) func
 			}
 		}
 		return using, nil
+	}
+}
+
+// forgetInventoryAfterChange drops a node's stored system inventory after any
+// request other than a read that names the node, however that request ended: a
+// change that failed halfway may still have changed something.
+func (s *Server) forgetInventoryAfterChange() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Next()
+		if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead || s.nodeSystem == nil {
+			return
+		}
+		if id, err := strconv.ParseUint(c.Param("id"), 10, 64); err == nil {
+			s.nodeSystem.ForgetInventory(uint(id))
+		}
 	}
 }
