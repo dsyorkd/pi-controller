@@ -102,6 +102,9 @@ func TestMetricsHistoryFleet(t *testing.T) {
 	if code != http.StatusOK || len(op.Series["cpu"]) != 2 || op.Series["cpu"][0].V != 15 || len(op.Series["disk"]) == 0 {
 		t.Fatalf("an operator gets the fleet average (15) with disk: %d %+v", code, op.Series)
 	}
+	if n := op.Series["nodes"]; len(n) != 2 || n[0].V != 2 {
+		t.Fatalf("the fleet answer says how many nodes each point averages: %v", n)
+	}
 	if _, v := serve("viewer", "/metrics/history"); len(v.Series["cpu"]) == 0 || len(v.Series["disk"]) != 0 {
 		t.Fatalf("a viewer gets cpu but not disk: %v", v.Series)
 	}

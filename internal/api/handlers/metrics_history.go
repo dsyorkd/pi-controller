@@ -38,7 +38,7 @@ func (h *MetricsHistoryHandler) Node(c *gin.Context) {
 	h.respond(c, h.store.Query(id, seconds, h.now()))
 }
 
-// Fleet returns the average CPU and memory over all nodes, and disk and
+// Fleet returns the average CPU and memory over all nodes (with "nodes": how many reported in each point), and disk and
 // temperature for operators. ?seconds= works as for a single node.
 func (h *MetricsHistoryHandler) Fleet(c *gin.Context) {
 	seconds, ok := historySeconds(c)

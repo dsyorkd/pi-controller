@@ -186,6 +186,9 @@ func TestFleetAveragesNodesPerMinuteAndSkipsGaps(t *testing.T) {
 	if len(got.Series[Memory]) != 1 || got.Series[Memory][0].V != 40 {
 		t.Fatalf("memory comes from the one node that reported it: %v", got.Series[Memory])
 	}
+	if n := got.Series[Nodes]; len(n) != 2 || n[0].V != 3 || n[1].V != 2 {
+		t.Fatalf("closed minutes: three nodes reported in the first, two in the second: %v", n)
+	}
 	if _, ok := got.Series[NetIn]; ok {
 		t.Fatalf("the fleet series cover cpu, memory, disk and temp only: %v", got.Series)
 	}

@@ -23,6 +23,10 @@ const (
 
 // Series names, as the API returns them.
 const (
+	// Nodes is only in a fleet query: how many nodes reported in each minute, so a
+	// step in an average can be told apart from a change in the load.
+	Nodes = "nodes"
+
 	CPU     = "cpu"     // percent busy
 	Memory  = "memory"  // percent used
 	Disk    = "disk"    // root filesystem, percent used
@@ -225,8 +229,9 @@ func (s *Store) QueryFleet(seconds int, now time.Time) History {
 	}
 	from, to := now.Unix()-int64(seconds), now.Unix()
 	type acc struct {
-		sum [numVals]float64
-		n   [numVals]int
+		sum   [numVals]float64
+		n     [numVals]int
+		nodes int
 	}
 	byMinute := map[uint32]*acc{}
 	for _, rg := range s.rings {
@@ -240,6 +245,7 @@ func (s *Store) QueryFleet(seconds int, now time.Time) History {
 				a = &acc{}
 				byMinute[sm.t/60] = a
 			}
+			a.nodes++
 			for k := 0; k < numVals; k++ {
 				if v := float64(sm.v[k]); finite(v) {
 					a.sum[k], a.n[k] = a.sum[k]+v, a.n[k]+1
@@ -248,7 +254,9 @@ func (s *Store) QueryFleet(seconds int, now time.Time) History {
 		}
 	}
 	rows := make([]sample, 0, len(byMinute))
+	counts := make([]sample, 0, len(byMinute))
 	for m, a := range byMinute {
+		counts = append(counts, sample{t: m*60 + 59, v: [numVals]float32{float32(a.nodes)}})
 		sm := sample{t: m*60 + 59}
 		for k := 0; k < numVals; k++ {
 			sm.v[k] = float32(math.NaN())
@@ -259,7 +267,11 @@ func (s *Store) QueryFleet(seconds int, now time.Time) History {
 		rows = append(rows, sm)
 	}
 	sort.Slice(rows, func(a, b int) bool { return rows[a].t < rows[b].t })
+	sort.Slice(counts, func(a, b int) bool { return counts[a].t < counts[b].t })
 	h.Series = seriesOf(rows)
+	if n := seriesOf(counts)[CPU]; len(n) > 0 { // slot 0 of a count row holds the count
+		h.Series[Nodes] = n
+	}
 	return h
 }
 
