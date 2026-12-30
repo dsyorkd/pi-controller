@@ -44,6 +44,8 @@ type KubeExplorerClient interface {
 	RestartResource(ctx context.Context, ref k8s.ResourceRef, namespace, name string) error
 	SetNodeSchedulable(ctx context.Context, name string, schedulable bool) error
 	ListEvents(ctx context.Context, namespace string) ([]k8s.EventInfo, error)
+	NodeMetrics(ctx context.Context) (*k8s.Usage, error)
+	PodMetrics(ctx context.Context, namespace string) (*k8s.Usage, error)
 	NetworkTopology(ctx context.Context) (*k8s.NetworkTopology, error)
 }
 

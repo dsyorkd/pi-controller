@@ -109,6 +109,14 @@ func (f *fakeExplorer) ListEvents(context.Context, string) ([]k8s.EventInfo, err
 	return []k8s.EventInfo{{Reason: "Scheduled"}}, nil
 }
 
+func (f *fakeExplorer) NodeMetrics(context.Context) (*k8s.Usage, error) {
+	return &k8s.Usage{Available: true, Items: []k8s.UsageInfo{{Name: "pi-1", CPUMillicores: 250, MemoryBytes: 1 << 20}}}, nil
+}
+func (f *fakeExplorer) PodMetrics(_ context.Context, ns string) (*k8s.Usage, error) {
+	f.namespace = ns
+	return &k8s.Usage{Items: []k8s.UsageInfo{}}, nil
+}
+
 func (f *fakeExplorer) GetServerVersion(context.Context) (string, error) { return "v1.34.2+k3s1", nil }
 
 func (f *fakeExplorer) NetworkTopology(context.Context) (*k8s.NetworkTopology, error) {
@@ -255,4 +263,16 @@ func TestClusterExplorerGenericObjects(t *testing.T) {
 	srv.Router().ServeHTTP(rec, httptest.NewRequest("DELETE", base+"/k8s/object"+q, nil))
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Equal(t, []string{"deployments/default/web"}, fake.deleted)
+}
+
+func TestClusterExplorerUsage(t *testing.T) {
+	srv, fake, base := explorerServer(t)
+	rec := getWithToken(srv, base+"/k8s/metrics/nodes", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"cpu_millicores":250`)
+	rec = getWithToken(srv, base+"/k8s/metrics/pods?namespace=apps", "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"available":false`)
+	assert.Equal(t, "apps", fake.namespace)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/metrics/pods?namespace=Bad_NS", "").Code)
 }
