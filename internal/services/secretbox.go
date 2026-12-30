@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dsyorkd/pi-controller/internal/fsutil"
 )
 
 const (
@@ -67,6 +69,7 @@ func NewSecretBox(keyPath string) (*SecretBox, error) {
 			return nil, fmt.Errorf("generate secret key: %w", err)
 		}
 	default:
+		fsutil.RemoveStaleTemps(keyPath) // a crashed first start may have left a copy of the key
 		b, err := os.ReadFile(keyPath)
 		switch {
 		case err == nil && len(b) == 32:
@@ -80,7 +83,7 @@ func NewSecretBox(keyPath string) (*SecretBox, error) {
 			if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
 				return nil, fmt.Errorf("create key directory: %w", err)
 			}
-			if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+			if err := fsutil.WriteFileAtomic(keyPath, key, 0o600); err != nil {
 				return nil, fmt.Errorf("write secret key: %w", err)
 			}
 		default:

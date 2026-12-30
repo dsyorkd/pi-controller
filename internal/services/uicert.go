@@ -16,6 +16,7 @@ import (
 
 	"github.com/dsyorkd/pi-controller/internal/ca"
 	"github.com/dsyorkd/pi-controller/internal/enroll"
+	"github.com/dsyorkd/pi-controller/internal/fsutil"
 )
 
 const (
@@ -199,10 +200,10 @@ func (s *UICertService) request() (*ca.Request, bool, error) {
 	}
 	// The new key waits beside the request until its certificate is approved,
 	// so the key being served never changes before the certificate does.
-	if err := os.WriteFile(s.path(uiPendingKey), keyPEM, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path(uiPendingKey), keyPEM, 0o600); err != nil {
 		return nil, false, err
 	}
-	if err := os.WriteFile(s.path(uiPendingID), []byte(r.ID), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path(uiPendingID), []byte(r.ID), 0o600); err != nil {
 		return nil, false, err
 	}
 	return r, replaced, nil
@@ -244,10 +245,10 @@ func (s *UICertService) install(certPEM string) error {
 		return fmt.Errorf("approved certificate does not match this node's key: %w", err)
 	}
 	// Key first: a reader that sees the new cert always finds a matching key.
-	if err := os.WriteFile(s.path("ui.key"), keyPEM, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path("ui.key"), keyPEM, 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.path("ui.crt"), []byte(certPEM), 0o644); err != nil { //nolint:gosec // a certificate is public
+	if err := fsutil.WriteFileAtomic(s.path("ui.crt"), []byte(certPEM), 0o644); err != nil {
 		return err
 	}
 	_ = os.Remove(s.path(uiPendingID))
