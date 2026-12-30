@@ -41,6 +41,7 @@ func (h *ClusterExplorerHandler) Routes(g *gin.RouterGroup, role func(string) gi
 	g.GET("/:id/k8s/workloads", role("viewer"), h.Workloads)
 	g.GET("/:id/k8s/services", role("viewer"), h.Services)
 	g.GET("/:id/k8s/pods/:namespace/:name/logs", role("operator"), h.Logs)
+	g.GET("/:id/k8s/pods/:namespace/:name/logs/stream", role("operator"), h.StreamLogs)
 	g.DELETE("/:id/k8s/pods/:namespace/:name", role("operator"), h.DeletePod)
 	g.DELETE("/:id/k8s/namespaces/:namespace", role("admin"), h.DeleteProjectNamespace)
 	g.POST("/:id/k8s/apply", role("admin"), h.Apply)

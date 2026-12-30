@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +30,7 @@ type fakeExplorer struct {
 	removed   []string
 	deleted   []string
 	scaled    []string
+	followed  bool
 	applyErr  error
 	logTail   int64
 	namespace string
@@ -107,6 +110,11 @@ func (f *fakeExplorer) SetNodeSchedulable(_ context.Context, name string, ok boo
 }
 func (f *fakeExplorer) ListEvents(context.Context, string) ([]k8s.EventInfo, error) {
 	return []k8s.EventInfo{{Reason: "Scheduled"}}, nil
+}
+
+func (f *fakeExplorer) StreamPodLogs(_ context.Context, _, _, _ string, o k8s.LogStreamOptions) (io.ReadCloser, error) {
+	f.logTail, f.followed = o.Tail, o.Follow
+	return io.NopCloser(strings.NewReader("first\n\nthird\r\n" + strings.Repeat("x", 70000) + "\nlast-without-newline")), nil
 }
 
 func (f *fakeExplorer) GetServerVersion(context.Context) (string, error) { return "v1.34.2+k3s1", nil }
@@ -255,4 +263,25 @@ func TestClusterExplorerGenericObjects(t *testing.T) {
 	srv.Router().ServeHTTP(rec, httptest.NewRequest("DELETE", base+"/k8s/object"+q, nil))
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Equal(t, []string{"deployments/default/web"}, fake.deleted)
+}
+
+func TestClusterExplorerStreamsLogs(t *testing.T) {
+	srv, fake, base := explorerServer(t)
+	rec := getWithToken(srv, base+"/k8s/pods/default/web-1/logs/stream?tail=50&follow=true", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+	body := rec.Body.String()
+	assert.Contains(t, body, "data: first\n\n")
+	assert.Contains(t, body, "data: \n\n", "a blank log line is kept")
+	assert.Contains(t, body, "data: third\n\n", "carriage returns are dropped")
+	assert.Contains(t, body, "data: last-without-newline\n\n")
+	assert.NotContains(t, body, strings.Repeat("x", 70000), "a very long line is cut")
+	assert.Contains(t, body, strings.Repeat("x", 65536)+"\n\n")
+	assert.True(t, strings.HasSuffix(body, "event: end\ndata: closed\n\n"))
+	assert.Equal(t, int64(50), fake.logTail)
+	assert.True(t, fake.followed)
+
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/pods/default/web-1/logs/stream?tail=0", "").Code)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/pods/default/web-1/logs/stream?follow=true&previous=true", "").Code)
+	assert.Equal(t, http.StatusBadRequest, getWithToken(srv, base+"/k8s/pods/default/web-1/logs/stream?container=Bad_C", "").Code)
 }

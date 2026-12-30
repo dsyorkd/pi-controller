@@ -125,6 +125,7 @@ func TestExplorerAgainstRealK3s(t *testing.T) {
 	t.Run("kubeconfig", e.kubeconfig)
 	t.Run("browse", e.browse)
 	t.Run("logs", e.logs)
+	t.Run("logs: live following", e.followLogs)
 	t.Run("apply and restart a pod", e.applyAndRestart)
 	t.Run("objects: browse, scale, restart, cordon, delete", e.objects)
 	t.Run("objects: secrets stay intact", e.secretsStayIntact)
@@ -164,6 +165,43 @@ func (e *env) logs(t *testing.T) {
 	rec := e.do("GET", "/k8s/pods/kube-system/"+pod+"/logs?tail=20", nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.NotEmpty(t, rec.Body.String())
+}
+
+// followLogs streams a pod's log as server-sent events. A request without
+// follow must end by itself with the end event; a following one stays open
+// until the client goes away, so it is cut off by the request context.
+func (e *env) followLogs(t *testing.T) {
+	var pod string
+	for _, p := range e.list("/k8s/pods?namespace=kube-system") {
+		if strings.HasPrefix(p["name"].(string), "coredns") {
+			pod = p["name"].(string)
+		}
+	}
+	require.NotEmpty(t, pod, "coredns pod")
+	path := e.base + "/k8s/pods/kube-system/" + pod + "/logs/stream?tail=10"
+
+	stream := func(q string, wait time.Duration) *httptest.ResponseRecorder {
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		req := httptest.NewRequest("GET", path+q, nil).WithContext(ctx)
+		req.RemoteAddr = nextClientAddr()
+		rec := httptest.NewRecorder()
+		e.srv.Router().ServeHTTP(rec, req)
+		return rec
+	}
+
+	once := stream("&follow=false", 60*time.Second)
+	require.Equal(t, http.StatusOK, once.Code, once.Body.String())
+	assert.Contains(t, once.Header().Get("Content-Type"), "text/event-stream")
+	assert.Contains(t, once.Body.String(), "data: ")
+	assert.Contains(t, once.Body.String(), "event: end")
+
+	followed := stream("&follow=true", 5*time.Second)
+	require.Equal(t, http.StatusOK, followed.Code, followed.Body.String())
+	assert.Contains(t, followed.Body.String(), "data: ")
+
+	both := stream("&follow=true&previous=true", 5*time.Second)
+	assert.Equal(t, http.StatusBadRequest, both.Code)
 }
 
 // runningPods lists the ready, running pods of the e2e namespace.

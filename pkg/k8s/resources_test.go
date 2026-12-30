@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"io"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -187,4 +189,14 @@ func TestApplySecretErrorsNeverQuoteTheCluster(t *testing.T) {
 	_, msg, isAPI := IsAPIError(err)
 	assert.True(t, isAPI)
 	assert.Contains(t, msg, leak)
+}
+
+func TestStreamPodLogs_ReadsTheStream(t *testing.T) {
+	c := exploreClient(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "d"}})
+	s, err := c.StreamPodLogs(context.Background(), "d", "web-1", "app", LogStreamOptions{Tail: 10, Follow: true})
+	require.NoError(t, err)
+	defer s.Close()
+	b, err := io.ReadAll(s)
+	require.NoError(t, err)
+	assert.Equal(t, "fake logs", string(b))
 }
